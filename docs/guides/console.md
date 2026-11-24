@@ -187,9 +187,14 @@ colon is required, so a note such as `gate 2 not approved: ...` or
 The console writes into a run only through `rubrica` commands and
 `dispatch-stage.sh`. Its own job records, logs, findings files and the small
 ledger of what it has done (which scenarios it re-seeded, which findings you
-accepted) live under `--lab` (default `$RUBRICA_LAB`, else `<runs-dir>/../lab`) in
-`console/<run name>/`. Dispatch transcripts go where `dispatch-stage.sh` puts them,
-in the same lab directory. Restarting the console marks jobs that were running as
+accepted) live under `--lab` (default `$RUBRICA_LAB`, else `$TMPDIR/rubrica-lab`, the
+same default `dispatch-stage.sh` uses) in `console/<run name>/`. Dispatch transcripts
+go where `dispatch-stage.sh` puts them, in the same lab directory, and each dispatch
+gets its own Claude Code config folder under `cc-config-<lab name>/` beside the lab.
+The default keeps both out of the repository: the transcripts hold full prompts, and
+a config folder may hold credential material. If you pass `--lab` inside a checkout,
+keep both out of git yourself; `.gitignore` covers `/lab/` and `/cc-config-*/` at the
+repository root only. Restarting the console marks jobs that were running as
 *interrupted*; the files on disk say what finished.
 
 Losing the lab directory loses one fact the run's files do not hold: which
@@ -221,7 +226,7 @@ protection on its own: any page open in your browser can send requests to
 parent as the runs folder). Optional: `--host` (default `127.0.0.1`), `--port`
 (default `8765`; `0` lets the system pick), `--root` (where the file picker may
 browse; default your home directory), `--lab` (the console's own records; default
-`$RUBRICA_LAB`, else `<runs-dir>/../lab`), `--max-parallel` (default `3`),
+`$RUBRICA_LAB`, else `$TMPDIR/rubrica-lab`), `--max-parallel` (default `3`),
 `--model` (default `$RUBRICA_MODEL`, else `sonnet`), `--effort` (default `medium`),
 `--dispatch-script` (default this checkout's `scripts/dispatch-stage.sh`),
 `--credentials` (default `~/.config/rubrica/console-credentials.json`).

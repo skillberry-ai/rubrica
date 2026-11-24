@@ -38,3 +38,9 @@ dist/
 
 # Secrets
 .env
+# The console's lab and dispatch-stage.sh's per-dispatch Claude Code config dirs
+# beside it, if either lands at the repo root (an old console default put them
+# there): full transcripts and prompts, and a `.claude.json` that may hold
+# credential material.
+/lab/
+/cc-config-*/
