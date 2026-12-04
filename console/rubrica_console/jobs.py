@@ -38,6 +38,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from rubrica import skills
 from rubrica.paths import RunPaths
 from rubrica_console import credentials as credentials_mod
 from rubrica_console import dispatch, pipeline
@@ -46,6 +47,11 @@ CLEAN, FINDINGS, USAGE = 0, 1, 2
 # How many dispatches of one fan-out must all fail, spending nothing, before the
 # rest are cancelled. Three is the dispatch cap: one full wave.
 _FAIL_FAST_AFTER = 3
+# The `skill` line of dispatch-stage.sh's closing summary: the SKILL.md the prompt
+# named. Read back so `record-stage --skill` hashes that file rather than one the
+# console resolved on its own: the two once disagreed under
+# RUBRICA_SKILLS_DIR and the recorded digest described a prompt nobody sent.
+_SKILL_LINE = re.compile(r"^skill\s+(/\S.*?)\s*$")
 
 QUEUED, RUNNING, SUCCEEDED, FAILED, HALTED, CANCELLED, INTERRUPTED = (
     "queued",
@@ -116,6 +122,20 @@ def _finding_owners(line: str, root: Path, members: list[str]) -> list[str]:
     if not sep:
         return []
     return [m for m in members if _named_in(message, m)]
+
+
+def _skill_from_log(log: Path) -> str | None:
+    """The last `skill` summary line in a dispatch log, or None if it has none."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = None
+    for line in text.splitlines():
+        match = _SKILL_LINE.match(line)
+        if match:
+            found = match.group(1)
+    return found
 
 
 class ConsoleError(Exception):
@@ -247,6 +267,8 @@ class _RunState:
             "accepted_findings": [],
             "attempts": {},
             "used": {},
+            # stage -> the SKILL.md path its last dispatch's summary named.
+            "skills": {},
         }
         # A missing or corrupt ledger reads as empty, as it always has.
         loaded = pipeline._quietly(self.ledger_path)
@@ -705,7 +727,7 @@ class Console:
         elif kind == "check-refs":
             self._gate(job, ["check-refs", *rid], "check-refs")
         elif kind == "record":
-            skill = self.skills_dir / f"rb-{op['stage']}" / "SKILL.md"
+            skill = self._skill_used(job.run, op["stage"])
             self._gate(
                 job,
                 [
@@ -957,6 +979,7 @@ class Console:
             raise _Stop(HALTED, self._failfast.pop(job.id))
         if job.id in self._cancel:
             raise _Stop(CANCELLED, "cancelled")
+        self._note_skill(job, stage, keys)
         # This dispatch's own members only: an earlier round's halted `score` is
         # still in job.members and says nothing about this one.
         failed = [job.members[k] for k in keys if job.members[k].status == HALTED]
@@ -967,6 +990,46 @@ class Console:
             # will name it, and running the step again resumes only the missing ones.
             job.message = f"{len(failed)} {stage} dispatch(es) did not finish"
         self._persist(job)
+
+    def _note_skill(self, job: Job, stage: str, keys: list[str]) -> None:
+        """Keep the SKILL.md path this fan-out's dispatches said they prompted from.
+
+        Read off each member's closing summary. Two different paths in one
+        fan-out cannot both be described by the one digest `manifest.stages`
+        holds per stage, so that halts rather than recording either.
+        """
+        seen: set[str] = set()
+        for key in keys:
+            member = job.members.get(key)
+            if member is None:
+                continue
+            path = _skill_from_log(Path(member.log))
+            if path:
+                seen.add(path)
+        if len(seen) > 1:
+            raise _Stop(
+                HALTED,
+                f"{stage}: its dispatches prompted from different skill files "
+                f"({', '.join(sorted(seen))}); one recorded digest cannot describe them",
+            )
+        if seen:
+            with self._lock:
+                state = self._state(job.run)
+                state.data["skills"][stage] = seen.pop()
+                state.save()
+
+    def _skill_used(self, name: str, stage: str) -> Path:
+        """The SKILL.md `record-stage` should hash for `stage` in run `name`.
+
+        The path the dispatch itself reported when there is one. The fallback is
+        the skills folder of the checkout the dispatch script lives in, which is
+        the set the script runs from, so a dispatch that printed no summary line
+        is still hashed against its own skill files and not the installed package's.
+        """
+        reported = self._state(name).data["skills"].get(stage)
+        if reported:
+            return Path(reported)
+        return self.skills_dir / f"{skills.SKILL_PREFIX}{stage}" / "SKILL.md"
 
     @staticmethod
     def _member_key(job: Job, stage: str, member_id: str | None) -> str:
@@ -1120,7 +1183,7 @@ class Console:
             used = self._state(name).data["used"]
             for stage in ("triage-objective", "triage-rule", "triage-audit"):
                 if stage in used:
-                    skill = self.skills_dir / f"rb-{stage}" / "SKILL.md"
+                    skill = self._skill_used(name, stage)
                     commands.append(
                         [
                             "record-stage",
