@@ -25,7 +25,7 @@ rendering would be branching on a rendering.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 
@@ -37,7 +37,12 @@ from pathlib import Path
 # local copy would be a second spelling of a guard whose whole point is that
 # there is one, and half a module's worth of inconsistent isinstance checks is
 # the defect `_mapping` exists to have fixed.
-from rubrica.brief import _dicts, _mapping, _quietly, _strings
+#
+# `drivability_counts` is the three-way drivability split, imported for the same
+# reason: gate 1's excluded block and gate 2 already read it from `brief`, and a
+# third copy of the rule is how this page and the gate would come to disagree
+# about which capabilities an agent can drive.
+from rubrica.brief import _dicts, _mapping, _quietly, _strings, drivability_counts
 
 # The one sort in this module that is not local to it. `dispositions` lists the
 # admits in the order `admit_from_triage` will materialise them, and that order is
@@ -775,6 +780,13 @@ class Utilisation:
     # the waiver design refuses -- it just must not be listed as an open problem.
     waived: list[str]
     per_artifact: list[dict]
+    # The `01-claims/` file names `claim_utilisation` listed under `unreadable`:
+    # present, and not readable as a JSON object, so their claims are in neither
+    # `cited` nor `total`. Carried rather than dropped because dropping them was
+    # measured: one truncated `notes-md.json` left this page reading "11 of 12
+    # claims cited, every input contributed" while `gate-brief --gate 1` on the
+    # same run said one claims file was not counted. Empty on a readable run.
+    unreadable: list[str] = field(default_factory=list)
 
 
 def utilisation(run: RunPaths) -> Utilisation | Marker:
@@ -847,13 +859,34 @@ def utilisation(run: RunPaths) -> Utilisation | Marker:
     The absence names both artifacts because either can be the unreadable one, and
     the reading is different from the no-world-model absence above: there, nothing
     is wrong with the run; here, something in it could not be read.
+
+    **A claims file that is listed but does not read as a JSON object** is not one
+    of those raising shapes: `claim_utilisation` skips it and names it under the
+    report's `unreadable` key. Some readable, some not, and the numbers stand over
+    what was read, with the skipped files carried in `Utilisation.unreadable` so
+    the page says what the total left out -- `gate-brief --gate 1`'s reading of the
+    same key. Every one unreadable, and the report holds no artifacts while the
+    world model is there: that is `Malformed`, naming the files, and never "no
+    world model yet", which a reader would take as "run the seal" on a page whose
+    own world-model section shows the seal's output. It is the "Present but
+    unreadable" marker's existing meaning -- the claims are on disk and nothing
+    could be read out of them -- not a new one.
     """
     try:
         report = _mapping(claim_utilisation(run))
     except Exception:  # deliberate: the 01-claims/ shapes named in the docstring
         return Malformed("claim utilisation", "01-claims/ or 01-world-model.json unreadable")
     artifacts = _dicts(report.get("artifacts"))
+    unreadable = _strings(report.get("unreadable"))
     if not artifacts:
+        if unreadable:
+            # Only reachable with a readable world model: `claim_utilisation`
+            # returns before walking `01-claims/` when it has none, so a non-empty
+            # `unreadable` already says the seal ran.
+            return Malformed(
+                "claim utilisation",
+                "no claims file in 01-claims/ could be read: " + ", ".join(unreadable),
+            )
         return Absent("claim utilisation", "no world model yet")
     # _as_int over both columns: these come from claim_utilisation, which builds
     # them itself, but they are summed here and a summed column must not raise --
@@ -897,6 +930,7 @@ def utilisation(run: RunPaths) -> Utilisation | Marker:
         # page disagree with the `claim-utilisation` subcommand a reader runs
         # beside it.
         per_artifact=artifacts,
+        unreadable=unreadable,
     )
 
 
@@ -1073,6 +1107,11 @@ class Coverage:
     # sizing diagnostic's failure modes on a page that composes rather than
     # analyses.
     implied: dict | None
+    # (class, capabilities, cells) per `brief.DRIVABILITY_CLASSES`, read from the
+    # world model. None when there is no readable world model or it could not be
+    # counted -- the page says "not computed" rather than printing three zeros,
+    # which would read as a world model that declares nothing.
+    drivability: list[tuple[str, int, int]] | None = None
 
 
 def _round_row(doc: dict) -> RoundRow:
@@ -1209,6 +1248,8 @@ def coverage(run: RunPaths) -> Coverage | Marker:
         implied = implied_size(run)
     except Exception:  # deliberate: the non-numeric ceiling measured in the docstring
         implied = None
+    world = _quietly(run.world_model)
+    drivability = drivability_counts(world) if isinstance(world, dict) else None
     return Coverage(
         rounds=rows,
         # `latest`'s, never the last row's. They are the same on a run `score`
@@ -1220,6 +1261,7 @@ def coverage(run: RunPaths) -> Coverage | Marker:
         goals=goals,
         holes=holes,
         implied=implied,
+        drivability=drivability,
     )
 
 

@@ -881,7 +881,8 @@ an `outcome_class_id` — the coverage cell this scenario is meant to close);
 
 One round's coverage report against the frozen `denominator`: a
 `capability_matrix` (the **drivable** capability × outcome-class cells — those
-whose capability declares a `binding.tool` — each `covered` or not, with the
+whose capability declares a `binding.tool` that, when the world model carries a
+`services` list, is exactly the name of a tool in it — each `covered` or not, with the
 `scenario_ids` that cover it), a `goal_matrix` (same shape, per goal), a list of
 uncovered `holes` (each with a `reason` — `not_yet_
 attempted`, `unreachable`, `out_of_scope`, or `blocked_by_gap`, the last
@@ -990,6 +991,32 @@ file); `trajectory.operations[].tool`/`args` (the capability's `binding.tool`
 and `binding.fixed_args` merged with the scenario's own call arguments, not
 the world model's `capability_id` — a transcript never shows a capability id).
 
+The verifier **refuses rather than scores** when it cannot trust its inputs:
+it writes no `reward.txt` (so the platform sees a missing reward, not a 0),
+writes `reward-detail.json` as `{"error": "<reason>"}`, prints the same reason
+to stderr, and exits `2`. It refuses on a contract it cannot read or trust —
+unreadable, not valid UTF-8, or unparseable `expected.json`, a `contract` other than
+`rubrica/v1`, or any field its scoring reads being absent or mistyped — and on
+an agent log it cannot read: an `--agent-logs` directory that does not exist,
+one holding no `*.jsonl` or `*.txt` transcript file, or a transcript file that
+cannot be read (a permissions failure, or a directory named `*.jsonl`). A
+contract problem is named in preference to a log problem. A transcript file
+that exists and is empty is **not** a refusal: an agent that ran and printed
+nothing scores normally. Transcripts are read as UTF-8 whatever the machine's
+locale, with a bad byte replaced rather than fatal, so a non-ASCII answer
+matches the UTF-8 contract. An `--out` that cannot be created (an existing
+file, say) is a refusal too, exit `2`, reported on stderr only, since nothing
+can be written to `--out`.
+
+Two more refusals guard against a stale or missing result. Before reading
+anything, the verifier removes any `reward.txt`, `reward.json` and
+`reward-detail.json` an earlier run left in `--out`; one it cannot remove is a
+refusal that names it. And any unexpected error inside the verifier itself is a
+refusal too, with `reward-detail.json` reading
+`{"error": "internal error: <type>: <message>"}` and the traceback printed to
+stderr — so no input, foreseen or not, ends in a bare crash beside an earlier
+run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
+
 ## `report`
 
 - **Schema:** `src/rubrica/schema/report-0.1.json`
@@ -1019,8 +1046,11 @@ could apply), or `inconclusive` (too few scoreable tasks to say anything).
   skill declares it in `reads` or `writes`
 - **Read by:** `check-refs`, through `waivers.load`, which schema-validates it
   and raises — that is what decides whether a waived finding sets the exit code;
-  and `gate-brief`, which reads the file *directly* and does not validate it, so
-  that a report can never become a second gate
+  `gate-brief`, which reads the file *directly* and does not validate it, so
+  that a report can never become a second gate, and renders the waivers in force;
+  and `run-summary`, through `waivers.waived_subjects_quietly`, which takes the
+  inputs a human waived for `claim-utilisation` out of its `uncited-artifacts`
+  flag and lists them as waived instead
 - **Path:** `waivers.json`, at the run root beside `manifest.json` and
   `decisions.md`
 
@@ -1049,9 +1079,13 @@ run.
 A malformed or unreadable `waivers.json` is a **usage error (exit 2), not a
 finding**, wherever a check reads it — the same ruling the two configs below
 carry, and for their reason: a person wrote the file, so there is no stage to
-hand a repair prompt to. `gate-brief` is the one reader that does not raise on
-it, and that is not an exception to the ruling but the standing one for a report:
-it renders a line saying the file could not be read and still exits 0.
+hand a repair prompt to. The two reports, `gate-brief` and `run-summary`, read it
+without failing, and that is not an exception to the ruling but the standing one
+for a report: each still exits 0. They differ in what they show. `gate-brief`
+says so — it prints `Waivers: waivers.json could not be read.` — while
+`run-summary` says nothing and simply treats the run as having no waivers, so a
+waived input shows up again under `uncited-artifacts`. Nothing goes unreported
+either way, because `check-refs` exits 2 on the same file.
 
 Fields worth knowing: `remedy` — where the fix would have to land, any stage
 name in `paths.STAGES` plus `outside-the-run` and `none`, where `none` means the
