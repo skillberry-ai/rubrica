@@ -25,6 +25,10 @@ Required: `--corpus PATH` (repeatable), `--runs-dir RUNS_DIR`, `--target-name
 TARGET_NAME`, `--target-interface TARGET_INTERFACE`, `--objective
 {breadth,depth}`.
 
+A blank (empty or whitespace-only) `--corpus`, `--runs-dir` — here and on `intake --input` — or `--run` on any subcommand exits 2 rather than meaning the current folder.
+
+The same holds for `intake --input`, `check-skills --skills-dir`, and `--output` on `run-summary` and `target-brief`: a blank value exits 2 and writes nothing.
+
 Optional: `--objective-note OBJECTIVE_NOTE`, `--scope-note SCOPE_NOTE`,
 `--exclude GLOB` (repeatable), `--max-rounds MAX_ROUNDS`, `--max-scenarios
 MAX_SCENARIOS`, `--max-candidates MAX_CANDIDATES`, `--max-catalogue-bytes
@@ -50,6 +54,36 @@ same `request` copied verbatim into its own shard, and the value rides in
 model that will do its best with an unfamiliar word.
 Intake is code and no repair prompt can rewrite a manifest, so the value a run
 is minted with is the value it keeps.
+
+**`--corpus` takes a folder or a single file.** A folder is walked whole, with
+the filters `excluded` records. A file is catalogued as named: its folder joins
+`request.corpus_roots` so `intake` resolves it like any other candidate, only the
+named files under that folder are catalogued, and the file is listed in
+`request.seed_files`. Every `--corpus` path is made absolute before it is
+recorded, so `request.corpus_roots` and `request.seed_files` hold absolute paths
+and `intake` finds the same files whichever folder it runs from. A named file skips the filters that judge a file by where it
+sits — version control, vendored folders, `.gitignore`, `--exclude` — because a
+human pointed at it; it still goes through the ones that judge what it is, so a
+named binary or lockfile is recorded in `excluded` rather than catalogued. A
+`--corpus` path that is neither a file nor a folder, or a named file that cannot
+be opened, exits 2. So does a walked folder whose own `.gitignore` exists but cannot
+be read, or is not a regular file (a FIFO, a device, a link to one), because
+surveying under ignore rules nobody could read would catalogue the files git
+ignores; a missing `.gitignore` means no rules, and a byte that is not UTF-8
+spoils only its own line. An empty or whitespace-only `--corpus` value exits 2 as well
+and mints no run, rather than being read as the current folder — an unset
+variable in a caller's script would otherwise catalogue wherever it ran from.
+So does a `--corpus` path that is, or sits inside, a `.git`,
+`.hg` or `.svn` folder — `--corpus repo/.git` would otherwise catalogue the
+repository's own `config` (where remote credentials live) as evidence. The check
+reads the path as given and the path it resolves to, so a symlink into such a
+folder is refused too. Version-control folder names are matched regardless of
+capital letters, here and in the walk's `vcs_metadata` filter, because on a
+case-insensitive volume `.GIT` is the same folder as `.git`. Inside a walked folder, a
+symlinked file whose target lies outside that folder is not read; it is recorded
+in `excluded` as `symlink_outside_root`. A symlink to a file inside the folder is
+kept. A named file that is itself a symlink is resolved first, and its target is
+catalogued as the named file, under the target's own folder.
 
 Prints the new run directory.
 
@@ -743,10 +777,12 @@ Appends one timestamped decision to the run's `decisions.md`.
 
 Required: `--run RUN`, `--note NOTE`.
 
-A note that is empty, whitespace-only, or contains a newline is refused at
+A note that is empty, whitespace-only, or contains a line break is refused at
 exit 2: a blank entry records that a decision was made and not what it was,
-and an embedded newline would corrupt a format every reader parses one line
-per entry.
+and a line break would corrupt a format every reader parses one line per
+entry. "Line break" means any character Python's `str.splitlines()` breaks at
+-- `\r`, `\x85` and U+2028 as well as `\n` -- because that is how the console
+reads `decisions.md`, and it counts at the end of the note too.
 
 Prints the `decisions.md` path.
 
@@ -820,7 +856,12 @@ first and shown even at zero. Both sweep numbers print either way: "12 subjects
 swept, 0 contradictions" is a strong claim about the corpus and has to be legible
 as one rather than rendered as silence. The sweep reports counts, not the
 contradictions themselves, so a non-zero `unresolved` is the cue to open
-`01-contradictions/`. The world model's gaps and triage's open deficiencies
+`01-contradictions/`. A `01-subjects.json` that is present but unreadable is
+said to be unreadable, naming `rubrica validate --stage reconcile-subjects`,
+rather than rendered as "no subject cover yet"; the same split holds at gate 3,
+where a verdict file that does not read as a JSON object is named beneath the
+tally and counted in its header as not counted, so the tally never looks
+complete over a broken verdict. The world model's gaps and triage's open deficiencies
 follow, each listed by its id and its prose statement, since pairing them is a
 human's call and no mechanical check exists for it. One block per **service**
 closes the content, described in its own paragraph below. The brief then closes by
@@ -966,7 +1007,13 @@ rubrica gate-brief --run runs/run-20260806-123005 --gate 1
 ### `rubrica claim-utilisation`
 
 Reports each input artifact's share of claims the world model actually
-cites — cited count, total count, and percent, per artifact.
+cites — cited count, total count, and percent, per artifact. A claims file
+that is listed but does not read as a JSON object (broken JSON, a top-level
+array, a file that cannot be opened) gets no row; its file name goes in an
+`unreadable` list instead, so the input is named rather than silently missing.
+That key appears only when some file was unreadable, and gate 1's brief shows
+the same files under its utilisation block, pointing at
+`rubrica validate --stage extract`.
 
 Required: `--run RUN`.
 
@@ -1128,7 +1175,19 @@ and `diff-runs`, `run-summary` and `gate-brief` all read those. Absent means the
 default the batch partition uses, so setting it here is how a smaller budget for
 a probe run gets onto the record rather than into an argument nobody kept.
 
+`--reason` follows `decide`'s rule for a note: empty, whitespace-only, or
+containing a line break (any character `str.splitlines()` breaks at) is refused
+at exit 2, before anything is written.
+
 Prints the manifest path.
+
+The manifest is written first and `decisions.md` second, and the two writes are
+not transactional. If the `decisions.md` append fails — a read-only file, say —
+the new limit **is already in the manifest and in effect**, so the exit 2 names
+each limit with its old and new value, says the `decisions.md` note is missing,
+and prints the line to add by hand, rather than reading as "nothing happened".
+The order is deliberate: the other way round would leave `decisions.md`, which
+is append-only, asserting a change that never happened.
 
 ```bash
 rubrica set-limit --run runs/run-20260806-123005 --max-scenarios 200 \
@@ -1145,7 +1204,13 @@ screen. A waived finding a reader could no longer see would be a mute button
 rather than a record.
 
 Required: `--run RUN`, `--check CHECK`, `--subject SUBJECT`, `--remedy REMEDY`,
-`--reason REASON`. Prints the new waiver's id.
+`--reason REASON`. Prints the new waiver's id. A `--reason` that is empty,
+whitespace-only, or contains a line break is refused at exit 2 with nothing
+written, by the same rule `decide` applies to a note. A `--subject` that
+contains a line break is refused the same way, because it is written into the
+same `decisions.md` line; it is not stripped, since it is the key a finding is
+matched on. `--check` and `--remedy` are limited to fixed lists, so neither can
+carry one.
 
 `--check` accepts only the checks that consult the waiver registry —
 `waivers.WAIVABLE_CHECKS`, one row today, `claim-utilisation`. A check absent
@@ -1377,7 +1442,23 @@ Required: `--run RUN`, `--gold PATH`. An example two-task benchmark:
 Writes `measurement/recall.json` and `measurement/recall.md`. Prints only the
 `recall.md` path on stdout, because stdout is the findings channel; the
 rendered markdown goes to stderr, where a human reads it and no machine
-parser is affected. Exits 1 if any gold task went unmatched.
+parser is affected. Exits 1, with one summary line per cause, if any of these holds:
+
+- `02-scenarios.json` could not be read, so no recall was measured (the recall
+  is `null`, not `0.00`);
+- one or more gold tasks went unmatched, even if the rest matched;
+- one or more generated tasks are `spurious`, meaning they add no coverage axis
+  beyond the gold set, even if every gold task matched.
+
+A gold task and a generated task can pair only when they share a goal and their
+capability cells overlap by at least half. Each pairs with at most one
+partner, and the pairing chosen is the one that matches the **most** gold tasks
+— not the first good pair found — so a gold task that could be matched is never
+reported unmatched. Among pairings of equal size the larger total overlap wins,
+then the smaller ids, so the same inputs always give the same result.
+
+Task ids in the gold file must be unique: a file that repeats one is refused
+with exit 2, naming the repeated id, and nothing is written.
 
 ```bash
 rubrica compare-gold --run runs/run-20260806-123005 --gold gold.json

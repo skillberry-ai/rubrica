@@ -47,29 +47,29 @@ real run was refused with a 401.
 **Runs.** Every run under `--runs-dir`, how far it has got, what is next, and what
 the console has spent on it.
 
-**New run.** Either *survey a corpus* — the run goes through triage and stops at
-gate 0 — or *hand-pick input files*, which skips triage and gate 0 the way
-`rubrica intake --input` does. Creating a run calls no model.
+**New run.** One way in: point at the files and folders that matter, and they are
+the run's starting point. Triage reads them and chooses what the run reads, and the
+run stops at gate 0 for you to approve that choice. Creating a run calls no model.
+(`rubrica intake --input`, which skips triage and gate 0, is still there from the
+command line.)
 
-Both use the same picker: a checkbox on every file and folder, a path box, a filter
-for the folder you are in, *select all here* / *clear here*, and a summary of what
-is in and out with a live file count. Checking a folder takes everything inside it;
-open it and uncheck anything to leave that out. A half-filled box is a folder that
-is partly in. The selection is kept as you move between folders.
+The picker has a checkbox on every file and folder, a path box, a filter for the
+folder you are in, *select all here* / *clear here*, and a summary of what is in and
+out with a live file count. Checking a folder takes everything inside it; open it
+and uncheck anything to leave that out. A half-filled box is a folder that is partly
+in. The selection is kept as you move between folders.
 
-What a selection becomes depends on the mode, because the two commands take
-different things:
+What a selection becomes for `rubrica survey`:
 
-- **Hand-pick:** every file the selection covers, folders expanded, minus what you
-  unchecked, becomes one `--input`. Hidden files and folders (`.git`, `.venv`) are
-  skipped and symlinks are not followed.
-- **Survey:** each checked folder is a `--corpus` root, and each thing you unchecked
-  inside one becomes an `--exclude` pattern, shown on the form before the run is
-  created. `survey` only takes folders, so a file cannot be checked on its own, and
-  it cannot take something back in from inside a folder you left out; the picker
-  greys both out and says why. An exclusion applies under *every* corpus folder,
-  and one with no folder in it (a file at the top of a root) also leaves out every
-  file with that name below it — the form says so when either applies.
+- each checked folder, and each checked file not inside a checked folder, is one
+  `--corpus` — survey walks a folder and reads a file as named;
+- each thing you unchecked inside a checked folder becomes an `--exclude` pattern,
+  shown on the form before the run is created. Survey cannot take something back in
+  from inside a folder you left out, so the picker greys that out and says why. An
+  exclusion applies under *every* checked folder, and one with no folder in it (a
+  file at the top of a folder) also leaves out every file with that name below it —
+  the form says so when either applies. A file you checked by name is never
+  excluded.
 
 **A run.** On the left, every step of the pipeline in order, grouped by phase:
 triage, world model, each round, suite. Each step is one of:
@@ -114,12 +114,13 @@ action, and each command's log.
 
 ## Running the same inputs again
 
-Each run keeps what it was made from — the mode, every folder and file you picked,
+Each run keeps what it was made from — every folder and file you picked,
 what you unchecked, the target, the limits — beside its console records. **New run
 from these inputs**, on a run's page, opens the New run form already filled in;
 change anything, then create. For a run the console did not create, the form is
-filled from the run itself (a survey run's corpus folders and exclusion patterns,
-or a hand-picked run's input files), and the page says so. The New run form also
+filled from the run itself (a survey run's folders, named files and exclusion
+patterns, or a hand-picked run's input files, which become named files), and the
+page says so. The New run form also
 keeps a draft in your browser, so leaving the page does not lose a selection.
 
 ## Deleting a run
@@ -169,9 +170,17 @@ to 3 you can also **waive** a finding (`rubrica waive`) or **change a limit**
 (`rubrica set-limit`). After a round's coverage is sealed you can **stop the round
 loop** there.
 
-A gate counts as passed when `decisions.md` has a line starting `human gate N` or
-`Gate N:` (the form hand-written decisions have used), or when a later stage has
-already run.
+A gate counts as passed when `decisions.md` has a line starting
+`human gate N (console):` (what **Approve** writes) or `Gate N:` (the form
+hand-written decisions have used), or when a later stage has already run. The
+colon is required, so a note such as `gate 2 not approved: ...` or
+`gate 3 is still open` does not pass the gate. Nor does a hand-written
+`Gate N:` or `human gate N:` line whose text after the colon starts with
+`not approved`, `rejected`, `changes requested` or `not passed` —
+`Gate 1: changes requested ...` leaves gate 1 open. A
+`human gate N (console):` line always counts, whatever its note says: only
+**Approve** writes it, and clicking Approve is the approval, so a note such as
+`rejected tests look right, approve` at gate 3 does not undo it.
 
 ## Where things are kept
 
@@ -198,8 +207,13 @@ protection on its own: any page open in your browser can send requests to
 - Requests whose `Host` or `Origin` names some other site are refused, which stops
   a hostile domain from pointing itself at your machine.
 - The file picker stays under `--root` (default: your home directory), and run
-  files are served only from inside the run. An HTML file inside a run is shown as
-  text, never run as a page.
+  files are served only from inside the run.
+- Run files are sent as inert data. Only plain text, JSON, and PNG, JPEG, GIF and
+  WebP images keep their own type. Everything else, including HTML, SVG, XHTML,
+  XML and unknown types, is sent as plain text (or as raw bytes if it is not valid
+  text), so the browser shows it and never runs it as a page. Every run file also
+  carries a `Content-Security-Policy: sandbox` header, which tells the browser to
+  treat it as a locked-down page even if it were to open one.
 
 ## Options and exit codes
 
@@ -211,6 +225,14 @@ browse; default your home directory), `--lab` (the console's own records; defaul
 `--model` (default `$RUBRICA_MODEL`, else `sonnet`), `--effort` (default `medium`),
 `--dispatch-script` (default this checkout's `scripts/dispatch-stage.sh`),
 `--credentials` (default `~/.config/rubrica/console-credentials.json`).
+
+The skills the console checks (with `check-skills`) and records (the
+`skill_sha256` in `manifest.stages`) are the ones the dispatch script actually
+runs: `src/rubrica/skills/` in the checkout that holds `--dispatch-script`. The
+script ignores `RUBRICA_SKILLS_DIR`, so if that variable points at a different
+folder the console refuses every model step, naming both folders, rather than
+recording one skill set while running another. To try a candidate skill set,
+point `--dispatch-script` at a checkout that holds it.
 
 It exits `0` when interrupted and `2` for a runs folder or run that does not exist,
 a port that cannot be bound, or a bad argument. It never exits `1`: the work it
