@@ -28,6 +28,32 @@ from rubrica_console import credentials, jobs, server
 CLEAN, USAGE = 0, 2
 
 
+def default_lab() -> Path:
+    """The lab when no `--lab` is given: `$RUBRICA_LAB`, else `${TMPDIR:-/tmp}/rubrica-lab`.
+
+    This used to be `<runs-dir>/../lab`, which with the README's own
+    `--runs-dir runs` put the lab -- full transcripts, prompts, job records -- and,
+    beside it, dispatch-stage.sh's `cc-config-lab/` (a Claude Code config folder
+    that may hold credential material) inside the repository, where `git add .`
+    would pick both up. The temp folder is the simpler of the two rules weighed:
+    "beside the runs dir unless that is inside a repo" needs a repo test, and a
+    wrong answer from it is exactly the leak. It is also the script's own default,
+    spelled the same way, so a console and a hand-run dispatch agree on one lab.
+    An empty variable counts as unset, as `${VAR:-...}` treats it in the script.
+
+    The `/tmp` is a literal on purpose, not `tempfile.gettempdir()`: that also
+    reads `TEMP` and `TMP`, picks the first *writable* candidate (on Linux it can
+    land on `/var/tmp` or the current directory), and caches its answer in
+    `tempfile.tempdir` -- any of which would put the console's lab somewhere the
+    script's `${TMPDIR:-/tmp}` does not, and two labs is the bug this default fixes.
+    """
+    lab = os.environ.get("RUBRICA_LAB")
+    if lab:
+        return Path(lab)
+    # B108 waived: dispatch-stage.sh's own default; a working folder, not a secret temp file.
+    return Path(os.environ.get("TMPDIR") or "/tmp") / "rubrica-lab"  # nosec B108
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rubrica-console",
@@ -49,7 +75,7 @@ def _parser() -> argparse.ArgumentParser:
         "--lab",
         default=None,
         help="the console's own job records and logs, outside every run "
-        "(default: $RUBRICA_LAB, else <runs-dir>/../lab)",
+        "(default: $RUBRICA_LAB, else $TMPDIR/rubrica-lab, as dispatch-stage.sh uses)",
     )
     # Three is rb-orchestrate's measured cap for the shared gateway (B3, B6.2).
     parser.add_argument("--max-parallel", type=int, default=3)
@@ -107,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise FileNotFoundError(f"runs directory does not exist: {runs_dir}")
         if args.max_parallel < 1:
             raise ValueError("--max-parallel must be at least 1")
-        lab = Path(args.lab or os.environ.get("RUBRICA_LAB") or runs_dir.parent / "lab")
+        lab = Path(args.lab) if args.lab else default_lab()
         console = jobs.Console(
             runs_dir,
             lab,

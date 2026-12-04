@@ -11,7 +11,9 @@ import errno
 import http.client
 import json
 import os
+import shutil
 import socket
+import subprocess
 import threading
 from contextlib import contextmanager
 from html import escape
@@ -597,6 +599,94 @@ def test_a_port_in_use_is_exit_2(console, run, tmp_path, capsys):
     captured = capsys.readouterr()
     assert code == 2
     assert captured.out.strip() == "" and captured.err.startswith("error: ")
+
+
+def _lab_main_picks(monkeypatch, argv):
+    """The lab `main` would hand the console, captured before anything is created."""
+    from rubrica_console import cli
+
+    picked = []
+
+    def fake_console(runs_dir, lab, **kwargs):
+        picked.append(Path(lab))
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(cli.jobs, "Console", fake_console)
+    assert main(argv) == 2
+    return picked[0]
+
+
+def test_the_default_lab_is_not_inside_the_repository_holding_the_runs_dir(
+    tmp_path, monkeypatch, capsys
+):
+    # The README's `--runs-dir runs` from the repo root once put the lab (full
+    # transcripts) and, beside it, dispatch-stage.sh's cc-config-lab/ (a Claude
+    # Code config folder) inside the checkout, where `git add .` would take both.
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "runs").mkdir()
+    monkeypatch.delenv("RUBRICA_LAB", raising=False)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    lab = _lab_main_picks(monkeypatch, ["--runs-dir", str(repo / "runs"), "--port", "0"])
+    assert lab == tmp_path / "tmp" / "rubrica-lab"
+    assert not lab.resolve().is_relative_to(repo.resolve())
+    # The cc-config sibling dispatch-stage.sh derives from the lab is outside too.
+    assert not (lab.parent / f"cc-config-{lab.name}").resolve().is_relative_to(repo.resolve())
+
+    # This checkout itself, with the machine's own TMPDIR: the case the README hits.
+    checkout = Path(__file__).resolve().parents[2]
+    monkeypatch.undo()
+    monkeypatch.delenv("RUBRICA_LAB", raising=False)
+    lab = _lab_main_picks(monkeypatch, ["--runs-dir", str(checkout / "console"), "--port", "0"])
+    assert not lab.resolve().is_relative_to(checkout)
+
+
+def test_an_empty_tmpdir_falls_back_to_tmp_and_rubrica_lab_and_lab_still_win(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("RUBRICA_LAB", raising=False)
+    monkeypatch.setenv("TMPDIR", "")
+    assert _lab_main_picks(monkeypatch, ["--runs-dir", str(tmp_path)]) == Path("/tmp/rubrica-lab")
+    monkeypatch.setenv("RUBRICA_LAB", str(tmp_path / "env-lab"))
+    assert _lab_main_picks(monkeypatch, ["--runs-dir", str(tmp_path)]) == tmp_path / "env-lab"
+    explicit = tmp_path / "flag-lab"
+    assert _lab_main_picks(monkeypatch, ["--runs-dir", str(tmp_path), "--lab", str(explicit)]) == (
+        explicit
+    )
+
+
+def test_the_tmp_fallback_ignores_temp_tmp_and_the_tempfile_cache(tmp_path, monkeypatch, capsys):
+    # Why the fallback is the literal /tmp and not tempfile.gettempdir(): that one
+    # also reads TEMP and TMP and caches in tempfile.tempdir, so it could move the
+    # lab away from dispatch-stage.sh's ${TMPDIR:-/tmp}. None of them may.
+    import tempfile
+
+    monkeypatch.delenv("RUBRICA_LAB", raising=False)
+    monkeypatch.delenv("TMPDIR", raising=False)
+    monkeypatch.setenv("TEMP", str(tmp_path / "temp"))
+    monkeypatch.setenv("TMP", str(tmp_path / "tmp"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "cached"))
+    assert _lab_main_picks(monkeypatch, ["--runs-dir", str(tmp_path)]) == Path("/tmp/rubrica-lab")
+    # A set TMPDIR still wins over the cache, as it does in the script.
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
+    assert _lab_main_picks(monkeypatch, ["--runs-dir", str(tmp_path)]) == (
+        tmp_path / "t" / "rubrica-lab"
+    )
+
+
+def test_git_ignores_a_lab_and_its_cc_config_at_the_repository_root():
+    # The second line of defence, for an explicit `--lab lab` or an old console's
+    # default: git must not offer either folder to `git add .`.
+    git = shutil.which("git")
+    checkout = Path(__file__).resolve().parents[2]
+    if git is None or not (checkout / ".git").exists():
+        pytest.skip("needs git and a checkout")
+    for path in ("lab/console/x.json", "cc-config-lab/d1/.claude.json"):
+        done = subprocess.run(
+            [git, "-C", str(checkout), "check-ignore", "-q", "--no-index", path],
+            check=False,
+        )
+        assert done.returncode == 0, f"{path} is not ignored"
 
 
 # -- what a picker selection expands to --------------------------------------------

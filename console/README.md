@@ -23,7 +23,12 @@ operating it, and the line between them is kept on purpose:
 - **Nothing under `src/` imports it.** Deleting this folder removes the console and
   leaves the pipeline, its CLI and its tests exactly as they were.
 - **It writes into a run only through those commands.** Its own job records, logs
-  and ledger live in a lab folder outside every run.
+  and ledger live in a lab folder outside every run -- by default `$RUBRICA_LAB`,
+  else `$TMPDIR/rubrica-lab` (the same default `scripts/dispatch-stage.sh` uses), so
+  it also stays outside this repository. The lab holds full dispatch transcripts,
+  and `dispatch-stage.sh` puts a Claude Code config folder (`cc-config-<lab name>/`)
+  beside it. If you pass `--lab` inside a checkout, keep both out of git;
+  `.gitignore` covers `/lab/` and `/cc-config-*/` at the repository root only.
 
 A run driven from here does not exercise the `rb-orchestrate` skill;
 [`docs/design/limitations.md`](../docs/design/limitations.md) says why that matters.
