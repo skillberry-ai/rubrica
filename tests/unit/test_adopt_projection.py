@@ -284,6 +284,41 @@ def test_a_suffixed_projection_id_at_the_length_limit_stays_within_it(tmp_path):
     assert refs.check_catalogue(run) == []
 
 
+def test_a_128_character_projection_id_still_gives_a_manifest_that_validates(tmp_path):
+    """Measured before the fix: a `"p"*128` projection id plus `.json` was a
+    133-character stored_as, so intake reported success and then the manifest
+    failed its own schema (maxLength 128). stored_name now trims the stem."""
+    from rubrica import validate
+
+    long_id = "p" * 128
+    run = _run_with_projection(tmp_path)
+    record = read_json(run.triage)
+    record["projections"][0]["projection_id"] = long_id
+    write_json(run.triage, record)
+    assert triage.adopt_projection(run, projection_id=long_id, source=_good(tmp_path)) == []
+
+    adoption = read_json(run.adoptions)["adoptions"][0]
+    record = read_json(run.triage)
+    record["dispositions"].append(adoption["disposition"])
+    for projection in record["projections"]:
+        if projection["projection_id"] == adoption["projection_id"]:
+            projection["satisfied_by"] = adoption["candidate_id"]
+    for deficiency in record["deficiencies"]:
+        if deficiency["deficiency_id"] in adoption["closed_deficiency_ids"]:
+            deficiency["closed_by"] = adoption["projection_id"]
+    write_json(run.triage, record)
+
+    assert intake.admit_from_triage(run) == []
+    stored = [a["stored_as"] for a in read_json(run.manifest)["inputs"]]
+    assert stored and all(len(name) <= 128 for name in stored)
+    assert validate.validate_artifact(run.manifest, "manifest") == []
+    # The planned name (collision checks) and the written name agree.
+    adopted = next(
+        c for c in read_json(run.catalogue)["candidates"] if c["candidate_id"] == long_id
+    )
+    assert intake.planned_stored_name(adopted, long_id) in stored
+
+
 def test_a_missing_required_string_is_one_finding_per_failed_check(tmp_path):
     """Exit 1 with findings the worker reads and retries against -- and the same
     findings a future rb-project member would read as its gate."""

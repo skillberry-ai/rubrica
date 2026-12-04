@@ -57,8 +57,22 @@ def stored_name(artifact_id: str, source: Path) -> str:
     registrable input into a misconfigured-harness exit 2; keeping it would put
     a name in manifest.stored_as that paths.input_file refuses to join.
     """
-    candidate = f"{artifact_id}{Path(source).suffix.lower()}"
-    return candidate if is_safe_segment(candidate) else artifact_id
+    suffix = Path(source).suffix.lower()
+    candidate = f"{artifact_id}{suffix}"
+    if len(candidate) > MAX_ID_LENGTH:
+        # manifest.stored_as shares the 128-character limit with the id, and an id
+        # of 124-128 characters (a model-written projection id, or one T-138
+        # trimmed to exactly 128) leaves no room for the extension. Trim the id's
+        # stem and add a digest of the whole id so two long ids that share a
+        # prefix still get different names. Both callers go through here, so the
+        # collision checks and the copy agree on the name.
+        tag = hashlib.sha256(artifact_id.encode("utf-8")).hexdigest()[:8]
+        keep = MAX_ID_LENGTH - len(suffix) - len(tag) - 1
+        candidate = f"{artifact_id[:keep].rstrip('-.')}-{tag}{suffix}"
+    if len(candidate) > MAX_ID_LENGTH or not is_safe_segment(candidate):
+        # A suffix that is unsafe (or absurdly long) is dropped, as before.
+        return artifact_id
+    return candidate
 
 
 def planned_stored_name(candidate: dict, artifact_id: str) -> str:
