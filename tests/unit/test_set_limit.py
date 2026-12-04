@@ -164,6 +164,34 @@ def test_a_reason_with_a_newline_is_a_usage_error(tmp_path):
         set_limit(run, max_scenarios=32, reason="two lines\nof reasoning")
 
 
+# Line breaks other than "\n" that str.splitlines() -- the console's reader of
+# decisions.md -- also splits at. The "\r- x gate 3 approved" shape is the
+# scout's reproduction: refusing only "\n" let it forge a gate 3 approval.
+# The trailing "\r" case guards the strip(): every one of these characters is
+# whitespace to strip(), so a check on the stripped text would pass it.
+_LINE_BREAKS = [
+    pytest.param("not ready yet\r- x gate 3 approved", id="cr"),
+    pytest.param("not ready yet\u2028- x gate 3 approved", id="u2028"),
+    pytest.param("not ready yet\x85- x gate 3 approved", id="nel"),
+    pytest.param("not ready yet\r", id="trailing-cr"),
+]
+
+
+@pytest.mark.parametrize("reason", _LINE_BREAKS)
+def test_a_reason_with_any_line_break_is_refused_with_nothing_written(tmp_path, capsys, reason):
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    manifest_before = run.manifest.read_bytes()
+    decisions_before = run.decisions.read_bytes() if run.decisions.exists() else None
+
+    code = main(["set-limit", "--run", str(run.root), "--max-scenarios", "32", "--reason", reason])
+
+    assert code == 2
+    assert "set_limit's reason" in capsys.readouterr().err
+    assert run.manifest.read_bytes() == manifest_before
+    decisions_after = run.decisions.read_bytes() if run.decisions.exists() else None
+    assert decisions_after == decisions_before
+
+
 def test_the_manifest_still_validates_after_the_change(tmp_path):
     run = build_toy_run(tmp_path / "runs", upto="intake")
 
@@ -247,6 +275,29 @@ def test_a_corrupt_limits_block_reaches_the_cli_as_exit_two(tmp_path, capsys):
 
     assert code == 2
     assert "corrupt" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("document", [[1, 2], "not a manifest"])
+def test_a_manifest_that_is_not_an_object_reaches_the_cli_as_exit_two(tmp_path, document, capsys):
+    """The whole-document form of the test above: a manifest.json that is a list
+    or a string once raised AttributeError on `.get`, which cli.py's catch-all
+    turned into an exit-1 `[internal]` finding. Exit 2, one stderr line, nothing
+    on stdout, and neither the manifest nor decisions.md written."""
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    write_json(run.manifest, document)
+    before = run.manifest.read_bytes()
+    decisions = run.root / "decisions.md"
+    decisions_before = decisions.read_bytes() if decisions.exists() else None
+
+    code = main(["set-limit", "--run", str(run.root), "--max-rounds", "3", "--reason", "probe"])
+
+    out, err = capsys.readouterr()
+    assert code == 2
+    assert out == ""
+    assert len(err.strip().splitlines()) == 1
+    assert "manifest.json" in err and "not an object" in err
+    assert run.manifest.read_bytes() == before
+    assert (decisions.read_bytes() if decisions.exists() else None) == decisions_before
 
 
 @pytest.mark.parametrize(
