@@ -1290,6 +1290,19 @@ def test_each_pass_states_its_schema_version_and_where_it_reads_run_id(pass_name
     assert source in _window_after(body, index, radius=450)
 
 
+def test_the_rule_pass_carries_a_built_in_agent_only_scope_rule():
+    """The scope rule applies to every run, so it sits in Method and does not
+    depend on a `scope_note`: tools, skills and behaviour in; plumbing declined
+    as out_of_scope; a scope_note may narrow and never widen; and the harness
+    escape hatch survives."""
+    body = _norm(skills.section_body(_rule(), "3. Method"))
+    block = next(b for b in _blocks(body) if "plumbing" in b and "out_of_scope" in b)
+    for token in ("tools", "skills", "behaviour", "every run", "narrow", "never widen"):
+        assert token in block, token
+    assert "automatic decline" in block
+    assert "claim about the agent" in block
+
+
 def test_the_objective_pass_is_told_deferred_material_is_not_absent_material():
     """rb-triage-objective rules whether the declared objective can be met at all,
     from the corpus map alone. Under a phase that map's slices carry

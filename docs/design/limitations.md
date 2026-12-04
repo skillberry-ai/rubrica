@@ -970,6 +970,23 @@ per-input utilisation cannot tell you what that was.** It is an average over
 every citing pass, so one diligent pass masks another's skipped file — which is
 exactly how this survived a run before anybody looked.
 
+### The agent-only scope rule is prompt-carried, and a wrong decline is permanent
+
+**What is wrong.** `rb-triage-rule` declines anything that is not about the
+agent's tools, skills or behaviour as `out_of_scope`, on every run, with or
+without a `scope_note`. Nothing mechanical enforces it: no check can tell
+plumbing from agent behaviour, and a file about plumbing may be the only place
+the agent is described.
+
+**Why it is parked.** A mechanical test would need a list of what counts as
+plumbing, and that list is the judgment. A candidate declined here is gone for
+good, since nothing after `intake` reads the corpus again.
+
+**What to do.** Gate 0 is where a human reads the `out_of_scope` group in
+`gate-brief` and overrides any decline that was wrong.
+
+---
+
 ### No pass of the triage family carries an `exercise.md`, and what the stage it replaced produced is not in the repository
 
 `rb-triage-objective`, `rb-triage-rule` and `rb-triage-audit` are the skills
