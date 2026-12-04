@@ -88,7 +88,12 @@ from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
 from rubrica.smoke import load_agents, preflight, smoke_run
 from rubrica.stability import diff_runs
 from rubrica.utilisation import claim_utilisation
-from rubrica.validate import UnknownStage, manifest_stage_efforts, validate_stage
+from rubrica.validate import (
+    UnknownStage,
+    catalogue_candidate_kinds,
+    manifest_stage_efforts,
+    validate_stage,
+)
 
 CLEAN, FINDINGS, USAGE = 0, 1, 2
 
@@ -175,7 +180,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parsers = {name: subparsers.add_parser(name, help=help_) for name, help_ in SUBCOMMANDS}
 
     p_survey = parsers["survey"]
-    p_survey.add_argument("--corpus", action="append", required=True, metavar="PATH")
+    p_survey.add_argument(
+        "--corpus",
+        action="append",
+        required=True,
+        metavar="PATH",
+        help="a folder to walk, or a single file to catalogue as named (repeatable)",
+    )
     p_survey.add_argument("--runs-dir", required=True)
     p_survey.add_argument("--target-name", required=True)
     p_survey.add_argument("--target-interface", required=True)
@@ -231,6 +242,28 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_slices = parsers["triage-slices"]
     p_slices.add_argument("--run", required=True)
+    # Declared here rather than on `intake`, where the design that motivated this
+    # first put it: paths.STAGES puts triage-slices at index 1 and intake at index
+    # 6, so manifest.json does not exist yet and a consumer cannot read a file five
+    # stages downstream. This is the first stage that needs the declaration, and
+    # putting it here also means there is exactly one declaration site to disagree
+    # with itself -- the block is carried verbatim from the plan through
+    # 00-triage.json and manifest.json to the world model.
+    #
+    # Re-running this command with a different --defer-kind is how a human at gate
+    # 0 reverses the decision, which is affordable precisely because triage-slices
+    # is code.
+    p_slices.add_argument("--phase", type=int, default=None, metavar="N")
+    # choices from the schema, not a literal: a --defer-kind naming a kind no
+    # candidate can carry would defer nothing and still report a phase, so the run
+    # would cost full price and claim a saving.
+    p_slices.add_argument(
+        "--defer-kind",
+        action="append",
+        default=[],
+        metavar="KIND",
+        choices=list(catalogue_candidate_kinds()),
+    )
 
     p_triage_seal = parsers["triage-seal"]
     p_triage_seal.add_argument("--run", required=True)
@@ -383,7 +416,26 @@ def subcommand_names() -> tuple[str, ...]:
     return tuple(name for name, _ in SUBCOMMANDS)
 
 
-def _run_dir(raw: str) -> RunPaths:
+def _refuse_blank(flag: str, *values: str | None) -> None:
+    """Raise a UsageError if any value given for a path flag is empty or blank.
+
+    Path("") is Path("."), so once a value is converted nothing downstream can
+    tell an unset shell variable in a caller's script ($CORPUS, $RUNS, $RUN)
+    from a deliberate "." -- and the former silently reads, or writes into,
+    whatever folder the caller happened to be in. Whitespace-only is refused
+    too: no real path is named "  ", and a value like that is a quoting mistake
+    far more often than a folder. None is not blank: an omitted optional flag is
+    each caller's own business.
+    """
+    if any(v is not None and not v.strip() for v in values):
+        raise UsageError(f"{flag} must not be empty or blank")
+
+
+def _run_dir(raw: str, flag: str = "--run") -> RunPaths:
+    # A blank --run would resolve to the current folder, which is_dir() accepts:
+    # run-summary and target-brief then wrote their HTML pages into it and
+    # exited 0, as if the caller's folder were a run.
+    _refuse_blank(flag, raw)
     root = Path(raw)
     if not root.is_dir():
         raise FileNotFoundError(f"run directory does not exist: {root}")
@@ -456,7 +508,16 @@ def main(argv: list[str] | None = None) -> int:
         # a corpus, not a run artifact, so every failure here really is a
         # usage error or a misconfigured harness -- there is no stage to send
         # a finding back to.
+        #
+        # A blank --corpus or --runs-dir is refused here, before Path() sees
+        # it (see _refuse_blank): a blank --corpus would silently catalogue
+        # whatever folder the caller happened to be in, $HOME or a repository
+        # with secrets included, and a blank --runs-dir would write the run
+        # into it -- where a later survey of that folder catalogues the run's
+        # own files.
         try:
+            _refuse_blank("--corpus", *args.corpus)
+            _refuse_blank("--runs-dir", args.runs_dir)
             run = survey.survey(
                 corpus_roots=[Path(p) for p in args.corpus],
                 runs_dir=Path(args.runs_dir),
@@ -474,11 +535,25 @@ def main(argv: list[str] | None = None) -> int:
         except (UsageError, ArtifactError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return USAGE
+        except UnicodeError as exc:
+            # Backstop only: the walk records a non-UTF-8 file name as
+            # `unreadable` itself, so this is for a surrogate reaching an
+            # artifact some other way (a corpus root's own name, say). Survey
+            # sits outside main()'s catch-all, so without this it was a
+            # traceback with exit 1 and empty stdout. `2`, not `1`: no stage
+            # exists to repair a corpus survey could not name.
+            print(f"error: survey met text it cannot write as UTF-8: {exc}", file=sys.stderr)
+            return USAGE
         print(run.root)
         return CLEAN
 
     if args.command == "intake":
-        if args.run:
+        # `is not None`, not truthiness: a blank --run ("" from an unset $RUN)
+        # is falsy, so a truthiness test sent it down the --input branch, where
+        # it either drew a misleading "intake --input needs ..." message or,
+        # with those flags given, crashed iterating a None --input -- a
+        # traceback with exit 1 and empty stdout.
+        if args.run is not None:
             # Minting a run from an ambiguous parameter set (a human's
             # --target-name alongside a catalogue that already carries one)
             # is refused rather than resolved by precedence -- this is the
@@ -494,6 +569,9 @@ def main(argv: list[str] | None = None) -> int:
             # failure shape -- exit 1, printed on stdout -- and must not be
             # caught here.
             try:
+                # Before the illegal-flags check, so a blank --run is named as
+                # the problem rather than the flags beside it.
+                _refuse_blank("--run", args.run)
                 illegal = [
                     flag
                     for flag, value in (
@@ -538,6 +616,10 @@ def main(argv: list[str] | None = None) -> int:
             ]
             if missing:
                 raise UsageError(f"intake --input needs {', '.join(missing)}")
+            # Present but blank is refused too, for survey's reason above: a
+            # blank --runs-dir would mint the run in the current folder.
+            _refuse_blank("--runs-dir", args.runs_dir)
+            _refuse_blank("--input", *args.input)
             run = intake(
                 inputs=[Path(p) for p in args.input],
                 runs_dir=Path(args.runs_dir),
@@ -603,10 +685,55 @@ def main(argv: list[str] | None = None) -> int:
             # stdout before, from an exit path that assumed a case it did
             # not have.
             run = _run_dir(args.run)
-            _, plan = slices.write_slices(run)
+            # A usage error, exit 2, not a finding: argv is where this came from,
+            # and no stage re-dispatch fixes a flag. argparse cannot express
+            # "these two are required together", so it is checked here.
+            if (args.phase is None) != (not args.defer_kind):
+                raise UsageError(
+                    "--phase and --defer-kind are declared together or not at all: a phase "
+                    "deferring nothing pays full price and reports a saving, and a deferred "
+                    "kind with no phase number has no phase to be deferred to"
+                )
+            phase_block = None
+            if args.phase is not None:
+                # Sorted and de-duplicated so two invocations naming the same kinds
+                # in different order produce byte-identical plans -- the same
+                # determinism argument reconcile-seal and emit rest on.
+                phase_block = {
+                    "number": args.phase,
+                    "deferred_kinds": sorted(set(args.defer_kind)),
+                }
+            plan_path, plan = slices.write_slices(run, phase_block=phase_block)
+            # The plan's own record of what it subtracted from each shard, read back
+            # rather than re-resolved from the catalogue and the phase block: the
+            # writer is the authority on what it actually wrote, which is the same
+            # discipline refs.check_slices' clauses follow.
+            deferred_counts: dict[str, int] = {}
+            if phase_block is not None:
+                for entry in read_json(plan_path).get("slices", []):
+                    deferred_counts[entry["id"]] = len(entry.get("deferred_candidate_ids", ()))
             for s in plan:
-                size = run.slice_shard(s.id).stat().st_size
-                print(f"{s.id}  {size}  {len(s.candidate_ids)}  {s.label}")
+                shard_path = run.slice_shard(s.id)
+                # A fully deferred slice has no shard, so there is no size to
+                # stat: it is reported with its candidate count and a dash where
+                # the bytes go, rather than skipped. Skipping it would make the
+                # eight dispatches an operator sees on stdout indistinguishable
+                # from a plan that only ever had eight slices, which is precisely
+                # the saving they are reading this output to confirm -- and the
+                # bare .stat() this replaces raised FileNotFoundError, which
+                # cli.py's catch-all below turns into an exit-1 [internal] finding
+                # blaming a stage that did exactly what it was told.
+                size = shard_path.stat().st_size if shard_path.is_file() else "-"
+                # The count describes the dispatch, exactly as the size beside it
+                # does. The slice's own total there would put two populations in one
+                # row: measured on the toy corpus under `--defer-kind trace`, the row
+                # read "s01 5106 3" for a shard carrying two candidates. Rendered as
+                # "2 of 3" only when they differ, so a run that declared no phase
+                # prints byte-identically to what it always has.
+                total = len(s.candidate_ids)
+                deferred_here = deferred_counts.get(s.id, 0)
+                count = f"{total - deferred_here} of {total}" if deferred_here else f"{total}"
+                print(f"{s.id}  {size}  {count}  {s.label}")
             return CLEAN
 
         if args.command == "triage-seal":
@@ -785,7 +912,12 @@ def main(argv: list[str] | None = None) -> int:
             # so a run that stopped at extract is a page saying so, not a
             # finding -- which is why there is no _report call on this path.
             run = _run_dir(args.run)
-            destination = Path(args.output) if args.output else run.root / "run-summary.html"
+            # A blank --output is refused rather than read as "use the default":
+            # truthiness would quietly write somewhere the caller did not name.
+            _refuse_blank("--output", args.output)
+            destination = (
+                Path(args.output) if args.output is not None else run.root / "run-summary.html"
+            )
             # No local catch: an OSError from write_text -- a read-only
             # destination, a missing parent -- is the filesystem refusing, and
             # the shared handler below already maps that to USAGE. Catching it
@@ -808,7 +940,12 @@ def main(argv: list[str] | None = None) -> int:
             # wants -- but this page has no number to be quietly wrong, so it
             # banners the missing citations and still exits 0.
             run = _run_dir(args.run)
-            destination = Path(args.output) if args.output else run.root / "target-brief.html"
+            # A blank --output is refused rather than read as "use the default":
+            # truthiness would quietly write somewhere the caller did not name.
+            _refuse_blank("--output", args.output)
+            destination = (
+                Path(args.output) if args.output is not None else run.root / "target-brief.html"
+            )
             # No local catch, for run-summary's reason: an OSError from write_text
             # is the filesystem refusing, and the shared handler below already
             # maps that to USAGE. Catching it here to return FINDINGS would be the
@@ -839,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "diff-runs":
-            report = diff_runs(_run_dir(args.a), _run_dir(args.b))
+            report = diff_runs(_run_dir(args.a, "--a"), _run_dir(args.b, "--b"))
             print(json.dumps(report, indent=2, sort_keys=True))
             if not report["comparable"]:
                 # stderr, not a finding. Exit 1 means finding lines on stdout, and
@@ -857,6 +994,11 @@ def main(argv: list[str] | None = None) -> int:
             # exit 2 -- and unlike the other two, this one is not about a run
             # directory at all, so keeping it local is what documents that.
             try:
+                # A blank --skills-dir is Path("."): the current folder was read
+                # as the skills folder and every contract drew a fabricated
+                # "no skill named ..." finding with exit 1 -- a 1 naming the
+                # wrong artifact for what is a usage error.
+                _refuse_blank("--skills-dir", args.skills_dir)
                 findings = skills.check_all(args.skills_dir)
             except UsageError as exc:
                 print(f"error: {exc}", file=sys.stderr)

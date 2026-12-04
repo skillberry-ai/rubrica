@@ -227,6 +227,7 @@ fan out rb-extract, one per input artifact   → validate --stage extract → ch
 rb-reconcile-subjects                        → validate --stage reconcile-subjects → check-refs
 fan out rb-reconcile-contradict, one per subject → validate --stage reconcile-contradict
     at most 3 members concurrently           → check-refs (after all members finish)
+    (both skipped entirely when manifest.json carries a `phase` block -- see below)
 rb-reconcile-capabilities                    → validate --stage reconcile-capabilities → check-refs
 rb-reconcile-outcomes                        → validate --stage reconcile-outcomes → check-refs
 rb-reconcile-entities                        → validate --stage reconcile-entities → check-refs
@@ -261,6 +262,23 @@ fan out rb-challenge per instantiated one    → validate --stage challenge → 
 rb-emit                                      → 06-suite/, via the rubrica emit it runs
 rubrica smoke --agents <roster>              → 07-report.json
 ```
+
+**If `manifest.json` carries a `phase` block**, do not dispatch
+`rb-reconcile-subjects` and do not fan out `rb-reconcile-contradict`. Both are the
+forensic half of the world model, both are the two slowest passes in the run, and
+with the declared kinds deferred they would sweep roughly half their material for
+the full price. `reconcile-seal` assembles a complete world model without them: it
+never reads `01-subjects.json`, and it iterates an absent `01-contradictions/` to an
+empty `contradictions` list. `check-refs` is clean over that run -- `check_subjects`
+and `check_contradiction_parts` both return nothing when the cover is absent -- so a
+finding against either is a defect to report, not a pass to go back and run.
+
+Record the skip in `decisions.md` with the phase number and the deferred kinds, and
+record **no** `manifest.stages` entry for either pass: a stage that was not
+dispatched has no model, effort or skill digest to hash, and an entry claiming
+otherwise would make `diff-runs` compare a pass that ran against one that did not.
+
+A `phase` block is a fact you read and act on, never one you set. See §5.
 
 Two readings of that block to correct before you start, because both are
 natural and both are wrong.
@@ -601,21 +619,42 @@ the file behind and not to a re-derivation.
 mistaking them costs the run's repair attempt on nothing.** A `1` against
 `01-services.json` names something `rb-reconcile-services` wrote -- a service id
 that is not usable as a filename, a tool name the simulator would rewrite, a
-`schema_claim` no claim in `01-claims/` has an id for -- so spend the repair on
-*that pass*, with the findings appended verbatim, never on the synthesis.
+`schema_claim` that is missing or not a string, a `schema_claim` no claim in
+`01-claims/` has an id for -- so spend the repair on *that pass*, with the
+findings appended verbatim, never on the synthesis.
 
-**A `1` against `01-claims/<artifact_id>.json` is a different case, and it is no
-repair of yours.** The reachable one is a tool claim whose `payload` is not a
-schema synthesis can use: `rb-extract` wrote that claim, and
+**A `1` against `01-claims/<artifact_id>.json` names a claims file, not the
+part, and there are two kinds; they take different actions, so tell them apart by
+the finding's text before you act.**
+
+The first is a claims file that cannot be read, will not parse, is not a JSON
+object, or has the wrong shape. This is `rb-extract`'s defect, and `check-refs`
+holds the file to the same rule, so it names the same file and should already have
+stopped you at B2. Its repair is that input's `rb-extract` member, re-dispatched
+with the findings appended verbatim -- never `rb-reconcile-services`, and never the
+synthesis. No `reconcile-*` pass could read a single claim out of that file, so
+every one of them, from `rb-reconcile-subjects` on, was built without that input:
+after the repair, run B3 again from its first pass, not just the synthesis. While
+such a file is present, the command also holds back every "no claim in
+`01-claims/` has id" finding against `01-services.json`, since the broken file may
+be where that id lives. A held-back finding is not a cleared one: a run that shows
+only the claims-file finding has not shown that `01-services.json` is clean, so
+read the synthesis result only from a run made after the file is fixed.
+
+The second is a tool claim whose `payload` is not a schema synthesis can use, and
+it is no repair of yours. `rb-extract` wrote that claim, and
 `rb-reconcile-services` is instructed to cite it as the `schema_claim` anyway and
 say in the service's `statement` that the schema is unusable -- so its artifact is
 what it should be and re-dispatching it buys the same bytes back. Do not
-re-dispatch that input's `rb-extract` member either: it would rewrite a claims
+re-dispatch that input's `rb-extract` member for this one either, unlike the first
+kind: here the file is well formed, so it would rewrite a claims
 file every `reconcile-*` pass has already read, leaving seven partials describing
 claims that no longer exist, which is a wider defect than the one you started
-with. Record it with `decide`, run the seal, and carry the finding into gate 1 --
-the service is not simulatable as it stands, and which of the two a human would
-rather have is their ruling to make, not a repair's. A `2` is the filesystem:
+with. Record this one with `decide`, run the seal, and carry the finding into
+gate 1 -- the service is not simulatable as it stands, and which of the two a human
+would rather have is their ruling to make, not a repair's.
+
+A `2` is the filesystem:
 `01-interfaces/` cannot be written, or the run directory cannot be read. No
 re-dispatch of any prompt fixes that, so it consumes no repair attempt and it is
 not a stage defect -- report it and halt, exactly as B0's rule says.
@@ -1007,6 +1046,17 @@ helpful orchestrator is trying to produce. But a finished run whose isolation
 was removed, whose repairs were unbounded, or whose gaps were papered over is
 worse than a halted one, because a halt is legible and those are not: they look
 exactly like the run you wanted.
+
+- **You are asked to declare, change, or reverse a phase.** Refuse, and say where
+  the decision lives: `--phase` and `--defer-kind` are `triage-slices`' arguments,
+  the operator's to pass before gate 0, and reversing a deferral is a re-run of that
+  code stage. Deferring an input kind decides what the run can ever know -- nothing
+  downstream of `intake` reads the corpus again -- and you hold gates 1 through 3. An
+  orchestrator that could narrow the evidence and then review the result of its own
+  narrowing would make those three gates unfalsifiable, which is gate 0's argument
+  applied to you. Reading `manifest.json`'s `phase` block and skipping the two passes
+  it implies (§3) is not declaring one: that block was written before you were
+  dispatched.
 
 - **`check-skills` reports findings.** Halt before dispatching anything. A
   skill whose contract is wrong will produce an artifact in the wrong place or

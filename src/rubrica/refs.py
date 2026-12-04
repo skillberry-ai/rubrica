@@ -27,9 +27,24 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rubrica.artifacts import ArtifactError, read_json, sha256_of
+from rubrica import phase
+from rubrica.artifacts import (
+    ArtifactError,
+    dict_members,
+    read_json,
+    read_json_or_none,
+    sha256_of,
+    str_members,
+)
 from rubrica.findings import Finding
-from rubrica.interfaces import TOOL_NAME
+from rubrica.interfaces import (
+    TOOL_NAME,
+    claims_shape_problem,
+    duplicate_service_id_message,
+    duplicate_service_id_pairs,
+    duplicate_service_ids,
+    repeated_tool_names,
+)
 from rubrica.invariants import InvariantForm
 from rubrica.invariants import evaluate as evaluate_invariant
 from rubrica.paths import RunPaths, is_safe_segment, list_json
@@ -86,12 +101,9 @@ def parse_hole_ref(ref: str) -> tuple[str, tuple[str, ...]]:
     raise ValueError(f"malformed hole reference: {ref!r}")
 
 
-def _load(path) -> Any | None:
-    """Read an artifact, or None when it does not exist yet."""
-    try:
-        return read_json(path)
-    except ArtifactError:
-        return None
+# Read an artifact, or None when it does not exist yet. Only ArtifactError reads
+# as absence; a PermissionError still reaches cli.py's exit-2 path.
+_load = read_json_or_none
 
 
 def _readable_targets(run: RunPaths) -> list[Path]:
@@ -177,13 +189,19 @@ def check_readable(run: RunPaths) -> list[Finding]:
     nothing is wrong.
     """
     out: list[Finding] = []
+    claim_files = set(list_json(run.claims_dir))
     for path in _readable_targets(run):
         if not path.is_file():
             continue
         try:
-            read_json(path)
+            payload = read_json(path)
         except ArtifactError as exc:
             out.append(Finding(path, "refs", "", str(exc)))
+            continue
+        if path in claim_files:
+            problem = claims_shape_problem(payload)
+            if problem is not None:
+                out.append(Finding(path, "refs", "", problem))
     return out
 
 
@@ -229,9 +247,7 @@ def _claims_by_artifact(run: RunPaths) -> dict[str, list[dict]]:
         artifact_id = payload.get("artifact_id")
         if not isinstance(artifact_id, str):
             continue
-        out.setdefault(artifact_id, []).extend(
-            claim for claim in _as_list(payload.get("claims")) if isinstance(claim, dict)
-        )
+        out.setdefault(artifact_id, []).extend(dict_members(payload.get("claims")))
     return out
 
 
@@ -249,7 +265,7 @@ def _claim_refs_in(node: Any) -> list[str]:
     if isinstance(node, dict):
         for key, value in node.items():
             if key == "claims":
-                found.extend(v for v in _as_list(value) if isinstance(v, str))
+                found.extend(str_members(value))
             else:
                 found.extend(_claim_refs_in(value))
     elif isinstance(node, list):
@@ -278,11 +294,14 @@ def drivable_cells(world: dict) -> set[tuple[str, str]]:
     cell in the denominator", which is a narrower question with a different right
     answer.
 
-    Keyed on `binding.tool`, one notch tighter than `emit.bindings`' truthiness
-    test on the binding object (emit.py:67, the `if cap.get("binding")` clause of
-    its comprehension) because `emit.call_spec` then reads `binding["tool"]`
-    unguarded (emit.py:79) -- so the denominator equals what the
-    pipeline can actually ship, not merely what it retains. The two predicates
+    Keyed on `binding.tool` naming a tool in the world model's `services` (see
+    `binding_is_drivable`; a world model with no `services` key keeps the older
+    any-`binding.tool` rule). That older floor is one notch tighter than
+    `emit.bindings`' truthiness test on the binding object (the
+    `if cap.get("binding")` clause of its comprehension) because `emit.call_spec`
+    then reads `binding["tool"]` unguarded -- cited by function rather than by
+    line, since line numbers here went stale once already -- so the denominator
+    equals what the pipeline can actually ship, not merely what it retains. The two predicates
     disagree on exactly one shape, a binding present with no `tool`, and do not
     "align" them: that shape crashes call_spec, so it belongs outside the
     denominator rather than inside the suite.
@@ -296,20 +315,127 @@ def drivable_cells(world: dict) -> set[tuple[str, str]]:
     `binding`'s tool shape cannot express at all -- see docs/design/limitations.md
     on why that is recorded rather than fixed here.
 
-    `(cap.get("binding") or {})` rather than `cap.get("binding", {})`: an explicit
-    `binding: null` is what a hand-edit at gate 1 produces, and the second
-    spelling returns None and raises AttributeError on the chained `.get`.
+    The binding is read through an isinstance test rather than
+    `cap.get("binding", {})`: an explicit `binding: null` is what a hand-edit at
+    gate 1 produces, and that spelling returns None and raises AttributeError on
+    the chained `.get`.
 
     A set of distinct pairs, for _cells' reason: the seal writes len() of this and
     check_world_model recomputes it, so a sum of per-capability counts would
     diverge the moment an id repeated.
     """
+    tools = service_tool_names(world)
     return {
         (cap["id"], oc["id"])
         for cap in world.get("capabilities", [])
-        if (cap.get("binding") or {}).get("tool")
+        if binding_is_drivable(cap, tools)
         for oc in cap.get("outcome_classes", [])
     }
+
+
+def service_tool_names(world: dict) -> set[str] | None:
+    """Every `services[].tools[].name` the world model declares, or None.
+
+    None means the world model carries no `services` key at all, and that is a
+    different answer from an empty set on purpose. A world model sealed before the
+    services pass existed -- both committed `recorded/` world models, and every run
+    whose services pass never ran -- has no tool list to hold a binding against, so
+    `binding_is_drivable` keeps the older rule for it (any `binding.tool` counts)
+    rather than declaring its whole surface undrivable. A `services` key that is
+    present, even `[]`, is a pass's statement of which tools the agent has, and is
+    held to.
+
+    Guarded per element rather than trusting layer 1, for `_as_list`'s reason:
+    check_all has no ordering guarantee that a malformed `services` has been
+    rejected before this reads it, and the seal calls it on a partial layer 1 has
+    not seen yet. A present but malformed value narrows to the tool names that can
+    be read, so it can only ever count less, never invent a tool.
+    """
+    if "services" not in world:
+        return None
+    return {
+        tool["name"]
+        for service in _as_list(world["services"])
+        if isinstance(service, dict)
+        for tool in _as_list(service.get("tools"))
+        if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+    }
+
+
+def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
+    """Whether `cap`'s `binding.tool` names something an agent could call.
+
+    `tools` is `service_tool_names(world)`. With None (no `services` key) any
+    non-empty `binding.tool` counts, which is the rule every run had before this
+    narrowed. With a set, the name must be in it *exactly* -- no prefix or case
+    folding, because `suite/verify.py`'s `call_matches` compares tool names
+    exactly and rb-reconcile-capabilities is told to copy them exactly, so a
+    folded match would count a cell no emitted test could pass.
+
+    Measured on hermes run-20261110-150134: 117 capabilities bound, 7 of them to
+    one of the 21 tools its services listed (all spelled in full, like
+    `mcp__builtin__jira_search`); the other 110 were bound to strings like
+    `POST /api/sessions` -- an HTTP route or a function, which no agent tool call
+    can hit, yet every one of them sat in the denominator and got tests.
+
+    Shared with `brief._excluded_lines` and `rounds.seal_score`, so the brief's
+    excluded list, the injected `unreachable` holes and the denominator cannot
+    disagree about which capabilities are out.
+    """
+    binding = cap.get("binding")
+    tool = binding.get("tool") if isinstance(binding, dict) else None
+    if not tool:
+        return False
+    # isinstance before `in`: a non-string tool (a hand-edit, a list) would raise
+    # TypeError on an unhashable value, and it is not a tool name in any case.
+    return tools is None or (isinstance(tool, str) and tool in tools)
+
+
+def narrowed_cells(world: dict) -> set[tuple[str, str]]:
+    """The cells the older drivable rule counted and the current one does not.
+
+    Empty unless the world model has a `services` key: without one,
+    `binding_is_drivable` still applies the older rule, so nothing narrowed. With
+    one, these are the cells whose `binding.tool` is non-empty but names no tool
+    in `services` -- the exact difference T-101's narrowing made.
+
+    Exists so a run sealed (or scored) before that narrowing can be told apart
+    from a run whose stage got the count wrong. Measured on the five autotrade
+    runs sealed before the change: every one failed check-refs with around a
+    hundred findings, none of which said the rule had moved or how to recover,
+    and every sealed `capability_cells` equalled the older rule's count exactly.
+    The owner ruled (2026-11-23) to keep the strict rule and name the cause and
+    the fix rather than grandfather such runs, so this feeds a message, never a
+    pass.
+    """
+    tools = service_tool_names(world)
+    if tools is None:
+        return set()
+    return {
+        (cap["id"], oc["id"])
+        for cap in world.get("capabilities", [])
+        if binding_is_drivable(cap, None) and not binding_is_drivable(cap, tools)
+        for oc in cap.get("outcome_classes", [])
+    }
+
+
+def sealed_before_narrowing(world: dict) -> bool:
+    """Whether the sealed `capability_cells` is the older rule's count, not today's.
+
+    True only when some cell narrowed and the declared number equals the current
+    count plus exactly those cells -- i.e. what the any-`binding.tool` rule gives.
+    A miscount that happens to differ from both rules stays an ordinary finding.
+    """
+    narrowed = narrowed_cells(world)
+    denominator = world.get("denominator")
+    declared = denominator.get("capability_cells") if isinstance(denominator, dict) else None
+    return bool(narrowed) and declared == len(drivable_cells(world)) + len(narrowed)
+
+
+# The fix, spelled once so the finding and gate-brief cannot drift apart on it.
+# `score` is the prompt stage (a paid dispatch); `reconcile-seal` and `score-seal`
+# are code.
+RESEAL_FIX = "re-run `rubrica reconcile-seal`, then `score` and `score-seal`"
 
 
 def _dupes(values: list[str]) -> list[str]:
@@ -488,7 +614,31 @@ def check_slices(run: RunPaths) -> list[Finding]:
             continue
         pointer = f"/slices/{index}"
         sid = _str_or_none(entry.get("id"))
-        candidate_ids = [c for c in _as_list(entry.get("candidate_ids")) if isinstance(c, str)]
+        candidate_ids = str_members(entry.get("candidate_ids"))
+        # The plan's own record of what its phase deferred. Read from the entry
+        # rather than recomputed from the catalogue and the phase block: what the
+        # three clauses below must agree with is the shard the *writer* produced,
+        # and recomputing would check the catalogue against itself while leaving a
+        # writer that ignored its own declaration undetected.
+        deferred_ids = [
+            c for c in _as_list(entry.get("deferred_candidate_ids")) if isinstance(c, str)
+        ]
+        expected_shard_ids = [c for c in candidate_ids if c not in set(deferred_ids)]
+
+        # Check 10: a deferred id must be one this slice actually owns. A plan
+        # naming a sibling's candidate here would subtract a row from the wrong
+        # shard, and check 6 below would then report the *shard* as wrong when the
+        # defect is in the plan. Ahead of every `continue` in this loop
+        # deliberately: a fully deferred slice leaves at the shard-presence
+        # branch, and that is exactly the entry whose stray id has removed a
+        # shard the plan still owes, so a clause sited after it could not see
+        # the one case where this is worse than untidy.
+        for j, cid in enumerate(deferred_ids):
+            if cid not in candidate_ids:
+                report(
+                    f"{pointer}/deferred_candidate_ids/{j}",
+                    f"{cid!r} is deferred by slice {sid!r} but is not one of its candidate_ids",
+                )
 
         if known_ids is not None:
             for j, cid in enumerate(candidate_ids):
@@ -522,6 +672,13 @@ def check_slices(run: RunPaths) -> list[Finding]:
         # verdict -- point at the thing that does exist and should hold it.
         shard_path = run.slice_shard(sid)
         if not shard_path.is_file():
+            # A fully deferred slice has no shard by declaration, not by omission:
+            # every candidate it owns is deferred, so there is nothing for a member
+            # to rule and dispositions-part-0.1.json's minItems: 1 would refuse the
+            # empty part anyway. Reported only when the plan does NOT account for
+            # the absence.
+            if not expected_shard_ids:
+                continue
             out.append(Finding(run.slices_dir, "refs", "", f"slice {sid} has no shard on disk"))
             continue
         try:
@@ -532,24 +689,29 @@ def check_slices(run: RunPaths) -> list[Finding]:
         if not isinstance(shard, dict):
             continue
 
-        shard_candidates = [c for c in _as_list(shard.get("candidates")) if isinstance(c, dict)]
+        shard_candidates = dict_members(shard.get("candidates"))
 
         # Check 6: shard candidates match candidate_ids, in order -- the same
         # ids in the same sequence, not merely the same set.
         shard_ids = [c.get("candidate_id") for c in shard_candidates]
-        if shard_ids != candidate_ids:
+        if shard_ids != expected_shard_ids:
             out.append(
                 Finding(
                     shard_path,
                     "refs",
                     "/candidates",
-                    f"shard candidates do not match slice {sid}'s candidate_ids, in order",
+                    f"shard candidates do not match slice {sid}'s candidate_ids minus its "
+                    "deferred_candidate_ids, in order",
                 )
             )
 
         # Check 5: bytes is arithmetic, not testimony -- recomputed from the
         # shard's own candidates via slices.row_bytes, the same function
-        # write_slices used to produce the number in the first place.
+        # write_slices used to produce the number in the first place. Unchanged by
+        # phasing, and the reason is worth stating: a deferred candidate is absent
+        # from the shard, so recomputing from the shard already yields the
+        # undeferred sum the writer declares. The number's meaning moved with the
+        # subtraction; its check did not.
         recomputed = sum(row_bytes(c) for c in shard_candidates)
         if isinstance(declared_bytes, int) and declared_bytes != recomputed:
             out.append(
@@ -710,15 +872,33 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
             continue
         sid = _str_or_none(entry.get("id"))
         if sid is not None:
-            slice_candidates[sid] = {
-                c for c in _as_list(entry.get("candidate_ids")) if isinstance(c, str)
+            slice_candidates[sid] = set(str_members(entry.get("candidate_ids")))
+
+    # Slice id -> the subset of those candidates the run's declared phase defers.
+    # Read from the plan for check_slices' reason: it is the writer's own record of
+    # what it subtracted from the shards, and this checker must agree with what was
+    # dispatched rather than with what a re-resolution says should have been.
+    slice_deferred: dict[str, set[str]] = {}
+    for entry in slice_entries:
+        if not isinstance(entry, dict):
+            continue
+        sid = _str_or_none(entry.get("id"))
+        if sid is not None:
+            slice_deferred[sid] = {
+                c for c in _as_list(entry.get("deferred_candidate_ids")) if isinstance(c, str)
             }
 
     have_parts = set(run.slice_ids_with_parts())
     out: list[Finding] = []
 
-    # Clause 1: every slice the plan declares has a part written for it.
-    missing_slices = sorted(set(slice_candidates) - have_parts)
+    # Clause 1: every slice the plan declares has a part written for it -- except
+    # one the plan declares fully deferred, which is never dispatched at all. Its
+    # rulings are triage-seal's to synthesise from the plan, so the absence here is
+    # accounted for rather than missing.
+    expected_parts = {
+        sid for sid, ids in slice_candidates.items() if ids - slice_deferred.get(sid, set())
+    }
+    missing_slices = sorted(expected_parts - have_parts)
     for sid in missing_slices:
         out.append(
             Finding(
@@ -820,6 +1000,13 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
         uncheckable: set[str] = set()
         for sid in missing_slices:
             uncheckable |= slice_candidates.get(sid, set())
+        # Deferred candidates are excluded for the reason a missing slice's are:
+        # no staged part can be responsible for them. Unlike a missing slice this
+        # is a declaration rather than a defect -- the plan says these were never
+        # dispatched -- and triage-seal is what puts a ruling on the record for
+        # each. Reporting them here would name 00-dispositions/ for a decision
+        # taken in 00-slices.json.
+        uncheckable |= {cid for ids in slice_deferred.values() for cid in ids}
         for sid in have_parts - readable_sids:
             uncheckable |= slice_candidates.get(sid, set())
         if adoptions_unreadable:
@@ -894,7 +1081,7 @@ def check_objective(run: RunPaths) -> list[Finding]:
         if not isinstance(surface, dict):
             continue
         pointer = f"/objective_review/surfaces/{index}"
-        evidence = [e for e in _as_list(surface.get("evidence")) if isinstance(e, str)]
+        evidence = str_members(surface.get("evidence"))
 
         # Clause 1: every evidence id resolves to a real catalogue candidate.
         # Skipped (like check_slices' known_ids is None branch) when the
@@ -1155,9 +1342,30 @@ def check_triage(run: RunPaths) -> list[Finding]:
         seen.add(cid_str)
 
         code = entry.get("reason_code")
-        if entry.get("disposition") == "decline":
+        disposition = entry.get("disposition")
+        if disposition == "decline":
             if not code:
                 report(f"{pointer}/reason_code", "a decline must carry a reason_code")
+            elif code == phase.DEFER_REASON_CODE:
+                # The mirror of the defer clause below, and not symmetry for its
+                # own sake: this is the collapse the two dispositions were split
+                # to prevent, arriving from the other side. `deferred_to_phase`
+                # shares the decline enum for $ref economy -- `reason_code` is
+                # one field with one $ref -- so layer 1 cannot tell the halves
+                # apart, and this branch is where they were promised separated.
+                #
+                # What a decline wearing the defer code actually does: the
+                # manifest's `deferred_count` counts `disposition == "defer"`,
+                # so it reports zero deferrals, while the gate-0 brief files that
+                # input under a *decline* reason code. On the run that motivated
+                # phasing that is 68 inputs reported as judged useless -- the
+                # exact misreport `defer` was made a distinct value to prevent.
+                report(
+                    f"{pointer}/reason_code",
+                    f"reason_code {phase.DEFER_REASON_CODE!r} belongs to a defer, not a decline; "
+                    "a decline says this input has no evidence value, so wearing the defer code "
+                    "would report the input as judged useless and count it as no deferral at all",
+                )
             elif code == "digest_insufficient" and not deficiency_ids:
                 # Weak by necessity: triage-0.1.json's deficiencies[] has no
                 # candidate-reference field (deficiency_id, subject, statement,
@@ -1180,6 +1388,28 @@ def check_triage(run: RunPaths) -> list[Finding]:
                     f"{pointer}/reason_code",
                     "a needs_projection decline must be sourced by a projection naming this "
                     "candidate, or its remedy is unstated",
+                )
+        elif disposition == phase.DEFER:
+            # A defer is neither an admit nor a decline, and the branches either
+            # side of this one were each wrong about it. Before this clause
+            # existed a defer took the `else` below, which fabricated
+            # "reason_code names a decline; an admit has none" against a correct
+            # record -- exit 1 naming the wrong defect -- and counted the defer
+            # toward `admits`, masking the empty-admitted-set scoping check
+            # fifty lines down. Sending it to the decline branch instead would
+            # demand one of the decline codes for a ruling that is not one.
+            #
+            # Deliberately *not* also checked here: `admissible is False`. A
+            # container of a deferred kind is never deferred --
+            # phase.deferred_candidate_ids excludes it, so it stays in the shard
+            # for a member to decline -- and a second guard here would report a
+            # shape no writer in this package can produce.
+            if code != phase.DEFER_REASON_CODE:
+                report(
+                    f"{pointer}/reason_code",
+                    f"a defer must carry reason_code {phase.DEFER_REASON_CODE!r}, not {code!r}; "
+                    "a decline says this input has no evidence value and a defer says it has "
+                    "value this phase cannot spend, and only the second is a deferral",
                 )
         else:
             admits += 1
@@ -1622,6 +1852,34 @@ def check_admitted_inputs(run: RunPaths) -> list[Finding]:
                 "entered the run from outside the gate",
             )
         )
+
+    # The deferred count, recomputed. It is the only number in the phase block that
+    # intake derives rather than copies, so it is the only one that can be wrong
+    # without the plan being wrong too -- and a world model reporting that 68 inputs
+    # were deferred when the record shows 4 would misstate the analysis to the very
+    # people target-brief is written for.
+    #
+    # Silent when the manifest declares no phase: a run without one has nothing to
+    # recompute, and a clause that fired there would report against every manifest
+    # already on disk.
+    manifest_phase = phase.read(manifest)
+    if manifest_phase is not None:
+        declared = manifest_phase.get("deferred_count")
+        actual = sum(
+            1
+            for entry in _as_list(triage.get("dispositions"))
+            if isinstance(entry, dict) and entry.get("disposition") == phase.DEFER
+        )
+        if declared != actual:
+            out.append(
+                Finding(
+                    run.manifest,
+                    "refs",
+                    "/phase/deferred_count",
+                    f"the manifest declares deferred_count={declared} but {run.triage.name} "
+                    f"carries {actual} defer disposition(s)",
+                )
+            )
     return out
 
 
@@ -1774,9 +2032,7 @@ def check_contradiction_parts(run: RunPaths) -> list[Finding]:
     if cover is None or not run.contradictions_dir.is_dir():
         return []
     out: list[Finding] = []
-    declared = {
-        s["id"] for s in _as_list(cover.get("subjects")) if isinstance(s, dict) and "id" in s
-    }
+    declared = {s["id"] for s in dict_members(cover.get("subjects")) if "id" in s}
     on_disk = set(run.subject_part_ids())
 
     # A part filename that is not a safe path segment cannot be a subject id, so
@@ -1822,9 +2078,9 @@ def check_contradiction_parts(run: RunPaths) -> list[Finding]:
     # no entry and the own-subject clause below skips its part rather than
     # resolving against a claim list it cannot address.
     covered_by = {
-        s["id"]: {c for c in _as_list(s.get("claims")) if isinstance(c, str)}
-        for s in _as_list(cover.get("subjects"))
-        if isinstance(s, dict) and isinstance(s.get("id"), str)
+        s["id"]: set(str_members(s.get("claims")))
+        for s in dict_members(cover.get("subjects"))
+        if isinstance(s.get("id"), str)
     }
 
     known = _claim_ids(run)
@@ -2101,10 +2357,21 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     # identity rather than two spellings that can drift.
     actual_cells = len(drivable_cells(world))
     if denominator.get("capability_cells") != actual_cells:
+        # Still one finding, still exit 1, still against this file: when the sealed
+        # number is exactly what the older any-`binding.tool` rule gives, the cause
+        # is the rule moving under a sealed run, not a stage miscounting, and the
+        # finding says so and names the fix (see narrowed_cells).
+        cause = ""
+        if sealed_before_narrowing(world):
+            cause = (
+                "; the declared number matches the older drivable rule, so this run was "
+                "sealed before cells bound to a tool not listed in `services` stopped "
+                f"counting as drivable -- {RESEAL_FIX}"
+            )
         report(
             "/denominator/capability_cells",
             f"declared capability_cells={denominator.get('capability_cells')} but the world "
-            f"model declares {actual_cells} drivable capability x outcome-class cells",
+            f"model declares {actual_cells} drivable capability x outcome-class cells{cause}",
         )
     actual_goals = len(world.get("goals", []))
     if denominator.get("goals") != actual_goals:
@@ -2217,7 +2484,7 @@ def check_input_dispositions(run: RunPaths) -> list[Finding]:
         def report(pointer: str, message: str, path: Path = path) -> None:
             out.append(Finding(path, "refs", pointer, message))
 
-        rows = [row for row in _as_list(part.get("inputs_seen")) if isinstance(row, dict)]
+        rows = dict_members(part.get("inputs_seen"))
         cited_ids = set(_claim_refs_in(part))
         seen: set[str] = set()
 
@@ -2466,44 +2733,28 @@ def _payload_findings(
     return []
 
 
-def _duplicate_service_ids(part: dict) -> set[str]:
-    """Every `services[].id` the part declares more than once.
-
-    One home, two readers: check_services reports it, and check_interfaces stays
-    silent about the documents such a pair collapses onto. Two computations of the
-    same set would be two answers free to drift, and the second reader's silence is
-    only correct while it is silent about exactly the ids the first reports.
-
-    Non-string ids are dropped rather than counted: an unhashable one would raise
-    out of the set, and layer 1 owns the shape.
-    """
-    ids = [
-        service.get("id") for service in _as_list(part.get("services")) if isinstance(service, dict)
-    ]
-    declared = [service_id for service_id in ids if isinstance(service_id, str)]
-    return {service_id for service_id in declared if declared.count(service_id) > 1}
-
-
 def check_services(run: RunPaths) -> list[Finding]:
     """The tool grouping in 01-services.json, against the claims it cites.
 
-    Five clauses, reported in the order below so a repair reads resolution before
+    Six clauses, reported in the order below so a repair reads resolution before
     the grouping the resolution feeds: every id in a tool's `claims` resolves to a
     `tool` claim, every `schema_claim` is one of its own tool's ids, no two
-    services share a tool claim and no two share an id, every tool name survives
-    the harness's sanitisation unchanged, and every `schema_claim`'s payload equals
-    the input region its evidence names.
+    services share a tool claim and no two share an id, no tool name is declared
+    twice anywhere in the part, every tool name survives the harness's
+    sanitisation unchanged, and every `schema_claim`'s payload equals the input
+    region its evidence names.
 
     A tool claim in two services is two simulators serving one tool name, which is
     one database the agent under test sees two conflicting views of. Two services
     with one id is the same hazard arriving by a different route, and it is worth
-    its own clause because of where the alternative surfaces: `interfaces.synthesise`
-    accepts the part and writes one document, last grouping wins, and
-    check_interfaces then reports both directions of the difference against
-    `01-interfaces/<id>.json` -- a 1 naming a derived file that is byte-for-byte
-    what synthesis wrote, for a defect living in the part, unclearable by
-    re-dispatching either stage. Nothing else reports it: services-part-0.1.json
-    carries no uniqueness constraint and synthesis has no opinion.
+    its own clause because of where the alternative surfaces: before T-129
+    `interfaces.synthesise` accepted the part and wrote one document, last grouping
+    wins, and check_interfaces then reported both directions of the difference
+    against `01-interfaces/<id>.json` -- a 1 naming a derived file that is
+    byte-for-byte what synthesis wrote, for a defect living in the part. Synthesis
+    now refuses such a part, using the same rule (interfaces.duplicate_service_ids)
+    and wording; this clause still has to hold for a part hand-corrected at gate 1
+    after synthesis ran. services-part-0.1.json carries no uniqueness constraint.
 
     The orphan side of the partition is deliberately absent; see the comment on
     the clause itself.
@@ -2647,19 +2898,17 @@ def check_services(run: RunPaths) -> list[Finding]:
             # not the hazard the duplicate clause reports.
             references.setdefault(claim_id, []).append(label)
 
-    for service_id in sorted(_duplicate_service_ids(part)):
+    for first, service_id in duplicate_service_id_pairs(part):
         # Named here and *only* here: run.interface() derives one path from the id,
-        # so two services with one id collapse onto one file, and the difference
-        # would otherwise be reported against a derived document that faithfully
-        # carries the last grouping -- a 1 naming a file with no defect in it.
+        # so two services with one id collapse onto one file. Synthesis writes
+        # nothing for such a part, so a document at that path can only be left
+        # from synthesising the earlier grouping, before a hand edit at gate 1
+        # added the repeat; reporting the difference against it would be a 1
+        # naming a file with no defect in it.
         # check_interfaces skips these services for that reason, so this is the one
-        # line a repair can act on.
-        report(
-            "/services",
-            f"more than one service is named {service_id}: they share the one document "
-            f"01-interfaces/{service_id}.json, so the groupings after the first are lost and "
-            "the tools in them have no simulator",
-        )
+        # line a repair can act on. Ids differing only in case count as one id:
+        # on a case-insensitive filesystem they are one file too.
+        report("/services", duplicate_service_id_message(service_id, first))
 
     # The duplicate side of the claim-level partition only. The orphan side -- a `tool` claim
     # no service references -- is deliberately NOT reported here, because
@@ -2698,6 +2947,27 @@ def check_services(run: RunPaths) -> list[Finding]:
                 "simulators serving one tool name give the agent two conflicting views of one "
                 "database",
             )
+
+    # A tool name declared twice, within one service or across two. The claim
+    # clause above cannot see it: a second service whose tool is also
+    # `query_tickets`, citing a *copied* claim under its own id, passed every gate
+    # while two documents both served `operationId: query_tickets` -- two
+    # simulators answering one name. Within one service it was quieter still:
+    # interfaces._document keys `paths` by `/<name>`, so the second schema
+    # overwrote the first, and check_interfaces compares names as sets, so it saw
+    # nothing. One finding per repeat, at the repeat's own pointer and naming the
+    # first, so a repair knows both places. Exact comparison, because
+    # rb-reconcile-services copies names exactly; and string names only, since a
+    # non-string one is the sanitisation clause's below.
+    # The walk is interfaces.repeated_tool_names, shared with synthesise so the
+    # two commands report the same repeats at the same pointers.
+    for pointer, name, first in repeated_tool_names(part):
+        report(
+            pointer,
+            f"tool name {name!r} is already declared at {first}: one name "
+            "the agent calls would be served by two simulators or two input schemas, "
+            "and only one of them can answer it",
+        )
 
     for pointer, name in names:
         if not isinstance(name, str) or not TOOL_NAME.match(name):
@@ -2764,11 +3034,14 @@ def check_interfaces(run: RunPaths) -> list[Finding]:
     defects and a human shown one half would rename the wrong side back.
 
     Silent about a service whose id another service also declares. Those collapse
-    onto one document, so every clause here would report the collapse against a
-    file that is byte-for-byte what synthesis wrote, for a defect living in the
-    part -- and check_services names that defect once, where a repair can act on
-    it. The path is still counted as expected, or the document they share would come
-    back as one no service asked for.
+    onto one document. Synthesis writes nothing for a part with a repeated id, so
+    that document can only be left from synthesising the earlier grouping, before
+    a hand edit at gate 1 added the repeat. Every clause here would report the
+    collapse against a file that is byte-for-byte what synthesis wrote from that
+    grouping, for a defect living in the part -- and check_services names that
+    defect once, where a repair can act on it. The path is still counted as
+    expected, or the document they share would come back as one no service asked
+    for.
 
     The third is the check the rest of the lab design rests on. `operationId` is
     what the harness turns back into an MCP tool name, so the substitution the
@@ -2799,7 +3072,7 @@ def check_interfaces(run: RunPaths) -> list[Finding]:
     missing: list[Finding] = []
     mismatched: list[Finding] = []
     expected: set[Path] = set()
-    duplicated = _duplicate_service_ids(part)
+    duplicated = duplicate_service_ids(part)
     for i, service in enumerate(_as_list(part.get("services"))):
         if not isinstance(service, dict):
             continue
@@ -3107,7 +3380,7 @@ def check_batches(run: RunPaths) -> list[Finding]:
     world = _load(run.world_model)
     cells = _cells(world) if isinstance(world, dict) else None
     goal_ids = (
-        {g["id"] for g in _as_list(world.get("goals")) if isinstance(g, dict) and "id" in g}
+        {g["id"] for g in dict_members(world.get("goals")) if "id" in g}
         if isinstance(world, dict)
         else None
     )
@@ -3624,11 +3897,24 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # `cells` is the wide set, so membership in it is exactly the partition:
     # inside, the world model declares the cell and the matrix scored a row it
     # should have left to the holes; outside, no capability declares the pair.
+    # On a run sealed before the drivable rule narrowed, every one of these rows
+    # is the same cause, so each points at the one world-model finding that
+    # explains it and names the fix, rather than repeating it ~100 times. Not
+    # suppressed: each row is still wrong until the run is re-scored.
+    old_seal = sealed_before_narrowing(world)
+    narrowed = narrowed_cells(world) if old_seal else set()
     for extra in sorted(seen - drivable):
         if extra in cells:
+            pointer_note = (
+                " (sealed before the drivable rule narrowed; see the "
+                "/denominator/capability_cells finding on 01-world-model.json)"
+                if extra in narrowed
+                else ""
+            )
             report(
                 "/capability_matrix/cells",
-                f"matrix scores undrivable cell {cell_ref(*extra)}; it belongs in the holes",
+                f"matrix scores undrivable cell {cell_ref(*extra)}; it belongs in the holes"
+                f"{pointer_note}",
             )
         else:
             report("/capability_matrix/cells", f"matrix invents cell {cell_ref(*extra)}")

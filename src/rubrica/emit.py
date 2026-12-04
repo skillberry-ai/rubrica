@@ -30,9 +30,11 @@ from typing import Any
 
 import tomli_w
 
-from rubrica.artifacts import ArtifactError, read_json, write_json
+from rubrica.artifacts import read_json_or_none, write_json
+from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
+from rubrica.refs import binding_is_drivable, service_tool_names
 from rubrica.suite.verify import CONTRACT, DATA_KINDS, DEFAULT_WEIGHTS, TRAJECTORY_KINDS
 
 # Harbor task metadata. Pinned rather than discovered: a suite emitted against
@@ -55,6 +57,38 @@ def suite_template_dir() -> Path:
     if override:
         return Path(override)
     return Path(__file__).resolve().parent / "suite"
+
+
+# Every file emit copies out of suite_template_dir() into each package's tests/.
+TEMPLATE_FILES: tuple[str, ...] = ("verify.py", "test.sh")
+
+
+def _read_templates() -> dict[str, bytes]:
+    """Read every template file up front, or raise UsageError naming the gap.
+
+    This runs before emit deletes or writes anything, and that ordering is the
+    point. The copy used to happen last, after the package had been removed and
+    six of its eight files rewritten, so a RUBRICA_SUITE_DIR pointing at an empty
+    folder exited 2 having left a half-written package behind -- and check-refs
+    then exited 1 naming 06-suite/<sid> as a defect in emit's output, when the
+    cause was a setup problem no re-dispatch can fix. Reading the bytes here,
+    rather than only checking that the files exist, also catches a file that
+    exists but cannot be read, and means the per-package write cannot fail on
+    the template half-way through the suite.
+    """
+    folder = suite_template_dir()
+    contents: dict[str, bytes] = {}
+    for name in TEMPLATE_FILES:
+        try:
+            contents[name] = (folder / name).read_bytes()
+        except OSError as exc:
+            raise UsageError(
+                f"suite template folder {folder} has no readable {name} "
+                f"({exc.strerror or type(exc).__name__}); emit copies {', '.join(TEMPLATE_FILES)} "
+                "from it into every package. Check RUBRICA_SUITE_DIR, or the installed "
+                "rubrica/suite package data if it is unset. Nothing in 06-suite was changed"
+            ) from exc
+    return contents
 
 
 def bindings(world: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -107,6 +141,35 @@ def to_contract(
             )
         )
 
+    # The same rule the coverage denominator uses (refs.binding_is_drivable), not a
+    # second copy, so emit can never ship a test for a cell the denominator already
+    # excluded. It is a backstop: a scenario can claim an undrivable capability next
+    # to a drivable one, or a gate-1 hand edit can let one through, and a test whose
+    # tool_called or trajectory names a route like `GET /x` is one no agent can pass
+    # (verify.py's call_matches compares tool names exactly). With no `services` key
+    # `tools` is None and binding_is_drivable keeps the older any-binding.tool rule,
+    # so such world models emit exactly as before. tool_not_called is deliberately
+    # not held to it: asserting an agent never calls a tool it does not have is
+    # trivially true, not wrong.
+    tools = service_tool_names(world)
+
+    def not_a_tool(pointer: str, capability_id: str, binding: dict[str, Any]) -> bool:
+        # `tools is None` first: without a services list there is nothing to hold a
+        # tool name against, and binding_is_drivable would otherwise also catch a
+        # binding with no `tool` -- a different defect under a wrong message.
+        if tools is None or binding_is_drivable({"binding": binding}, tools):
+            return False
+        problems.append(
+            (
+                pointer,
+                f"capability {capability_id!r} is bound to a tool the agent does not have "
+                f"({binding.get('tool')!r} is not a tool name in the world model's services), "
+                "so no agent can make this call; point binding.tool at the exact name of a "
+                "services tool, or drop this capability from the scenario",
+            )
+        )
+        return True
+
     assertions: list[dict[str, Any]] = []
     for i, assertion in enumerate(expected.get("assertions", [])):
         kind = assertion["kind"]
@@ -127,6 +190,10 @@ def to_contract(
             if binding is None:
                 unbound(f"/assertions/{i}/capability_id", capability_id)
                 continue
+            if kind == "tool_called" and not_a_tool(
+                f"/assertions/{i}/capability_id", capability_id, binding
+            ):
+                continue
             entry.update(call_spec(binding, {}))
             assertions.append(entry)
             continue
@@ -145,6 +212,8 @@ def to_contract(
         binding = bound.get(capability_id)
         if binding is None:
             unbound(f"/trajectory/operations/{i}/capability_id", capability_id)
+            continue
+        if not_a_tool(f"/trajectory/operations/{i}/capability_id", capability_id, binding):
             continue
         operations.append(call_spec(binding, operation.get("args", {})))
 
@@ -244,11 +313,9 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
     return "\n".join(lines)
 
 
-def _load(path) -> Any | None:
-    try:
-        return read_json(path)
-    except ArtifactError:
-        return None
+# Only ArtifactError reads as absence; a PermissionError still reaches cli.py's
+# exit-2 path. See artifacts.read_json_or_none.
+_load = read_json_or_none
 
 
 def _unreadable_instance(run: RunPaths, sid: str, seed: Any | None, expected: Any | None) -> str:
@@ -316,6 +383,9 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     if scenarios_doc is None:
         return [], [Finding(run.root, "emit", "", "no scenario list: emit needs 02-scenarios.json")]
     by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
+    # Before the loop below deletes or writes anything: a bad template folder is
+    # a setup error (exit 2), and it must leave 06-suite exactly as it was.
+    templates = _read_templates()
 
     emitted: list[str] = []
     findings: list[Finding] = []
@@ -391,8 +461,8 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
             _provenance(scenario, expected, verdict), encoding="utf-8"
         )
         write_json(task / "tests" / "expected.json", contract)
-        for name in ("verify.py", "test.sh"):
-            shutil.copyfile(suite_template_dir() / name, task / "tests" / name)
+        for name, content in templates.items():
+            (task / "tests" / name).write_bytes(content)
         (task / "tests" / "test.sh").chmod(0o755)
         emitted.append(sid)
 

@@ -30,10 +30,22 @@ that writes them.
 Every candidate a survey found in a corpus, each with a bounded digest rather
 than its own bytes — `sha256`, `bytes`, `kind`, and a `digest` object, never a
 copy of the source content. It also carries the survey `request` (target,
-objective, corpus roots, limits) and the `policy` that governed digesting and
+objective, corpus roots, limits, and `seed_files` when single files were named)
+and the `policy` that governed digesting and
 exclusion, so a later reader can see what the survey was told to look for
 without re-deriving it. `excluded` records every path the survey chose not to
 catalogue, with a `reason` (`gitignored`, `binary`, `duplicate`, and the like).
+`unreadable` names either a file that could not be read or a folder below a
+corpus root that could not be listed; for a folder the `path` is the folder's own,
+because the files inside it cannot be named, and the entry stands for all of them.
+One of those reasons, `symlink_outside_root`, marks a symlinked file whose target
+lies outside the corpus root it was found in (or cannot be resolved at all): its
+target is never opened, so a link to a credentials file elsewhere on the machine
+is recorded as declined rather than read. A symlink to a file inside the root is
+kept and judged like any other file, by its target's location as well as its own:
+the version-control, vendored, lockfile, `--exclude` and `.gitignore` checks each
+look at both the link's path and its target's path within the root, and the link
+is dropped with that check's reason if either matches.
 
 Fields worth knowing: `candidates[].origin` (`corpus`, `container_element`, or
 `projection` — a candidate exploded out of a container file, or manufactured
@@ -50,9 +62,11 @@ admissible and still be declined).
 - **Read by:** `intake` (the `--run` path)
 - **Path:** `00-triage.json`
 
-One disposition per catalogued candidate — `admit` or `decline`, each with a
-`reason` and an `authority` (`triage` or `human`, so an override at gate 0 is
-distinguishable from triage's own ruling) — plus `objective_review` (whether
+One disposition per catalogued candidate — `admit`, `decline` or `defer`, each with a
+`reason` and an `authority` (`triage`, `human`, or `policy` for a ruling
+`triage-seal` synthesised from the run's own phase declaration, so an override at gate
+0 is distinguishable from triage's own ruling and both are distinguishable from a
+mechanical consequence nobody ruled on one at a time) — plus `objective_review` (whether
 the corpus actually supports the survey's declared `breadth`/`depth`
 objective), `deficiencies` (named gaps in the corpus itself), and
 `projections` (proposed manufactured artifacts closing a deficiency, each with
@@ -74,6 +88,27 @@ free text); `projections[].closes` (the `deficiency_id`s a projection is
 supposed to resolve — `adopt-projection` checks structural acceptance against
 this, never the prose criterion, which stays a human's call).
 
+### The `phase` block, on four artifacts
+
+`triage-0.1.json`'s `$defs/phase` defines one optional block that four artifacts
+carry, each `$ref`ing that definition rather than restating it: `slices` (declared
+there by `triage-slices --phase N --defer-kind KIND`), `triage` (carried by
+`triage-seal`), `manifest` (carried by `intake`) and `world-model` (carried by
+`reconcile-seal`). Every carry is verbatim — the declaration was ratified at gate 0,
+and a re-derivation downstream would be a second answer to a settled question.
+
+`number` and `deferred_kinds` appear on all four. `deferred_count` appears only on
+`manifest` and `world-model`: the first two enumerate the deferred set in full — as
+each slice's `deferred_candidate_ids` and as the `defer` dispositions themselves — so a
+count beside it would be a second spelling of a length. `intake` adds the number
+because it is the stage that knows it exactly, having just read the dispositions, and
+because `reconcile-seal` reads the manifest and never `00-triage.json`.
+`refs.check_admitted_inputs` recomputes it against the record's own defers, so it is
+arithmetic a reader can check rather than testimony.
+
+Absent on every artifact of a run that declared no phase, which is what makes such a
+run's files indistinguishable from ones written before the field existed.
+
 ## `slices`
 
 - **Schema:** `src/rubrica/schema/slices-0.1.json`
@@ -90,7 +125,11 @@ single dispatch can hold one slice whole: the fix for a real 595KB/351
 candidate catalogue that killed three dispatches before this module existed,
 one in context compaction and one by exhausting its whole dollar budget.
 `00-slices.json` is the plan — one entry per slice, its `groups`,
-`candidate_ids`, and `provenance` — and is schema-validated. The shard at
+`candidate_ids`, and `provenance` — and is schema-validated. Under a declared `phase`
+each entry may also carry `deferred_candidate_ids`, the subset of its own
+`candidate_ids` the phase defers: those stay in the partition and are subtracted from
+the shard, so the entry's `bytes` is the shard's undeferred sum and a slice whose whole
+set is deferred has no shard at all. The shard at
 `00-slices/<id>.json` is not: instead it carries the run's `request` and
 `policy` verbatim alongside that slice's own full candidate records, so a
 member's entire input is one `Read` under the harness's 256KB refusal, with
@@ -223,7 +262,9 @@ The run's identity: `run_id`, `target` (name and interface), the registered
 `inputs` (each with its `artifact_id`, `source_path`, `stored_as` name,
 `sha256`, `kind`, and `bytes`), the current `limits` (`max_rounds`,
 `max_scenarios`, and the optional `max_scenario_part_bytes` — absent means
-`rounds.DEFAULT_SCENARIO_PART_BYTES`), and `stages` — one entry per stage that
+`rounds.DEFAULT_SCENARIO_PART_BYTES`), the optional `phase` block
+([above](#the-phase-block-on-four-artifacts)) with the `deferred_count` `intake` adds,
+and `stages` — one entry per stage that
 has actually run,
 recording the `model`, `effort`, and `skill_sha256` `record-stage` computed
 from the skill file used. `stages` gains one entry per prompt stage
@@ -601,11 +642,22 @@ and a code rule for picking a winner would bury the judgment, with
 — the one kind this pass is accountable for); and `services[].id`, which must be
 unique across the array although the schema cannot say so — the document path is
 derived from it, so two services sharing an id collapse onto one file and the
-groupings after the first are lost. `check-refs` reports that here and nowhere
-else: it holds the shared document to neither grouping, because that document is
-byte-for-byte what synthesis wrote from the last of them and a finding against it
-would send a repair at a file with no defect in it. One line, in the file the
-repair belongs in.
+groupings after the first are lost. Uniqueness is compared ignoring case: on a
+case-insensitive filesystem such as macOS's, `svc-tickets` and `SVC-TICKETS` are
+one file too, so a case-only repeat is the same finding, worded to say the ids
+differ only in case. The schema still allows capitals; only the repeat is refused. Tool names must be unique across the whole
+part too, within one service and across services, because each becomes an
+`operationId` the agent calls and only one simulator can answer it. Both
+`synthesise-interfaces` and `check-refs` report either repeat against this part,
+counting every service and tool even one refused for another reason, so the two
+commands name the same duplicates. For a repeated service id `check-refs` reports
+it here and nowhere else: it holds the shared document to neither grouping.
+Synthesis writes nothing for a part with a repeated id, so a document beside
+one can only be left from an earlier synthesis, of the grouping before a hand
+edit at gate 1 introduced the repeat. That document is byte-for-byte what
+synthesis wrote from that earlier, unduplicated grouping, and a finding against
+it would send a repair at a file with no defect in it. One line, in the file the repair
+belongs in.
 
 ## `interface`
 
@@ -672,7 +724,14 @@ produced: `capabilities`, `entities`, `actors`, `goals`, recorded
 resolved), recorded `gaps` (things no input says anything about, each naming
 which later stages it `blocks`), an optional `services` (the tool groupings a
 simulator would stand in for, present only when `01-services.json` was written),
-and a `denominator` frozen at a `version` for the rest of the run. Every element
+and a `denominator` frozen at a `version` for the rest of the run. It also carries the
+optional `phase` block ([above](#the-phase-block-on-four-artifacts)), and this is the
+one of the four carries whose *presence* a report reads rather than a stage:
+`target-brief` and `run-summary` both render it, because a model showing a reader 85
+contradictions without stating that 119 more went unread misrepresents the analysis.
+Under a declared phase `contradictions` is present and empty rather than absent — an
+empty list is the honest record of a sweep that did not run, and the `phase` block is
+what says why. Every element
 carries a `claims` array of the claim ids
 that support it — **including the nested ones**: an outcome class, an invariant
 and a gap each require their own non-empty array, and until [the read-coverage
@@ -869,7 +928,8 @@ an `outcome_class_id` — the coverage cell this scenario is meant to close);
 
 One round's coverage report against the frozen `denominator`: a
 `capability_matrix` (the **drivable** capability × outcome-class cells — those
-whose capability declares a `binding.tool` — each `covered` or not, with the
+whose capability declares a `binding.tool` that, when the world model carries a
+`services` list, is exactly the name of a tool in it — each `covered` or not, with the
 `scenario_ids` that cover it), a `goal_matrix` (same shape, per goal), a list of
 uncovered `holes` (each with a `reason` — `not_yet_
 attempted`, `unreachable`, `out_of_scope`, or `blocked_by_gap`, the last
@@ -978,6 +1038,32 @@ file); `trajectory.operations[].tool`/`args` (the capability's `binding.tool`
 and `binding.fixed_args` merged with the scenario's own call arguments, not
 the world model's `capability_id` — a transcript never shows a capability id).
 
+The verifier **refuses rather than scores** when it cannot trust its inputs:
+it writes no `reward.txt` (so the platform sees a missing reward, not a 0),
+writes `reward-detail.json` as `{"error": "<reason>"}`, prints the same reason
+to stderr, and exits `2`. It refuses on a contract it cannot read or trust —
+unreadable, not valid UTF-8, or unparseable `expected.json`, a `contract` other than
+`rubrica/v1`, or any field its scoring reads being absent or mistyped — and on
+an agent log it cannot read: an `--agent-logs` directory that does not exist,
+one holding no `*.jsonl` or `*.txt` transcript file, or a transcript file that
+cannot be read (a permissions failure, or a directory named `*.jsonl`). A
+contract problem is named in preference to a log problem. A transcript file
+that exists and is empty is **not** a refusal: an agent that ran and printed
+nothing scores normally. Transcripts are read as UTF-8 whatever the machine's
+locale, with a bad byte replaced rather than fatal, so a non-ASCII answer
+matches the UTF-8 contract. An `--out` that cannot be created (an existing
+file, say) is a refusal too, exit `2`, reported on stderr only, since nothing
+can be written to `--out`.
+
+Two more refusals guard against a stale or missing result. Before reading
+anything, the verifier removes any `reward.txt`, `reward.json` and
+`reward-detail.json` an earlier run left in `--out`; one it cannot remove is a
+refusal that names it. And any unexpected error inside the verifier itself is a
+refusal too, with `reward-detail.json` reading
+`{"error": "internal error: <type>: <message>"}` and the traceback printed to
+stderr — so no input, foreseen or not, ends in a bare crash beside an earlier
+run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
+
 ## `report`
 
 - **Schema:** `src/rubrica/schema/report-0.1.json`
@@ -1007,8 +1093,11 @@ could apply), or `inconclusive` (too few scoreable tasks to say anything).
   skill declares it in `reads` or `writes`
 - **Read by:** `check-refs`, through `waivers.load`, which schema-validates it
   and raises — that is what decides whether a waived finding sets the exit code;
-  and `gate-brief`, which reads the file *directly* and does not validate it, so
-  that a report can never become a second gate
+  `gate-brief`, which reads the file *directly* and does not validate it, so
+  that a report can never become a second gate, and renders the waivers in force;
+  and `run-summary`, through `waivers.waived_subjects_quietly`, which takes the
+  inputs a human waived for `claim-utilisation` out of its `uncited-artifacts`
+  flag and lists them as waived instead
 - **Path:** `waivers.json`, at the run root beside `manifest.json` and
   `decisions.md`
 
@@ -1037,9 +1126,13 @@ run.
 A malformed or unreadable `waivers.json` is a **usage error (exit 2), not a
 finding**, wherever a check reads it — the same ruling the two configs below
 carry, and for their reason: a person wrote the file, so there is no stage to
-hand a repair prompt to. `gate-brief` is the one reader that does not raise on
-it, and that is not an exception to the ruling but the standing one for a report:
-it renders a line saying the file could not be read and still exits 0.
+hand a repair prompt to. The two reports, `gate-brief` and `run-summary`, read it
+without failing, and that is not an exception to the ruling but the standing one
+for a report: each still exits 0. They differ in what they show. `gate-brief`
+says so — it prints `Waivers: waivers.json could not be read.` — while
+`run-summary` says nothing and simply treats the run as having no waivers, so a
+waived input shows up again under `uncited-artifacts`. Nothing goes unreported
+either way, because `check-refs` exits 2 on the same file.
 
 Fields worth knowing: `remedy` — where the fix would have to land, any stage
 name in `paths.STAGES` plus `outside-the-run` and `none`, where `none` means the

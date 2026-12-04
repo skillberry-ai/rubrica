@@ -20,6 +20,7 @@ from rubrica.paths import RunPaths, list_json
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import validate_artifact
 from tests.toy import build_toy_catalogue_and_triage, build_toy_run
+from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
 
 CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
 
@@ -317,6 +318,91 @@ def test_gate_brief_covers_gates_two_and_three_without_raising(tmp_path):
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
 
 
+def _three_way_world(run: RunPaths) -> dict[str, tuple[int, int]]:
+    """Rewrite the toy world model so each drivability class holds one capability.
+
+    `cap-find-tickets` stays bound to `query_tickets` (drivable), `cap-get-ticket`
+    is pointed at an HTTP route `services` does not list (bound, not to an agent
+    tool), and a third capability with `binding: null` is added (unbound). Returns
+    the expected (capabilities, cells) per class, cells counted off the fixture
+    rather than hard-coded so a change to the toy's outcome classes does not make
+    this test lie.
+    """
+    world = read_json(run.world_model)
+    caps = {cap["id"]: cap for cap in world["capabilities"]}
+    caps["cap-get-ticket"]["binding"] = {"tool": "GET /tickets/{id}", "fixed_args": {}}
+    extra = dict(caps["cap-find-tickets"], id="cap-unbound-extra", binding=None)
+    extra["outcome_classes"] = extra["outcome_classes"][:1]
+    world["capabilities"].append(extra)
+    write_json(run.world_model, world)
+    return {
+        brief.DRIVABLE: (1, len(caps["cap-find-tickets"]["outcome_classes"])),
+        brief.OFF_TOOL: (1, len(caps["cap-get-ticket"]["outcome_classes"])),
+        brief.UNBOUND: (1, 1),
+    }
+
+
+def test_gate_two_shows_drivable_off_tool_and_unbound_counts(tmp_path, capsys):
+    """A reader approving the matrix at gate 2 sees how much of it an
+    agent can drive, in capabilities and in cells, for each of the three classes."""
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    expected = _three_way_world(run)
+    capsys.readouterr()
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "Drivability (from 01-world-model.json)" in out
+    for klass, (n_caps, n_cells) in expected.items():
+        caps_word = "capability" if n_caps == 1 else "capabilities"
+        cells_word = "cell" if n_cells == 1 else "cells"
+        assert f"  {klass}: {n_caps} {caps_word}, {n_cells} {cells_word}" in out
+
+
+def test_drivability_counts_agree_with_the_denominator_and_gate_one(tmp_path):
+    """One rule, not three: the drivable cell count equals `refs.drivable_cells`,
+    and the excluded count is what gate 1's excluded block reports."""
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    _three_way_world(run)
+    world = read_json(run.world_model)
+    counts = {klass: (caps, cells) for klass, caps, cells in brief.drivability_counts(world)}
+    assert counts[brief.DRIVABLE][1] == len(refs.drivable_cells(world))
+    total_cells = sum(cells for _, cells in counts.values())
+    assert total_cells == len(refs._cells(world))
+    gate_1 = brief.gate_brief(run, 1)
+    assert "1 of 3 capabilities are drivable; 2 are excluded below" in gate_1
+    assert "(1 of them are bound, but not to any tool in services)" in gate_1
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    ["not json", "[]", '{"capabilities": "nope", "services": 7}', None],
+    ids=["bad-json", "not-an-object", "wrong-shapes", "unreadable"],
+)
+def test_gate_two_drivability_survives_a_malformed_or_unreadable_world_model(
+    tmp_path, capsys, corrupt
+):
+    """Gate 2 is a report: a world model it cannot read costs the drivability
+    block its numbers, never the exit code."""
+    if corrupt is None and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    if corrupt is None:
+        run.world_model.chmod(0o000)
+    else:
+        run.world_model.write_text(corrupt)
+    try:
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "2"]) == 0
+        out = capsys.readouterr().out
+    finally:
+        run.world_model.chmod(0o644)
+    assert "Drivability (from 01-world-model.json)" in out
+    if corrupt == '{"capabilities": "nope", "services": 7}':
+        # Readable and an object: every class counts zero rather than raising.
+        assert f"  {brief.DRIVABLE}: 0 capabilities, 0 cells" in out
+    else:
+        assert "(no readable world model; not computed)" in out
+
+
 def test_the_gate_argument_offers_exactly_the_gates_the_code_defines():
     """A consistency check, not a style one: it passes on any spelling of the set
     that agrees with brief.GATES and fails only when the two diverge, which is the
@@ -436,6 +522,209 @@ def test_gate_two_does_not_raise_on_a_present_but_malformed_world_model(tmp_path
     del world["denominator"]
     write_json(run.world_model, world)
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "2"]) == 0
+
+
+UTILISATION_HEADER = "Claim utilisation, per input"
+
+
+@pytest.mark.parametrize("label", ["malformed", "locked-file", "locked-folder"])
+def test_gate_two_says_an_unreadable_coverage_report_is_unreadable_not_absent(tmp_path, label):
+    """`_quietly` returns None for missing, locked and malformed alike, and gate 2
+    used to render all three as "latest.json is absent" -- while `validate --stage
+    score-seal` named the broken JSON. A reader told "absent" re-runs the stage;
+    a reader told "could not be read" repairs what it wrote. The locked-folder
+    case is the one `Path.is_file()` alone would get wrong: it answers False when
+    `stat` is refused, which would put "absent" straight back."""
+    if label != "malformed" and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = build_toy_run(tmp_path / "runs")
+    if label == "malformed":
+        run.coverage_latest.write_text("{truncated", encoding="utf-8")
+        locked = None
+    elif label == "locked-file":
+        locked, mode = run.coverage_latest, 0o644
+    else:
+        locked, mode = run.coverage_dir, 0o755
+    if locked is not None:
+        locked.chmod(0o000)
+    try:
+        text = brief.gate_brief(run, 2)
+        assert "is absent" not in text, text
+        assert "03-coverage/latest.json" in text
+        assert "could not be read" in text
+        assert "`rubrica validate --stage score-seal`" in text
+        if label != "locked-folder":
+            assert "is present but could not be read" in text
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "2"]) == 0
+    finally:
+        if locked is not None:
+            locked.chmod(mode)
+
+
+def test_gate_two_still_says_a_missing_coverage_report_is_absent(tmp_path):
+    """The other direction of the test above: a run that never sealed a score
+    keeps the "not yet" wording, so the split is not "always say unreadable"."""
+    run = build_toy_run(tmp_path / "runs")
+    run.coverage_latest.unlink()
+    text = brief.gate_brief(run, 2)
+    assert "No coverage report yet (03-coverage/latest.json is absent)." in text
+    assert "could not be read" not in text
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "2"]) == 0
+
+
+def test_gate_one_says_a_malformed_world_model_is_unreadable_not_absent(tmp_path):
+    """Gate 1's utilisation block, same defect as gate 2's coverage line: a
+    broken 01-world-model.json rendered "no world model yet", which points the
+    reader at the seal as if it had never run."""
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    run.world_model.write_text("{not valid json", encoding="utf-8")
+    block = _section(brief.gate_brief(run, 1), UTILISATION_HEADER)
+    assert "no world model yet" not in block, block
+    assert "01-world-model.json is present but could not be read" in block
+    assert "`rubrica validate --stage reconcile-seal`" in block
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
+
+
+def test_gate_one_still_says_no_world_model_yet_when_it_is_missing(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    assert not run.world_model.exists()
+    block = _section(brief.gate_brief(run, 1), UTILISATION_HEADER)
+    assert "(no world model yet; nothing to report)" in block
+    assert "could not be read" not in block
+
+
+SWEEP_HEADER = "Reconcile sweep"
+VERDICT_HEADER = "Verdict tallies"
+
+
+@pytest.mark.parametrize("label", ["malformed", "locked-file"])
+def test_gate_three_names_an_unreadable_verdict_file_instead_of_dropping_it(tmp_path, label):
+    """Gate 3 used to skip a verdict that was not a readable JSON object, so a
+    corrupt `scn-open.json` turned "4 instances challenged / accept: 4" into a
+    clean-looking "3 ... / accept: 3" with nothing else -- while `validate
+    --stage challenge` named the broken file. The tally still counts only what it
+    read; the brief must now say what it could not."""
+    if label != "malformed" and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = build_toy_run(tmp_path / "runs")
+    target = run.verdict("scn-open")
+    assert target.is_file()
+    if label == "malformed":
+        target.write_text("{trunc\n", encoding="utf-8")
+    else:
+        target.chmod(0o000)
+    try:
+        text = brief.gate_brief(run, 3)
+        block = _section(text, VERDICT_HEADER)
+        assert (
+            "\nVerdict tallies (3 instances challenged; 1 verdict file unreadable, not counted)\n"
+            in text
+        ), text
+        assert "accept: 3" in block
+        assert (
+            "05-verdicts/scn-open.json is present but could not be read -- "
+            "`rubrica validate --stage challenge` names the defect"
+        ) in block, block
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+    finally:
+        target.chmod(0o644)
+
+
+def test_gate_three_with_every_verdict_readable_names_nothing_unreadable(tmp_path):
+    """The other direction: the clean toy run keeps its old header byte for byte,
+    so the new wording is not simply always printed."""
+    run = build_toy_run(tmp_path / "runs")
+    text = brief.gate_brief(run, 3)
+    block = _section(text, VERDICT_HEADER)
+    assert "\nVerdict tallies (4 instances challenged)\n" in text
+    assert "could not be read" not in block
+    assert "unreadable" not in block
+
+
+@pytest.mark.parametrize("label", ["malformed", "non-object", "locked-file"])
+def test_gate_one_names_an_unreadable_claims_file_instead_of_dropping_its_row(tmp_path, label):
+    """Gate 1 used to lose a claims file that was not a readable JSON object: a
+    truncated `notes-md.json` removed the `notes-md: 8/8` row and changed nothing
+    else, so the block read as complete -- while `validate --stage extract` named
+    the defect. The rows still count only what was read; the header and a line
+    beneath them now say what was left out."""
+    if label == "locked-file" and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = build_toy_run(tmp_path / "runs")
+    target = run.claims_dir / "notes-md.json"
+    if label == "malformed":
+        target.write_text("{trunc\n", encoding="utf-8")
+    elif label == "non-object":
+        target.write_text("[]\n", encoding="utf-8")
+    else:
+        target.chmod(0o000)
+    try:
+        text = brief.gate_brief(run, 1)
+        assert "\nClaim utilisation, per input (1 claims file unreadable, not counted)\n" in text, (
+            text
+        )
+        block = _section(text, UTILISATION_HEADER)
+        assert "api-json: 9/10 claims cited (90%)" in block
+        assert "trace-json: 2/2 claims cited (100%)" in block
+        assert "notes-md: " not in block, block
+        assert (
+            "01-claims/notes-md.json is present but could not be read -- "
+            "`rubrica validate --stage extract` names the defect"
+        ) in block, block
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
+    finally:
+        target.chmod(0o644)
+
+
+def test_gate_one_with_every_claims_file_readable_names_nothing_unreadable(tmp_path):
+    """The other direction: the clean toy run keeps its utilisation block byte for
+    byte, so the new wording is not simply always printed."""
+    run = build_toy_run(tmp_path / "runs")
+    text = brief.gate_brief(run, 1)
+    assert (
+        "\nClaim utilisation, per input\n"
+        "  api-json: 9/10 claims cited (90%)\n"
+        "  notes-md: 8/8 claims cited (100%)\n"
+        "  trace-json: 2/2 claims cited (100%)\n\n"
+    ) in text, text
+
+
+def test_gate_one_says_a_malformed_subject_cover_is_unreadable_not_absent(tmp_path):
+    """The sweep's first line said "no subject cover yet" for a broken
+    01-subjects.json, directly above a line still counting the subjects swept
+    from it -- which tells a reader to run a pass whose output wants repair."""
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    run.subjects.write_text("{not valid json", encoding="utf-8")
+    block = _section(brief.gate_brief(run, 1), SWEEP_HEADER)
+    assert "no subject cover yet" not in block, block
+    assert (
+        "01-subjects.json is present but could not be read -- "
+        "`rubrica validate --stage reconcile-subjects` names the defect"
+    ) in block, block
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
+
+
+def test_gate_one_still_says_no_subject_cover_yet_when_it_is_missing(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    run.subjects.unlink()
+    block = _section(brief.gate_brief(run, 1), SWEEP_HEADER)
+    assert "(no subject cover yet; nothing to report)" in block
+    assert "could not be read" not in block
+
+
+def test_gate_one_names_missing_claims_files_rather_than_a_missing_world_model(tmp_path):
+    """With a world model that reads fine and an empty 01-claims/, the utilisation
+    block said "no world model yet" -- pointing the reader at a seal that had
+    already run. What is missing is the claims, so that is what it must say."""
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    assert isinstance(read_json(run.world_model), dict)
+    for path in list_json(run.claims_dir):
+        path.unlink()
+    block = _section(brief.gate_brief(run, 1), UTILISATION_HEADER)
+    assert "no world model yet" not in block, block
+    assert "could not be read" not in block
+    assert "(no claims files in 01-claims/; nothing to report)" in block
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
 
 
 def test_a_surveyed_but_untriaged_run_is_not_told_it_was_minted_by_intake_input(tmp_path):
@@ -2190,3 +2479,63 @@ def test_no_line_in_the_services_section_runs_past_a_terminal_width(tmp_path):
     kind_at = next(i for i, row in enumerate(rows) if row.startswith("    signal: "))
     assert "ticket_client_configuration.py:118" in rows[kind_at + 1], rows[kind_at : kind_at + 2]
     assert rows[kind_at + 1].startswith("      "), rows[kind_at + 1]
+
+
+def test_gate_0_reports_the_deferrals_as_their_own_group(tmp_path):
+    """The design's own argument, applied to the surface that carries it: collapsing
+    defer into decline would tell the operator 68 inputs were judged useless, and
+    showing neither tells them nothing at all. The group is separate from the
+    declines and says which phase and which kinds."""
+    run = phase_run_through_intake(tmp_path)
+    page = brief.gate_brief(run, 0)
+    assert brief.DEFERRED_HEADER in page
+    section = page[page.index(brief.DEFERRED_HEADER) :]
+    assert "trace-json" in section
+    # The two facts a human needs in order to overturn the deferral, on the page.
+    assert "trace" in section and "phase 1" in section
+    # And it is not filed under a decline reason code, which is what the design
+    # forbids: the deferred candidate must not appear in the declines group.
+    declines = page[page.index("Declines, by reason code") : page.index(brief.DEFERRED_HEADER)]
+    assert "trace-json" not in declines
+
+
+def test_gate_0_omits_the_deferred_group_when_nothing_was_deferred(tmp_path):
+    """The negative control. A header with an empty body on every phaseless run
+    would train a reader to skip it, which is how the one run that does defer
+    something gets skipped too."""
+    run = build_toy_run(tmp_path, upto="intake")
+    assert brief.DEFERRED_HEADER not in brief.gate_brief(run, 0)
+
+
+def test_gate_1_says_the_world_model_is_incomplete_by_declaration(tmp_path):
+    """Gate 1 reviews an inference about the target, and a reader ratifying a
+    contradiction tally needs to know it is a floor rather than a count."""
+    run = phase_run_through_seal(tmp_path)
+    page = brief.gate_brief(run, 1)
+    assert "phase 1" in page
+    assert "trace" in page
+    assert "floor rather than a count" in page
+
+
+def test_gate_1_omits_the_incompleteness_note_on_a_phaseless_run(tmp_path):
+    """The other direction, and the one that makes the note mean something: a full
+    run's gate 1 must not tell a reader its tallies are floors."""
+    run = build_toy_run(tmp_path, upto="reconcile-seal")
+    assert "floor rather than a count" not in brief.gate_brief(run, 1)
+
+
+@pytest.mark.parametrize("bad", ["one", ["trace"], 7, None])
+def test_gate_brief_still_exits_zero_on_a_malformed_phase_block(tmp_path, bad):
+    """A report is never a gate. Gate 0 explicitly invites a hand-edited record, so a
+    phase block that is not an object must render as its own absence rather than
+    raising -- and every shape a hand-edit produces is checked, not just a string."""
+    run = phase_run_through_intake(tmp_path)
+    triage = read_json(run.triage)
+    triage["phase"] = bad
+    write_json(run.triage, triage)
+    page = brief.gate_brief(run, 0)
+    assert isinstance(page, str) and page
+    # The defers are still listed -- they are dispositions, not a function of the
+    # block -- and the declaration line degrades to what it could actually read.
+    assert brief.DEFERRED_HEADER in page
+    assert "(no kind recorded)" in page[page.index(brief.DEFERRED_HEADER) :]
