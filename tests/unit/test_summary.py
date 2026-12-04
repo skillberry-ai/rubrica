@@ -8,6 +8,8 @@ exercising the common path.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import os
 import re
@@ -2091,6 +2093,61 @@ def test_utilisation_absent_reads_differently_from_the_no_world_model_absence(tm
     assert (one.what, one.why) != (other.what, other.why)
 
 
+def test_utilisation_names_one_unreadable_claims_file_and_stops_reading_complete(tmp_path):
+    """One claims file that is not JSON: the numbers stand, and the file is named.
+
+    Reproduced before the fix: with `notes-md.json` holding `{broken`, the page read
+    "91.7% -- 11 of 12 claims cited. Every input with claims contributed..." and
+    never mentioned notes-md, while `gate-brief --gate 1` on the same run said one
+    claims file was not counted. The page and the gate must read the same key.
+    """
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    (run.claims_dir / "notes-md.json").write_text("{broken", encoding="utf-8")
+    got = summary.utilisation(run)
+    assert isinstance(got, summary.Utilisation), "the readable files still have numbers"
+    assert got.unreadable == ["notes-md.json"]
+    assert all(row["artifact_id"] != "notes-md" for row in got.per_artifact)
+    page = summary.run_summary(run)
+    assert "notes-md.json" in page
+    assert "Every input with claims contributed" not in page, (
+        "'every input' is a claim about an input the page could not read"
+    )
+    assert re.search(r"claims cited, 1 claims file\(s\) unreadable", page), (
+        "the collapsed one-line count must not read complete either"
+    )
+    # A report, not a gate: the CLI still exits 0.
+    assert (
+        cli.main(["run-summary", "--run", str(run.root), "--output", str(tmp_path / "p.html")]) == 0
+    )
+
+
+def test_utilisation_with_every_claims_file_unreadable_is_not_no_world_model_yet(tmp_path):
+    """Every claims file broken, world model intact: a malformation, named.
+
+    Reproduced before the fix: the section said "Not present ... (no world model
+    yet)" on a page whose world-model section showed the sealed world model, which
+    sends a reader to re-run a seal that already ran.
+    """
+    from rubrica.paths import list_json
+
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    names = [path.name for path in list_json(run.claims_dir)]
+    assert len(names) > 1, "the toy run must have several claims files to break"
+    for name in names:
+        (run.claims_dir / name).write_text("{broken", encoding="utf-8")
+    got = summary.utilisation(run)
+    assert isinstance(got, summary.Malformed), "the claims are on disk and unreadable"
+    assert got.why != "no world model yet"
+    for name in names:
+        assert name in got.why
+    page = summary.run_summary(run)
+    assert "no world model yet" not in page
+    assert all(name in page for name in names)
+    assert (
+        cli.main(["run-summary", "--run", str(run.root), "--output", str(tmp_path / "p.html")]) == 0
+    )
+
+
 def test_utilisation_exempts_a_zero_of_zero_input_the_gate_exempts(tmp_path):
     """`uncited` is `check_claim_utilisation`'s predicate, `total and cited == 0`.
 
@@ -3365,24 +3422,167 @@ def test_challenge_before_the_stage_is_absent(tmp_path):
     assert got.what == "05-verdicts/"
 
 
-def test_challenge_carries_the_smoke_report_when_one_was_written(tmp_path):
-    """`smoke` is the report document, or None -- not a boolean.
+def _smoke_report(**over) -> dict:
+    """A report-0.1.json-shaped smoke report over two of the toy's scenarios.
 
-    `build_toy_run` never writes `07-report.json` even at its last checkpoint, so
-    both halves are asserted here: None before smoke ran, and the document's own
-    fields after, since a `bool(path.exists())` would satisfy the second half
-    alone.
+    Hand-built rather than produced by `smoke_run`, which launches agents: the
+    builder under test reads a document, and what wrote it is not its concern.
+    `scn-open` is a task the oracle passes, `scn-blocked` one it fails.
     """
+    doc = {
+        "schema_version": "0.1",
+        "run_id": "run-toy",
+        "agents": [
+            {"role": "weak_baseline", "model": "no-tools-stub", "notes": "no tools"},
+            {"role": "oracle", "model": "golden-replay"},
+        ],
+        "tasks": [
+            {
+                "scenario_id": "scn-open",
+                "results": [
+                    {"role": "weak_baseline", "scored": True, "reward": 0.0},
+                    {"role": "oracle", "scored": True, "reward": 1.0},
+                ],
+                "all_pass": False,
+                "all_fail": False,
+            },
+            {
+                "scenario_id": "scn-blocked",
+                "results": [
+                    {"role": "weak_baseline", "scored": True, "reward": 0.0},
+                    {"role": "oracle", "scored": True, "reward": 0.5},
+                ],
+                "all_pass": False,
+                "all_fail": False,
+            },
+        ],
+        "summary": {
+            "mean_reward_by_role": {"weak_baseline": 0.0, "oracle": 0.75},
+            "all_pass_tasks": 0,
+            "all_fail_tasks": 0,
+            "oracle_failures": 1,
+            "unscoreable": 0,
+        },
+        "verdict": "healthy",
+    }
+    doc.update(over)
+    return doc
+
+
+def test_smoke_before_the_stage_is_absent(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    got = summary.smoke(run)
+    assert isinstance(got, summary.Absent)
+    assert got.what == "07-report.json"
+
+
+def test_smoke_reads_the_verdict_means_and_the_failing_tasks(tmp_path):
     from rubrica.artifacts import write_json
 
     run = build_toy_run(tmp_path / "runs", upto="challenge")
-    assert summary.challenge(run).smoke is None
-    write_json(run.report, {"schema_version": "0.1", "checked": 4, "failures": []})
-    assert summary.challenge(run).smoke == {
-        "schema_version": "0.1",
-        "checked": 4,
-        "failures": [],
-    }
+    write_json(run.report, _smoke_report())
+    got = summary.smoke(run)
+    assert isinstance(got, summary.Smoke)
+    assert got.verdict == "healthy"
+    assert got.mean_reward == {"weak_baseline": 0.0, "oracle": 0.75}
+    assert got.oracle_failures == 1
+    assert [a.role for a in got.agents] == ["weak_baseline", "oracle"]
+    # Both directions of the per-task rule, so a builder that marked every task
+    # failed, or none, is caught: the count alone is satisfied by either.
+    assert [t.scenario_id for t in got.tasks if t.oracle_failed] == ["scn-blocked"]
+    assert got.tasks[0].rewards == {"weak_baseline": 0.0, "oracle": 1.0}
+
+
+def test_smoke_counts_an_unscored_oracle_as_a_failure(tmp_path):
+    """`smoke.summarize`'s rule: an unscoreable oracle is an oracle failure."""
+    from rubrica.artifacts import write_json
+
+    doc = _smoke_report()
+    # The reward is kept: with it dropped, the not-a-number rule catches the task
+    # too, and the `scored` half of the rule was measured surviving its deletion.
+    doc["tasks"][0]["results"][1] = {"role": "oracle", "scored": False, "reward": 1.0}
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    write_json(run.report, doc)
+    got = summary.smoke(run)
+    assert got.tasks[0].oracle_failed
+    assert got.tasks[0].rewards["oracle"] is None
+
+
+def test_smoke_on_an_unreadable_report_is_malformed_not_absent(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    run.report.write_text("{not json", encoding="utf-8")
+    got = summary.smoke(run)
+    assert isinstance(got, summary.Malformed)
+    assert got.what == "07-report.json"
+
+
+def test_smoke_tolerates_wrong_shapes_inside_a_readable_report(tmp_path):
+    """A hand-edited report is still a report: no field shape may raise."""
+    from rubrica.artifacts import write_json
+
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    write_json(
+        run.report,
+        _smoke_report(summary="nope", tasks="nope", agents=[1, "x"], verdict=None),
+    )
+    got = summary.smoke(run)
+    assert isinstance(got, summary.Smoke)
+    assert got.tasks == [] and got.agents == [] and got.mean_reward == {}
+    html = summary.run_summary(run)
+    assert "<h2>Smoke result</h2>" in html
+
+
+def test_render_shows_the_smoke_result_as_tables_not_a_python_dump(tmp_path):
+    """The defect this section replaced: `str()` of nested dicts on the page."""
+    from rubrica.artifacts import write_json
+
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    write_json(run.report, _smoke_report())
+    html = summary.run_summary(run)
+    assert "{'" not in html and "[{" not in html
+    assert "reference agent (given the answer)" in html
+    assert '<a href="06-suite/scn-blocked/">scn-blocked</a>' in html
+    # And the answer block carries the verdict, ahead of every section.
+    glance = html[html.index('<div class="glance">') : html.index('<details class="sec"')]
+    assert "healthy" in glance
+    assert "1 result(s) where the reference agent did not pass" in glance
+
+
+def test_flags_fire_smoke_not_healthy_and_oracle_failures(tmp_path):
+    from rubrica.artifacts import write_json
+
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    write_json(run.report, _smoke_report(verdict="broken_labels"))
+    fired = {f.id_: f for f in summary.flags(run)}
+    assert "broken_labels" in fired["smoke-not-healthy"].headline
+    assert "answer labels" in fired["smoke-not-healthy"].detail
+    assert fired["oracle-failures"].detail.startswith("scn-blocked -- ")
+
+
+def test_flags_do_not_fire_smoke_flags_on_a_healthy_clean_report(tmp_path):
+    from rubrica.artifacts import write_json
+
+    doc = _smoke_report()
+    doc["summary"]["oracle_failures"] = 0
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    write_json(run.report, doc)
+    ids = {f.id_ for f in summary.flags(run)}
+    assert "smoke-not-healthy" not in ids
+    assert "oracle-failures" not in ids
+    # And with no report at all: a run that has not smoked has no smoke verdict.
+    run.report.unlink()
+    ids = {f.id_ for f in summary.flags(run)}
+    assert not ids & {"smoke-not-healthy", "oracle-failures"}
+
+
+def test_flags_do_not_fire_smoke_not_healthy_on_an_unrecorded_verdict(tmp_path):
+    from rubrica.artifacts import write_json
+
+    doc = _smoke_report()
+    del doc["verdict"]
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    write_json(run.report, doc)
+    assert "smoke-not-healthy" not in {f.id_ for f in summary.flags(run)}
 
 
 def test_challenge_on_an_unreadable_verdicts_dir_is_malformed_not_absent(tmp_path):
@@ -3678,6 +3878,30 @@ def test_flags_fire_coverage_halted(tmp_path):
     assert "halted_no_progress" in fired["coverage-halted"].headline
 
 
+@pytest.mark.parametrize(
+    ("verdict", "words"),
+    [
+        ("continue", "Round loop stopped before coverage converged"),
+        ("halted_no_progress", "the last round added no coverage"),
+        ("halted_round_cap", "the round limit was reached"),
+    ],
+)
+def test_coverage_halted_says_what_the_verdict_means(tmp_path, verdict, words):
+    """`continue` is not a halt: the loop had room and somebody stopped it.
+
+    Measured on an autotrade run, the flag read "Coverage ended continue".
+    """
+    from rubrica.artifacts import read_json, write_json
+
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    doc = read_json(run.coverage_latest)
+    doc["verdict"] = verdict
+    write_json(run.coverage_latest, doc)
+    headline = {f.id_: f for f in summary.flags(run)}["coverage-halted"].headline
+    assert words in headline
+    assert verdict in headline, "the verdict word stays findable in the document"
+
+
 def test_flags_do_not_fire_coverage_halted_on_converged(tmp_path):
     from rubrica.artifacts import read_json
 
@@ -3904,6 +4128,8 @@ def _stray_claims_doc() -> dict:
 # copies would have gone out of step -- the count in
 # `test_render_states_every_flag_with_its_threshold` was a bare `7`.
 _EVERY_FLAG_ID: tuple[str, ...] = (
+    "smoke-not-healthy",
+    "oracle-failures",
     "low-utilisation",
     "uncited-artifacts",
     "unresolved-contradictions",
@@ -3954,6 +4180,8 @@ def _run_with_every_flag(tmp_path, monkeypatch) -> RunPaths:
     understated["minimum_tool_calls_found"] = 2
     write_json(run.verdict("scn-open"), understated)
     (run.root / "01-goals.json.tmp.5.abc").write_text("{}", encoding="utf-8")
+    # smoke-not-healthy and oracle-failures: one report does both.
+    write_json(run.report, _smoke_report(verdict="degenerate_trivial"))
     # stage-record-incomplete needs no edit: build_toy_run mints an empty
     # manifest.stages.
     return run
@@ -4128,6 +4356,28 @@ def test_render_states_an_absence_rather_than_omitting_the_section(tmp_path):
     # the heading and nothing else, so the absence under it is pinned too: the
     # section's whole content on this run is the stated absence.
     assert "Not present: 02-scenarios.json" in html
+
+
+def test_render_opens_a_malformed_section_and_leaves_an_absent_one_closed(tmp_path):
+    """An unreadable artifact must not sit behind a click; a missing one may."""
+    run = build_toy_run(tmp_path / "runs", upto="challenge")
+    run.report.write_text("{not json", encoding="utf-8")
+    html = summary.run_summary(run)
+    assert '<details class="sec" open><summary><h2>Smoke result</h2>' in html
+    run.report.unlink()
+    html = summary.run_summary(run)
+    assert '<details class="sec"><summary><h2>Smoke result</h2>' in html
+
+
+def test_render_leads_with_an_answer_block_on_a_partial_run(tmp_path):
+    """How far a run got is the first thing on the page, ahead of every section."""
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    html = summary.run_summary(run)
+    glance = html[html.index('<div class="glance">') : html.index('<details class="sec"')]
+    assert "<b>extract</b>" in glance
+    assert "next stage: reconcile-subjects" in glance
+    assert "not smoke-tested yet" in glance
+    assert "not reached yet" in glance
 
 
 def test_render_on_an_empty_directory_still_produces_a_page(tmp_path):
@@ -4601,7 +4851,7 @@ def test_render_names_every_round_with_its_verdict_and_cells(tmp_path):
     run = build_toy_run(tmp_path / "runs", upto="challenge")
     got = summary.coverage(run)
     html = summary.run_summary(run)
-    assert f"Coverage ended <b>{got.terminal_verdict}</b>" in html
+    assert f"Last coverage verdict: <b>{got.terminal_verdict}</b>" in html
     for row in got.rounds:
         # The two cells asserted as an adjacent pair, not one at a time. Measured:
         # the toy run has covered == total == 4, so dropping the numeric class from
@@ -5218,6 +5468,23 @@ def test_cli_exits_clean_on_a_lone_surrogate_in_an_artifact(tmp_path, capsys):
     assert r"\udcff" in page
 
 
+@contextlib.contextmanager
+def _skip_if_the_filesystem_refuses_non_utf_8_names():
+    """Skip, rather than fail, when the *setup* cannot create a non-UTF-8 name.
+
+    macOS APFS refuses such a name outright (`OSError` errno 92, `EILSEQ`), so on a
+    Mac the two tests below died before `run-summary` ever ran. Only that errno is a
+    skip: any other `OSError` is a real setup failure and still raises. Linux CI,
+    whose filesystems take the bytes, runs both tests in full.
+    """
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno == errno.EILSEQ:
+            pytest.skip(f"this filesystem (e.g. macOS APFS) refuses non-UTF-8 names: {exc}")
+        raise
+
+
 def test_cli_exits_clean_on_a_stray_temp_file_whose_name_is_not_utf_8(tmp_path):
     """C2(b): `run.root.iterdir()` surrogate-escapes a non-UTF-8 filename.
 
@@ -5226,7 +5493,8 @@ def test_cli_exits_clean_on_a_stray_temp_file_whose_name_is_not_utf_8(tmp_path):
     reason the fix is one decision in `esc` rather than three at three sources.
     """
     run = build_toy_run(tmp_path / "runs", upto="intake")
-    (run.root / os.fsdecode(b"x.json.tmp.1.\xff\xfe")).write_bytes(b"{}")
+    with _skip_if_the_filesystem_refuses_non_utf_8_names():
+        (run.root / os.fsdecode(b"x.json.tmp.1.\xff\xfe")).write_bytes(b"{}")
     assert cli.main(["run-summary", "--run", str(run.root)]) == 0
     page = (run.root / "run-summary.html").read_text(encoding="utf-8")
     assert "orphaned temp file(s)" in page, "the flag is what carries the name onto the page"
@@ -5239,7 +5507,8 @@ def test_cli_exits_clean_on_a_run_directory_whose_name_is_not_utf_8(tmp_path):
     source: no artifact, no stray file, and the page still could not be written.
     """
     root = tmp_path / os.fsdecode(b"run-\xff\xfe")
-    root.mkdir()
+    with _skip_if_the_filesystem_refuses_non_utf_8_names():
+        root.mkdir()
     assert cli.main(["run-summary", "--run", str(root)]) == 0
     page = (root / "run-summary.html").read_text(encoding="utf-8")
     assert page.startswith("<!doctype html>")
@@ -5390,7 +5659,7 @@ def test_render_heads_the_holes_column_ref_because_a_hole_can_name_a_goal(tmp_pa
     assert "goal:goal-refund" in html
     # The heading count and the matrix count are over different sets, and the page
     # has to say so where a reader compares them.
-    assert "over different sets and need not agree" in html
+    assert "need not match the cell count above" in html
 
 
 def test_render_labels_which_denominator_the_coverage_prose_means(tmp_path):
@@ -5405,7 +5674,7 @@ def test_render_labels_which_denominator_the_coverage_prose_means(tmp_path):
     # "sizing denominator" in html` stayed green with the prose reverted, because
     # the note alone satisfied it.
     assert ", sizing denominator " in html
-    assert "expected hop-depth slots, less blocked cells" in html
+    assert "expected hop-depth slots, minus blocked cells" in html
     # The world model's own record is still rendered under its own name, so the two
     # senses are distinguishable rather than merged.
     assert "<h3>Denominator</h3>" in html
@@ -5490,3 +5759,56 @@ def test_the_page_renders_the_deferred_table_only_when_there_are_defers(tmp_path
     # deferred block at all rather than an empty one.
     plain = build_toy_run(tmp_path / "plain", upto="intake")
     assert "Deferred to a later phase" not in summary_html.render(plain)
+
+
+def test_coverage_carries_the_three_drivability_counts(tmp_path):
+    """The coverage section says how much of the matrix an agent can
+    drive, in capabilities and cells, by the same rule gate 1 and gate 2 use."""
+    from rubrica import brief
+    from rubrica.artifacts import read_json, write_json
+
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    world = read_json(run.world_model)
+    caps = {cap["id"]: cap for cap in world["capabilities"]}
+    caps["cap-get-ticket"]["binding"] = {"tool": "GET /tickets/{id}", "fixed_args": {}}
+    extra = dict(caps["cap-find-tickets"], id="cap-unbound-extra", binding=None)
+    extra["outcome_classes"] = extra["outcome_classes"][:1]
+    world["capabilities"].append(extra)
+    write_json(run.world_model, world)
+
+    got = summary.coverage(run).drivability
+    assert got == [
+        (brief.DRIVABLE, 1, len(caps["cap-find-tickets"]["outcome_classes"])),
+        (brief.OFF_TOOL, 1, len(caps["cap-get-ticket"]["outcome_classes"])),
+        (brief.UNBOUND, 1, 1),
+    ]
+    assert got == brief.drivability_counts(read_json(run.world_model))
+
+    html = summary.run_summary(run)
+    assert "<h3>Drivability</h3>" in html
+    assert "bound, but not to an agent tool" in html
+    assert "Drivability not computed" not in html
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    ["not json", "[]", None],
+    ids=["bad-json", "not-an-object", "unreadable"],
+)
+def test_coverage_drivability_is_not_computed_on_an_unreadable_world_model(tmp_path, corrupt):
+    """A report: a world model it cannot read costs the drivability table, never
+    the page and never the exit code, and is said rather than rendered as zeros."""
+    if corrupt is None and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    if corrupt is None:
+        run.world_model.chmod(0o000)
+    else:
+        run.world_model.write_text(corrupt)
+    out = tmp_path / "page.html"
+    try:
+        assert summary.coverage(run).drivability is None
+        assert cli.main(["run-summary", "--run", str(run.root), "-o", str(out)]) == 0
+    finally:
+        run.world_model.chmod(0o644)
+    assert "Drivability not computed: no readable world model." in out.read_text()

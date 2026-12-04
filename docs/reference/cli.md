@@ -25,6 +25,10 @@ Required: `--corpus PATH` (repeatable), `--runs-dir RUNS_DIR`, `--target-name
 TARGET_NAME`, `--target-interface TARGET_INTERFACE`, `--objective
 {breadth,depth}`.
 
+A blank (empty or whitespace-only) `--corpus`, `--runs-dir` — here and on `intake --input` — or `--run` on any subcommand exits 2 rather than meaning the current folder.
+
+The same holds for `intake --input`, `check-skills --skills-dir`, and `--output` on `run-summary` and `target-brief`: a blank value exits 2 and writes nothing.
+
 Optional: `--objective-note OBJECTIVE_NOTE`, `--scope-note SCOPE_NOTE`,
 `--exclude GLOB` (repeatable), `--max-rounds MAX_ROUNDS`, `--max-scenarios
 MAX_SCENARIOS`, `--max-candidates MAX_CANDIDATES`, `--max-catalogue-bytes
@@ -50,6 +54,36 @@ same `request` copied verbatim into its own shard, and the value rides in
 model that will do its best with an unfamiliar word.
 Intake is code and no repair prompt can rewrite a manifest, so the value a run
 is minted with is the value it keeps.
+
+**`--corpus` takes a folder or a single file.** A folder is walked whole, with
+the filters `excluded` records. A file is catalogued as named: its folder joins
+`request.corpus_roots` so `intake` resolves it like any other candidate, only the
+named files under that folder are catalogued, and the file is listed in
+`request.seed_files`. Every `--corpus` path is made absolute before it is
+recorded, so `request.corpus_roots` and `request.seed_files` hold absolute paths
+and `intake` finds the same files whichever folder it runs from. A named file skips the filters that judge a file by where it
+sits — version control, vendored folders, `.gitignore`, `--exclude` — because a
+human pointed at it; it still goes through the ones that judge what it is, so a
+named binary or lockfile is recorded in `excluded` rather than catalogued. A
+`--corpus` path that is neither a file nor a folder, or a named file that cannot
+be opened, exits 2. So does a walked folder whose own `.gitignore` exists but cannot
+be read, or is not a regular file (a FIFO, a device, a link to one), because
+surveying under ignore rules nobody could read would catalogue the files git
+ignores; a missing `.gitignore` means no rules, and a byte that is not UTF-8
+spoils only its own line. An empty or whitespace-only `--corpus` value exits 2 as well
+and mints no run, rather than being read as the current folder — an unset
+variable in a caller's script would otherwise catalogue wherever it ran from.
+So does a `--corpus` path that is, or sits inside, a `.git`,
+`.hg` or `.svn` folder — `--corpus repo/.git` would otherwise catalogue the
+repository's own `config` (where remote credentials live) as evidence. The check
+reads the path as given and the path it resolves to, so a symlink into such a
+folder is refused too. Version-control folder names are matched regardless of
+capital letters, here and in the walk's `vcs_metadata` filter, because on a
+case-insensitive volume `.GIT` is the same folder as `.git`. Inside a walked folder, a
+symlinked file whose target lies outside that folder is not read; it is recorded
+in `excluded` as `symlink_outside_root`. A symlink to a file inside the folder is
+kept. A named file that is itself a symlink is resolved first, and its target is
+catalogued as the named file, under the target's own folder.
 
 Prints the new run directory.
 
@@ -154,6 +188,18 @@ only remaining findings are waived exits 0 with those lines still on stdout. A
 `waivers.json` that is malformed or unreadable is exit 2 here rather than a
 finding: a person wrote that file, so there is no stage to hand a repair prompt
 to.
+
+A run sealed before the drivable rule narrowed to tools listed in `services`
+(see [`score-seal`](#rubrica-score-seal) for the rule) and whose world model has
+a `services` key fails here, exit 1, until it is re-sealed and re-scored: its
+sealed `denominator.capability_cells` still counts cells bound to a tool not
+listed in `services`, and its matrix still scores them. Such runs are not
+grandfathered. When the sealed number is exactly what the older rule gives, the
+one `/denominator/capability_cells` finding on `01-world-model.json` says so and
+names the fix — re-run `rubrica reconcile-seal`, then `score` and `score-seal` —
+and each `matrix scores undrivable cell` finding on those cells points at it
+rather than repeating it. `gate-brief --gate 2` prints one line saying the same.
+`score` is a prompt stage, so the fix costs a paid dispatch.
 
 ```bash
 rubrica check-refs --run runs/run-20260806-123005
@@ -386,7 +432,12 @@ capability × outcome-class cell and every goal, because round 1 has no coverage
 report and that is the normal shape rather than a missing file. Drivable, not
 declared: a capability with no `binding.tool` cannot be closed by proposing at
 all, since `emit.call_spec` has no tool name to build the call from, so offering
-the cell spends a round on a scenario `emit` will drop. Goals are not filtered,
+the cell spends a round on a scenario `emit` will drop. When the world model
+carries a `services` list (even `[]`), a `binding.tool` must also be exactly the
+name of a tool in `services[].tools[]` — no prefix or case folding — or the cell
+is undrivable too: a binding to an HTTP route or a function is a call no agent can
+make. A world model with no `services` key keeps the older any-`binding.tool`
+rule. Goals are not filtered,
 so a world model with no binding anywhere still has a worklist for as long as it
 declares a goal.
 
@@ -501,9 +552,12 @@ a second composition, so the two cannot drift.
 
 The hole list is the one place this command adds to what score wrote. The
 capability matrix scores the **drivable** cells only — those whose capability
-declares a `binding.tool` — so for every other declared cell this command writes
-a computed `unreachable` hole saying the capability declares none and `emit`
-cannot turn it into a tool call. Matrix plus holes therefore still account for
+declares a `binding.tool`, and, when the world model carries `services`, one that
+names a tool there exactly — so for every other declared cell this command writes
+a computed `unreachable` hole. Its justification says either that the capability
+declares no `binding.tool` and `emit` cannot turn it into a tool call, or that the
+binding names something that is not a tool in `services` (an HTTP route or a
+function, for example). Matrix plus holes therefore still account for
 every cell the world model declares, which is what keeps a narrowed denominator a
 denominator rather than a silent cap. It is computed rather than asked of the
 prompt because binding absence is a fact on disk and not a judgment, and a hole
@@ -706,10 +760,12 @@ Appends one timestamped decision to the run's `decisions.md`.
 
 Required: `--run RUN`, `--note NOTE`.
 
-A note that is empty, whitespace-only, or contains a newline is refused at
+A note that is empty, whitespace-only, or contains a line break is refused at
 exit 2: a blank entry records that a decision was made and not what it was,
-and an embedded newline would corrupt a format every reader parses one line
-per entry.
+and a line break would corrupt a format every reader parses one line per
+entry. "Line break" means any character Python's `str.splitlines()` breaks at
+-- `\r`, `\x85` and U+2028 as well as `\n` -- because that is how the console
+reads `decisions.md`, and it counts at the end of the note too.
 
 Prints the `decisions.md` path.
 
@@ -736,7 +792,17 @@ Composes the existing reports into the reading surface at one of the four
 human gates: the objective verdict and grouped declines at gate 0; the reconcile
 sweep, the capabilities the coverage denominator excludes, claim utilisation per
 input, read coverage per reconcile pass, the implied suite size and one block per
-service at gate 1; the coverage matrix at gate 2; the verdict tally at gate 3.
+service at gate 1; the coverage matrix and the drivability counts at gate 2; the
+verdict tally at gate 3.
+
+Gate 2's **drivability** block splits the world model's capabilities three ways —
+drivable (bound to a tool an agent has), bound but not to an agent tool, and
+unbound — and gives each class in capabilities and in cells, so a reader approving
+the matrix sees how much of it an agent can actually drive rather than finding the
+skew in the emitted suite. It uses the same rule as gate 1's excluded-capability
+block and the coverage denominator, so the three cannot disagree. A world model
+that is missing, not JSON, or unreadable prints "not computed" in place of the
+numbers, and the brief still exits 0.
 
 Gate 0 renders more than the others because it is the one gate held before any
 downstream stage has read the corpus: the objective verdict, then the waivers in
@@ -775,7 +841,12 @@ first and shown even at zero. Both sweep numbers print either way: "12 subjects
 swept, 0 contradictions" is a strong claim about the corpus and has to be legible
 as one rather than rendered as silence. The sweep reports counts, not the
 contradictions themselves, so a non-zero `unresolved` is the cue to open
-`01-contradictions/`. The world model's gaps and triage's open deficiencies
+`01-contradictions/`. A `01-subjects.json` that is present but unreadable is
+said to be unreadable, naming `rubrica validate --stage reconcile-subjects`,
+rather than rendered as "no subject cover yet"; the same split holds at gate 3,
+where a verdict file that does not read as a JSON object is named beneath the
+tally and counted in its header as not counted, so the tally never looks
+complete over a broken verdict. The world model's gaps and triage's open deficiencies
 follow, each listed by its id and its prose statement, since pairing them is a
 human's call and no mechanical check exists for it. One block per **service**
 closes the content, described in its own paragraph below. The brief then closes by
@@ -803,8 +874,10 @@ or carries no readable rows is named as such rather than omitted, and a run with
 no partial carrying an accounting at all says so instead.
 
 Gate 1 also lists **the capabilities the coverage denominator excludes** — every
-capability declaring no `binding.tool`, with the cells it would have added, its
-`operation`, and the inputs whose claims it rests on. Its timing is what makes it
+capability declaring no `binding.tool`, or (when the world model carries
+`services`) bound to a name that is not a tool there, with the cells it would have
+added, its `operation`, the inputs whose claims it rests on, and for a bound one
+the name it is bound to. Its timing is what makes it
 matter, not uniqueness: the same exclusion surfaces twice more, and both are too
 late to act on. `score-seal` writes one `unreachable` hole per undrivable cell into
 the round's coverage document, which a reader meets at gate 2, and `emit` names a
@@ -837,8 +910,12 @@ shape cannot express, and telling those apart is semantic — so the operation a
 the citing inputs are printed and the grouping is left to the reader. The remedy
 is named, because a reader at this gate is the last person who can act on it: add
 `binding.tool` and `binding.fixed_args`, or accept the reduced surface and record
-that decision. A world model in which *nothing* is drivable is called out
-separately and loudly, in a fenced banner: with no binding anywhere and no goal
+that decision; for a capability bound to a name that is not a tool in
+`services`, point `binding.tool` at the exact name of one, or correct `services`.
+A world model in which *nothing* is drivable is called out
+separately and loudly, in a fenced banner, which says which of the two causes it
+is — "bound, but not to any tool in services" apart from "declares no
+`binding.tool`" — and never says none declare one when they do: with no binding anywhere and no goal
 left to close, `propose-batches` prints the same `no closable holes` a genuinely
 converged round prints and exits 0, and gate 1 is the last place a human can tell
 those two apart. The banner states that condition rather than asserting the halt,
@@ -915,7 +992,13 @@ rubrica gate-brief --run runs/run-20260806-123005 --gate 1
 ### `rubrica claim-utilisation`
 
 Reports each input artifact's share of claims the world model actually
-cites — cited count, total count, and percent, per artifact.
+cites — cited count, total count, and percent, per artifact. A claims file
+that is listed but does not read as a JSON object (broken JSON, a top-level
+array, a file that cannot be opened) gets no row; its file name goes in an
+`unreadable` list instead, so the input is named rather than silently missing.
+That key appears only when some file was unreadable, and gate 1's brief shows
+the same files under its utilisation block, pointing at
+`rubrica validate --stage extract`.
 
 Required: `--run RUN`.
 
@@ -934,12 +1017,29 @@ rubrica claim-utilisation --run runs/run-20260806-123005
 
 ### `rubrica run-summary`
 
-Renders one run directory as a single self-contained HTML page: the stage spine,
-the manifest's inputs and per-stage record, the objective verdict and grouped
-dispositions, world-model counts and claim utilisation, the coverage
-progression with both of `latest.json`'s matrices &mdash; capability cells, and
-goals by hop depth &mdash; one line per scenario joined to its verdict and
-emitted package, and the rule-based flags.
+Renders one run directory as a single self-contained HTML page — the whole-run
+view for anyone not driving the run from the console. It opens with an **at a
+glance** block that answers the questions a teammate opening the run asks first:
+the last stage that produced output and the next one, whether the suite works
+(the smoke verdict in words, mean reward per agent, and how many results the
+reference agent did not pass), how many scenarios were judged and emitted, the
+last coverage verdict with cells and goals covered, and the world-model counts
+with claim utilisation. The rule-based flags follow, open.
+
+Every other section is collapsed under its heading and a one-line count, and
+holds the full detail: the smoke result (verdict, mean reward per role, the
+agents, the tasks the reference agent did not pass, and every task's rewards);
+the challenge tally and emitted packages; one line per scenario joined to its
+verdict and package; the coverage progression with both of `latest.json`'s
+matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
+same drivable / bound-but-not-to-an-agent-tool / unbound counts gate 2 shows, in
+capabilities and cells, read from the world model ("not computed" when it cannot
+be read); world-model counts;
+claim utilisation; gaps; contradictions; the manifest's inputs; the objective
+verdict; grouped dispositions; deficiencies; `decisions.md`; the run record
+(limits and the per-stage model, effort and skill hash); the stage spine; and a
+glossary of the project's terms. A section whose artifact is present but
+unreadable renders open, so a defect is never behind a click.
 
 Required: `--run RUN`. Optional: `-o PATH` / `--output PATH` — where to write
 the page, defaulting to `<run>/run-summary.html`.
@@ -960,6 +1060,13 @@ array counts `0`, while one whose key the document does not carry at all renders
 conforming sealed model omits — an empty array there says a pass looked and found no
 tools, and an absent key says no pass ran. The output is derived rather than
 an artifact: no schema, outside the numbered contract, and read by no stage.
+
+The flags lead with the run's result. `smoke-not-healthy` fires when the smoke
+verdict is anything but `healthy`, and `oracle-failures` when the report counts
+any result the reference agent did not pass, naming those tasks — each a
+comparison of fields the report already holds. `coverage-halted` words its
+headline by verdict, so a last verdict of `continue` reads as a round loop
+stopped before coverage converged rather than as a halt.
 
 Its flags read the waivers too. An input whose claims nothing cites raises the
 `uncited-artifacts` flag, and a [waiver](#rubrica-waive) for it takes it out of
@@ -1053,7 +1160,19 @@ and `diff-runs`, `run-summary` and `gate-brief` all read those. Absent means the
 default the batch partition uses, so setting it here is how a smaller budget for
 a probe run gets onto the record rather than into an argument nobody kept.
 
+`--reason` follows `decide`'s rule for a note: empty, whitespace-only, or
+containing a line break (any character `str.splitlines()` breaks at) is refused
+at exit 2, before anything is written.
+
 Prints the manifest path.
+
+The manifest is written first and `decisions.md` second, and the two writes are
+not transactional. If the `decisions.md` append fails — a read-only file, say —
+the new limit **is already in the manifest and in effect**, so the exit 2 names
+each limit with its old and new value, says the `decisions.md` note is missing,
+and prints the line to add by hand, rather than reading as "nothing happened".
+The order is deliberate: the other way round would leave `decisions.md`, which
+is append-only, asserting a change that never happened.
 
 ```bash
 rubrica set-limit --run runs/run-20260806-123005 --max-scenarios 200 \
@@ -1070,7 +1189,13 @@ screen. A waived finding a reader could no longer see would be a mute button
 rather than a record.
 
 Required: `--run RUN`, `--check CHECK`, `--subject SUBJECT`, `--remedy REMEDY`,
-`--reason REASON`. Prints the new waiver's id.
+`--reason REASON`. Prints the new waiver's id. A `--reason` that is empty,
+whitespace-only, or contains a line break is refused at exit 2 with nothing
+written, by the same rule `decide` applies to a note. A `--subject` that
+contains a line break is refused the same way, because it is written into the
+same `decisions.md` line; it is not stripped, since it is the key a finding is
+matched on. `--check` and `--remedy` are limited to fixed lists, so neither can
+carry one.
 
 `--check` accepts only the checks that consult the waiver registry —
 `waivers.WAIVABLE_CHECKS`, one row today, `claim-utilisation`. A check absent
@@ -1171,6 +1296,19 @@ longer be attributed to a stage.
 
 Prints one task directory per emitted scenario, then findings (if any) on
 exit 1.
+
+Each finding names the upstream artifact to change, and an instance with any
+finding gets no package. Against `04-instances/<sid>/expected.json`, a
+`tool_called` assertion or a trajectory operation is refused when its capability
+declares no binding (`declares no binding`), or — when the world model carries
+`services` — when its `binding.tool` is not exactly a `services[].tools[].name`
+(`bound to a tool the agent does not have`). The second uses the same rule as the
+coverage denominator, as a backstop for a scenario that claims such a capability
+anyway or a gate-1 hand edit that let one through: a test for an HTTP route or a
+function is one no agent can pass. A world model with no `services` key is not
+held to it, and a `tool_not_called` assertion is not either, since asserting the
+agent never calls a tool it does not have is trivially true rather than wrong.
+Both are exit `1`, a repairable stage defect.
 
 ```bash
 rubrica emit --run runs/run-20260806-123005
@@ -1289,7 +1427,23 @@ Required: `--run RUN`, `--gold PATH`. An example two-task benchmark:
 Writes `measurement/recall.json` and `measurement/recall.md`. Prints only the
 `recall.md` path on stdout, because stdout is the findings channel; the
 rendered markdown goes to stderr, where a human reads it and no machine
-parser is affected. Exits 1 if any gold task went unmatched.
+parser is affected. Exits 1, with one summary line per cause, if any of these holds:
+
+- `02-scenarios.json` could not be read, so no recall was measured (the recall
+  is `null`, not `0.00`);
+- one or more gold tasks went unmatched, even if the rest matched;
+- one or more generated tasks are `spurious`, meaning they add no coverage axis
+  beyond the gold set, even if every gold task matched.
+
+A gold task and a generated task can pair only when they share a goal and their
+capability cells overlap by at least half. Each pairs with at most one
+partner, and the pairing chosen is the one that matches the **most** gold tasks
+— not the first good pair found — so a gold task that could be matched is never
+reported unmatched. Among pairings of equal size the larger total overlap wins,
+then the smaller ids, so the same inputs always give the same result.
+
+Task ids in the gold file must be unique: a file that repeats one is refused
+with exit 2, naming the repeated id, and nothing is written.
 
 ```bash
 rubrica compare-gold --run runs/run-20260806-123005 --gold gold.json

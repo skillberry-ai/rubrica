@@ -4,9 +4,11 @@
 # Run against everything:
 #   uv run pre-commit run --all-files
 #
-# This is local enforcement, NOT a fourth gate. The three gates stay three --
-# `make test`, `make check`, `rubrica check-skills` -- and nothing here is required
-# to pass for a change to land. CONTRIBUTING.md says the same thing to a reader.
+# This is NOT a fourth gate. The three gates stay three -- `make test`,
+# `make check`, `rubrica check-skills` -- and nothing here is required to pass for a
+# change to land. CI's `pre-commit` job runs every hook over the whole tree and
+# reports red, but the ruleset does not require it. CONTRIBUTING.md says the same
+# thing to a reader.
 repos:
   # The rev must equal the ruff `uv.lock` resolves, and
   # tests/unit/test_precommit_config.py fails when it does not. `pyproject.toml`
@@ -19,7 +21,7 @@ repos:
   # `ruff format --check` then rejected, and the two fought over every commit
   # touching an affected file.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.1
+    rev: v0.17.2
     hooks:
       - id: ruff
         name: ruff (lint + autofix)
@@ -82,7 +84,7 @@ repos:
       - id: bandit
         name: bandit (SAST)
         args: [-c, pyproject.toml]
-        files: ^src/
+        files: ^(src|console/rubrica_console)/
 
   # Conventional Commit subjects, which `scripts/lib/release-notes.sh` reads to
   # build each CHANGELOG section.

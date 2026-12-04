@@ -63,7 +63,7 @@ in CI while this file claims it does.
 
 ## `make live` is not one of them
 
-`make live` dispatches a model against the `live`-marked tests, gated by
+`make live` runs the `live`-marked tests, gated by
 `RUBRICA_LIVE` and the `live` pytest marker. Running it against the
 recordings already committed in the repo is free — that's what the three
 gates exercise indirectly, since they never touch `live` tests at all.
@@ -81,22 +81,28 @@ uv run pre-commit install --hook-type commit-msg   # the Conventional Commit che
 uv run pre-commit run --all-files                  # to check the whole tree now
 ```
 
-**The hooks are not a fourth gate, and nothing in CI runs them.** The gates stay
-the three above; a change lands or does not on those. What the hooks buy is
-catching locally what the gates would catch later, plus three checks the gates do
-not make at all:
+**The hooks are not a fourth gate.** The gates stay the three above; a change
+lands or does not on those. CI's `pre-commit` job runs every hook with
+`--all-files` and shows red on a PR when one fails, but it is a separate job from
+`check` and the ruleset does not require it, so a red hook run is a signal rather
+than a block. It exists because hooks installed locally only see staged files: a
+change that never ran `--all-files` once landed three failing hooks on `main` with
+every gate green. What the hooks buy is catching what the gates would catch later,
+plus three checks the gates do not make at all:
 
 - **shellcheck** over every script in `scripts/`, `scripts/lib/` included. This is
   the only tool in the project that reads shell — `SECURITY.md` records that CodeQL
   does not, and `dispatch-stage.sh` passes credentials to a dispatched model.
-- **bandit** over `src/`. The four findings this tree has are annotated at their
-  sites with `# nosec <id>` above a `# bandit <id> --` line giving the reason. Write
-  the reason on its own line: `# nosec` parses everything after the id as more ids,
-  so prose on the directive line makes bandit warn.
-- **detect-secrets** against `.secrets.baseline`. The 50 entries in that baseline
-  are all SHA-256 digests from fixtures and one digest of the empty string — no
-  credential detector fires on this tree. Re-scan with
-  `detect-secrets scan --baseline .secrets.baseline` when you add a fixture.
+- **bandit** over `src/` and `console/rubrica_console/`. Every finding this tree has
+  is annotated at its site with `# nosec <id>` beneath a `# bandit <id> --` comment
+  giving the reason. Write the reason on its own line: `# nosec` parses everything
+  after the id as more ids, so prose on the directive line makes bandit warn.
+- **detect-secrets** against `.secrets.baseline`. Its entries are SHA-256 digests
+  from fixtures, one digest of the empty string, and Secret Keyword hits in the
+  console: the `auth_token`/`api_key` kind names in `credentials.py` and made-up
+  secrets in its tests. None is a real credential. Re-scan with
+  `detect-secrets scan --baseline .secrets.baseline` when you add a fixture or move
+  a baselined line, and audit any entry the re-scan adds before committing it.
 
 Two couplings worth knowing before you edit `.pre-commit-config.yaml`:
 

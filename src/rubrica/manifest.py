@@ -39,6 +39,45 @@ def utc_stamp(now: datetime | None = None) -> str:
     return now.astimezone(UTC).strftime(UTC_FORMAT)
 
 
+def read_manifest(run: RunPaths) -> dict:
+    """manifest.json as a JSON object, or a UsageError naming it.
+
+    manifest.json is intake's code output, so no stage re-dispatch can repair a
+    corrupt one: a list, a string or a number here is the harness pointed at
+    something it cannot act on, which cli.py maps to exit 2. Left unguarded, the
+    caller's first `.get` or `[...]` raised TypeError/AttributeError into cli.py's
+    catch-all and became an exit-1 `[internal]` finding telling the reader to run
+    `validate` -- which never looks at this file.
+    """
+    manifest = read_json(run.manifest)
+    if not isinstance(manifest, dict):
+        raise UsageError(
+            f"manifest.json is a {type(manifest).__name__}, not an object; "
+            f"the manifest at {run.manifest} is corrupt"
+        )
+    return manifest
+
+
+def read_run_id(run: RunPaths) -> str:
+    """The run's `run_id`, refusing a manifest that cannot supply one as exit 2.
+
+    The one door smoke, sample-for-review and compare-gold read the run id
+    through. Each used to index `read_json(run.manifest)["run_id"]` bare, so
+    `[]` or `"hi"` raised TypeError and `{}` raised KeyError -- both exit-1
+    `[internal]` findings, where their own docstrings promised that a directory
+    that is not a run exits 2. A missing file still raises the ArtifactError
+    read_json raises, which cli.py already maps to 2.
+    """
+    manifest = read_manifest(run)
+    run_id = manifest.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        raise UsageError(
+            f"manifest.json has no usable run_id (found {run_id!r}); "
+            f"the manifest at {run.manifest} is corrupt"
+        )
+    return run_id
+
+
 def record_stage(run: RunPaths, *, stage: str, model: str, effort: str, skill: Path) -> None:
     """Merge one stage's model, effort, and skill digest into the manifest.
 
@@ -74,7 +113,13 @@ def record_stage(run: RunPaths, *, stage: str, model: str, effort: str, skill: P
         )
     if not Path(skill).is_file():
         raise UsageError(f"skill file does not exist: {skill}")
-    manifest = read_json(run.manifest)
+    # One level up from the `stages` guard below, and the same reasoning: a
+    # manifest.json that parses but is not an object (a list, a string, a
+    # number) has no `.get`, so the AttributeError fell through to cli.py's
+    # internal-error branch and became exit 1 -- an `[internal]` finding that
+    # spends the orchestrator's one repair attempt on a stage that did nothing
+    # wrong. This is the harness pointed at a manifest it cannot act on: exit 2.
+    manifest = read_manifest(run)
     raw_stages = manifest.get("stages")
     # A hand-edited or corrupt manifest.stages that is present but not a
     # mapping (a list, a string) would make `dict(raw_stages or {})` either
@@ -99,6 +144,23 @@ def record_stage(run: RunPaths, *, stage: str, model: str, effort: str, skill: P
     }
     manifest["stages"] = stages
     write_json(run.manifest, manifest)
+
+
+def has_line_break(text: str) -> bool:
+    """True if `text` holds any character `str.splitlines()` breaks a line at.
+
+    That is wider than `\\n`: `\\r`, `\\x0b`, `\\x0c`, `\\x1c`-`\\x1e`, `\\x85`,
+    U+2028 and U+2029 all count, and the console reads decisions.md with
+    `splitlines()`. A note refusing only `\\n` once let
+    `"not ready yet\\r- x gate 3 approved"` through, and the console then reported
+    a gate 3 approval nobody gave. Comparing against the joined split catches
+    every such character without keeping a list of them by hand.
+
+    Callers pass the *raw* text, before `strip()`: every one of those characters
+    is also whitespace to `strip()`, so testing the stripped text would turn a
+    trailing `\\r` into a silent pass rather than a refusal.
+    """
+    return "".join(text.splitlines()) != text
 
 
 def set_limit(
@@ -178,12 +240,16 @@ def set_limit(
     text = reason.strip()
     if not text:
         raise UsageError("set_limit's reason cannot be empty")
-    if "\n" in text:
+    if has_line_break(reason):
         raise UsageError(
-            "set_limit's reason cannot contain a newline; decisions.md is one line per entry"
+            "set_limit's reason cannot contain a line break; decisions.md is one line per entry"
         )
 
-    manifest = read_json(run.manifest)
+    # The whole-document form of the `limits` guard below, as in `record_stage`:
+    # a manifest.json that is a list, string or number has no `.get`, and the
+    # AttributeError became an exit-1 `[internal]` finding through cli.py's
+    # catch-all. Refused here, before anything is written, as exit 2.
+    manifest = read_manifest(run)
     raw_limits = manifest.get("limits")
     # The same guard `record_stage` applies to `manifest.stages`, for the same
     # reason: a hand-edited or corrupt `limits` that is present but not a mapping
@@ -229,7 +295,22 @@ def set_limit(
     # write a blank note.
     write_json(run.manifest, manifest)
 
-    append_decision(run.decisions, f"- {utc_stamp(now)} set-limit: {'; '.join(changes)} -- {text}")
+    note = f"- {utc_stamp(now)} set-limit: {'; '.join(changes)} -- {text}"
+    try:
+        append_decision(run.decisions, note)
+    except OSError as exc:
+        # The order above is kept; what was wrong here was the silence, as in
+        # `waivers.record`. A read-only decisions.md once surfaced as a bare
+        # `[Errno 13] Permission denied`, exit 2, while the manifest already held
+        # the new limit -- a live, unrecorded change behind a message that reads
+        # as "nothing happened". So the failure names each change (old -> new)
+        # and the exact line a human has to add by hand. Still exit 2: the file
+        # is a human's, and no stage re-dispatch can append to it.
+        raise UsageError(
+            f"the limit WAS changed in {run.manifest} ({'; '.join(changes)}) and is in "
+            f"effect, but {run.decisions} could not be appended to: {exc}. The "
+            f"decisions.md note is missing; add this line by hand: {note}"
+        ) from exc
 
 
 def decide(run: RunPaths, note: str, *, now: datetime | None = None) -> None:
@@ -238,18 +319,19 @@ def decide(run: RunPaths, note: str, *, now: datetime | None = None) -> None:
     An empty note is refused rather than written: a blank entry records that a
     decision was made and not what it was, which is worse than no entry.
 
-    A note containing a newline is refused too. decisions.md is one entry per
-    line (every reader, including this module's own tests, parses it that
-    way), and append_decision only strips a *trailing* newline -- an embedded
-    one would split the entry across two physical lines, one of which has no
-    leading `- <timestamp>` and silently corrupts the append-only format for
-    every line written after it.
+    A note containing a line break is refused too -- any character
+    `str.splitlines()` breaks at, not only `\\n` (see `has_line_break`).
+    decisions.md is one entry per line (every reader, including this module's
+    own tests and the console, parses it that way), and append_decision only
+    strips a *trailing* newline -- an embedded one would split the entry across
+    two physical lines, one of which has no leading `- <timestamp>` and silently
+    corrupts the append-only format for every line written after it.
     """
     text = note.strip()
     if not text:
         raise UsageError("a decision note cannot be empty")
-    if "\n" in text:
+    if has_line_break(note):
         raise UsageError(
-            "a decision note cannot contain a newline; decisions.md is one line per entry"
+            "a decision note cannot contain a line break; decisions.md is one line per entry"
         )
     append_decision(run.decisions, f"- {utc_stamp(now)} {text}")
