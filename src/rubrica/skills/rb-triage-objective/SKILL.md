@@ -147,7 +147,7 @@ rather than an impression to estimate.
 on whether the corpus map, read this coarsely, can carry it: `depth` on a
 corpus map that shows one thin surface is not supported, and neither is
 `breadth` when most of the map's surfaces show only a handful of candidates
-each. If you would have chosen differently, say so in `recommended_objective`
+each. Judge it knowing that triage only admits facts about the agent's own tools, skills and behaviour (platform plumbing is declined as out of scope), so a surface that is mostly plumbing does not support the objective. If you would have chosen differently, say so in `recommended_objective`
 with a `reason`. **You may not act on that recommendation.** You rule against
 the objective you were given regardless of what you would have picked, and a
 human at gate 0 decides whether to change it -- a re-scope this pass performed

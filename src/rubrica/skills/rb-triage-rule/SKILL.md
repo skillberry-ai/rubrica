@@ -213,7 +213,7 @@ A `decline` carries `disposition: "decline"`, `reason` (prose) and a
 | Code | Use it when |
 |---|---|
 | `off_objective` | Real evidence about the target, but not about what this run is for |
-| `out_of_scope` | Belongs to a surface `scope_note` excludes |
+| `out_of_scope` | Not about the agent's tools, skills or behaviour (built-in rule below), or belongs to a surface `scope_note` excludes; name the plumbing in `reason` |
 | `near_duplicate` | An admitted candidate *in this slice* carries the same shape; name it in `reason` |
 | `superseded` | Something more authoritative says the same thing; name it |
 | `implementation_detail` | Describes how, where the objective needs what |
@@ -292,6 +292,20 @@ belongs to), say so in `reason` rather than writing it as if you had compared
 against the whole group: "no duplicate found in this slice; this group is
 also split across s02, s03" is honest about what you checked, and "no
 duplicate exists" is a claim about candidates you never read.
+
+**Only the agent is in scope, on every run.** This rule is built in: it applies
+with or without a `scope_note`. A candidate is in scope only if it states a fact
+about the agent under test's tools (their names, inputs and what they do), its
+skills or prompts, or its behaviour (its decisions, its sub-agent dispatch, what
+it says or records). Everything else is platform plumbing -- gateway, pods,
+Kubernetes and Helm, auth proxy, token service, credential refresh, deployment,
+frontend, storage -- and you decline it with `reason_code` `out_of_scope`, whose
+`reason` names the plumbing it belongs to. A `scope_note` may narrow this
+further and may never widen it. The escape hatch of "Separate the target from the harness" (in the Output section) still holds: a file about
+plumbing that is the only place the agent's own behaviour is written down (a
+design record of its research prompts, say) may be admitted, and its `reason`
+must say which claim about the agent it should yield. It is not an automatic
+decline.
 
 **Step 3 -- note any surface your slice shows that the objective pass did not
 already predict.** Compare what your candidates are evidence *about* against
