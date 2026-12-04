@@ -30,8 +30,11 @@ way for goals. How many cells are *counted* is fixed by
 `denominator.capability_cells` before the first round runs, so "coverage" here
 always means a fraction of a frozen set — never a judgment that enough tests
 exist. **Declared and counted are not the same set.** Only the cells whose
-capability declares a `binding.tool` are drivable through the target, and only
-those are scored; the rest are declared, unscored, and accounted for as computed
+capability declares a `binding.tool` are drivable through the target — and, when
+the world model carries a `services` list (even `[]`), only those whose
+`binding.tool` is exactly the name of one of `services[].tools[]`; a world model
+with no `services` key keeps the older rule, any `binding.tool`. Only drivable
+cells are scored; the rest are declared, unscored, and accounted for as computed
 `unreachable` holes. A cell that is not covered is recorded as a `hole` either
 way, with a reason for why not.
 
@@ -60,8 +63,10 @@ they choose to model the thing.
 
 ## corpus
 
-The directory roots `rubrica survey` walks, recorded verbatim in
-`request.corpus_roots` (`src/rubrica/schema/catalogue-0.1.json`). It is the only
+The folders and files `rubrica survey` reads: a folder is walked whole, a file is
+read as named. The folders are recorded in `request.corpus_roots`, and the named
+files, each under its own folder there, in `request.seed_files`
+(`src/rubrica/schema/catalogue-0.1.json`). It is the only
 thing a run ever sees of the target's own files, and it is read exactly once:
 `survey` catalogues what it finds, the `triage-*` family rules on the
 catalogue, and
@@ -70,8 +75,10 @@ nothing downstream of `intake` opens the corpus again.
 A file can fail to reach `extract` two different ways, and the difference is
 load-bearing. `survey` *excludes* it mechanically, recording a `path` and one
 `exclusion_reason` — `gitignored`, `vcs_metadata`, `binary`, `lockfile`,
-`vendored`, `duplicate`, `unreadable`, or `operator_excluded` — and it never
-becomes a candidate at all. `rb-triage-rule` *declines* a candidate as a
+`vendored`, `duplicate`, `unreadable`, `operator_excluded`, or
+`symlink_outside_root` (a symlink whose target is outside the corpus folder it
+was found in, or cannot be found at all, so the target is never opened) — and it
+never becomes a candidate at all. `rb-triage-rule` *declines* a candidate as a
 judgment,
 under one of the `decline_reason` codes. An exclusion is arithmetic; a decline
 is the thing gate 0 exists to review.
@@ -94,7 +101,9 @@ about the corpus.
 The coverage denominator, computed once by `reconcile-seal` — code, not a
 prompt — and frozen at a `version` for the rest of the run.
 `denominator.capability_cells` counts the **drivable** capability × outcome-class
-pairs, those whose capability declares a `binding.tool`, and `denominator.goals`
+pairs, those whose capability declares a `binding.tool` that, when the world
+model carries a `services` list, is exactly the name of a tool in it (with no
+`services` key, any `binding.tool` counts), and `denominator.goals`
 counts goals (`src/rubrica/schema/world-model-0.1.json`). Goals are not narrowed:
 a goal is closable with no binding anywhere. Every later coverage report
 carries the same `denominator_version` it was computed against, so a round

@@ -2092,6 +2092,61 @@ def test_utilisation_absent_reads_differently_from_the_no_world_model_absence(tm
     assert (one.what, one.why) != (other.what, other.why)
 
 
+def test_utilisation_names_one_unreadable_claims_file_and_stops_reading_complete(tmp_path):
+    """One claims file that is not JSON: the numbers stand, and the file is named.
+
+    Reproduced before the fix: with `notes-md.json` holding `{broken`, the page read
+    "91.7% -- 11 of 12 claims cited. Every input with claims contributed..." and
+    never mentioned notes-md, while `gate-brief --gate 1` on the same run said one
+    claims file was not counted. The page and the gate must read the same key.
+    """
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    (run.claims_dir / "notes-md.json").write_text("{broken", encoding="utf-8")
+    got = summary.utilisation(run)
+    assert isinstance(got, summary.Utilisation), "the readable files still have numbers"
+    assert got.unreadable == ["notes-md.json"]
+    assert all(row["artifact_id"] != "notes-md" for row in got.per_artifact)
+    page = summary.run_summary(run)
+    assert "notes-md.json" in page
+    assert "Every input with claims contributed" not in page, (
+        "'every input' is a claim about an input the page could not read"
+    )
+    assert re.search(r"claims cited, 1 claims file\(s\) unreadable", page), (
+        "the collapsed one-line count must not read complete either"
+    )
+    # A report, not a gate: the CLI still exits 0.
+    assert (
+        cli.main(["run-summary", "--run", str(run.root), "--output", str(tmp_path / "p.html")]) == 0
+    )
+
+
+def test_utilisation_with_every_claims_file_unreadable_is_not_no_world_model_yet(tmp_path):
+    """Every claims file broken, world model intact: a malformation, named.
+
+    Reproduced before the fix: the section said "Not present ... (no world model
+    yet)" on a page whose world-model section showed the sealed world model, which
+    sends a reader to re-run a seal that already ran.
+    """
+    from rubrica.paths import list_json
+
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    names = [path.name for path in list_json(run.claims_dir)]
+    assert len(names) > 1, "the toy run must have several claims files to break"
+    for name in names:
+        (run.claims_dir / name).write_text("{broken", encoding="utf-8")
+    got = summary.utilisation(run)
+    assert isinstance(got, summary.Malformed), "the claims are on disk and unreadable"
+    assert got.why != "no world model yet"
+    for name in names:
+        assert name in got.why
+    page = summary.run_summary(run)
+    assert "no world model yet" not in page
+    assert all(name in page for name in names)
+    assert (
+        cli.main(["run-summary", "--run", str(run.root), "--output", str(tmp_path / "p.html")]) == 0
+    )
+
+
 def test_utilisation_exempts_a_zero_of_zero_input_the_gate_exempts(tmp_path):
     """`uncited` is `check_claim_utilisation`'s predicate, `total and cited == 0`.
 
@@ -5673,3 +5728,56 @@ def test_clipped_marks_one_character_past_the_boundary_and_not_the_boundary(tmp_
     assert "&hellip;" not in summary_html._clipped(exact), "a cell that fits is not clipped"
     assert summary_html._clipped(exact) == exact
     assert "&hellip;" in summary_html._clipped(over)
+
+
+def test_coverage_carries_the_three_drivability_counts(tmp_path):
+    """The coverage section says how much of the matrix an agent can
+    drive, in capabilities and cells, by the same rule gate 1 and gate 2 use."""
+    from rubrica import brief
+    from rubrica.artifacts import read_json, write_json
+
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    world = read_json(run.world_model)
+    caps = {cap["id"]: cap for cap in world["capabilities"]}
+    caps["cap-get-ticket"]["binding"] = {"tool": "GET /tickets/{id}", "fixed_args": {}}
+    extra = dict(caps["cap-find-tickets"], id="cap-unbound-extra", binding=None)
+    extra["outcome_classes"] = extra["outcome_classes"][:1]
+    world["capabilities"].append(extra)
+    write_json(run.world_model, world)
+
+    got = summary.coverage(run).drivability
+    assert got == [
+        (brief.DRIVABLE, 1, len(caps["cap-find-tickets"]["outcome_classes"])),
+        (brief.OFF_TOOL, 1, len(caps["cap-get-ticket"]["outcome_classes"])),
+        (brief.UNBOUND, 1, 1),
+    ]
+    assert got == brief.drivability_counts(read_json(run.world_model))
+
+    html = summary.run_summary(run)
+    assert "<h3>Drivability</h3>" in html
+    assert "bound, but not to an agent tool" in html
+    assert "Drivability not computed" not in html
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    ["not json", "[]", None],
+    ids=["bad-json", "not-an-object", "unreadable"],
+)
+def test_coverage_drivability_is_not_computed_on_an_unreadable_world_model(tmp_path, corrupt):
+    """A report: a world model it cannot read costs the drivability table, never
+    the page and never the exit code, and is said rather than rendered as zeros."""
+    if corrupt is None and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    if corrupt is None:
+        run.world_model.chmod(0o000)
+    else:
+        run.world_model.write_text(corrupt)
+    out = tmp_path / "page.html"
+    try:
+        assert summary.coverage(run).drivability is None
+        assert cli.main(["run-summary", "--run", str(run.root), "-o", str(out)]) == 0
+    finally:
+        run.world_model.chmod(0o644)
+    assert "Drivability not computed: no readable world model." in out.read_text()
