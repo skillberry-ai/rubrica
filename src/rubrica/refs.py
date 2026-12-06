@@ -56,7 +56,7 @@ from rubrica.paths import (
     stored_name_collisions,
 )
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
-from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
+from rubrica.suite.verify import DATA_KINDS, JUDGE_KINDS, TRAJECTORY_KINDS
 from rubrica.utilisation import claim_utilisation
 from rubrica.waivers import waived_subjects
 
@@ -4195,6 +4195,36 @@ def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
                 report_invariant("", f"invariant {invariant['id']}: {violation}")
 
 
+def _judge_pointer_is_anchored(seed: dict, seed_pointer: str) -> bool:
+    """Does an llm_judge's seed_pointer name something in this seed? Three cases pass.
+
+    1. It resolves: a record, a field, a whole collection -- a positive fact.
+    2. Its parent is a list and it is exactly one past the end
+       (`/collections/jobs/2` over two jobs): "the record that is not there",
+       which is how a criterion about an absence names the collection it is
+       about. Any further index is a typo, not an absence.
+    3. Its parent is an object at depth >= 3 -- a record inside
+       `/collections/<c>/<i>` -- and the last segment is a non-empty key that
+       record lacks: "the field this record does not have". The floor is what
+       keeps `/collections/<missing>` (depth 2, a collection the seed does not
+       declare) and `/<typo>` (depth 1) out, since both parents are objects too.
+       The empty key is refused because `/collections/jobs/0/` is a trailing-slash
+       typo for the record itself, and accepting it would anchor a criterion at a
+       field name no seed can carry.
+
+    Everything else names nothing in this seed, so check_instances reports it.
+    """
+    if resolve_pointer(seed, seed_pointer) is not UNSET:
+        return True
+    parent_pointer, _, last = seed_pointer.rpartition("/")
+    parent = resolve_pointer(seed, parent_pointer)
+    if isinstance(parent, list):
+        return last == str(len(parent))
+    if isinstance(parent, dict):
+        return last != "" and len(parent_pointer.split("/")) - 1 >= 3
+    return False
+
+
 def _check_reachability(
     report, world: dict, seed: dict, expected: dict, scenario_caps: set[str]
 ) -> None:
@@ -4222,6 +4252,21 @@ def _check_reachability(
                     f"{pointer}/capability_id",
                     f"asserts a call to {capability_id}, which the scenario does not claim in "
                     "capability_refs; coverage would credit cells this test does not exercise",
+                )
+            continue
+        if kind in JUDGE_KINDS:
+            # A criterion is not a seed value, so no substring rule applies. It must
+            # still be anchored: at a record (a positive fact), one past the last
+            # record of a list, or at a missing field of an existing record. A
+            # missing collection, a far-past-the-end index and a root-level typo
+            # name nothing in this seed. Layer 2 checks references only.
+            seed_pointer = assertion["grounded_in"]["seed_pointer"]
+            if not _judge_pointer_is_anchored(seed, seed_pointer):
+                report(
+                    f"{pointer}/grounded_in/seed_pointer",
+                    f"{seed_pointer} does not resolve in this scenario's seed and is not an "
+                    "absence inside an existing collection or record (one past the last "
+                    "record, or a missing field of a record)",
                 )
             continue
         if kind not in DATA_KINDS:
@@ -4405,6 +4450,78 @@ def check_instances(run: RunPaths) -> list[Finding]:
     return out
 
 
+def _check_judge_checks(report, expected: dict, verdict: dict) -> None:
+    """Exactly one `judge_checks` entry per llm_judge assertion, and none without one.
+
+    The schema can say what an entry looks like and that a false check forbids
+    accept; it cannot say which assertions need one, because that is a fact about
+    expected.json. Without this comparison an adversary that skipped a criterion --
+    or checked the wrong index -- produced a verdict no gate could tell apart from
+    one that had tried every criterion and found them sound, and the judge then
+    graded a criterion nobody had checked was decidable.
+
+    Every finding is filed against the verdict, never expected.json: the remedy is
+    an entry in `rb-challenge`'s own `writes`. An expected.json that is unreadable
+    or not an object is skipped by the caller -- check_instances already reports
+    it against the right file, and blaming the verdict for it would spend the
+    repair attempt on the wrong stage. Entries are read defensively, like the rest
+    of this checker, because nothing orders validate before check-refs.
+    """
+    assertions = expected.get("assertions")
+    if not isinstance(assertions, list):
+        return
+    judge_indices = [
+        i for i, a in enumerate(assertions) if isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+    ]
+    checks = verdict.get("judge_checks")
+    checks = checks if isinstance(checks, list) else []
+    if not judge_indices:
+        if checks:
+            report(
+                "/judge_checks",
+                "the verdict records judge_checks but expected.json carries no llm_judge "
+                "assertion; omit judge_checks or leave it empty",
+            )
+        return
+    seen: dict[int, int] = {}
+    for j, entry in enumerate(checks):
+        if not isinstance(entry, dict):
+            report(f"/judge_checks/{j}", "a judge_checks entry must be an object")
+            continue
+        index = entry.get("assertion_index")
+        pointer = f"/judge_checks/{j}/assertion_index"
+        # bool is an int in Python; True is not an index anybody meant.
+        if not isinstance(index, int) or isinstance(index, bool):
+            report(pointer, f"assertion_index must be an integer, got {index!r}")
+            continue
+        if index in seen:
+            report(
+                pointer,
+                f"assertion_index {index} is already checked by /judge_checks/{seen[index]}; "
+                "record exactly one entry per llm_judge assertion",
+            )
+            continue
+        seen[index] = j
+        if not 0 <= index < len(assertions):
+            report(
+                pointer,
+                f"assertion_index {index} names no assertion: expected.json has {len(assertions)}",
+            )
+        elif index not in judge_indices:
+            kind = assertions[index].get("kind") if isinstance(assertions[index], dict) else None
+            report(
+                pointer, f"assertion_index {index} names a {kind} assertion, not an llm_judge one"
+            )
+    for i in judge_indices:
+        if i not in seen:
+            report(
+                "/judge_checks",
+                f"no judge_checks entry for the llm_judge assertion at /assertions/{i} of "
+                "expected.json; record exactly one per llm_judge assertion, keyed by its "
+                "0-based assertion_index",
+            )
+
+
 def check_verdicts(run: RunPaths) -> list[Finding]:
     """One coherent verdict per instantiated scenario.
 
@@ -4485,6 +4602,10 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     f"adversary needed {found} call(s) but the scenario claims hop_depth "
                     f"{claimed}; the difficulty_understated flag is required",
                 )
+
+        expected = _load(run.expected(sid))
+        if isinstance(expected, dict):
+            _check_judge_checks(report, expected, verdict)
 
     if run.verdicts_dir.is_dir():
         known = set(instantiated)

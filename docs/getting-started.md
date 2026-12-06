@@ -532,6 +532,10 @@ that instance and reports a finding no further stage can clear. The repair is a
 single re-dispatch of `rb-instantiate` for that scenario carrying the
 adversary's objection verbatim, and guide §9 is how that is done.
 
+A scenario with an `llm_judge` assertion needs a judge key at run time
+(`RUBRICA_JUDGE_API_KEY`); [`docs/reference/cli.md`](reference/cli.md) lists the
+settings and what Harbor needs to run such a package.
+
 Running the suite is the next thing and this page does not take that detour:
 `rubrica smoke --run "$RUN" --agents agents.json` needs a roster you author
 yourself, which the pipeline never produces. See

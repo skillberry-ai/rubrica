@@ -8,6 +8,8 @@ almost anything, and no schema can catch that -- the artifact looks identical.
 
 from __future__ import annotations
 
+import re
+
 from rubrica.artifacts import read_json
 from rubrica.skills import SECTIONS, load, section_body, skills_dir
 from rubrica.validate import ARTIFACT_SCHEMAS, STAGE_ARTIFACTS, schema_dir
@@ -338,3 +340,100 @@ def test_the_verdict_table_row_for_an_understated_depth_scopes_its_absolute():
             "can each warrant a genuine re-seed on the same scenario, and a cell read as "
             f"governing downgrades one of those to accept:\n{row}"
         )
+
+
+def test_the_method_turns_a_failed_judge_check_into_a_re_seed():
+    """Each `llm_judge` criterion gets a `judge_checks` entry at step 4, and any
+    `false` among its four checks is a `re-seed`.
+
+    Co-occurrence inside one Method block: the field and the verdict it forces
+    are only actionable stated together. `re-seed` alone is everywhere in this
+    section, and `judge_checks` will also be named in Output, so presence checks
+    over the body would pass with the rule deleted.
+    """
+    owning = [
+        block
+        for block in paragraphs(_method_body())
+        if "judge_checks" in block and "re-seed" in block and "false" in block
+    ]
+    assert owning, (
+        "no single Method block pairs judge_checks with the re-seed a false check forces; "
+        "without it a criterion that mis-scores agents is recorded and then accepted"
+    )
+
+
+def test_blind_answer_satisfies_is_checked_against_the_step_1_answer():
+    """The check that makes the judge audit independent of the author.
+
+    `answer_reference` was written by the party who wrote the criterion, so a
+    criterion tuned to it passes `reference_satisfies` by construction. The
+    answer this stage reached blind, before the oracle was open, is the only
+    independent correct answer in the run -- and only if the check names it.
+
+    Scoped to the *defining sentence* -- the first one of the block that
+    introduces the check -- not to the block: measured, the block-level version
+    stayed green with the tie deleted, because the same bullet mentions step 1
+    again in its sentence about an own-mistake answer.
+    """
+    owning = [
+        block.split(". ", 1)[0]
+        for block in paragraphs(_method_body())
+        if "`blind_answer_satisfies` --" in block
+    ]
+    owning = [sentence for sentence in owning if "step 1" in sentence.lower()]
+    assert owning, (
+        "no Method block ties blind_answer_satisfies to the answer recorded at step 1; "
+        "checked against anything else it is reference_satisfies a second time"
+    )
+
+
+def test_a_refusal_condition_covers_a_failed_judge_criterion():
+    """The pull here is to keep an otherwise clean `accept` by rounding a
+    borderline check up, or to fix the criterion yourself. Section 5 must name
+    the trigger (a `false` judge check) and the action (`re-seed`) together."""
+    owning = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[4]))
+        if "llm_judge" in para and "re-seed" in para and "false" in para
+    ]
+    assert owning, "no Refusal-conditions paragraph pairs a failed llm_judge check with re-seed"
+
+
+def _row_numbers(span: str) -> set[int]:
+    """The row numbers a prose span names: `1 to 4`-style ranges and lone integers."""
+    numbers: set[int] = set()
+    for low, high in re.findall(r"(\d+)\s+(?:to|through)\s+(\d+)", span):
+        numbers.update(range(int(low), int(high) + 1))
+    span = re.sub(r"\d+\s+(?:to|through)\s+\d+", " ", span)
+    numbers.update(int(n) for n in re.findall(r"\d+", span))
+    return numbers
+
+
+def test_the_judge_row_is_one_of_the_rows_that_decide_the_verdict():
+    """The `llm_judge` row is a `re-seed` row, and the sentence that says which
+    rows decide the verdict must count it.
+
+    Found in review: the row was first inserted at position 5, which renumbered
+    the two hop-depth rows while the prose still said "rows 1 to 4 decide the
+    verdict" and "rows 5 and 6" add a flag -- so the judge row was read as a
+    flag row, and "Reserve `re-seed` ... for what rows 1 to 4 describe"
+    contradicted it outright. This computes the row's number from the table
+    itself, so a future insertion that shifts it without updating the sentence
+    goes red.
+    """
+    method = _method_body()
+    table = [line.strip() for line in method.splitlines() if line.lstrip().startswith("|")]
+    data_rows = table[2:]  # header and separator first
+    judge = [i for i, row in enumerate(data_rows, 1) if "llm_judge" in row]
+    assert len(judge) == 1, "the verdict table must carry exactly one llm_judge row"
+    (number,) = judge
+    assert "re-seed" in data_rows[number - 1], "the llm_judge row must be a re-seed row"
+
+    flat = " ".join(method.split())
+    deciding = re.findall(r"([^:.;]*)\bdecide the verdict\b", flat)
+    assert deciding, "the Method must say which table rows decide the verdict"
+    covered = set().union(*(_row_numbers(span) for span in deciding))
+    assert number in covered, (
+        f"the llm_judge row is row {number}, but the sentence naming the rows that decide "
+        f"the verdict covers only {sorted(covered)}; a re-seed row outside it reads as a flag"
+    )

@@ -266,3 +266,44 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
     emitted, findings = emit_run(run)
     assert findings == []
     assert _suite_bytes(run) == with_rule
+
+
+# -- llm_judge ----------------------------------------------------------------
+
+
+def _judged_expected():
+    expected = minimal_expected()
+    expected["assertions"].append(
+        {
+            "kind": "llm_judge",
+            "target": "answer",
+            "value": "the answer names job 90420 as the failing job",
+            "rationale": "the job id has several natural renderings",
+            "grounded_in": {"seed_pointer": "/collections/jobs/0/job_id"},
+        }
+    )
+    return expected
+
+
+def test_a_judge_assertion_reaches_the_contract_without_its_grounding():
+    contract, problems = to_contract(*_parts(expected=_judged_expected()))
+    assert problems == []
+    assert contract["assertions"][2] == {
+        "id": "a2",
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "the answer names job 90420 as the failing job",
+        "rationale": "the job id has several natural renderings",
+    }
+
+
+def test_a_judge_contract_carries_the_question_verbatim():
+    world, scenario, expected = _parts(expected=_judged_expected())
+    scenario = {**scenario, "user_intent": "Which job failed on prod0?\n\n"}
+    contract, _ = to_contract(world, scenario, expected)
+    assert contract["question"] == "Which job failed on prod0?"
+
+
+def test_a_contract_without_judges_has_no_question_key():
+    contract, _ = to_contract(*_parts())
+    assert "question" not in contract

@@ -38,6 +38,25 @@
         ]
       }
     },
+    "judge_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "assertion_index", "decidable", "reference_satisfies",
+          "blind_answer_satisfies", "trap_fails", "note"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "assertion_index": { "type": "integer", "minimum": 0 },
+          "decidable": { "type": "boolean" },
+          "reference_satisfies": { "type": "boolean" },
+          "blind_answer_satisfies": { "type": "boolean" },
+          "trap_fails": { "type": "boolean" },
+          "note": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "notes": { "type": "string", "minLength": 1 }
   },
   "allOf": [
@@ -50,6 +69,24 @@
         "required": ["alternative_answers"],
         "properties": { "alternative_answers": { "minItems": 1 } }
       }
+    },
+    {
+      "if": {
+        "required": ["judge_checks"],
+        "properties": {
+          "judge_checks": {
+            "contains": {
+              "anyOf": [
+                { "properties": { "decidable": { "const": false } }, "required": ["decidable"] },
+                { "properties": { "reference_satisfies": { "const": false } }, "required": ["reference_satisfies"] },
+                { "properties": { "blind_answer_satisfies": { "const": false } }, "required": ["blind_answer_satisfies"] },
+                { "properties": { "trap_fails": { "const": false } }, "required": ["trap_fails"] }
+              ]
+            }
+          }
+        }
+      },
+      "then": { "properties": { "verdict": { "not": { "const": "accept" } } } }
     }
   ],
   "$defs": {

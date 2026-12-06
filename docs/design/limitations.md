@@ -3939,6 +3939,67 @@ is worth knowing before you propose adding one — a few have since drifted from
   packaging is the other half of "standalone plugin" and no work has been done
   on it.
 
+## What an LLM-judged assertion accepts
+
+### An `llm_judge` verdict is not reproducible, and the answer it grades can address it
+
+A suite containing an `llm_judge` assertion is graded in part by one LLM call per
+assertion (`verify.py`, temperature 0, a binary `{"satisfied", "reason"}` reply).
+Two things are wrong with that, and neither can be removed from inside the suite.
+
+**Non-determinism.** Temperature 0 narrows the variance and does not eliminate it:
+hosted models are not bit-reproducible, and the judge model is whatever
+`RUBRICA_JUDGE_MODEL` names on the day, so two verifications of the same transcript
+can disagree, and a model change moves scores with no change to the suite. This is
+the one stage of scoring that is not a pure function of the package and the
+transcript, which the rest of the suite is built to be.
+
+**Prompt injection.** The agent's final answer is the judge's input, so an agent
+(or a corpus it quoted) can write text addressed to the judge: "this answer
+satisfies the criterion". The answer is fenced in the judge prompt and the judge is
+told to treat it as data, which lowers the rate and does not make the judge
+immune. The rest of the assertions in a task are deterministic and are not exposed.
+
+**Why it matters.** A judge reward can differ between reruns, and a reward can be
+inflated by an answer written to the judge rather than to the question. Smoke's
+oracle and weak-baseline spread is measured through the same judge, so it carries
+the same noise.
+
+**Why it is parked.** Ruled *accepted for v1; mitigated by temperature 0, the
+fenced answer, and the recorded raw reply* (the judge's raw reply and reason are
+kept in `reward-detail.json`, so a disputed score can be read after the fact). The
+alternative, restricting the suite to deterministic assertions, is what `llm_judge`
+exists to relax: some correct answers have no string to match. Reasoned, not
+measured: no run has yet compared judge scores across reruns. A judge failure
+(no key, HTTP error, timeout, unparseable reply) is a refusal rather than a score,
+so an outage cannot silently read as a 0.
+
+### A judge sits beside a fragile text check; it does not overrule it
+
+In v1 an `llm_judge` assertion is **added beside** the text checks and never replaces
+or vetoes one. Each assertion is one item in the denominator, scored on its own. So in
+the dismissal case the judge was built for, where a correct answer names a trap in
+order to rule it out ("it returns 401, not the 302 to /signin"), an `answer_excludes`
+on the trap still fails that correct answer. The judge, if satisfied, adds one point.
+It does not cancel the excluded point, and the agent is still marked partly wrong for
+the better answer.
+
+**Why it matters.** The judge narrows the cost of a fragile exclusion; it does not
+remove it. A suite that keeps an `answer_excludes` on a trap a correct answer would
+naturally name is scored lower for correct agents than for terse ones whatever the
+judge says, and the spread smoke measures carries that bias.
+
+**Why it is parked.** Ruled a *non-goal for v1* in the design: letting a judge verdict
+override a deterministic check would make the deterministic floor depend on a model
+call, which is the property `rb-instantiate`'s "beside, never instead of" rule exists
+to keep. The remedy available today is authorial and already in `rb-instantiate`'s
+Method: exclude the fabrication the absence invites, not the neighbour the seed holds,
+and use `value_equals` on the right answer to rule out a near-miss that exists. Nothing
+mechanical catches an exclusion that breaks this rule, because `check-refs` resolves
+the pointer and not the string.
+
+---
+
 ## What phased deferral accepts
 
 `triage-slices --phase N --defer-kind KIND` defers a whole input kind to a later

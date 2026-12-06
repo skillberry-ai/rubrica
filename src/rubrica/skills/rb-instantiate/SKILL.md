@@ -244,9 +244,11 @@ Each assertion carries `kind`, `value` and `rationale`, plus exactly one of
 Each branch of that schema is a closed object, so an assertion carrying the
 wrong one of the two fails validation per assertion rather than being read
 charitably. `target` is optional and is a label for a reader; it is not
-matched against anything. A trajectory kind's `value` is required by the
-schema but is never scored -- write something a human reading the packet can
-use, not a placeholder.
+matched against anything -- except on an `llm_judge`, where `target` is
+required and is shown to the judge beside the criterion, so name what the
+criterion is about ("the blocked ticket"), not a decoration. A trajectory
+kind's `value` is required by the schema but is never scored -- write
+something a human reading the packet can use, not a placeholder.
 
 `trajectory` is `{match, operations}`. Each operation names a `capability_id`
 and the `args` a solution would call it with; `match` is `subset`,
@@ -385,7 +387,7 @@ artifacts that validate and mean nothing.
    scores as failed and neither schema catches it, because the *shape* of the
    assertion is perfectly fine.
 
-   Grounding differs by family, and the two rules are not interchangeable:
+   Grounding differs by family, and the rules are not interchangeable:
 
    - A **data kind** -- `answer_contains`, `answer_excludes`, `value_equals`
      -- carries `grounded_in.seed_pointer`, a JSON Pointer into your own
@@ -394,6 +396,10 @@ artifacts that validate and mean nothing.
      `capability_id` and **no** `grounded_in`. A JSON pointer into seed data
      would be meaningless for it: there is no value in the seed that a call
      having happened corresponds to.
+   - The **judge kind** -- `llm_judge` -- carries `grounded_in.seed_pointer`
+     and **no** `capability_id`, like a data kind, but its `value` is a
+     criterion in prose rather than a string to match, and its `target` is
+     required: the judge reads it as the subject of the criterion.
 
    For `answer_contains` the pointer must resolve to a value containing the
    asserted `value`; for `value_equals` the pointer must resolve to a value
@@ -429,6 +435,51 @@ artifacts that validate and mean nothing.
    correct token, which a near-miss fails -- and say in the assertion's
    `rationale` which near-miss you meant to rule out, since the pointer alone
    cannot show a reader whether an absence was deliberate or a broken pointer.
+
+   **Add an `llm_judge` only where text matching is fragile, and always
+   beside the text checks, never instead of them.** A string search cannot
+   tell an answer that names a trap to rule it out ("it is not the 302
+   redirect") from one that claims it, and it fails a correct value written another way.
+   So add one where that bites: an exclusion a correct answer would naturally
+   name in order to dismiss it, a value with several natural renderings, or
+   an answer longer than a token or two. Leave the text checks in place: they
+   are deterministic and free, the judge is a model call that can be wrong,
+   and a scenario scored by the judge alone has no deterministic floor. An id
+   answer that `value_equals` already checks cleanly needs no judge.
+
+   Write the criterion as one self-contained statement, decidable from the
+   answer text alone. At run time the judge sees only the question, the
+   assertion's `target`, the criterion, and the agent's final answer -- not
+   the seed, not `answer_reference`, not the tool calls -- so the criterion
+   must state the facts it checks, values included, because the judge cannot
+   look them up. Build it from what you already hold: step 1's restated fact
+   is what the answer must claim, and step 2's distractors are the traps it
+   names and excludes -- "states that GET /v2/export with no session cookie
+   returns 401; does not present the 302 redirect to /signin as what that
+   request returns; naming the redirect to rule it out is fine." The 401 alone
+   is a `value_equals` and needs no judge; the judge earns its place on the
+   second clause, because a correct answer here naturally writes "it returns
+   401, not the 302 to /signin", and an `answer_excludes` on "302" marks that
+   answer wrong. Write that last clause out, since it is the case the text
+   checks get wrong. The verdict is binary and counts as one item in the
+   denominator, so check one claim, not the whole oracle.
+
+   Then hold the criterion against step 4: `answer_reference` must satisfy it
+   as written. A criterion your own reference answer fails will fail every
+   correct agent the same way, and `rb-challenge` will send it back for a
+   re-seed. Reword the criterion, never the reference answer -- the reference
+   was read out of the seed and the criterion was not. If no wording works,
+   drop the judge assertion; the text checks beside it still stand.
+
+   Its `seed_pointer` is the record the criterion's fact lives in, and
+   `check-refs` accepts it if it resolves in your seed, or points one past the
+   last record of a list, or names a field an existing record does not carry
+   (`/collections/responses/1/location`) -- the last two for a criterion about
+   an absence, which still never licenses leaving a declared field out
+   (Invariant 2).
+   Nothing compares the criterion with the value at the pointer: whether that
+   record supports the criterion is `rb-challenge`'s judgment, so choose the
+   pointer a reviewer would follow to check it.
 
    Three rules constrain which capability you may name, in an assertion or in
    a trajectory operation. **First:** every `tool_called`, and every
@@ -517,6 +568,10 @@ artifacts that validate and mean nothing.
 8. `answer_reference` is a sentence a person could check against the seed --
    specific enough to be wrong. "The correct ticket is identified" is not
    checkable; a sentence naming the record and the value is.
+
+9. No scenario's assertions are `llm_judge` alone: every `llm_judge` sits
+   beside at least one text check (`answer_contains`, `answer_excludes` or
+   `value_equals`), and `answer_reference` satisfies each criterion.
 
 Before you report done, run `rubrica validate --stage instantiate --run <run>`
 and then `rubrica check-refs --run <run>`, where `<run>` is the run directory

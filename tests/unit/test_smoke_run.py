@@ -314,3 +314,135 @@ def test_a_real_smoke_run_leaves_layer_two_clean(tmp_path):
     run = _run(tmp_path)
     smoke_run(run, _roster(tmp_path))
     assert check_all(run) == []
+
+
+def _add_judge_assertion(run, sid=SID, count=1):
+    """Append `count` llm_judge assertions in the shape emit writes, and the question.
+
+    A real shape, so verify.py accepts the contract: a malformed judge would be
+    refused at _contract_problems and never reach the judging code, which would
+    make every "no call was made" below true for the wrong reason.
+    """
+    from rubrica.artifacts import write_json
+
+    path = run.task_dir(sid) / "tests" / "expected.json"
+    contract = read_json(path)
+    contract["assertions"] = [
+        *contract["assertions"],
+        *(
+            {
+                "id": f"j-{n}",
+                "kind": "llm_judge",
+                "target": "answer",
+                "value": "the answer names job 90420 as the failing job",
+                "rationale": "the job id has several natural renderings",
+            }
+            for n in range(count)
+        ),
+    ]
+    contract["question"] = "Which job failed on prod0?"
+    write_json(path, contract)
+
+
+def _agents_that_must_not_run(tmp_path):
+    """Agents that leave a marker and print nothing -- so no answer.
+
+    An empty answer zeroes the completion gate, and verify.py makes no judge call
+    under a 0 gate: the key in these tests is fake, and that path is what keeps
+    the verifier from ever trying it.
+    """
+    marker = tmp_path / "ran"
+    body = f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    return marker, tuple(_spec(tmp_path, role, body) for role in ROLES)
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_a_judge_suite_without_a_key_exits_2_before_any_agent_runs(tmp_path, monkeypatch, key):
+    from rubrica.errors import UsageError
+
+    if key is None:
+        monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", key)
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    marker, specs = _agents_that_must_not_run(tmp_path)
+    with pytest.raises(UsageError, match="RUBRICA_JUDGE_API_KEY is not set") as err:
+        smoke_run(run, specs)
+    assert str(err.value) == (
+        "the suite contains llm_judge assertions but RUBRICA_JUDGE_API_KEY is not set"
+    )
+    assert not marker.exists()
+    assert not run.report.exists()
+
+
+def test_a_judge_suite_with_a_key_gets_past_the_preflight(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    marker, specs = _agents_that_must_not_run(tmp_path)
+    smoke_run(run, specs)
+    assert marker.exists(), "the agents ran, so the preflight did not refuse"
+    # Scored, not refused: the contract was accepted and the empty answer was
+    # graded 0 without a judge call -- which a fake key could not have survived.
+    for role in ROLES:
+        verifier = run.smoke_dir(role, SID) / "verifier"
+        assert (verifier / "reward.txt").read_text() == "0.0"
+        assert "error" not in read_json(verifier / "reward-detail.json")
+
+
+@pytest.mark.parametrize("judges", [0, 2])
+def test_smoke_gives_the_verifier_the_budget_emit_wrote(tmp_path, monkeypatch, judges):
+    """A judged package's verifier gets the same time Harbor gives it, so smoke
+    cannot time out a package the platform would have scored."""
+    import tomllib
+
+    import rubrica.smoke as smoke
+    from rubrica.emit import VERIFIER_TIMEOUT_SEC
+    from rubrica.suite.verify import JUDGE_TIMEOUT
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k")
+    run = _run(tmp_path)
+    if judges:
+        _add_judge_assertion(run, count=judges)
+    seen = []
+    real = smoke.verify_package
+
+    def spy(task_dir, **kwargs):
+        seen.append(kwargs.get("timeout_sec"))
+        return real(task_dir, **kwargs)
+
+    monkeypatch.setattr(smoke, "verify_package", spy)
+    _, specs = _agents_that_must_not_run(tmp_path)
+    smoke_run(run, specs)
+    budget = VERIFIER_TIMEOUT_SEC + judges * JUDGE_TIMEOUT
+    assert seen == [budget] * len(ROLES)
+    if not judges:
+        toml = tomllib.loads((run.task_dir(SID) / "task.toml").read_text(encoding="utf-8"))
+        assert toml["verifier"]["timeout_sec"] == budget
+
+
+def test_a_suite_without_judges_needs_no_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    report, findings = smoke_run(_run(tmp_path), _roster(tmp_path))
+    assert findings == [], findings
+    assert report["verdict"] == "healthy"
+
+
+@pytest.mark.parametrize(
+    "body", ["{not json", "[1, 2]", '{"assertions": "x"}', '{"assertions": [3]}']
+)
+def test_an_unreadable_expected_json_is_skipped_by_the_judge_scan(tmp_path, monkeypatch, body):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    run = _run(tmp_path)
+    (run.task_dir(SID) / "tests" / "expected.json").write_text(body, encoding="utf-8")
+    report, _ = smoke_run(run, _roster(tmp_path))  # must not raise UsageError or crash
+    assert report is not None
+
+
+def test_a_non_utf8_or_unreadable_expected_json_is_skipped_by_the_judge_scan(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    run = _run(tmp_path)
+    (run.task_dir(SID) / "tests" / "expected.json").write_bytes(b"\xff\xfe\x00")
+    report, _ = smoke_run(run, _roster(tmp_path))
+    assert report is not None

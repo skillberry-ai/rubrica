@@ -812,3 +812,29 @@ def test_a_verifier_that_writes_invalid_utf8_is_scored_not_a_crash(tmp_path):
     assert (code, note) == (0, "")
     assert reward["reward"] == 1.0
     assert "�" in (base / "verifier-stderr.txt").read_text(encoding="utf-8")
+
+
+def test_the_scrubbed_env_passes_only_the_judge_variables_through():
+    env = scrubbed_env({"RUBRICA_JUDGE_API_KEY": "k", "HOME": "/h", "AWS_SECRET": "s"})
+    assert env["RUBRICA_JUDGE_API_KEY"] == "k"
+    assert "HOME" not in env and "AWS_SECRET" not in env
+    assert env["PYTHONPATH"] == "" and env["PATH"] == "/usr/bin:/bin"
+
+
+def test_the_scrubbed_env_carries_all_four_judge_names_and_omits_unset_ones():
+    from rubrica.smoke import JUDGE_ENV_VARS
+
+    assert JUDGE_ENV_VARS == (
+        "RUBRICA_JUDGE_API_KEY",
+        "RUBRICA_JUDGE_URL",
+        "RUBRICA_JUDGE_FORMAT",
+        "RUBRICA_JUDGE_MODEL",
+    )
+    env = scrubbed_env({name: name.lower() for name in JUDGE_ENV_VARS})
+    assert all(env[name] == name.lower() for name in JUDGE_ENV_VARS)
+    assert not any(name in scrubbed_env({}) for name in JUDGE_ENV_VARS)
+
+
+def test_the_scrubbed_env_defaults_to_the_process_environment(monkeypatch):
+    monkeypatch.setenv("RUBRICA_JUDGE_MODEL", "m-x")
+    assert scrubbed_env()["RUBRICA_JUDGE_MODEL"] == "m-x"

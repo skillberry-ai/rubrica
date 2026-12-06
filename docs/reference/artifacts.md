@@ -1052,7 +1052,14 @@ Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the
 adversary's own `minimum_tool_calls_found` against the scenario's claimed
 `hop_depth`; `check-refs` requires whichever one holds, the schema rejects a
-verdict carrying both, and neither changes the verdict); `notes` (required on
+verdict carrying both, and neither changes the verdict); `judge_checks` (one
+entry per `llm_judge` assertion, keyed by `assertion_index`, its 0-based position
+in the instance's `assertions`, with four booleans — `decidable`,
+`reference_satisfies`, `blind_answer_satisfies`, `trap_fails` — and a `note`;
+absent when the instance has no judge assertion, and the schema rejects `accept`
+beside any `false`; `check-refs` requires exactly one entry per `llm_judge`, each
+`assertion_index` unique and naming an `llm_judge`, and none when there is no
+judge assertion); `notes` (required on
 every verdict — the field `rb-orchestrate` quotes verbatim on a `re-seed`
 re-dispatch, so its wording is what the next attempt actually receives).
 
@@ -1081,6 +1088,15 @@ the world model's `capability_id` — a transcript never shows a capability id).
 An `llm_judge` assertion requires `target`, and a contract carrying one must also
 carry a non-empty top-level `question` (optional otherwise): the verifier refuses a
 judge contract without it, since the judge would be grading an answer blind.
+`emit` copies it from the scenario's `user_intent`, and only when a judge assertion
+exists, so a package without one is unchanged.
+
+`reward-detail.json` records, for each `llm_judge` assertion, the judge's verdict,
+its reason and its raw reply. The judge is one call per assertion at temperature 0,
+and a judge failure (no key, HTTP error, timeout, an unparseable reply, a missing or
+duplicate judge id) is a refusal like the ones below, never a score of 0. An empty
+answer skips judging. The limits of this grader are in
+[`limitations.md`](../design/limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
 
 The verifier **refuses rather than scores** when it cannot trust its inputs:
 it writes no `reward.txt` (so the platform sees a missing reward, not a 0),

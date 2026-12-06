@@ -157,7 +157,7 @@ approval prompt that `claude -p` cannot answer.
 directory you judged and the filename you write), `uniquely_determined`,
 `derivable_without_guessing`, `minimum_tool_calls_found`, `verdict` and
 `notes`. All seven are required; an incomplete verdict is a validation
-failure, not a smaller verdict. Two fields are conditional:
+failure, not a smaller verdict. Three fields are conditional:
 
 - **`alternative_answers`** -- an array of `{answer, world_consistent_reason}`
   objects. Required, with at least one entry, whenever
@@ -173,6 +173,13 @@ failure, not a smaller verdict. Two fields are conditional:
   verdict carrying both**, so a document claiming a scenario is at once
   easier and harder than declared fails `validate` rather than reaching a
   reader.
+- **`judge_checks`** -- one entry per `llm_judge` assertion in
+  `expected.json`, and absent when there is none: `{assertion_index,
+  decidable, reference_satisfies, blind_answer_satisfies, trap_fails,
+  note}`, every field required. `assertion_index` is the 0-based position
+  of the assertion in `expected.json`'s `assertions` array, since those
+  assertions carry no id of their own. Method step 4 says what each check
+  is. **The schema rejects `accept` beside an entry with any `false`.**
 
 `verdict` is one of three values and nothing else: `accept`, `re-seed`,
 `reject`. `minimum_tool_calls_found` is a non-negative integer. Every object
@@ -324,6 +331,46 @@ worth nothing at all unless steps 1 to 3 finished first.
    and against the calls you actually needed. Append what you find to your
    pre-registered notes; revise nothing you wrote before this line.
 
+   **If `assertions` holds an `llm_judge`, check each criterion before you
+   read the table.** At run time a judge model sees only the question, the
+   assertion's `target`, the criterion in its `value`, and the agent's
+   final answer, and returns pass or fail. It never sees the seed or
+   `answer_reference`, so a criterion that is wrong scores every agent
+   wrong and nothing beside it notices. Record one `judge_checks` entry per
+   `llm_judge`, its `assertion_index` the assertion's 0-based position in
+   `assertions`, with four checks and a `note` saying what each rests on:
+
+   - `decidable` -- the criterion can be decided from the answer text
+     alone, given the question and the `target`. One that leans on a fact it
+     does not state ("names the correct ticket") cannot be: the judge has no
+     seed to look the fact up in.
+
+   - `reference_satisfies` -- `answer_reference` satisfies the criterion as
+     written.
+
+   - `blind_answer_satisfies` -- the answer you reached at step 1, as line 1
+     of your notes records it, satisfies the criterion. That answer is the
+     only correct answer in this run written by someone other than the
+     criterion's author, so it is the one test of whether the criterion
+     accepts a correct answer its author did not phrase. The reference
+     passing proves nothing on that score: the criterion was written to fit
+     it. If the comparison above showed your step 1 answer was wrong by your
+     own mistake, a wrong answer failing is the criterion working -- record
+     `true` and say so in the `note`.
+
+   - `trap_fails` -- at least one answer built from a distractor fails the
+     criterion. Take a near-miss you found in step 2, or one the criterion
+     names to exclude, write the answer an agent it fooled would give, and
+     judge that; name the distractor in the `note`. If the world holds no
+     near-miss at all, no answer can be built and the check is `false`.
+
+   Any `false` among the four makes the verdict `re-seed` (or `reject`, if
+   a row below already says so), with the failing criterion named in
+   `notes` by its `assertion_index`, the check it failed, and the rewording
+   that would fix it -- those fields are what `rb-instantiate` receives.
+   You judge the criterion; you never rewrite it. A scenario with no
+   `llm_judge` carries no `judge_checks`.
+
    Then read the verdict off the table:
 
    | Adversary result | Verdict |
@@ -334,6 +381,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    | Disagrees with expected, and you are right | `reject` or `re-seed` |
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
+   | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct
@@ -352,8 +400,8 @@ worth nothing at all unless steps 1 to 3 finished first.
 
    **Rows 5 and 6 are how the hop-depth distribution gets audited by
    something other than the stage that claimed it.** They contribute a
-   *flag*, not a verdict: rows 1 to 4 decide the verdict, and rows 5 and 6
-   add `difficulty_overstated` or `difficulty_understated` on top of
+   *flag*, not a verdict: rows 1 to 4 and 7 decide the verdict, and rows 5
+   and 6 add `difficulty_overstated` or `difficulty_understated` on top of
    whatever that verdict turns out to be. `refs.check_verdicts` recomputes
    the comparison from your own `minimum_tool_calls_found` against your
    scenario's `hop_depth` and reports a missing flag by name in either
@@ -376,7 +424,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    `rb-propose` owns and the orchestrator does not reopen. A `re-seed`
    demanding a `hop_depth` change is a request no stage downstream of
    propose can satisfy, so it would stall the scenario instead of repairing
-   it. Reserve `re-seed` and `reject` for what rows 1 to 4 describe, and
+   it. Reserve `re-seed` and `reject` for what rows 1 to 4 and 7 describe, and
    where an understated depth comes with one of those -- an undeclared
    capability the extra call needs, say -- it is that row that carries the
    verdict, with this flag beside it.
@@ -513,6 +561,17 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   then report whichever way it falls -- but do not treat "the label
   disagrees with me" as evidence against yourself, because the label is the
   thing under test.
+
+- **An `llm_judge` criterion fails one of its four checks.** Verdict
+  `re-seed`, with that check `false` in the criterion's `judge_checks`
+  entry and the criterion named in `notes`. The pull is to round a
+  borderline check up to `true` so an otherwise clean scenario can stay
+  `accept`; the schema cannot see that move, because it rejects only the
+  `false` it is shown. A criterion your step 1 answer fails will fail
+  correct agents who answered the way you did, and the run has no other
+  reader positioned to notice. Do not reword the criterion so it passes --
+  it belongs to `rb-instantiate`, and fixing it would make you the author
+  of the check you were asked to audit.
 
 - **You realise at step 4 that you read `expected.json` earlier than step
   4.** Say so in `notes` and mark the verdict `re-seed`. Do not reconstruct

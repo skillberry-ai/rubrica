@@ -35,13 +35,44 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.refs import binding_is_drivable, service_tool_names
-from rubrica.suite.verify import CONTRACT, DATA_KINDS, DEFAULT_WEIGHTS, TRAJECTORY_KINDS
+from rubrica.suite.verify import (
+    CONTRACT,
+    DATA_KINDS,
+    DEFAULT_WEIGHTS,
+    JUDGE_DEFAULT_MODEL,
+    JUDGE_DEFAULT_URL,
+    JUDGE_KINDS,
+    JUDGE_TIMEOUT,
+    TRAJECTORY_KINDS,
+)
 
 # Harbor task metadata. Pinned rather than discovered: a suite emitted against
 # one Harbor task schema and scored against another is a silent mismatch.
 HARBOR_SCHEMA_VERSION = "1.3"
 DOCKER_IMAGE = "registry.access.redhat.com/ubi9/ubi:latest"
 VERIFIER_TIMEOUT_SEC = 120.0
+# verify.py makes one judge call per llm_judge assertion, sequentially, each bounded
+# by verify.JUDGE_TIMEOUT. A package with N judges can therefore spend N times that
+# on the network before scoring; without this term Harbor would kill the verifier
+# mid-judging and score a slow judge as a verifier crash. Read from verify.py rather
+# than restated, so raising the per-call timeout there widens this budget too.
+JUDGE_CALL_BUDGET_SEC = JUDGE_TIMEOUT
+
+
+def verifier_timeout_sec(judges: int) -> float:
+    """-> the verifier time budget for a package with `judges` llm_judge assertions.
+
+    One definition, because two callers need the same number: _task_toml writes it
+    into the package for Harbor, and smoke.verify_package enforces it when it runs
+    that package's verifier itself. Smoke on a smaller budget than the platform's
+    would report as a timeout a judged package Harbor would have scored.
+    """
+    return VERIFIER_TIMEOUT_SEC + JUDGE_CALL_BUDGET_SEC * judges
+
+
+# The only host a judged verifier may reach: the default judge endpoint. A user who
+# points RUBRICA_JUDGE_URL elsewhere must widen the allowlist in the emitted task.toml.
+JUDGE_ALLOWED_HOSTS = ("api.anthropic.com",)
 AGENT_TIMEOUT_SEC = 600.0
 SUITE_NAME = "rubrica"
 
@@ -181,7 +212,7 @@ def to_contract(
         }
         if "target" in assertion:
             entry["target"] = assertion["target"]
-        if kind in DATA_KINDS:
+        if kind in DATA_KINDS or kind in JUDGE_KINDS:
             assertions.append(entry)
             continue
         if kind in TRAJECTORY_KINDS:
@@ -228,10 +259,14 @@ def to_contract(
         "trajectory": {"match": trajectory_in["match"], "operations": operations},
         "weights": dict(DEFAULT_WEIGHTS),
     }
+    if any(a["kind"] in JUDGE_KINDS for a in assertions):
+        # The judge is shown the same text the agent got (instruction.md), so the
+        # contract carries it; verify.py refuses a judge contract without one.
+        contract["question"] = scenario["user_intent"].rstrip("\n")
     return contract, []
 
 
-def _task_toml(scenario: dict[str, Any], world: dict[str, Any]) -> str:
+def _task_toml(scenario: dict[str, Any], world: dict[str, Any], judges: int = 0) -> str:
     target = world.get("target", {})
     payload = {
         "schema_version": HARBOR_SCHEMA_VERSION,
@@ -254,6 +289,18 @@ def _task_toml(scenario: dict[str, Any], world: dict[str, Any]) -> str:
         "verifier": {"timeout_sec": VERIFIER_TIMEOUT_SEC},
         "agent": {"timeout_sec": AGENT_TIMEOUT_SEC},
     }
+    if judges > 0:
+        payload["verifier"] = {
+            "timeout_sec": verifier_timeout_sec(judges),
+            "env": {
+                "RUBRICA_JUDGE_API_KEY": "${RUBRICA_JUDGE_API_KEY}",
+                "RUBRICA_JUDGE_URL": "${RUBRICA_JUDGE_URL:-" + JUDGE_DEFAULT_URL + "}",
+                "RUBRICA_JUDGE_FORMAT": "${RUBRICA_JUDGE_FORMAT:-anthropic}",
+                "RUBRICA_JUDGE_MODEL": "${RUBRICA_JUDGE_MODEL:-" + JUDGE_DEFAULT_MODEL + "}",
+            },
+            "network_mode": "allowlist",
+            "allowed_hosts": list(JUDGE_ALLOWED_HOSTS),
+        }
     return tomli_w.dumps(payload)
 
 
@@ -451,7 +498,8 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
             shutil.rmtree(task)
         (task / "tests").mkdir(parents=True)
 
-        (task / "task.toml").write_text(_task_toml(scenario, world), encoding="utf-8")
+        judges = sum(1 for a in contract["assertions"] if a["kind"] in JUDGE_KINDS)
+        (task / "task.toml").write_text(_task_toml(scenario, world, judges), encoding="utf-8")
         (task / "instruction.md").write_text(
             scenario["user_intent"].rstrip("\n") + "\n", encoding="utf-8"
         )

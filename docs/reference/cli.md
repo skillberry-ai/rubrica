@@ -1371,6 +1371,36 @@ Both are exit `1`, a repairable stage defect.
 rubrica emit --run runs/run-20260806-123005
 ```
 
+**Packages with an `llm_judge` assertion** also get a `[verifier]` table in
+`task.toml`; a package without one is byte-identical to what it was before. The
+verifier calls an LLM once per judge assertion, so the table carries what that call
+needs:
+
+- `env`: `RUBRICA_JUDGE_API_KEY = "${RUBRICA_JUDGE_API_KEY}"` (no default, so the
+  key is read from the host at run time and never written into the package);
+  `RUBRICA_JUDGE_URL` (default `https://api.anthropic.com/v1/messages`);
+  `RUBRICA_JUDGE_FORMAT` (`anthropic`, the default, or `openai`);
+  `RUBRICA_JUDGE_MODEL` (default `claude-haiku-5-5`).
+- `network_mode = "allowlist"` with `allowed_hosts = ["api.anthropic.com"]`.
+- `timeout_sec = 120 + 30 × <judge assertion count>`.
+
+The verifier never follows a redirect from the judge endpoint: any 3xx is a refusal,
+because urllib would otherwise re-send the request, key header included, to whatever
+host the `Location` names. A judge URL quoted in a refusal has its query string,
+fragment and credentials removed, since `reward-detail.json` is the file that gets
+shared. No judge call is made when the completion gate is already 0 (an errored run
+under `status: ok`, or an empty answer), since the reward is 0 whatever the verdict.
+
+The suite's `tests/expected.json` also gains a top-level `question`, copied from
+the scenario's `user_intent`, so the judge sees what was asked. Running such a
+package under Harbor takes three things the package cannot do for you. Harbor asks
+you to confirm `[verifier.env]`, so an unattended run needs `harbor run -y`. To use
+a gateway instead of Anthropic, set the `RUBRICA_JUDGE_*` variables and pass
+`--allow-verifier-host <host>` so the allowlist admits it. And allowlist mode makes
+Harbor build an egress-control sidecar container that pulls a Docker Hub image, so
+a podman host that enforces short-name resolution needs
+`unqualified-search-registries = ["docker.io"]` in its `registries.conf`.
+
 ### `rubrica smoke`
 
 Runs the emitted suite against an agent roster and writes
@@ -1436,6 +1466,15 @@ the JSON, because "exit 0 with `broken_labels` printed in a file nobody opened"
 is how a broken suite gets shipped. The repair is never a re-run of `smoke`:
 `degenerate_trivial` indicts the scenarios and `broken_labels` indicts the gold
 labels or the verifier.
+
+**Judge suites.** `smoke` passes the four `RUBRICA_JUDGE_*` variables
+(`API_KEY`, `URL`, `FORMAT`, `MODEL`) through to the verifier. When the suite
+contains an `llm_judge` assertion and `RUBRICA_JUDGE_API_KEY` is unset or empty,
+`smoke` exits 2 before any agent runs, since every judged task would otherwise
+refuse after the agents had already been paid for. Each package's verifier runs
+under the same time budget its `task.toml` gives Harbor (`120 + 30 × <judge
+assertion count>` seconds), so smoke does not time out a package the platform
+would have scored.
 
 ## Measuring what a run produced
 

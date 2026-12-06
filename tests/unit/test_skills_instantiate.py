@@ -247,3 +247,137 @@ def test_it_requires_the_discriminating_fact_to_be_copied_verbatim():
     body = load(SKILL).body
     assert "discriminating_fact" in body
     assert "verbatim" in body.lower()
+
+
+# --- llm_judge authoring (method step 5, Invariant 9) ------------------------
+#
+# Each check below is a co-occurrence in one paragraph of the section that owns
+# the rule. Step 5's closed-vocabulary paragraph already names `llm_judge`, so a
+# bare mention of the kind anywhere in Method proves nothing about *how* the
+# skill tells an author to use it.
+
+
+def judge_paragraphs() -> list[str]:
+    """Method paragraphs that talk about the judge's criterion."""
+    return [para for para in paragraphs(method_body()) if "criterion" in para.lower()]
+
+
+def test_it_says_when_to_add_a_judge_assertion():
+    """When, and in what relation to the text checks. A judge assertion added
+    *instead of* a text check removes the deterministic floor from the scenario;
+    one added where text matching is not fragile is a paid model call that
+    measures nothing the matcher did not already.
+    """
+    owning = [
+        para
+        for para in paragraphs(method_body())
+        if "llm_judge" in para and "beside" in para.lower() and "fragile" in para.lower()
+    ]
+    assert owning, (
+        "no Method paragraph says an llm_judge goes *beside* the text checks, and only where "
+        "text matching is fragile"
+    )
+
+
+def test_it_requires_a_self_contained_criterion_built_from_the_distractors():
+    """The judge sees the question, the target, the criterion and the answer --
+    not the seed. A criterion that leans on the seed is undecidable at run
+    time, and one that does not name step 2's traps rules nothing out.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "self-contained" in para.lower() and "distractor" in para.lower()
+    ]
+    assert owning, (
+        "no Method paragraph says the criterion must be self-contained and built from the "
+        "step-2 distractors"
+    )
+    rules_out = ("rule it out", "rule them out")
+    assert any(any(p in para.lower() for p in rules_out) for para in owning), (
+        "that paragraph must say mentioning a trap in order to rule it out is fine -- the case "
+        "text matching gets wrong, and the reason the assertion exists"
+    )
+
+
+def test_the_worked_criterion_earns_its_judge_through_the_dismissal_case():
+    """The example is what an author copies, so it has to show the case the
+    judge exists for. One that opens with an id the same step says
+    `value_equals` handles teaches the author to judge what the matcher already
+    checks. The rule pinned: the paragraph that carries the example says why a
+    text check gets it wrong -- an `answer_excludes` on the trap fails the
+    correct answer that names the trap to dismiss it.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "self-contained" in para.lower() or "build it from" in para.lower()
+    ]
+    assert owning, "no Method paragraph carries the worked criterion"
+    assert any("`answer_excludes`" in para and "`value_equals`" in para for para in owning), (
+        "the worked-criterion paragraph never says which part `value_equals` already covers "
+        "and why an `answer_excludes` on the trap would mark the correct answer wrong"
+    )
+
+
+def test_it_requires_the_reference_answer_to_satisfy_the_criterion():
+    """A criterion the reference answer fails fails every correct agent the same
+    way; rb-challenge would reject it after the fan-out had been paid for.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "answer_reference" in para and "satisf" in para.lower()
+    ]
+    assert owning, "no Method paragraph requires answer_reference to satisfy the criterion"
+
+
+def test_it_states_the_judge_grounding_rule():
+    """check-refs accepts a judge pointer that resolves, or one past a list's
+    last record, or a missing field of an existing record -- and compares
+    nothing about the criterion. The skill must state that rule where the
+    criterion is discussed, not leave the author to infer it from the
+    answer_excludes paragraph.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "seed_pointer" in para and "one past" in para.lower() and "check-refs" in para
+    ]
+    assert owning, "no Method paragraph about the criterion states how its seed_pointer is grounded"
+
+
+def test_it_forbids_a_scenario_of_judge_assertions_alone():
+    """The checkable form, in Invariants, so the author verifies it before
+    reporting done."""
+    owning = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[3]))
+        if "llm_judge" in para and "alone" in para.lower()
+    ]
+    assert owning, "the Invariants section never says a scenario is not llm_judge assertions alone"
+
+
+def test_it_requires_a_target_on_a_judge_assertion():
+    """The schema requires `target` on an llm_judge and the judge is shown it,
+    while Section 2 calls `target` an optional reader's label for every other
+    kind. A model that follows only the general rule omits it and fails
+    validation, or writes it as decoration rather than as judge input. So the
+    exception has to be stated where the assertion shape is (Output), and the
+    judge-kind grounding bullet in Method has to list it as well.
+    """
+    output = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[1]))
+        if "llm_judge" in para and "`target`" in para and "required" in para.lower()
+    ]
+    assert output, (
+        "no Output paragraph says `target` is required on an llm_judge, so the section's "
+        "'target is optional' rule reads as covering it"
+    )
+    bullet = [
+        para
+        for para in paragraphs(method_body())
+        if "judge kind" in para.lower() and "`target`" in para
+    ]
+    assert bullet, "the Method judge-kind grounding bullet does not list `target`"

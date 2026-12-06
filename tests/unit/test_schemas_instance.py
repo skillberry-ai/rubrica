@@ -177,6 +177,74 @@ def test_the_flags_enum_holds_both_difficulty_directions_and_nothing_else(tmp_pa
     assert _findings(tmp_path, "verdict", minimal_verdict(flags=["difficulty_understated"] * 2))
 
 
+def _judge_check(**over):
+    entry = {
+        "assertion_index": 1,
+        "decidable": True,
+        "reference_satisfies": True,
+        "blind_answer_satisfies": True,
+        "trap_fails": True,
+        "note": "states OPS-114; the OPS-141 answer fails it",
+    }
+    entry.update(over)
+    return entry
+
+
+def test_a_verdict_may_carry_judge_checks_and_need_not(tmp_path):
+    """Optional, so every verdict written before llm_judge existed stays valid."""
+    assert _findings(tmp_path, "verdict", minimal_verdict()) == []
+    payload = minimal_verdict(judge_checks=[_judge_check()])
+    assert _findings(tmp_path, "verdict", payload) == []
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "assertion_index",
+        "decidable",
+        "reference_satisfies",
+        "blind_answer_satisfies",
+        "trap_fails",
+        "note",
+    ],
+)
+def test_a_judge_check_entry_requires_every_field(tmp_path, missing):
+    """A check left out is not a check passed: an entry without `trap_fails`
+    would let a criterion every answer satisfies through as if it discriminated."""
+    entry = _judge_check()
+    del entry[missing]
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[entry]))
+
+
+def test_a_judge_check_entry_is_closed_and_its_index_non_negative(tmp_path):
+    extra = _judge_check(criterion="restated")
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[extra]))
+    negative = _judge_check(assertion_index=-1)
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[negative]))
+    empty_note = _judge_check(note="")
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[empty_note]))
+
+
+@pytest.mark.parametrize(
+    "check", ["decidable", "reference_satisfies", "blind_answer_satisfies", "trap_fails"]
+)
+def test_a_failed_judge_check_forbids_accept(tmp_path, check):
+    """The skill's rule, held structurally: one `false` among the four booleans
+    is a criterion that will mis-score agents, so the verdict cannot be `accept`.
+
+    Structural in the same register as the `alternative_answers` condition --
+    it constrains this document's own fields against each other and appeals to
+    no other artifact. Each boolean is tested alone, and the failing entry sits
+    *second* in the array, so a `contains` that only looked at the first item
+    would go red here.
+    """
+    entries = [_judge_check(assertion_index=0), _judge_check(**{check: False})]
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=entries))
+    for verdict in ("re-seed", "reject"):
+        payload = minimal_verdict(verdict=verdict, judge_checks=entries)
+        assert _findings(tmp_path, "verdict", payload) == [], verdict
+
+
 # -- world model: claims on the three child element defs (the read-coverage variance) --
 def _world_with_a_gap() -> dict:
     """The golden world model plus one gap, so all three sites are reachable.

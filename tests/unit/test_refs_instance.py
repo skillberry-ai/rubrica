@@ -634,3 +634,207 @@ def test_check_all_is_clean_on_an_un_challenged_run(tmp_path):
     run = _run(tmp_path)
     assert not run.verdicts_dir.exists()
     assert check_all(run) == []
+
+
+# -- llm_judge grounding --------------------------------------------------
+TOOL_CALLED = minimal_expected()["assertions"][1]
+
+
+def judge_at(pointer):
+    return {
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "the answer names no job outside the failure window",
+        "rationale": "a semantic criterion no substring can express",
+        "grounded_in": {"seed_pointer": pointer},
+    }
+
+
+def _judge_findings(tmp_path, pointer):
+    expected = minimal_expected(assertions=[judge_at(pointer), TOOL_CALLED])
+    return check_instances(_run(tmp_path, expected=expected))
+
+
+def test_a_judge_grounded_at_a_real_record_is_clean(tmp_path):
+    assert _judge_findings(tmp_path, "/collections/jobs/0") == []
+
+
+def test_a_judge_grounded_one_past_a_collection_is_clean(tmp_path):
+    end = len(minimal_seed()["collections"]["jobs"])
+    assert _judge_findings(tmp_path, f"/collections/jobs/{end}") == []
+
+
+def test_a_judge_grounded_at_a_missing_field_of_a_record_is_clean(tmp_path):
+    assert _judge_findings(tmp_path, "/collections/jobs/0/nofield") == []
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "/collections/nope/0",
+        "/collections/jobs/99",
+        "/collections/nope",
+        "/nope",
+        "/collections/jobs/",
+    ],
+)
+def test_a_judge_grounded_nowhere_in_the_seed_is_reported(tmp_path, pointer):
+    findings = _judge_findings(tmp_path, pointer)
+    assert any(
+        "not an absence inside an existing collection or record" in f.message for f in findings
+    )
+    assert any(f.pointer == "/assertions/0/grounded_in/seed_pointer" for f in findings)
+
+
+def test_a_judge_criterion_is_never_substring_checked(tmp_path):
+    pointer = "/collections/jobs/0/job_id"
+    judge = judge_at(pointer)
+    assert judge["value"] not in str(minimal_seed())
+    assert _judge_findings(tmp_path, pointer) == []
+    equals = {**judge, "kind": "value_equals"}
+    findings = check_instances(
+        _run(tmp_path, expected=minimal_expected(assertions=[equals, TOOL_CALLED]))
+    )
+    assert any("does not equal" in f.message for f in findings)
+
+
+def test_a_judge_pointer_with_an_empty_last_segment_on_a_record_is_reported(tmp_path):
+    """`/collections/jobs/0/` names the record's "" field, which no seed record has.
+
+    The depth rule alone accepted it as "a missing field of a record": the parent
+    resolves to a dict at depth 3. An empty key is a typo, not a named absence.
+    """
+    findings = _judge_findings(tmp_path, "/collections/jobs/0/")
+    assert [f.pointer for f in findings] == ["/assertions/0/grounded_in/seed_pointer"]
+
+
+def test_a_judge_pointer_at_a_missing_collection_level_key_is_reported(tmp_path):
+    """Depth 2 (`/collections/<missing>`) is a collection that does not exist, not a
+    missing field of a record -- the depth >= 3 floor is what keeps it out."""
+    findings = _judge_findings(tmp_path, "/collections/nope")
+    assert [f.pointer for f in findings] == ["/assertions/0/grounded_in/seed_pointer"]
+
+
+# -- judge_checks ---------------------------------------------------------
+JUDGE = judge_at("/collections/jobs/0")
+
+
+def _check(index, **over):
+    entry = {
+        "assertion_index": index,
+        "decidable": True,
+        "reference_satisfies": True,
+        "blind_answer_satisfies": True,
+        "trap_fails": True,
+        "note": "the reference meets it, the trap does not",
+    }
+    entry.update(over)
+    return entry
+
+
+def _judged_run(tmp_path, assertions, judge_checks=None):
+    verdict = minimal_verdict()
+    if judge_checks is not None:
+        verdict["judge_checks"] = judge_checks
+    expected = minimal_expected(assertions=assertions)
+    return _run(tmp_path, expected=expected, verdict=verdict)
+
+
+def _judge_check_findings(tmp_path, assertions, judge_checks=None):
+    return [
+        (f.artifact.name, f.pointer, f.message)
+        for f in check_verdicts(_judged_run(tmp_path, assertions, judge_checks))
+    ]
+
+
+def test_one_check_per_judge_assertion_is_clean(tmp_path):
+    assertions = [TOOL_CALLED, JUDGE, {**JUDGE, "value": "the answer names prod0"}]
+    assert _judge_check_findings(tmp_path, assertions, [_check(2), _check(1)]) == []
+
+
+@pytest.mark.parametrize("judge_checks", [None, []])
+def test_no_judge_and_no_checks_is_clean(tmp_path, judge_checks):
+    assert _judge_check_findings(tmp_path, [TOOL_CALLED], judge_checks) == []
+
+
+@pytest.mark.parametrize("judge_checks", [None, []])
+def test_a_judge_assertion_with_no_checks_is_reported(tmp_path, judge_checks):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED, JUDGE], judge_checks)
+    assert findings == [
+        (
+            "scn-001.json",
+            "/judge_checks",
+            "no judge_checks entry for the llm_judge assertion at /assertions/1 of "
+            "expected.json; record exactly one per llm_judge assertion, keyed by its "
+            "0-based assertion_index",
+        )
+    ]
+
+
+def test_one_unchecked_judge_among_two_is_named(tmp_path):
+    assertions = [JUDGE, TOOL_CALLED, JUDGE]
+    findings = _judge_check_findings(tmp_path, assertions, [_check(0)])
+    assert [(p, m.split(";")[0]) for _, p, m in findings] == [
+        (
+            "/judge_checks",
+            "no judge_checks entry for the llm_judge assertion at /assertions/2 of expected.json",
+        )
+    ]
+
+
+def test_a_duplicate_check_is_reported_at_the_second_entry(tmp_path):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED, JUDGE], [_check(1), _check(1)])
+    assert findings == [
+        (
+            "scn-001.json",
+            "/judge_checks/1/assertion_index",
+            "assertion_index 1 is already checked by /judge_checks/0; record exactly one "
+            "entry per llm_judge assertion",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("index", "why"),
+    [
+        (0, "names a tool_called assertion, not an llm_judge one"),
+        (7, "names no assertion: expected.json has 2"),
+    ],
+)
+def test_a_check_not_pointing_at_a_judge_is_reported(tmp_path, index, why):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED, JUDGE], [_check(1), _check(index)])
+    assert findings == [
+        ("scn-001.json", "/judge_checks/1/assertion_index", f"assertion_index {index} {why}")
+    ]
+
+
+def test_checks_without_any_judge_assertion_are_reported(tmp_path):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED], [_check(0)])
+    assert findings == [
+        (
+            "scn-001.json",
+            "/judge_checks",
+            "the verdict records judge_checks but expected.json carries no llm_judge "
+            "assertion; omit judge_checks or leave it empty",
+        )
+    ]
+
+
+def test_an_unreadable_expected_skips_the_judge_check_comparison(tmp_path):
+    """check_instances already reports a missing expected.json against that file; a
+    second finding here would blame the verdict for an instance defect."""
+    run = _judged_run(tmp_path, [TOOL_CALLED, JUDGE])
+    run.expected("scn-001").unlink()
+    assert check_verdicts(run) == []
+
+
+def test_a_verdict_with_malformed_checks_does_not_raise(tmp_path):
+    """Nothing orders validate before check-refs, so a non-object entry or a
+    non-integer index must be a finding, not a traceback."""
+    findings = _judge_check_findings(
+        tmp_path, [TOOL_CALLED, JUDGE], [3, {"assertion_index": "1"}, _check(1)]
+    )
+    assert [p for _, p, _ in findings] == [
+        "/judge_checks/0",
+        "/judge_checks/1/assertion_index",
+    ]
