@@ -9,6 +9,7 @@ from tests.builders import (
     minimal_manifest,
     minimal_scenarios,
     minimal_seed,
+    minimal_suite_expected,
     minimal_verdict,
 )
 from tests.toy import toy_world_model
@@ -379,3 +380,51 @@ def test_the_canonical_created_utc_is_accepted(tmp_path):
     path = tmp_path / "manifest.json"
     write_json(path, minimal_manifest(created_utc="2026-08-06T12:00:00Z"))
     assert validate_artifact(path, "manifest") == []
+
+
+def _judge_expected(**over):
+    judge = {
+        "kind": "llm_judge",
+        "target": "status",
+        "value": "States 401.",
+        "rationale": "r",
+        "grounded_in": {"seed_pointer": "/collections/jobs/0"},
+    }
+    judge.update(over)
+    payload = minimal_expected()
+    payload["assertions"] = [judge, payload["assertions"][1]]
+    return payload
+
+
+def test_an_llm_judge_assertion_validates_with_target_and_grounding(tmp_path):
+    assert _findings(tmp_path, "expected", _judge_expected()) == []
+
+
+def test_an_llm_judge_assertion_without_target_is_rejected(tmp_path):
+    payload = _judge_expected()
+    del payload["assertions"][0]["target"]
+    assert _findings(tmp_path, "expected", payload)
+
+
+def test_an_llm_judge_assertion_with_a_capability_id_is_rejected(tmp_path):
+    assert _findings(tmp_path, "expected", _judge_expected(capability_id="cap-find-jobs"))
+
+
+def test_an_llm_judge_assertion_without_grounding_is_rejected(tmp_path):
+    payload = _judge_expected()
+    del payload["assertions"][0]["grounded_in"]
+    assert _findings(tmp_path, "expected", payload)
+
+
+def test_a_suite_contract_validates_an_llm_judge_assertion_and_a_question(tmp_path):
+    payload = minimal_suite_expected(question="What failed?")
+    payload["assertions"][0] = {
+        "id": "a0",
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "States that job 90420 failed.",
+        "rationale": "r",
+    }
+    assert _findings(tmp_path, "suite-expected", payload) == []
+    payload["question"] = ""
+    assert _findings(tmp_path, "suite-expected", payload)

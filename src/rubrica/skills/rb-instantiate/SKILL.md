@@ -378,9 +378,9 @@ artifacts that validate and mean nothing.
    ambiguous label, and a reviewer will reject it.
 
 5. **Write the assertions, with `grounded_in` pointers, negatives included.**
-   The vocabulary is **closed** -- these five kinds and no others:
-   `answer_contains`, `answer_excludes`, `value_equals`, `tool_called`,
-   `tool_not_called`. A skill cannot invent a kind. Adding one is a human
+   The vocabulary is **closed** -- these six kinds and no others:
+   `answer_contains`, `answer_excludes`, `value_equals`, `llm_judge`,
+   `tool_called`, `tool_not_called`. A skill cannot invent a kind. Adding one is a human
    change to the verifier, `src/rubrica/suite/verify.py`; an invented kind
    scores as failed and neither schema catches it, because the *shape* of the
    assertion is perfectly fine.
@@ -575,7 +575,7 @@ label costs the whole suite its credibility.
   rather than here.
 
 - **The assertion you need is not in the closed vocabulary.** Do not invent a
-  kind. Report what you would need to express and why the five kinds cannot
+  kind. Report what you would need to express and why the six kinds cannot
   express it. Adding a kind is a human change to `verify.py`, and an oracle
   carrying an invented kind emits an assertion nothing can evaluate.
 

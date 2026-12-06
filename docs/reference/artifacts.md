@@ -1028,7 +1028,9 @@ Fields worth knowing: `assertions[].kind` — `answer_contains`,
 seed_pointer` (a JSON Pointer into this scenario's own seed, and only this
 scenario's — the reachability gate cannot resolve a pointer into a sibling's
 seed); `tool_called` and `tool_not_called` instead require a `capability_id`
-and forbid `grounded_in`.
+and forbid `grounded_in`. `llm_judge` is graded later by an LLM against the criterion
+in `value`: it requires `target` and `grounded_in.seed_pointer` and forbids
+`capability_id`.
 
 ## `verdict`
 
@@ -1075,6 +1077,10 @@ the value `suite/verify.py` checks before trusting anything else in the
 file); `trajectory.operations[].tool`/`args` (the capability's `binding.tool`
 and `binding.fixed_args` merged with the scenario's own call arguments, not
 the world model's `capability_id` — a transcript never shows a capability id).
+
+An `llm_judge` assertion requires `target`, and a contract carrying one must also
+carry a non-empty top-level `question` (optional otherwise): the verifier refuses a
+judge contract without it, since the judge would be grading an answer blind.
 
 The verifier **refuses rather than scores** when it cannot trust its inputs:
 it writes no `reward.txt` (so the platform sees a missing reward, not a 0),

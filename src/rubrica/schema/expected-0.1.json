@@ -62,6 +62,7 @@
           "enum": [
             "answer_contains",
             "answer_excludes",
+            "llm_judge",
             "tool_called",
             "tool_not_called",
             "value_equals"
@@ -90,6 +91,24 @@
           },
           "then": {
             "required": ["grounded_in"],
+            "not": { "required": ["capability_id"] },
+            "additionalProperties": false,
+            "properties": {
+              "kind": true,
+              "target": true,
+              "value": true,
+              "rationale": true,
+              "grounded_in": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "llm_judge" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["target", "grounded_in"],
             "not": { "required": ["capability_id"] },
             "additionalProperties": false,
             "properties": {

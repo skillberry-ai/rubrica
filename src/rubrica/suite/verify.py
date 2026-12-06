@@ -278,7 +278,12 @@ def _delimited(answer, value):
 # container and must stay stdlib-only -- so the dependency runs one way only.
 DATA_KINDS = ("answer_contains", "answer_excludes", "value_equals")
 TRAJECTORY_KINDS = ("tool_called", "tool_not_called")
-ASSERTION_KINDS = DATA_KINDS + TRAJECTORY_KINDS
+# A judge kind is graded by an LLM against a criterion in `value`, not by text
+# match. It is a tuple of its own rather than a member of DATA_KINDS because
+# emit.py and refs.py apply substring/pointer rules to every DATA_KIND, and a
+# natural-language criterion must not inherit them by accident.
+JUDGE_KINDS = ("llm_judge",)
+ASSERTION_KINDS = DATA_KINDS + TRAJECTORY_KINDS + JUDGE_KINDS
 
 
 def _assertion_satisfied(answer, calls, assertion):
@@ -598,6 +603,7 @@ def _contract_problems(contract):
             )
 
     assertions = contract.get("assertions")
+    has_judge = False
     if not isinstance(assertions, list) or not assertions:
         problems.append(
             f"assertions must be a non-empty list, got {assertions!r}; an empty or absent list "
@@ -616,6 +622,18 @@ def _contract_problems(contract):
                 problems.append(
                     f"assertions[{i}].value must be a string for kind {kind!r}, got {value!r}"
                 )
+            if kind in JUDGE_KINDS:
+                has_judge = True
+                # An empty criterion or target hands the judge nothing to grade
+                # against, and the schema's minLength is bypassed along with the
+                # authoring gate this check backs up.
+                for field in ("value", "target"):
+                    got = assertion.get(field)
+                    if not (isinstance(got, str) and got):
+                        problems.append(
+                            f"assertions[{i}].{field} must be a non-empty string for kind "
+                            f"{kind!r}, got {got!r}"
+                        )
             if kind in TRAJECTORY_KINDS and not isinstance(args, dict):
                 problems.append(
                     f"assertions[{i}].args must be an object for kind {kind!r}, got {args!r}"
@@ -625,6 +643,15 @@ def _contract_problems(contract):
                     f"assertions[{i}].tool must be a non-empty string for kind {kind!r}, got "
                     f"{tool!r}"
                 )
+
+    # The judge grades an answer against the question the agent was asked, so a
+    # contract with a judge assertion and no question leaves it grading blind.
+    question = contract.get("question")
+    if has_judge and not (isinstance(question, str) and question):
+        problems.append(
+            "question must be a non-empty string when the contract carries an llm_judge "
+            f"assertion, got {question!r}"
+        )
 
     trajectory = contract.get("trajectory")
     if not isinstance(trajectory, dict):

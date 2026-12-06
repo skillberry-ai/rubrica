@@ -237,3 +237,42 @@ def test_the_notes_reach_reward_detail(tmp_path):
     detail = json.loads((out / "reward-detail.json").read_text())
     assert any("rather than a string" in note for note in detail["transcript_notes"])
     assert json.loads((out / "reward.txt").read_text()) == 0.0
+
+
+# -- the llm_judge kind ----------------------------------------------------------
+
+JUDGE_A0 = {
+    "id": "a0",
+    "kind": "llm_judge",
+    "target": "answer",
+    "value": "States that job 90420 failed.",
+    "rationale": "r",
+}
+
+
+def _judge_contract(**over):
+    contract = minimal_suite_expected(question="Which job failed?")
+    contract["assertions"] = [dict(JUDGE_A0, **over), contract["assertions"][1]]
+    return contract
+
+
+def test_a_judge_contract_without_a_question_is_refused():
+    c = minimal_suite_expected()
+    c["assertions"][0] = dict(JUDGE_A0)
+    assert any("question" in p for p in _contract_problems(c))
+
+
+def test_a_judge_contract_with_a_question_is_clean():
+    assert _contract_problems(_judge_contract()) == []
+
+
+def test_a_judge_assertion_with_an_empty_criterion_is_refused():
+    assert any("value" in p for p in _contract_problems(_judge_contract(value="")))
+
+
+def test_a_judge_assertion_with_an_empty_target_is_refused():
+    assert any("target" in p for p in _contract_problems(_judge_contract(target="")))
+
+
+def test_a_contract_without_judges_needs_no_question():
+    assert _contract_problems(minimal_suite_expected()) == []
