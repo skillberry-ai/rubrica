@@ -1094,8 +1094,11 @@ exists, so a package without one is unchanged.
 `reward-detail.json` records, for each `llm_judge` assertion, the judge's verdict,
 its reason and its raw reply. The judge is one call per assertion at temperature 0,
 and a judge failure (no key, HTTP error, timeout, an unparseable reply, a missing or
-duplicate judge id) is a refusal like the ones below, never a score of 0. An empty
-answer skips judging. The limits of this grader are in
+duplicate judge id) is a refusal like the ones below, never a score of 0. A reply
+that is not itself JSON is searched for exactly one `{"satisfied": …, "reason": …}`
+object, after removing any `<answer>…</answer>` span the judge echoed back, so a
+verdict planted in the agent's own answer never counts; zero or several such objects
+is an unparseable reply. An empty answer skips judging. The limits of this grader are in
 [`limitations.md`](../design/limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
 
 The verifier **refuses rather than scores** when it cannot trust its inputs:
