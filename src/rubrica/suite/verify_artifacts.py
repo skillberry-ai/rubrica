@@ -46,6 +46,7 @@ import argparse
 import json
 import math
 import os
+import stat
 import sys
 import traceback
 from pathlib import Path
@@ -862,7 +863,7 @@ def main(argv=None):
     parser.add_argument(
         "--out",
         help="write the verdict to this file instead of stdout; an existing one must be a "
-        "regular file, which is removed first and replaced atomically",
+        "regular file, not a symlink, and is removed first and replaced atomically",
     )
     args = parser.parse_args(argv)
 
@@ -872,7 +873,7 @@ def main(argv=None):
     # traceback (a 200,000-deep JSON array, a reached_by nested 1,200 deep). The
     # traceback is still printed, because an internal error is a bug in this file.
     # The net removes --out only once --out is known not to name an input and not
-    # to be anything but a regular file.
+    # to exist as anything but a regular file, a symlink included.
     out_is_clear = False
     try:
         if args.out is not None:
@@ -910,18 +911,27 @@ def _input_clashes(args):
 
 
 def _irregular_out(out):
-    """A problem when --out exists and is not a regular file. Checked with _input_clashes.
+    """A problem when --out exists as anything but a regular file. Checked with _input_clashes.
 
     _verify removes a stale --out and the write replaces it, so whatever else
-    stood there would be destroyed. Both were measured: run as root,
-    `--out /dev/stdout` deleted the /dev/stdout symlink, and a FIFO at --out was
-    replaced by a regular file. lexists, so a dangling symlink is refused too;
-    isfile follows a link, so one to a regular file passes, and the link is what
-    the verdict replaces.
+    stood there would be destroyed: a FIFO at --out was measured being replaced
+    by a regular file. The link itself is what lstat reads, so a symlink is
+    refused even when it points to a regular file. Run as root, `--out
+    /dev/stdout` would otherwise delete the /dev/stdout symlink, and a check that
+    follows the link passes it whenever stdout is redirected to a file
+    (measured: os.path.isfile("/dev/stdout") was then True).
+
+    An --out lstat cannot read at all (a parent that is a file, or that this user
+    cannot search) passes here, as it did under os.path.lexists; _verify's
+    removal or write then fails on it and refuses by name.
     """
-    if os.path.lexists(out) and not os.path.isfile(out):
-        return [f"--out {out} exists and is not a regular file; the verdict must not replace it"]
-    return []
+    try:
+        mode = os.lstat(out).st_mode
+    except OSError:
+        return []
+    if stat.S_ISREG(mode):
+        return []
+    return [f"--out {out} exists and is not a regular file; the verdict must not replace it"]
 
 
 def _same_file(a, b):

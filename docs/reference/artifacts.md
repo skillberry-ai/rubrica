@@ -1134,14 +1134,15 @@ Run as a command, the verifier writes its verdict (the score and its three
 terms, the problems, each assertion's result, and a rationale) to stdout, or
 to the file `--out` names, and exits `0` whatever the score: a low score is a
 verdict, not an error. On any problem, with an input or with `--out`, it
-writes no verdict, prints the problems to stderr, and exits `2`. It never exits `1`, and it never
-writes a 0 in place of a refusal, since a 0 would read as a failed agent. A
-stale `--out` is removed before any input is read, and a removal that fails is
-a refusal. The new verdict goes to a temporary file beside `--out` and is moved
-into place, so a reader finds a whole verdict or none. An `--out` that names
-one of the inputs, or that exists and is not a regular file, is refused before
-anything is removed. An internal error is a refusal too, with its traceback on
-stderr.
+writes no verdict, prints the problems to stderr, and exits `2`. It never
+exits `1`, and it never writes a 0 in place of a refusal, since a 0 would read
+as a failed agent. A stale `--out` is removed before any input is read, and a
+removal that fails is a refusal. The new verdict goes to a temporary file
+beside `--out` and is moved into place, so a reader finds a whole verdict or
+none. An `--out` that names one of the inputs, or that exists and is not a
+regular file, is refused before anything is removed. A symlink is refused
+even when it points to a regular file, so neither the link nor its target is
+touched. An internal error is a refusal too, with its traceback on stderr.
 
 ## `report`
 

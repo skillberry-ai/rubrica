@@ -431,6 +431,31 @@ def test_an_out_that_is_not_a_regular_file_is_refused_and_kept(tmp_path, capsys,
     ]
 
 
+def test_an_out_that_is_a_symlink_is_refused_even_to_a_regular_file(tmp_path, capsys):
+    # A check that follows the link passed this, and run as root `--out
+    # /dev/stdout` would then delete the /dev/stdout symlink: with stdout
+    # redirected to a file, the link resolves to a regular file.
+    argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("kept", encoding="utf-8")
+    out = tmp_path / "verdict.json"
+    out.symlink_to(elsewhere)
+    assert va.main([*argv, "--out", str(out)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"--out {out} exists and is not a regular file" in captured.err
+    # The link and its target are both as they were, and nothing was written.
+    assert out.is_symlink() and os.readlink(out) == str(elsewhere)
+    assert elsewhere.read_text(encoding="utf-8") == "kept"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "elsewhere.json",
+        "graph.json",
+        "target.json",
+        "task.json",
+        "verdict.json",
+    ]
+
+
 @pytest.mark.parametrize("spelling", ["same", "through-a-subdirectory"])
 def test_an_out_that_names_an_input_is_refused_and_the_input_kept(tmp_path, capsys, spelling):
     # The stale-verdict removal runs first, so without this refusal the task is deleted.
