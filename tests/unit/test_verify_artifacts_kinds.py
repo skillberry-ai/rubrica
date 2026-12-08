@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from rubrica.suite.verify_artifacts import KINDS, Graph, evaluate
+from rubrica.suite.verify_artifacts import _SHOWN, KINDS, Graph, evaluate
 from tests.artifact_graphs import graph, item
 
 
@@ -151,3 +151,23 @@ def test_a_failing_detail_names_the_records_and_values():
     assert "B has area 'y'" in evaluate(Graph(G), a, "item")[1]
     detail = evaluate(Graph(G), _reach(to_quantifier={"at_least": 2}), "item")[1]
     assert detail.startswith("B reaches S1;")
+
+
+def test_a_failing_list_longer_than_shown_ends_with_how_many_more():
+    # Two past the limit, every one failing both assertions: no record is a study.
+    many = Graph(graph(*[item(f"R{i}", area="y") for i in range(_SHOWN + 2)]))
+    last = f"R{_SHOWN - 1}"
+    every = {"kind": "every", "select": {}, "field": "area", "any_of": ["x"]}
+    listed = evaluate(many, every, "item")[1].split("; allowed:")[0]
+    assert listed.endswith(f"{last} has area 'y'; and 2 more")
+    listed = evaluate(many, _reach(**{"from": {}}), "item")[1].split("; need")[0]
+    assert listed.endswith(f"{last} reaches none; and 2 more")
+
+
+def test_a_grounded_literal_in_any_of_is_unwrapped_once():
+    a = {"kind": "every", "select": {}, "field": "area"}
+    one = graph(item("A", area=1))
+    assert held(one, {**a, "any_of": [{"value": 1, "seed": "/areas/0"}]})
+    # Measured before the fix: unwrapped twice, so it matched the 1.
+    assert not held(one, {**a, "any_of": [{"value": {"value": 1}}]})
+    assert held(graph(item("A", area={"value": 1})), {**a, "any_of": [{"value": {"value": 1}}]})

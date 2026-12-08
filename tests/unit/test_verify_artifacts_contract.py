@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -371,13 +372,50 @@ def test_a_refusal_with_out_leaves_no_verdict_not_even_a_stale_one(
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes a file from a read-only directory")
 def test_an_out_that_cannot_be_cleared_is_refused_by_name(tmp_path, capsys):
-    out = tmp_path / "verdict.json"
-    out.mkdir()  # unlink() cannot remove a directory
-    assert va.main([*_write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK), "--out", str(out)]) == 2
+    # A stale verdict in a directory this user cannot write, so unlink() fails. A
+    # directory at --out used to reach this path too; it is now refused before it.
+    argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    out = locked / "verdict.json"
+    out.write_text("{}", encoding="utf-8")
+    locked.chmod(0o555)
+    try:
+        assert va.main([*argv, "--out", str(out)]) == 2
+    finally:
+        locked.chmod(0o755)
     captured = capsys.readouterr()
     assert captured.out == ""
     assert f"a leftover verdict {out} could not be removed" in captured.err
+
+
+@pytest.mark.parametrize("kind", ["fifo", "directory"])
+def test_an_out_that_is_not_a_regular_file_is_refused_and_kept(tmp_path, capsys, kind):
+    # Measured before the refusal: the stale-verdict removal took a FIFO at --out
+    # and the write left a regular file in its place; run as root, `--out
+    # /dev/stdout` deleted the symlink. A directory was refused, but only after
+    # the removal had been tried on it.
+    argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
+    out = tmp_path / "verdict.json"
+    if kind == "fifo":
+        os.mkfifo(out)
+    else:
+        out.mkdir()
+    assert va.main([*argv, "--out", str(out)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"--out {out} exists and is not a regular file" in captured.err
+    mode = out.lstat().st_mode
+    assert stat.S_ISFIFO(mode) if kind == "fifo" else stat.S_ISDIR(mode)
+    # Nothing was written beside it either: no verdict, no temporary file.
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "graph.json",
+        "target.json",
+        "task.json",
+        "verdict.json",
+    ]
 
 
 @pytest.mark.parametrize("spelling", ["same", "through-a-subdirectory"])

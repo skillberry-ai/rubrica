@@ -199,6 +199,16 @@ def _names(ids):
     return shown if len(ids) <= _SHOWN else f"{shown} and {len(ids) - _SHOWN} more"
 
 
+def _each(ids, phrase):
+    """`phrase(id)` for the first _SHOWN ids, joined by "; ", then "and N more" for the rest.
+
+    _names for a failing list whose every entry is a clause. Without it the list
+    stopped at the first _SHOWN and said nothing of the rest, so it read as whole.
+    """
+    shown = "; ".join(phrase(rid) for rid in ids[:_SHOWN])
+    return shown if len(ids) <= _SHOWN else f"{shown}; and {len(ids) - _SHOWN} more"
+
+
 def _count(g, a, main_type):
     ids = select(g, a["select"], main_type)
     low, high = a.get("min", 1), a.get("max")
@@ -211,8 +221,12 @@ def _every(g, a, main_type):
     ids = select(g, a["select"], main_type)
     if not ids:
         return False, "nothing selected"
-    field, allowed = a["field"], [literal(o) for o in a["any_of"]]
-    good = [rid for rid in ids if one_of(g.field(rid, field), allowed)]
+    # Matched on the raw any_of, since one_of unwraps each grounded literal itself.
+    # Matching on the unwrapped list unwrapped twice: `{"value": {"value": 1}}`
+    # matched a field value of 1. `allowed` is for the detail only.
+    field = a["field"]
+    good = [rid for rid in ids if one_of(g.field(rid, field), a["any_of"])]
+    allowed = [literal(o) for o in a["any_of"]]
     if a.get("quantifier", "every") == "some":
         if good:
             return True, f"{_names(good)} has {field} in {allowed}"
@@ -220,7 +234,7 @@ def _every(g, a, main_type):
     bad = [rid for rid in ids if rid not in good]
     if not bad:
         return True, f"all of {_names(ids)} have {field} in {allowed}"
-    shown = "; ".join(f"{rid} has {field} {g.field(rid, field)!r}" for rid in bad[:_SHOWN])
+    shown = _each(bad, lambda rid: f"{rid} has {field} {g.field(rid, field)!r}")
     return False, f"{shown}; allowed: {allowed}"
 
 
@@ -246,7 +260,7 @@ def _reach(g, a, main_type):
     if held:
         reaching = [s for s in sources if s not in failing]
         return True, f"{_names(reaching)} reach {need} of `to` ({to})"
-    shown = "; ".join(f"{s} reaches {_names(g.ordered(hits[s]))}" for s in failing[:_SHOWN])
+    shown = _each(failing, lambda s: f"{s} reaches {_names(g.ordered(hits[s]))}")
     return False, f"{shown}; need {need} of `to` ({to}) via {' and '.join(a['via'])}"
 
 
@@ -845,7 +859,11 @@ def main(argv=None):
     parser.add_argument("--graph", required=True, help="the record graph the target's parser wrote")
     parser.add_argument("--target", required=True, help="the target pack's target.json")
     parser.add_argument("--task", required=True, help="the task's assertions")
-    parser.add_argument("--out", help="write the verdict to this file instead of stdout")
+    parser.add_argument(
+        "--out",
+        help="write the verdict to this file instead of stdout; an existing one must be a "
+        "regular file, which is removed first and replaced atomically",
+    )
     args = parser.parse_args(argv)
 
     # The safety net, as in verify.py: each input this file is known to choke on
@@ -853,13 +871,14 @@ def main(argv=None):
     # unforeseen must still exit 2 with no verdict rather than 1 with a bare
     # traceback (a 200,000-deep JSON array, a reached_by nested 1,200 deep). The
     # traceback is still printed, because an internal error is a bug in this file.
-    # The net removes --out only once --out is known not to name an input.
+    # The net removes --out only once --out is known not to name an input and not
+    # to be anything but a regular file.
     out_is_clear = False
     try:
         if args.out is not None:
-            clashes = _input_clashes(args)
-            if clashes:
-                return _refuse(clashes)
+            refusals = _input_clashes(args) + _irregular_out(args.out)
+            if refusals:
+                return _refuse(refusals)
             out_is_clear = True
         return _verify(args)
     except Exception as exc:
@@ -888,6 +907,21 @@ def _input_clashes(args):
         for what in INPUTS
         if _same_file(args.out, getattr(args, what))
     ]
+
+
+def _irregular_out(out):
+    """A problem when --out exists and is not a regular file. Checked with _input_clashes.
+
+    _verify removes a stale --out and the write replaces it, so whatever else
+    stood there would be destroyed. Both were measured: run as root,
+    `--out /dev/stdout` deleted the /dev/stdout symlink, and a FIFO at --out was
+    replaced by a regular file. lexists, so a dangling symlink is refused too;
+    isfile follows a link, so one to a regular file passes, and the link is what
+    the verdict replaces.
+    """
+    if os.path.lexists(out) and not os.path.isfile(out):
+        return [f"--out {out} exists and is not a regular file; the verdict must not replace it"]
+    return []
 
 
 def _same_file(a, b):
