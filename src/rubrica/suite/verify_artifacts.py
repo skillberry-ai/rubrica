@@ -293,3 +293,157 @@ def evaluate(g, assertion, main_type):
     docs epic depends on every Implementation" is met by a plan that has none.
     """
     return _EVALUATORS[assertion["kind"]](g, assertion, main_type)
+
+
+# The validity rules this file finds itself. Every other rule in a graph's
+# problems is one the target's parser found, and the target prices both kinds.
+OWN_RULES = ("missing_fields", "enum", "vocabulary")
+
+
+def find_cycle(g, kinds):
+    """The first edge kind in `kinds` that has a cycle, or None. A self-loop is a cycle."""
+    for kind in kinds:
+        succ = g.out.get(kind, {})
+        state = {}  # record id -> 1 while on the current path, 2 once finished
+        for start in g.order:
+            if start in state:
+                continue
+            state[start] = 1
+            stack = [(start, iter(succ.get(start, ())))]
+            while stack:
+                node, rest = stack[-1]
+                nxt = next(rest, None)
+                if nxt is None:
+                    state[node] = 2
+                    stack.pop()
+                elif state.get(nxt) == 1:
+                    return kind
+                elif nxt not in state:
+                    state[nxt] = 1
+                    stack.append((nxt, iter(succ.get(nxt, ()))))
+    return None
+
+
+def structural_problems(g, graph, target, task):
+    """-> [(rule, message)]: the parser's problems, then the ones found here.
+
+    One problem per record and rule, naming every field at fault, so a record
+    missing three fields costs one penalty, not three.
+    """
+    found = [(p["rule"], f"{p['record']}: {p['detail']}") for p in graph["problems"]]
+    vocabulary = task.get("vocabulary", {})
+    for rid in g.order:
+        rtype = g.records[rid]["type"]
+        at = target["artifact_types"][rtype]
+        missing = [f for f in at.get("required_fields", []) if g.field(rid, f) is None]
+        if missing:
+            found.append(("missing_fields", f"{rid}: missing {', '.join(missing)}"))
+        enums = at.get("enums", {}).items()
+        off = [
+            f"{f} {g.field(rid, f)!r}"
+            for f, allowed in enums
+            if not one_of(g.field(rid, f), allowed)
+        ]
+        if off:
+            found.append(("enum", f"{rid}: {', '.join(off)} out of enum"))
+        for f, allowed in vocabulary.get(rtype, {}).items():
+            value = g.field(rid, f)
+            if allowed and value is not None and not one_of(value, allowed):
+                found.append(("vocabulary", f"{rid}: {f} {value!r} not in the task's vocabulary"))
+    return found
+
+
+def validity(problems, cycle, target):
+    """1 minus the capped penalties, never below 0; 0 on a cycle.
+
+    Each problem costs its rule's penalty, and a rule's total is capped (at 1.0
+    when the target names no cap), so one systematic slip cannot outweigh
+    everything else the run got right.
+    """
+    if cycle is not None:
+        return 0.0
+    totals = {}
+    for rule, _ in problems:
+        totals[rule] = totals.get(rule, 0.0) + target["penalties"][rule]
+    caps = target.get("caps", {})
+    spent = sum(min(total, caps.get(rule, 1.0)) for rule, total in totals.items())
+    return max(0.0, 1.0 - spent)
+
+
+def score_graph(graph, target, task):
+    """-> the verdict for one run. The three inputs must have passed check()."""
+    g = Graph(graph)
+    main_type = target["main_type"]
+
+    def judged(assertions):
+        rows = []
+        for a in assertions:
+            held, detail = evaluate(g, a, main_type)
+            rows.append(
+                {
+                    "id": a["id"],
+                    "kind": a["kind"],
+                    "held": held,
+                    "weight": float(a["weight"]),
+                    "detail": detail,
+                    "rationale": a.get("rationale", ""),
+                }
+            )
+        return rows
+
+    required, forbidden = judged(task["required"]), judged(task["forbidden"])
+    cycle = find_cycle(g, target.get("acyclic_edges", []))
+    verdict = {
+        "contract": CONTRACT,
+        "task_id": task["task_id"],
+        "required": required,
+        "forbidden": forbidden,
+        "cycle": cycle,
+    }
+    if graph["complete"] is not True:
+        # The assertions are judged anyway, so the rationale can say what the
+        # finished part of the run got right; an unfinished run earns nothing.
+        reasons = list(graph.get("incomplete") or []) or ["the parser reports the run incomplete"]
+        verdict.update(score=0.0, completion=0.0, validity=0.0, facts=0.0, problems=reasons)
+        return verdict
+    problems = structural_problems(g, graph, target, task)
+    valid = validity(problems, cycle, target)
+    if cycle is not None:
+        problems.append(("cycle", f"the {cycle} edges have a cycle"))
+    total = sum(r["weight"] for r in required)
+    got = sum(r["weight"] for r in required if r["held"]) / total if total else 1.0
+    penalty = min(1.0, sum(r["weight"] for r in forbidden if r["held"]))
+    facts = max(0.0, got - penalty)
+    verdict.update(
+        score=round(valid * facts, 6),
+        completion=1.0,
+        validity=valid,
+        facts=facts,
+        problems=[message for _, message in problems],
+    )
+    return verdict
+
+
+def rationale(verdict):
+    """The verdict as text: the formula, then every problem and every assertion that cost score."""
+    v = verdict
+    lines = [
+        f"{v['task_id']}: score {v['score']:.3f} = completion {v['completion']:.0f}"
+        f" x validity {v['validity']:.2f} x facts {v['facts']:.3f}"
+    ]
+    lines += [f"- problem: {p}" for p in v["problems"]]
+
+    def why(r):
+        return f" [{r['rationale']}]" if r["rationale"] else ""
+
+    for r in v["required"]:
+        if not r["held"]:
+            lines.append(
+                f"- required {r['id']} does not hold (w={r['weight']:g}): {r['detail']}{why(r)}"
+            )
+    for r in v["forbidden"]:
+        if r["held"]:
+            lines.append(f"- forbidden {r['id']} holds (w={r['weight']:g}): {r['detail']}{why(r)}")
+    held = [r["id"] for r in v["required"] if r["held"]]
+    lines.append(f"- held: {', '.join(held) or 'none'}")
+    return "\n".join(lines)
