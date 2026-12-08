@@ -52,13 +52,18 @@ def graph(*records, edges=(), problems=(), complete=True, incomplete=None):
     return doc
 
 
-def task(required=(), forbidden=(), vocabulary=None):
+def task(required=(), forbidden=(), vocabulary=None, **other):
+    """A task with the five keys a task takes, plus `other`, added as given.
+
+    `other` is empty unless a test means to write a key the verifier must refuse.
+    """
     return {
         "contract": "rubrica-artifact/v1",
         "task_id": "t-1",
         "vocabulary": vocabulary or {},
         "required": list(required),
         "forbidden": list(forbidden),
+        **other,
     }
 
 

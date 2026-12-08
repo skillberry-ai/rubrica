@@ -151,7 +151,7 @@ def test_a_broken_target_is_refused(change, finding):
 
 
 @pytest.mark.parametrize(
-    "required, forbidden, vocabulary, finding",
+    "required, forbidden, other, finding",
     [
         ([fact("r1", kind="regex")], [], None, "unknown assertion kind 'regex'"),
         ([{"id": "r1", "kind": "count", "select": {}}], [], None, "weight"),
@@ -212,14 +212,32 @@ def test_a_broken_target_is_refused(change, finding):
             None,
             "of[0]: unknown assertion kind",
         ),
-        ([], [], {"item": {"kind": ["build"]}}, "does not declare a vocabulary field"),
+        (
+            [],
+            [],
+            {"vocabulary": {"item": {"kind": ["build"]}}},
+            "does not declare a vocabulary field",
+        ),
+        (
+            # Measured before the task's keys were closed: read as no vocabulary, so
+            # a record outside it went unpriced and validity rose from 0.9 to 1.0.
+            [fact("r1", kind="count", select={})],
+            [],
+            {"vocabluary": {"item": {"area": ["core"]}}},
+            "task: unknown key 'vocabluary'; it takes contract, task_id, vocabulary",
+        ),
         (
             [fact("r1", kind="count", select={"has": {"tags": "x"}})],
             [],
             None,
             "select: has must map fields to lists of values",
         ),
-        ([], [], {"item": {"area": "core"}}, "task vocabulary for item.area is not a list"),
+        (
+            [],
+            [],
+            {"vocabulary": {"item": {"area": "core"}}},
+            "task vocabulary for item.area is not a list",
+        ),
         (
             [fact("r1", weight=True, kind="count", select={})],
             [],
@@ -300,8 +318,9 @@ def test_a_broken_target_is_refused(change, finding):
         ),
     ],
 )
-def test_a_broken_task_is_refused(required, forbidden, vocabulary, finding):
-    problems = va.check(GOOD_GRAPH, TARGET, task(required, forbidden, vocabulary))
+def test_a_broken_task_is_refused(required, forbidden, other, finding):
+    # `other` holds the task's remaining top-level keys, the vocabulary among them.
+    problems = va.check(GOOD_GRAPH, TARGET, task(required, forbidden, **(other or {})))
     assert any(finding in p for p in problems), problems
 
 
@@ -407,9 +426,11 @@ def test_an_out_that_cannot_be_cleared_is_refused_by_name(tmp_path, capsys):
 @pytest.mark.parametrize("kind", ["fifo", "directory"])
 def test_an_out_that_is_not_a_regular_file_is_refused_and_kept(tmp_path, capsys, kind):
     # Measured before the refusal: the stale-verdict removal took a FIFO at --out
-    # and the write left a regular file in its place; run as root, `--out
-    # /dev/stdout` deleted the symlink. A directory was refused, but only after
-    # the removal had been tried on it.
+    # and the write left a regular file in its place, and a directory was refused
+    # only after the removal had been tried on it. Reasoned, not measured on a root
+    # run: as root, `--out /dev/stdout` would have deleted the symlink. What was
+    # measured is that os.path.isfile("/dev/stdout") is True when stdout goes to a
+    # file, so a check that follows links would have let it through.
     argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
     out = tmp_path / "verdict.json"
     if kind == "fifo":

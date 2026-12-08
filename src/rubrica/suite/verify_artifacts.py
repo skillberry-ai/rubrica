@@ -599,6 +599,13 @@ PARAMETERS = {
     "all_of": ("of",),
 }
 REACHED_BY_KEYS = ("from", "via", "path")
+# The task's keys are closed for the same reason. Measured before: `vocabluary`
+# read as no vocabulary, so a record with a value outside it went unpriced and
+# validity rose from 0.9 to 1.0. The target's keys, and each artifact type's,
+# stay open: a target pack carries descriptive keys this file never reads, and
+# closing them would refuse a correct pack. docs/design/limitations.md records
+# what that leaves unchecked.
+TASK_KEYS = ("contract", "task_id", "vocabulary", "required", "forbidden")
 
 
 def _path_problems(obj, where):
@@ -713,7 +720,11 @@ def task_problems(task, target):
     if not isinstance(task, dict):
         return [f"the task is a {type(task).__name__}, not an object"]
     types = target["artifact_types"]
-    found = []
+    found = [
+        f"task: unknown key {k!r}; it takes {', '.join(TASK_KEYS)}"
+        for k in task
+        if k not in TASK_KEYS
+    ]
     if task.get("contract") != CONTRACT:
         found.append(f"task contract is {task.get('contract')!r}, not {CONTRACT!r}")
     if not (isinstance(task.get("task_id"), str) and task["task_id"]):
