@@ -1,15 +1,22 @@
 # Artifact reference
 
 One entry per artifact kind Rubrica's schemas define, plus the two
-human-authored config files no stage produces. Each stage-produced entry
-states its schema under `src/rubrica/schema/`, the stage that writes it
-(`validate.STAGE_ARTIFACTS`), which stages read it, its on-disk path within a
-run (`paths.py`), what it is for, and the fields worth knowing before you open
-one. Entries are ordered the way a run produces them, not alphabetically.
+human-authored config files no stage produces, and the inputs of the artifact
+verifier. Each stage-produced entry states its schema under
+`src/rubrica/schema/`, the stage that writes it (`validate.STAGE_ARTIFACTS`),
+which stages read it, its on-disk path within a run (`paths.py`), what it is
+for, and the fields worth knowing before you open one. Entries are ordered the
+way a run produces them, not alphabetically.
 
-`waivers` is the one entry that is neither: it is human-authored like the
+`waivers` is neither a stage output nor a config: it is human-authored like the
 configs, and it lives inside a run like the stage outputs. Its entry sits last,
 before the configs.
+
+The artifact verifier's inputs sit outside both groups. They have no schema
+under `src/rubrica/schema/`, and no stage reads them: a file does,
+`src/rubrica/suite/verify_artifacts.py`, which checks each document's
+`contract` itself. Their entry follows `suite-expected`, the other verifier's
+input.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -1111,14 +1118,30 @@ verifier checks before it trusts anything else in the file:
   `problems` (`rule`, `record`, `detail`), `complete`, and the `incomplete`
   reasons. An edge always joins two records, so a reference to a missing record
   is a problem, never an edge;
-- the **target** (`rubrica-target/v1`): the artifact types, each with its
+- the **target** (`rubrica-target/v1`): its `main_type`, the artifact type a
+  selector picks when it names none; the artifact types, each with its
   required fields, allowed values and vocabulary fields; the edge kinds that
-  must be acyclic; and the validity penalty and cap for every rule;
+  must be acyclic; and the validity `penalties` and `caps`, by rule. Every rule
+  needs a penalty, both those the verifier finds itself and every rule a
+  parser problem names, while a cap is optional and is 1.0 when absent;
 - the **task** (`rubrica-artifact/v1`): the values the seed allows for each
   vocabulary field, and the `required` and `forbidden` assertions.
 
 The score is completion × validity × facts. The selectors, the assertion kinds
 and the formula are stated once, in the verifier's own docstrings.
+
+Run as a command, the verifier writes its verdict (the score and its three
+terms, the problems, each assertion's result, and a rationale) to stdout, or
+to the file `--out` names, and exits `0` whatever the score: a low score is a
+verdict, not an error. On any problem, with an input or with `--out`, it
+writes no verdict, prints the problems to stderr, and exits `2`. It never exits `1`, and it never
+writes a 0 in place of a refusal, since a 0 would read as a failed agent. A
+stale `--out` is removed before any input is read, and a removal that fails is
+a refusal. The new verdict goes to a temporary file beside `--out` and is moved
+into place, so a reader finds a whole verdict or none. An `--out` that names
+one of the inputs, or that exists and is not a regular file, is refused before
+anything is removed. An internal error is a refusal too, with its traceback on
+stderr.
 
 ## `report`
 

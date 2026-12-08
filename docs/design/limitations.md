@@ -2718,6 +2718,35 @@ today because the golden fixture uses no `join` invariant, and adding one
 purely to reach the sentinel bug would be building a fixture to exercise a
 fix nobody is making.
 
+### `verify_artifacts.py` never checks a field name or an edge kind against the target
+
+`check()` holds an artifact task to its closed vocabulary: every assertion
+kind, every selector part and every key is checked, and a misspelt key is
+refused. The names *inside* those keys are not. A field name in a `where`,
+`not_where`, `has`, `lacks` or `field`, and an edge kind in a `via`, are taken
+as written, and a misspelt one reads as absent rather than as wrong: a `where`
+on a field no record carries selects nothing, and a `via` naming a kind no edge
+has reaches nothing. The assertion's verdict then follows from the typo, not
+from the agent's files. Usually that makes it false for every agent, a required
+fact nobody can meet or a forbidden one nobody can trip, where it should have
+been refused as a misspelt key is. Measured on the verifier's own toy target: a
+`count` whose `where` names `aera` for `area`, and a `reach` whose `via` names
+`neeeds` for `needs`, each passed `check()` and failed on a graph where the
+correctly spelt assertion held.
+
+Nothing declares the names to check them against. `rubrica-target/v1` names
+some of each artifact type's fields (the required ones, the enum fields and the
+vocabulary fields) but never all of them, and of the edge kinds only those that
+must be acyclic. To the verifier, an optional field that no record happens to
+carry and a misspelt one look the same.
+
+Parked until the world model carries artifact types and `check-refs` grounds an
+artifact task. The check belongs there, not in `verify_artifacts.py`: the
+verifier sees only its three inputs and must never import rubrica, so it has no
+world model to ask what a type's fields are. It is unreachable through the
+pipeline today, because no stage writes an artifact task yet, so a misspelt
+name comes from whoever wrote the task, never from a stage.
+
 ### Two content-derived failures exit 2 rather than 1
 
 Both measured.
