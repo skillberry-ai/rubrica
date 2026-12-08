@@ -42,6 +42,12 @@ Its three inputs are JSON documents:
      "required": [assertion], "forbidden": [assertion]}
 """
 
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
 CONTRACT = "rubrica-artifact/v1"
 TARGET_CONTRACT = "rubrica-target/v1"
 GRAPH_CONTRACT = "rubrica-graph/v1"
@@ -452,3 +458,333 @@ def rationale(verdict):
     held = [r["id"] for r in v["required"] if r["held"]]
     lines.append(f"- held: {', '.join(held) or 'none'}")
     return "\n".join(lines)
+
+
+def _is_weight(value):
+    """A real, finite, non-negative number. True is not a weight, and neither is NaN."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def _is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _strings(value):
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def target_problems(target):
+    """Problems with the target; empty when the task and the graph can be read against it."""
+    if not isinstance(target, dict):
+        return [f"the target is a {type(target).__name__}, not an object"]
+    found = []
+    if target.get("contract") != TARGET_CONTRACT:
+        found.append(f"target contract is {target.get('contract')!r}, not {TARGET_CONTRACT!r}")
+    types = target.get("artifact_types")
+    if not (isinstance(types, dict) and types):
+        return [*found, "target artifact_types is not a non-empty object"]
+    for name, at in types.items():
+        if not isinstance(at, dict):
+            found.append(f"target artifact type {name!r} is not an object")
+            continue
+        for key in ("required_fields", "vocabulary_fields"):
+            if key in at and not _strings(at[key]):
+                found.append(f"target artifact type {name!r}: {key} is not a list of strings")
+        enums = at.get("enums", {})
+        if not (isinstance(enums, dict) and all(isinstance(v, list) and v for v in enums.values())):
+            found.append(
+                f"target artifact type {name!r}: enums does not map each field to a non-empty list"
+            )
+    main_type = target.get("main_type")
+    if not (isinstance(main_type, str) and main_type in types):
+        found.append(f"target main_type {main_type!r} is not one of its artifact types")
+    if not _strings(target.get("acyclic_edges", [])):
+        found.append("target acyclic_edges is not a list of edge kinds")
+    penalties, caps = target.get("penalties"), target.get("caps", {})
+    if not (isinstance(penalties, dict) and all(_is_weight(v) for v in penalties.values())):
+        found.append("target penalties does not map each rule to a non-negative number")
+    else:
+        found += [
+            f"target penalties has no entry for the {rule!r} rule"
+            for rule in OWN_RULES
+            if rule not in penalties
+        ]
+    if not (isinstance(caps, dict) and all(_is_weight(v) for v in caps.values())):
+        found.append("target caps does not map each rule to a non-negative number")
+    return found
+
+
+def _path_problems(obj, where):
+    found = []
+    if not (_strings(obj.get("via")) and obj["via"]):
+        found.append(f"{where}: via must be a non-empty list of edge kinds")
+    if obj.get("path") not in PATHS:
+        found.append(f"{where}: path must be one of {', '.join(PATHS)}")
+    return found
+
+
+def _selector_problems(selector, where, types):
+    if not isinstance(selector, dict):
+        return [f"{where}: a selector must be an object"]
+    found = [f"{where}: unknown selector part {k!r}" for k in selector if k not in SELECTOR_PARTS]
+    if "type" in selector and not (isinstance(selector["type"], str) and selector["type"] in types):
+        found.append(f"{where}: type {selector['type']!r} is not an artifact type")
+    for part in ("where", "not_where"):
+        if part in selector and not isinstance(selector[part], dict):
+            found.append(f"{where}: {part} must map fields to values")
+    for part in ("has", "lacks"):
+        value = selector.get(part, {})
+        if not (isinstance(value, dict) and all(isinstance(v, list) for v in value.values())):
+            found.append(f"{where}: {part} must map fields to lists of values")
+    if "reached_by" in selector:
+        by = selector["reached_by"]
+        if not isinstance(by, dict):
+            found.append(f"{where}: reached_by must be an object")
+        else:
+            found += _selector_problems(by.get("from"), f"{where}.reached_by.from", types)
+            found += _path_problems(by, f"{where}.reached_by")
+    return found
+
+
+def _assertion_problems(a, where, types, top=True):
+    if not isinstance(a, dict):
+        return [f"{where}: an assertion must be an object"]
+    found = []
+    if top:
+        if not (isinstance(a.get("id"), str) and a["id"]):
+            found.append(f"{where}: an assertion needs a non-empty string id")
+        if not _is_weight(a.get("weight")):
+            found.append(f"{where}: weight must be a non-negative number")
+    kind = a.get("kind")
+    if kind not in KINDS:
+        return [
+            *found,
+            f"{where}: unknown assertion kind {kind!r}; "
+            f"the vocabulary is closed ({', '.join(KINDS)})",
+        ]
+    if kind in ("count", "every", "distinct_values"):
+        found += _selector_problems(a.get("select"), f"{where}.select", types)
+    if kind == "count":
+        low, high = a.get("min", 1), a.get("max")
+        if not _is_count(low) or (high is not None and not (_is_count(high) and high >= low)):
+            found.append(f"{where}: min and max must be whole numbers with min <= max")
+    elif kind == "every":
+        if not isinstance(a.get("field"), str):
+            found.append(f"{where}: field must be a string")
+        if not (isinstance(a.get("any_of"), list) and a["any_of"]):
+            found.append(f"{where}: any_of must be a non-empty list")
+        if a.get("quantifier", "every") not in QUANTIFIERS:
+            found.append(f"{where}: quantifier must be one of {', '.join(QUANTIFIERS)}")
+    elif kind == "reach":
+        found += _selector_problems(a.get("from"), f"{where}.from", types)
+        found += _selector_problems(a.get("to"), f"{where}.to", types)
+        found += _path_problems(a, where)
+        if a.get("from_quantifier") not in QUANTIFIERS:
+            found.append(f"{where}: from_quantifier must be one of {', '.join(QUANTIFIERS)}")
+        want = a.get("to_quantifier")
+        at_least = (
+            isinstance(want, dict)
+            and set(want) == {"at_least"}
+            and _is_count(want["at_least"])
+            and want["at_least"] >= 1
+        )
+        if want not in ("some", "all") and not at_least:
+            found.append(
+                f'{where}: to_quantifier must be "some", "all" or {{"at_least": n}} with n >= 1'
+            )
+    elif kind == "differ":
+        found += _selector_problems(a.get("a"), f"{where}.a", types)
+        found += _selector_problems(a.get("b"), f"{where}.b", types)
+    elif kind == "distinct_values":
+        if not isinstance(a.get("field"), str):
+            found.append(f"{where}: field must be a string")
+        if not (_is_count(a.get("min")) and a["min"] >= 1):
+            found.append(f"{where}: min must be a whole number >= 1")
+    elif kind == "all_of":
+        parts = a.get("of")
+        if not (isinstance(parts, list) and parts):
+            found.append(f"{where}: `of` must be a non-empty list of assertions")
+        else:
+            for i, part in enumerate(parts):
+                found += _assertion_problems(part, f"{where}.of[{i}]", types, top=False)
+    return found
+
+
+def task_problems(task, target):
+    """Problems with the task, read against a target that target_problems accepted."""
+    if not isinstance(task, dict):
+        return [f"the task is a {type(task).__name__}, not an object"]
+    types = target["artifact_types"]
+    found = []
+    if task.get("contract") != CONTRACT:
+        found.append(f"task contract is {task.get('contract')!r}, not {CONTRACT!r}")
+    if not (isinstance(task.get("task_id"), str) and task["task_id"]):
+        found.append("task needs a non-empty string task_id")
+    vocabulary = task.get("vocabulary", {})
+    if not isinstance(vocabulary, dict):
+        found.append("task vocabulary is not an object")
+        vocabulary = {}
+    for rtype, fields in vocabulary.items():
+        if rtype not in types:
+            found.append(f"task vocabulary names {rtype!r}, which is not an artifact type")
+            continue
+        if not isinstance(fields, dict):
+            found.append(f"task vocabulary for {rtype!r} is not an object")
+            continue
+        declared = types[rtype].get("vocabulary_fields", [])
+        for field, values in fields.items():
+            if field not in declared:
+                found.append(
+                    f"task vocabulary names {rtype}.{field}, but the target does not declare "
+                    "a vocabulary field of that name"
+                )
+            if not isinstance(values, list):
+                found.append(f"task vocabulary for {rtype}.{field} is not a list")
+    seen = set()
+    for side in ("required", "forbidden"):
+        items = task.get(side)
+        if not isinstance(items, list):
+            found.append(f"task {side} is not a list")
+            continue
+        for i, a in enumerate(items):
+            found += _assertion_problems(a, f"{side}[{i}]", types)
+            aid = a.get("id") if isinstance(a, dict) else None
+            if isinstance(aid, str):
+                if aid in seen:
+                    found.append(f"{side}[{i}]: duplicate assertion id {aid!r}")
+                seen.add(aid)
+    return found
+
+
+def graph_problems(graph, target):
+    """Problems with the record graph, read against a target that target_problems accepted."""
+    if not isinstance(graph, dict):
+        return [f"the record graph is a {type(graph).__name__}, not an object"]
+    types, penalties = target["artifact_types"], target["penalties"]
+    found = []
+    if graph.get("contract") != GRAPH_CONTRACT:
+        found.append(f"record graph contract is {graph.get('contract')!r}, not {GRAPH_CONTRACT!r}")
+    ids = set()
+    records = graph.get("records")
+    if not isinstance(records, list):
+        found.append("record graph records is not a list")
+        records = []
+    for i, r in enumerate(records):
+        if not (
+            isinstance(r, dict)
+            and isinstance(r.get("id"), str)
+            and isinstance(r.get("fields"), dict)
+        ):
+            found.append(f"records[{i}] needs a string id and a fields object")
+            continue
+        if not (isinstance(r.get("type"), str) and r["type"] in types):
+            found.append(
+                f"records[{i}] ({r['id']}): type {r.get('type')!r} is not an artifact type"
+            )
+        if r["id"] in ids:
+            found.append(f"records[{i}]: duplicate record id {r['id']!r}")
+        ids.add(r["id"])
+    edges = graph.get("edges")
+    if not isinstance(edges, list):
+        found.append("record graph edges is not a list")
+        edges = []
+    for i, e in enumerate(edges):
+        if not (
+            isinstance(e, dict) and all(isinstance(e.get(k), str) for k in ("from", "to", "kind"))
+        ):
+            found.append(f"edges[{i}] needs string from, to and kind")
+            continue
+        loose = [e[k] for k in ("from", "to") if e[k] not in ids]
+        if loose:
+            found.append(
+                f"edges[{i}]: {', '.join(loose)} is not a record id; a reference to a missing "
+                "record belongs in problems, not in edges"
+            )
+    problems = graph.get("problems")
+    if not isinstance(problems, list):
+        found.append("record graph problems is not a list")
+        problems = []
+    for i, p in enumerate(problems):
+        if not (
+            isinstance(p, dict)
+            and all(isinstance(p.get(k), str) for k in ("rule", "record", "detail"))
+        ):
+            found.append(f"problems[{i}] needs string rule, record and detail")
+        elif p["rule"] not in penalties:
+            found.append(f"problems[{i}]: the target sets no penalty for the {p['rule']!r} rule")
+    if not isinstance(graph.get("complete"), bool):
+        found.append("record graph complete is not a boolean")
+    if "incomplete" in graph and not _strings(graph["incomplete"]):
+        found.append("record graph incomplete is not a list of strings")
+    return found
+
+
+def check(graph, target, task):
+    """-> every problem with the three inputs; empty when they can be scored.
+
+    The verifier refuses rather than scores what it cannot read, for verify.py's
+    reason: a broken task or parser scored as 0 would be blamed on the agent.
+    """
+    found = target_problems(target)
+    if found:
+        # The task and the graph are read against the target, so with a broken
+        # target every later finding would be a guess.
+        return found
+    return task_problems(task, target) + graph_problems(graph, target)
+
+
+def read_json(path, what):
+    """-> (document, problems). A file that cannot be read or parsed is a problem."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, [f"{what} at {path} could not be read: {exc}"]
+    try:
+        return json.loads(text), []
+    except ValueError as exc:
+        return None, [f"{what} at {path} is not parseable JSON: {exc}"]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--graph", required=True, help="the record graph the target's parser wrote")
+    parser.add_argument("--target", required=True, help="the target pack's target.json")
+    parser.add_argument("--task", required=True, help="the task's assertions")
+    parser.add_argument("--out", help="write the verdict to this file instead of stdout")
+    args = parser.parse_args(argv)
+
+    docs, problems = {}, []
+    for what in ("graph", "target", "task"):
+        docs[what], found = read_json(getattr(args, what), what)
+        problems += found
+    if not problems:
+        problems = check(docs["graph"], docs["target"], docs["task"])
+    if problems:
+        # Exit 2 and write no verdict: a missing score reads as a refusal, where a
+        # written 0 would read as a failed agent.
+        print("verify_artifacts.py: " + "; ".join(problems), file=sys.stderr)
+        return 2
+
+    verdict = score_graph(docs["graph"], docs["target"], docs["task"])
+    verdict["rationale"] = rationale(verdict)
+    text = json.dumps(verdict, indent=2, sort_keys=True) + "\n"
+    if args.out is None:
+        sys.stdout.write(text)
+        return 0
+    try:
+        Path(args.out).write_text(text, encoding="utf-8")
+    except OSError as exc:
+        print(f"verify_artifacts.py: could not write {args.out}: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
