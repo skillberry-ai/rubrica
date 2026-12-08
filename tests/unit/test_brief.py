@@ -2539,3 +2539,15 @@ def test_gate_brief_still_exits_zero_on_a_malformed_phase_block(tmp_path, bad):
     # block -- and the declaration line degrades to what it could actually read.
     assert brief.DEFERRED_HEADER in page
     assert "(no kind recorded)" in page[page.index(brief.DEFERRED_HEADER) :]
+
+
+@pytest.mark.parametrize("gate", [1, 2])
+def test_gate_brief_exits_clean_on_a_null_max_scenarios(tmp_path, gate):
+    """T-156: a `null` manifest limits.max_scenarios used to raise TypeError out
+    of sizing.implied_size's ceiling comparison, so gate-brief exited 1 at gates
+    1 and 2 on a readable run. A report always exits clean on a readable run."""
+    run = _full_run(tmp_path)
+    manifest = read_json(run.manifest)
+    manifest["limits"]["max_scenarios"] = None
+    write_json(run.manifest, manifest)
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", str(gate)]) == 0

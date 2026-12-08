@@ -2524,20 +2524,16 @@ def test_coverage_takes_the_implied_size_from_sizing_rather_than_recomputing(tmp
 
 @pytest.mark.parametrize("ceiling", ["eight", None, [8]], ids=["str", "null", "list"])
 def test_coverage_implied_is_none_rather_than_raising_on_a_non_numeric_ceiling(tmp_path, ceiling):
-    """The hole measured in `implied_size`, at all three shapes that reach it.
+    """A hand-edited `manifest.limits.max_scenarios` yields no size, at all three shapes.
 
-    `sizing.implied_size` wraps its reads in `except Exception` -- but
-    `ceiling_binding` is computed in the `return` *below* that handler, so
-    `implied > ceiling` raises `TypeError: '>' not supported between instances of
-    'int' and 'str'` for a hand-edited `manifest.limits.max_scenarios`. That is
-    the same class of hazard `claim_utilisation` turned out to be, and the same
-    ruling applies: guarded here, not widened in `sizing.py`, which is a report
-    with its own contract and its own callers.
-
-    The `pytest.raises` is deliberate and is the measurement, not decoration: if
-    `sizing.py` is ever made total this line goes red, and that redness is the
-    notice that `summary.coverage`'s guard has become belt-and-braces rather than
-    the only thing standing between a hand-edited manifest and a blank page.
+    `sizing.implied_size` once computed `ceiling_binding` in the `return` *below*
+    its `except Exception` handler, so `implied > ceiling` raised `TypeError` for a
+    string, null or list ceiling, and `summary.coverage`'s guard was the only thing
+    standing between that manifest and a blank page. T-156 made `implied_size`
+    check the ceiling's type inside its guard and return None, so the first
+    assertion now pins that fix, and `summary.coverage`'s own guard is
+    belt-and-braces: kept, because `sizing.py` is a report with its own callers and
+    a later change there should not be able to blank this section again.
     """
     from rubrica.artifacts import read_json, write_json
     from rubrica.sizing import implied_size
@@ -2546,8 +2542,7 @@ def test_coverage_implied_is_none_rather_than_raising_on_a_non_numeric_ceiling(t
     manifest = read_json(run.manifest)
     manifest["limits"]["max_scenarios"] = ceiling
     write_json(run.manifest, manifest)
-    with pytest.raises(TypeError):
-        implied_size(run)
+    assert implied_size(run) is None
     got = summary.coverage(run)
     assert got.implied is None
     assert got.rounds and got.cells, "the rest of the section still renders"

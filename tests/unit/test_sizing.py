@@ -351,3 +351,17 @@ def test_implied_size_is_none_when_denominator_is_missing(tmp_path):
     del world["denominator"]
     write_json(run.world_model, world)
     assert sizing.implied_size(run) is None
+
+
+@pytest.mark.parametrize("ceiling", [None, "8", True], ids=["null", "string", "bool"])
+def test_implied_size_is_none_when_max_scenarios_is_not_an_integer(tmp_path, ceiling):
+    """T-156: the ceiling was read inside the guard but compared outside it, so
+    a `null` or `"8"` max_scenarios escaped as TypeError from `implied > ceiling`
+    and gate-brief exited 1 at gates 1 and 2. `true` is here because `bool` is a
+    subclass of `int` in Python: without the explicit check it would be read as
+    a ceiling of 1 rather than as a malformed manifest."""
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    manifest = read_json(run.manifest)
+    manifest["limits"]["max_scenarios"] = ceiling
+    write_json(run.manifest, manifest)
+    assert sizing.implied_size(run) is None
