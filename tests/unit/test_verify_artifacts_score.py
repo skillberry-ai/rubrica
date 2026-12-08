@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from rubrica.suite.verify_artifacts import rationale, score_graph
@@ -47,6 +49,14 @@ def test_a_held_forbidden_fact_costs_its_weight_capped_at_one_floored_at_zero():
     assert score(graph(item("A")), clear)["facts"] == 1.0
 
 
+def test_a_forbidden_weight_above_the_held_share_floors_facts_at_zero():
+    # Half the required weight held, against 0.7 of held forbidden weight: the
+    # cap at one does not bite here, so only the floor keeps facts off -0.2.
+    t = task([fact("r1", **ALWAYS), fact("r2", **NEVER)], [fact("f1", 0.7, **ALWAYS)])
+    v = score(graph(item("A")), t)
+    assert (v["facts"], v["score"]) == (0.0, 0.0)
+
+
 def test_each_record_missing_a_required_field_costs_one_penalty():
     g = graph(item("A"), rec("B", kind="build"), rec("C", kind="study"))
     v = score(g, task([fact("r1", **ALWAYS)]))
@@ -65,12 +75,32 @@ def test_penalties_are_capped_per_rule():
     assert score(g, task([fact("r1", **ALWAYS)]))["validity"] == 0.7
 
 
+def test_capped_penalties_summing_past_one_floor_validity_at_zero():
+    # count: 30 x 0.05, capped at the default 1.0; dangling: 3 x 0.1, capped at
+    # 0.2. Both caps bite, and the capped totals still sum to 1.2.
+    count = [("count", "S", f"typed {n}") for n in range(30)]
+    dangling = [("dangling", "A", f"needs Z{n}, which does not exist") for n in range(3)]
+    v = score(graph(item("A"), problems=count + dangling), task([fact("r1", **ALWAYS)]))
+    assert (v["validity"], v["score"]) == (0.0, 0.0)
+
+
 def test_a_vocabulary_field_must_use_the_tasks_values_when_it_is_set():
     t = task([fact("r1", **ALWAYS)], vocabulary={"item": {"area": ["x"]}})
     assert score(graph(item("A", area="x"), item("B")), t)["validity"] == 1.0
     v = score(graph(item("A", area="z")), t)
     assert v["validity"] == 0.9
     assert "A: area 'z' not in the task's vocabulary" in v["problems"]
+
+
+def test_a_record_with_two_fields_out_of_vocabulary_costs_one_penalty():
+    # check() refuses a vocabulary field the target does not declare, so this
+    # test's target declares a second one; the shared TARGET stays as it is.
+    target = copy.deepcopy(TARGET)
+    target["artifact_types"]["item"]["vocabulary_fields"].append("team")
+    t = task([fact("r1", **ALWAYS)], vocabulary={"item": {"area": ["x"], "team": ["core"]}})
+    v = score_graph(graph(item("A", area="z", team="ops")), target, t)
+    assert v["problems"] == ["A: area 'z', team 'ops' not in the task's vocabulary"]
+    assert v["validity"] == 0.9
 
 
 def test_an_empty_vocabulary_list_checks_nothing():

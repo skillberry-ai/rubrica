@@ -346,10 +346,15 @@ def structural_problems(g, graph, target, task):
         ]
         if off:
             found.append(("enum", f"{rid}: {', '.join(off)} out of enum"))
+        unknown = []
         for f, allowed in vocabulary.get(rtype, {}).items():
             value = g.field(rid, f)
             if allowed and value is not None and not one_of(value, allowed):
-                found.append(("vocabulary", f"{rid}: {f} {value!r} not in the task's vocabulary"))
+                unknown.append(f"{f} {value!r}")
+        if unknown:
+            found.append(
+                ("vocabulary", f"{rid}: {', '.join(unknown)} not in the task's vocabulary")
+            )
     return found
 
 
