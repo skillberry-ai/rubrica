@@ -74,6 +74,10 @@ def same(a, b):
 
     Python's == makes True equal 1 and False equal 0, so without this
     `where: {"is_branch": false}` would pick a record whose field is 0.
+
+    The rule applies at the top level only. A list or an object compares with
+    ==, so a nested boolean still equals its number: [True] equals [1], and
+    {"f": False} equals {"f": 0}.
     """
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
@@ -294,11 +298,36 @@ KINDS = tuple(_EVALUATORS)
 def evaluate(g, assertion, main_type):
     """-> (held, detail) for one assertion that check() accepted.
 
+    The six kinds, each with its parameters (`=` gives a default, `:` the
+    choices), and when each holds:
+
+    - `count` {select, min=1, max}: the selection holds at least `min` records
+      and, when `max` is given, at most `max`.
+    - `every` {select, field, any_of, quantifier=every|some}: the selection is
+      non-empty, and every selected record's `field` (under "some", at least
+      one's) is one of `any_of`.
+    - `reach` {from, to, via, path: direct|transitive, from_quantifier:
+      every|some, to_quantifier: some|all|{"at_least": n} with n >= 1}: every
+      `from` record (under "some", at least one) reaches, through `via` along
+      `path`, some of the `to` records, all of them, or at least n of them. A
+      source never reaches itself. With several `via` kinds, a record counts
+      only if each kind reaches it (Graph.reached). "all" means every `to`
+      record other than the source. An empty `from` is false.
+    - `differ` {a, b}: both selections are non-empty and are not the same set.
+    - `distinct_values` {select, field, min}, min >= 1: the selected records
+      carry at least `min` distinct non-null values of `field`.
+    - `all_of` {of}: every part holds. A part carries only `kind` and its
+      kind's parameters; the parent's id, weight and rationale are the ones
+      scored.
+
+    Two forms hold without the agent's help. A `count` with min 0 and no max
+    holds on any graph. A `reach` to "all" holds for a source whenever `to`
+    selects nothing but that source, so with an empty `to` it holds on any graph
+    where `from` selects something: "the docs epic depends on every
+    Implementation" is met by a plan that has none.
+
     `detail` names the records and values behind the verdict, because it is what
-    a person or an optimizer reads. No kind is vacuously true: `every`, and
-    `reach` under either from_quantifier, are false on an empty selection. The
-    one exception is to_quantifier "all" over an empty `to`, which holds: "the
-    docs epic depends on every Implementation" is met by a plan that has none.
+    a person or an optimizer reads.
     """
     return _EVALUATORS[assertion["kind"]](g, assertion, main_type)
 
@@ -337,6 +366,12 @@ def structural_problems(g, graph, target, task):
 
     One problem per record and rule, naming every field at fault, so a record
     missing three fields costs one penalty, not three.
+
+    An absent field reads as null (Graph.field), so an absent enum field is out
+    of enum unless its allowed list includes null. A vocabulary field is checked
+    only when it is present (not null) and the task's list for it is non-empty:
+    an absent one is never charged here (missing_fields charges it once, if it
+    is required), and an empty list checks nothing.
     """
     found = [(p["rule"], f"{p['record']}: {p['detail']}") for p in graph["problems"]]
     vocabulary = task.get("vocabulary", {})
@@ -384,7 +419,13 @@ def validity(problems, cycle, target):
 
 
 def score_graph(graph, target, task):
-    """-> the verdict for one run. The three inputs must have passed check()."""
+    """-> the verdict for one run. The three inputs must have passed check().
+
+    An incomplete run reports completion, validity and facts as 0, so it scores
+    0. Its problems are the incomplete reasons only (the parser's own, or one
+    saying the parser reports the run incomplete); no structural problem is
+    looked for. It still carries `cycle`, and every assertion is still judged.
+    """
     g = Graph(graph)
     main_type = target["main_type"]
 
@@ -912,6 +953,10 @@ def _write_atomically(path, text):
     opened exclusively rather than made by tempfile.mkstemp, which creates the
     file 0600; the verdict keeps the mode a plain write gives it, for a reader
     that is another user.
+
+    The random name never reaches the verdict, which stays a pure function of
+    the three inputs: the design promises no clock and no random state in it,
+    and this draw names a file and nothing else.
     """
     tmp = path.with_name(f".{path.name}.{os.urandom(8).hex()}.tmp")
     try:
