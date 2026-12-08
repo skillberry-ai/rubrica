@@ -1095,6 +1095,31 @@ refusal too, with `reward-detail.json` reading
 stderr — so no input, foreseen or not, ends in a bare crash beside an earlier
 run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
 
+## The artifact verifier's inputs
+
+- **Read by:** `src/rubrica/suite/verify_artifacts.py`, the verifier for tasks
+  whose capability shows in the files an agent writes rather than in its tool
+  calls — not itself a pipeline stage
+- **Written by:** no stage yet. A target's parser writes the record graph; the
+  target and task documents are written by hand for now.
+
+Three JSON documents, each carrying its own `contract` string, which the
+verifier checks before it trusts anything else in the file:
+
+- the **record graph** (`rubrica-graph/v1`): `records` (each with `type`,
+  `id`, `fields` and the `file` it came from), `edges` (`from`, `to`, `kind`),
+  `problems` (`rule`, `record`, `detail`), `complete`, and the `incomplete`
+  reasons. An edge always joins two records, so a reference to a missing record
+  is a problem, never an edge;
+- the **target** (`rubrica-target/v1`): the artifact types, each with its
+  required fields, allowed values and vocabulary fields; the edge kinds that
+  must be acyclic; and the validity penalty and cap for every rule;
+- the **task** (`rubrica-artifact/v1`): the values the seed allows for each
+  vocabulary field, and the `required` and `forbidden` assertions.
+
+The score is completion × validity × facts. The selectors, the assertion kinds
+and the formula are stated once, in the verifier's own docstrings.
+
 ## `report`
 
 - **Schema:** `src/rubrica/schema/report-0.1.json`
