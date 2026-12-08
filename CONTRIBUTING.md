@@ -117,6 +117,23 @@ Two couplings worth knowing before you edit `.pre-commit-config.yaml`:
   trajectories above the 500kB default on purpose. The same test pins the limit
   above the largest committed fixture.
 
+CI also runs two prose checks that are not gates either, for the same reason:
+`docs-links` (lychee, offline, relative links and heading anchors) and
+`spellcheck` (codespell), each over `README.md`, `CONTRIBUTING.md`, `CLAUDE.md`,
+`docs/` and the skills. Their settings live in `lychee.toml` and `.codespellrc`,
+which also say why the dated build records, the generated drawings and the
+fixtures are skipped. To run them locally:
+
+```sh
+lychee --offline --no-progress --include-fragments \
+  README.md CONTRIBUTING.md CLAUDE.md 'docs/**/*.md' 'src/rubrica/skills/**/*.md'
+uvx codespell README.md CONTRIBUTING.md CLAUDE.md docs src/rubrica/skills
+```
+
+A word codespell flags that is right here goes in `.codespellrc`'s ignore list,
+with its reason; it is not "fixed" in a skill, whose wording change obliges a
+re-record.
+
 The Conventional Commit hook runs at the `commit-msg` stage, and there is one
 sharp edge worth knowing before it surprises you: **it rejects merge commits, and
 no option exempts them.** Measured against v3.4.0 on git 2.43.0 — git runs
