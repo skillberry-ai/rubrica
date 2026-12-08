@@ -53,7 +53,7 @@ from rubrica.paths import (
     is_safe_segment,
     list_json,
     scenario_case_collision_message,
-    segment_key,
+    stored_name_collisions,
 )
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
 from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
@@ -1623,26 +1623,23 @@ def check_inputs(run: RunPaths) -> list[Finding]:
     # segment_key, because `orders.json` and `Orders.json` are one file on a
     # case-insensitive disk. Reported here, before the per-entry checks, so the
     # line naming the real cause comes first.
-    taken: dict[str, tuple[int, str]] = {}
-    for i, entry in enumerate(manifest["inputs"]):
-        stored_as = entry["stored_as"]
-        if not isinstance(stored_as, str):
-            continue
-        key = segment_key(stored_as)
-        if key in taken:
-            first_index, first_name = taken[key]
-            case = "" if first_name == stored_as else " (differing only in case)"
-            out.append(
-                Finding(
-                    run.manifest,
-                    "refs",
-                    f"/inputs/{i}/stored_as",
-                    f"{entry['artifact_id']!r} is stored as {stored_as!r}, the same file as "
-                    f"/inputs/{first_index}{case}; one copy replaced the other at intake",
-                )
+    inputs = manifest["inputs"]
+    named = [
+        (i, entry["stored_as"])
+        for i, entry in enumerate(inputs)
+        if isinstance(entry["stored_as"], str)
+    ]
+    for first_index, first_name, i, stored_as in stored_name_collisions(named):
+        case = "" if first_name == stored_as else " (differing only in case)"
+        out.append(
+            Finding(
+                run.manifest,
+                "refs",
+                f"/inputs/{i}/stored_as",
+                f"{inputs[i]['artifact_id']!r} is stored as {stored_as!r}, the same file as "
+                f"/inputs/{first_index}{case}; one copy replaced the other at intake",
             )
-        else:
-            taken[key] = (i, stored_as)
+        )
     for i, entry in enumerate(manifest["inputs"]):
         artifact_id = entry["artifact_id"]
         stored_as = entry["stored_as"]

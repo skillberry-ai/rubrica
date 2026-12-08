@@ -204,6 +204,34 @@ def segment_key(value: str) -> str:
     return value.casefold()
 
 
+def stored_name_collisions[K](named: list[tuple[K, str]]) -> list[tuple[K, str, K, str]]:
+    """`(first_id, first_name, repeat_id, repeat_name)` for each stored name already taken.
+
+    `named` is `(artifact_id, stored_as)` in copy order. Unique artifact ids do
+    not give unique file names, because the stored name appends a suffix and an
+    id may itself contain a dot: `capture-json-0` stored from a `.json` source
+    and a suffix-less `capture-json-0.json` are both `capture-json-0.json`, and
+    the second copy silently replaced the first (measured, on a run whose
+    projection id was model-minted). Compared under `paths.segment_key`, since
+    `orders.json` and `Orders.json` are one file on macOS too.
+
+    One home for intake (which refuses a collision before copying) and
+    `refs.check_inputs` (which records one already on disk): `refs` cannot import
+    `intake`, and the hand copy it used to carry was free to drift, letting intake
+    accept a set check-refs then flagged. The id is opaque here -- intake passes
+    artifact ids, check-refs passes manifest entry indices.
+    """
+    seen: dict[str, tuple[K, str]] = {}
+    out = []
+    for artifact_id, name in named:
+        key = segment_key(name)
+        if key in seen:
+            out.append((*seen[key], artifact_id, name))
+        else:
+            seen[key] = (artifact_id, name)
+    return out
+
+
 def duplicate_id_pairs(ids: list) -> list[tuple[str, str]]:
     """`(first, repeat)` for every id an earlier id already took, by segment_key.
 
