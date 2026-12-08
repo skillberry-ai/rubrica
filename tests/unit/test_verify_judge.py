@@ -107,6 +107,47 @@ SATISFIED = _anthropic('{"satisfied": true, "reason": "names 90420"}')
 UNSATISFIED = _anthropic('{"satisfied": false, "reason": "names another job"}')
 
 
+# The two shapes the live airline demo returned (2026-12-08, the LiteLLM
+# gateway, aws/claude-haiku-5-5, then max_tokens 256): one reply cut off
+# mid-verdict, one with no content at all. Both carried finish_reason "length".
+TRUNCATED_OPENAI = {
+    "choices": [
+        {
+            "finish_reason": "length",
+            "message": {"role": "assistant", "content": '{"satisfied": true, "reason": "States'},
+        }
+    ]
+}
+EMPTY_TRUNCATED_OPENAI = {
+    "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": None}}]
+}
+TRUNCATED_ANTHROPIC = {
+    "stop_reason": "max_tokens",
+    "content": [{"type": "text", "text": '{"satisfied": true, "reason": "Sta'}],
+}
+
+
+@pytest.mark.parametrize(
+    ("fmt", "payload"),
+    [
+        ("openai", TRUNCATED_OPENAI),
+        ("openai", EMPTY_TRUNCATED_OPENAI),
+        ("anthropic", TRUNCATED_ANTHROPIC),
+    ],
+)
+def test_a_reply_cut_off_at_the_token_limit_is_refused_naming_the_limit(fmt, payload):
+    env = {**KEY_ENV, "RUBRICA_JUDGE_FORMAT": fmt}
+    judgements, problems = run_judges(_contract(), ANSWER, env, post=FakePost(payload))
+    assert judgements == {}
+    assert len(problems) == 1
+    assert "cut off" in problems[0] and str(verify.JUDGE_MAX_TOKENS) in problems[0]
+
+
+def test_the_token_limit_leaves_room_for_a_long_reason():
+    # 256 was measured too small: two of seven live airline verdicts hit it.
+    assert verify.JUDGE_MAX_TOKENS >= 1024
+
+
 # -- scoring ------------------------------------------------------------------
 
 
@@ -331,7 +372,7 @@ def test_the_openai_format_builds_a_bearer_request_and_reads_choices():
     assert "x-api-key" not in headers
     assert json.loads(body) == {
         "model": "their-model",
-        "max_tokens": 256,
+        "max_tokens": 1024,
         "temperature": 0,
         "messages": [{"role": "system", "content": "SYS"}, {"role": "user", "content": "USR"}],
     }
@@ -357,7 +398,7 @@ def test_the_anthropic_format_sends_temperature_zero_and_the_pinned_version_head
     }
     assert json.loads(body) == {
         "model": JUDGE_DEFAULT_MODEL,
-        "max_tokens": 256,
+        "max_tokens": 1024,
         "temperature": 0,
         "system": "SYS",
         "messages": [{"role": "user", "content": "USR"}],

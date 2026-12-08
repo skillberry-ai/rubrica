@@ -540,9 +540,13 @@ JUDGE_FORMATS = ("anthropic", "openai")
 # one hung connection must give up well inside it and refuse with a stated
 # reason, rather than be killed by the platform with no reward-detail.json.
 JUDGE_TIMEOUT = 30.0
-# A verdict is one short JSON object; 256 tokens leaves room for a sentence of
-# reason without paying for an essay nobody scores.
-JUDGE_MAX_TOKENS = 256
+# A verdict is one short JSON object, but 256 was measured too small: in the live
+# tau2 airline demo (2026-12-08, aws/claude-haiku-5-5 via the gateway) two of
+# seven verdicts hit it every time, one cut off mid-reason and one returned
+# empty, both with finish_reason "length". 1024 leaves room for a long reason
+# while still capping a runaway reply; a reply that hits it anyway is refused
+# by name (judge_was_cut_off), never parsed as a verdict.
+JUDGE_MAX_TOKENS = 1024
 
 # Fixed here, the same for every test, so a skill cannot tune how strictly its
 # own criteria are graded. The last rule but one is the prompt-injection
@@ -674,6 +678,22 @@ def judge_reply_text(fmt, payload):
         message = first.get("message") if isinstance(first, dict) else None
         text = message.get("content") if isinstance(message, dict) else None
     return text if isinstance(text, str) else None
+
+
+def judge_was_cut_off(fmt, payload):
+    """-> True when the provider says the reply stopped at the token limit.
+
+    A truncated reply can still contain a parseable prefix, and an empty one
+    reads as "not a verdict"; either way the true cause is the limit, so it is
+    reported as that rather than as a malformed judge.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if fmt == "anthropic":
+        return payload.get("stop_reason") == "max_tokens"
+    choices = payload.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    return isinstance(first, dict) and first.get("finish_reason") == "length"
 
 
 # A reply that is exactly one fenced block, optionally tagged (```json). Models
@@ -866,6 +886,11 @@ def run_judges(contract, answer, environ, post=http_post):
             return judgements, [
                 f"llm_judge {aid!r}: the judge call to {redact_url(url)} failed: "
                 f"{type(exc).__name__}: {exc}"
+            ]
+        if judge_was_cut_off(cfg["format"], payload):
+            return judgements, [
+                f"llm_judge {aid!r}: the judge reply was cut off at the token limit "
+                f"(JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS}) before a complete verdict"
             ]
         text = judge_reply_text(cfg["format"], payload)
         if text is None:
