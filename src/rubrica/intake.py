@@ -24,7 +24,13 @@ from rubrica.digest import is_message_list
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.manifest import utc_stamp
-from rubrica.paths import RunPaths, is_safe_segment, safe_segment, segment_key
+from rubrica.paths import (
+    RunPaths,
+    is_safe_segment,
+    safe_segment,
+    segment_key,
+    stored_name_collisions,
+)
 from rubrica.refs import check_triage, resolve_pointer
 
 _SOURCE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".go", ".rs", ".java", ".rb"}
@@ -89,28 +95,6 @@ def planned_stored_name(candidate: dict, artifact_id: str) -> str:
         return stored_name(artifact_id, Path("container-element.json"))
     raw_path = candidate.get("path")
     return stored_name(artifact_id, Path(raw_path) if isinstance(raw_path, str) else Path())
-
-
-def stored_name_collisions(named: list[tuple[str, str]]) -> list[tuple[str, str, str, str]]:
-    """`(first_id, first_name, repeat_id, repeat_name)` for each stored name already taken.
-
-    `named` is `(artifact_id, stored_as)` in copy order. Unique artifact ids do
-    not give unique file names, because the stored name appends a suffix and an
-    id may itself contain a dot: `capture-json-0` stored from a `.json` source
-    and a suffix-less `capture-json-0.json` are both `capture-json-0.json`, and
-    the second copy silently replaced the first (measured, on a run whose
-    projection id was model-minted). Compared under `paths.segment_key`, since
-    `orders.json` and `Orders.json` are one file on macOS too.
-    """
-    seen: dict[str, tuple[str, str]] = {}
-    out = []
-    for artifact_id, name in named:
-        key = segment_key(name)
-        if key in seen:
-            out.append((*seen[key], artifact_id, name))
-        else:
-            seen[key] = (artifact_id, name)
-    return out
 
 
 def _collision_message(first_id: str, first_name: str, repeat_id: str, repeat_name: str) -> str:
