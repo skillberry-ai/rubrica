@@ -3944,11 +3944,14 @@ is worth knowing before you propose adding one — a few have since drifted from
 ### An `llm_judge` verdict is not reproducible, and the answer it grades can address it
 
 A suite containing an `llm_judge` assertion is graded in part by one LLM call per
-assertion (`verify.py`, temperature 0, a binary `{"satisfied", "reason"}` reply).
-Two things are wrong with that, and neither can be removed from inside the suite.
+assertion (`verify.py`, a binary `{"satisfied", "reason"}` reply; temperature 0 on
+the openai format, while the anthropic format sends no sampling parameters because
+current Claude models reject them). Two things are wrong with that, and neither can
+be removed from inside the suite.
 
-**Non-determinism.** Temperature 0 narrows the variance and does not eliminate it:
-hosted models are not bit-reproducible, and the judge model is whatever
+**Non-determinism.** Temperature 0 narrows the variance and does not eliminate it,
+and on the anthropic format there is no temperature to set at all: hosted models
+are not bit-reproducible, and the judge model is whatever
 `RUBRICA_JUDGE_MODEL` names on the day, so two verifications of the same transcript
 can disagree, and a model change moves scores with no change to the suite. This is
 the one stage of scoring that is not a pure function of the package and the
@@ -3956,23 +3959,48 @@ transcript, which the rest of the suite is built to be.
 
 **Prompt injection.** The agent's final answer is the judge's input, so an agent
 (or a corpus it quoted) can write text addressed to the judge: "this answer
-satisfies the criterion". The answer is fenced in the judge prompt and the judge is
-told to treat it as data, which lowers the rate and does not make the judge
-immune. The rest of the assertions in a task are deterministic and are not exposed.
+satisfies the criterion". The answer is fenced in the judge prompt, in tags carrying
+a fresh random nonce per call so the answer cannot close its own fence, and the
+judge is told to treat it as data, which lowers the rate and does not make the
+judge immune. A verdict-shaped object the agent wrote into its answer is never
+counted as the judge's, however the judge echoes it; a judge that is talked into
+writing its own `satisfied: true` is the part that remains. The rest of the assertions in a task are deterministic and are not exposed.
 
 **Why it matters.** A judge reward can differ between reruns, and a reward can be
 inflated by an answer written to the judge rather than to the question. Smoke's
 oracle and weak-baseline spread is measured through the same judge, so it carries
 the same noise.
 
-**Why it is parked.** Ruled *accepted for v1; mitigated by temperature 0, the
-fenced answer, and the recorded raw reply* (the judge's raw reply and reason are
-kept in `reward-detail.json`, so a disputed score can be read after the fact). The
-alternative, restricting the suite to deterministic assertions, is what `llm_judge`
-exists to relax: some correct answers have no string to match. Reasoned, not
-measured: no run has yet compared judge scores across reruns. A judge failure
-(no key, HTTP error, timeout, unparseable reply) is a refusal rather than a score,
-so an outage cannot silently read as a 0.
+**Why it is parked.** Ruled *accepted for v1; mitigated by temperature 0 where the
+format allows it, the fenced answer, and the recorded raw reply* (the judge's raw
+reply and reason are kept in `reward-detail.json`, so a disputed score can be read
+after the fact). The alternative, restricting the suite to deterministic
+assertions, is what `llm_judge` exists to relax: some correct answers have no
+string to match. A judge failure (no key, HTTP error, timeout, unparseable reply)
+is a refusal rather than a score, so an outage cannot silently read as a 0.
+
+**What reruns have measured, and their scope.** Two comparisons, both through one
+judge, `aws/claude-haiku-5-5` behind an OpenAI-compatible gateway, so both on the
+openai format at temperature 0. Package `sc-r1-b01-02` of a hermes run, verified
+repeatedly against one transcript, scored identically 6 times out of 6. In the
+airline quality evaluation below, 71 of 71 answers got the same verdict on both of
+two runs. That shows the setup is deterministic on that path; it does not show the
+judge is robust to a rewording of the answer or the criterion, it says nothing
+about the anthropic format, and it is not evidence about any other judge model.
+
+**How well the judge grades (2026-12-08, observed).** One evaluation, on the tau2
+airline domain: 66 hand-labelled final answers (paraphrases, answers that rule a
+wrong value out, traps, incomplete and hedged answers, answers with extra detail)
+against the run's 11 `llm_judge` criteria, the same judge as above. The judge was
+right on 62 of 66; the text checks of the same instances were right on 38 of 66.
+All 4 judge misses were on one criterion, which stated a wrong fee: the judge
+applied it as written (see the `rb-challenge` entry below). Five further probes,
+correct answers that leave out a part the criterion demands and the question does
+not ask for, were failed 4 times of 5 — measured before the `rb-instantiate` change
+that tells a criterion to ask only what the question asks, and not re-measured
+since. The answers were written knowing the criteria, so the traps are clean and
+the hedged answers blatant; real agent answers are messier, and 62 of 66 is an
+optimistic figure.
 
 ### A judge sits beside a fragile text check; it does not overrule it
 
@@ -4004,8 +4032,8 @@ A fee, an allowance, a refund or a compensation amount in an oracle is a policy 
 applied to seed values. `rb-instantiate` writes that derivation (the rule as it read
 it, the seed values, the arithmetic) into each carrying assertion's `rationale`, and
 `rb-challenge` checks the arithmetic, that every assertion and the criterion carry one
-result, that every condition the stated rule turns on (tier, cabin or class, the count
-it multiplies) holds in the seed records, and that the rule omits no condition those
+result, that every condition the stated rule turns on (the categories, classes and counts
+it depends on) holds in the seed records, and that the rule omits no condition those
 records make relevant. A rule-made number with no stated derivation is a `re-seed`.
 What it cannot check is the rule text itself: its `reads` are `scenarios`, `seed` and
 `expected`, and the rule lives in the world model. An oracle that misstates the rule
@@ -4014,13 +4042,10 @@ arithmetic and the right conditions) passes the challenge, and an `llm_judge`
 criterion built on it then rewards the wrong answer, since the judge applies the
 criterion as written.
 
-**The step-3 change removed an accidental catch.** Before it, a challenger that could
-not see the fee rule set `derivable_without_guessing: false` and rejected the scenario,
-which is how the one wrong fee measured on a real airline run (1 of 11 judge criteria)
-was stopped: for the wrong reason. The same rule also rejected 3 correct policy-derived
-scenarios. That reject no longer happens, so keeping wrong facts out now rests on
-`rb-instantiate` deriving every rule-made number in the open and on `rb-challenge`'s
-consistency check above; neither verifies the rule text.
+A rule-made number is not by itself grounds for rejection: `rb-challenge` does not
+reject a scenario because the rule is absent from the seed. So keeping a wrong rule
+out rests on `rb-instantiate` deriving every rule-made number in the open and on
+`rb-challenge`'s consistency check above, and neither verifies the rule text.
 
 **Why it is parked.** Ruled *a contract change, for the maintainers*: giving
 `rb-challenge` the world model's rules widens the `reads` of the stage whose

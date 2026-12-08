@@ -488,3 +488,49 @@ def test_an_invariant_requires_the_derivation_and_the_minimal_answer():
         "no Invariant requires a rule-derived number's derivation in the rationale and an "
         "llm_judge's shortest acceptable answer"
     )
+
+
+def test_a_re_seed_for_a_judge_check_or_a_missing_derivation_is_repaired_in_expected():
+    """Two re-seed causes are defects in expected.json, not in the world: a criterion
+    that failed a judge check, and a rule-made number with no stated derivation. The
+    Inputs section's re-seed notice must name both and send their repair to
+    expected.json -- the criterion reworded, the derivation written -- since its
+    default instruction is to change the world."""
+    inputs = section_body(load(SKILL), SECTIONS[0])
+    flat = [" ".join(block.split()) for block in paragraphs(inputs)]
+    assert any(
+        "`judge_checks`" in b
+        and "derivation" in b
+        and "`expected.json`" in b
+        and "not in the world" in b
+        and "reword" in b
+        for b in flat
+    ), (
+        "the re-seed notice never says a failed judge check or a missing derivation is "
+        "repaired in expected.json (reword the criterion, write the derivation), not the world"
+    )
+
+
+def test_the_shortest_answer_is_made_by_stripping_and_the_criterion_cut_to_it():
+    """The rationale's shortest answer is only a check if it is actually minimal.
+    Round 2 shipped a criterion requiring a reason the question did not ask for and
+    one requiring an identifier the user never asked for. The Method must say how
+    the answer is stripped -- reasons unless asked why, unneeded identifiers,
+    restated inputs -- and that each clause the stripped answer fails is dropped or
+    loosened."""
+    owning = [
+        " ".join(para.lower().split())
+        for para in judge_paragraphs()
+        if re.search(r"\b(strip|remov)", para.lower())
+    ]
+    assert any(
+        re.search(r"(reason|justification).{0,200}\bwhy\b", p)
+        and re.search(r"\b(identifier|ids?)\b.{0,200}\bneed", p)
+        and re.search(r"\b(supplied|already gave|already said|restat)", p)
+        and "clause" in p
+        and re.search(r"\b(drop|loosen|remove)", p)
+        for p in owning
+    ), (
+        "no Method paragraph strips the shortest answer (reasons unless asked why, unneeded "
+        "identifiers, restated inputs) and drops or loosens each clause it fails"
+    )

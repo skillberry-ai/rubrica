@@ -838,3 +838,31 @@ def test_a_verdict_with_malformed_checks_does_not_raise(tmp_path):
         "/judge_checks/0",
         "/judge_checks/1/assertion_index",
     ]
+
+
+# -- rb-instantiate Invariant 9: no judge-only instance --------------------------
+def test_an_instance_whose_every_assertion_is_a_judge_is_one_finding_on_expected(tmp_path):
+    """A model call alone must never be the whole oracle: rb-instantiate's Invariant 9
+    puts every llm_judge beside a deterministic check. The case a gate can decide
+    without reading prose is the instance whose assertions are all llm_judge."""
+    run = _run(
+        tmp_path,
+        expected=minimal_expected(assertions=[judge_at("/collections/jobs/0")] * 2),
+    )
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.expected("scn-001"), "/assertions")]
+    assert "llm_judge" in findings[0].message and "Invariant 9" in findings[0].message
+
+
+def test_a_judge_only_instance_exits_1_with_its_line_on_stdout(tmp_path, capsys):
+    from rubrica import cli
+
+    run = _run(tmp_path, expected=minimal_expected(assertions=[judge_at("/collections/jobs/0")]))
+    assert cli.main(["check-refs", "--run", str(run.root)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert "expected.json" in lines[0] and "/assertions" in lines[0]
+
+
+def test_a_judge_beside_any_other_assertion_is_not_judge_only(tmp_path):
+    assert _judge_findings(tmp_path, "/collections/jobs/0") == []

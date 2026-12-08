@@ -1092,13 +1092,26 @@ judge contract without it, since the judge would be grading an answer blind.
 exists, so a package without one is unchanged.
 
 `reward-detail.json` records, for each `llm_judge` assertion, the judge's verdict,
-its reason and its raw reply. The judge is one call per assertion at temperature 0,
-and a judge failure (no key, HTTP error, timeout, an unparseable reply, a missing or
-duplicate judge id) is a refusal like the ones below, never a score of 0. A reply
-that is not itself JSON is searched for exactly one `{"satisfied": …, "reason": …}`
-object, after removing any `<answer>…</answer>` span the judge echoed back, so a
-verdict planted in the agent's own answer never counts; zero or several such objects
-is an unparseable reply. An empty answer skips judging. The limits of this grader are in
+its reason and its raw reply. The judge is one call per assertion — at temperature 0
+on the openai format; the anthropic format sends no sampling parameters, because
+current Claude models reject them, and its reply is read from the first `text`
+block, past any thinking — and a judge failure (no key, HTTP error, timeout, an
+unparseable reply, a missing or duplicate judge id) is a refusal like the ones below,
+never a score of 0. The answer reaches the judge fenced in tags carrying a fresh
+random nonce per call, so the answer cannot close its own fence. A reply that is not
+itself JSON is searched for exactly one `{"satisfied": …, "reason": …}` object, after
+removing any span of that call's fence the judge echoed back and skipping any object
+whose text appears verbatim in the answer, so a verdict planted in the agent's own
+answer never counts; zero or several such objects is an unparseable reply. One
+last-resort recovery follows, for a reply that is one verdict object made invalid
+JSON by unescaped double quotes inside its `reason` (measured on the anthropic
+format). With the same spans and answer text removed, the reply must begin
+`{"satisfied": true|false, "reason": "` (satisfied first, a JSON boolean, reason
+next) and end `"}`, contain `"satisfied":` exactly once, and show no further key
+after the reason opens; the reason is then everything between its opening quote
+and the closing `"}`, and the judgement carries `"recovered": true` in
+`reward-detail.json`. Anything else is still a refusal. An empty answer skips
+judging. The limits of this grader are in
 [`limitations.md`](../design/limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
 
 The verifier **refuses rather than scores** when it cannot trust its inputs:

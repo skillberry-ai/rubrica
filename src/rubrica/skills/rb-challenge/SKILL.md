@@ -310,11 +310,12 @@ worth nothing at all unless steps 1 to 3 finished first.
 
    **A value made by applying a rule to records you can read is not material
    the world lacks.** A fee, an allowance, a refund or a compensation amount
-   comes from a rule -- a price per unit, a free allowance by tier -- and the
-   rule is in the target's policy, which a solving agent is given and your
-   `reads` do not include.
-   So if the seed holds every input such a rule takes (the tier, the counts,
-   the status) and only the rule itself is missing, `derivable_without_guessing`
+   comes from a rule -- a price per unit, an allowance that depends on a
+   category -- and where the target has such a rule it comes from the target's
+   own documentation or policy, which the target system applies when it runs
+   and your `reads` do not include.
+   So if the seed holds every input such a rule takes (the categories, the
+   counts, the statuses) and only the rule itself is missing, `derivable_without_guessing`
    is **`true`**: write line 1 with that value left open, naming the inputs it
    turns on, and check the author's derivation at step 4. Reserve `false` for
    a value no rule could reach from these records.
@@ -350,11 +351,11 @@ worth nothing at all unless steps 1 to 3 finished first.
    values, the arithmetic -- check three things. The arithmetic is right on
    the seed's own values. Every assertion, `answer_reference` and any
    criterion carry that same result. And the rule as stated fits the records
-   it is applied to: every condition it turns on -- the tier or membership,
-   the cabin or class, the count of passengers or items it multiplies -- holds
-   in the seed records as the derivation says, and the rule omits no
-   condition those records make relevant (a free allowance that ignores the
-   tier and cabin the record holds is the shape this check exists for). A
+   it is applied to: every condition it turns on -- the categories, classes
+   and counts the rule turns on -- holds in the seed records as the
+   derivation says, and the rule omits no condition those records make
+   relevant (an allowance that ignores a category the record holds is the
+   shape this check exists for). A
    failure is row 4, and `notes` gives the figure the stated rule and the
    seed actually produce. Do not reject *only* because the rule is not in the
    seed: you cannot verify the rule against the policy text, and that limit
@@ -388,13 +389,26 @@ worth nothing at all unless steps 1 to 3 finished first.
      passing proves nothing on that score: the criterion was written to fit
      it. If the comparison above showed your step 1 answer was wrong by your
      own mistake, a wrong answer failing is the criterion working -- record
-     `true` and say so in the `note`. Hold the criterion to that answer at its
-     minimal: what the question asks and nothing more, not the request
-     restated, not an id the user did not ask for, not one justification where
-     the rule allows several -- a correct agent can be that terse. A criterion
-     that fails it on a clause the question does not ask for is `false`, and
-     the `note` names that clause. A value line 1 left open only because its
-     rule is not in the seed (step 3) is filled with the figure your own
+     `true` and say so in the `note`. Hold the criterion to that answer at
+     its minimal: what the question asks and nothing more, because a correct
+     agent can be that terse. Make it minimal by stripping, not by judgment
+     of what seems natural -- write the stripped answer in the `note`, and
+     leave line 1 as you recorded it. Keep only what the question explicitly
+     asks for, each part stated once, and strip everything else:
+     - **every reason or justification**, unless the question asks why (or
+       whether and why). "Can I get a refund?" is answered by "no"; the reason
+       is a clause the question did not ask for;
+     - **every identifier the question neither asks for nor needs** -- an item
+       number, a record id, a card or account id, a reference code -- unless the
+       answer would be ambiguous without it, because the user has several
+       records the answer could be about;
+     - **everything the user already supplied**, restated back to them.
+     Then evaluate the criterion against the stripped answer, clause by
+     clause. Any clause the stripped answer does not satisfy -- a reason it no
+     longer gives, an id it no longer names -- makes `blind_answer_satisfies`
+     `false`, and the `note` names that clause; the verdict is `re-seed`, as
+     for any failed check. A value line 1 left open only because its rule
+     is not in the seed (step 3) is filled with the figure your own
      derivation check produced, not the oracle's value, and the `note` says
      so; the check stays a test of phrasing and minimality, not of the number.
 

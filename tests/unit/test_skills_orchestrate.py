@@ -717,3 +717,19 @@ def test_the_orchestrator_refuses_to_declare_a_phase_itself():
     assert "defer" in section
     assert "triage-slices" in section
     assert "--defer-kind" in section
+
+
+def test_the_re_seed_branch_names_every_cause_that_carries_no_alternative():
+    """Appending only `alternative_answers` hands rb-instantiate an empty repair for
+    every re-seed cause that is not a second answer. The branch must name the two
+    causes rb-challenge gained with llm_judge -- a failed judge check and a rule-made
+    number with no stated derivation -- in the paragraph that says both fields go."""
+    owning = [
+        " ".join(block.split())
+        for block in method_body().split("\n\n")
+        if "`re-seed`" in block and "`alternative_answers`" in block and "`notes`" in block
+    ]
+    assert any("`judge_checks`" in b and "derivation" in b for b in owning), (
+        "the re-seed branch never names a failed judge check and a missing derivation as "
+        "causes whose verdict carries no alternative answer"
+    )

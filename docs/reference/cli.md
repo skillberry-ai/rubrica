@@ -1396,7 +1396,8 @@ the scenario's `user_intent`, so the judge sees what was asked. Running such a
 package under Harbor takes three things the package cannot do for you. Harbor asks
 you to confirm `[verifier.env]`, so an unattended run needs `harbor run -y`. To use
 a gateway instead of Anthropic, set the `RUBRICA_JUDGE_*` variables and pass
-`--allow-verifier-host <host>` so the allowlist admits it. And allowlist mode makes
+`--allow-verifier-host <host>` to `harbor run`, so the allowlist admits it at run
+time; the emitted `task.toml` is not edited. And allowlist mode makes
 Harbor build an egress-control sidecar container that pulls a Docker Hub image, so
 a podman host that enforces short-name resolution needs
 `unqualified-search-registries = ["docker.io"]` in its `registries.conf`.

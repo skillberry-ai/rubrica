@@ -452,7 +452,7 @@ def test_step_3_does_not_call_a_rule_applied_value_underivable():
     """A value that applies a rule to records the seed holds is not material
     the world lacks. The block must tie the missing rule to
     `derivable_without_guessing` being `true` and to the target's policy, which
-    the solving agent is given and this stage does not read."""
+    the target system applies and this stage does not read."""
     owning = [
         block
         for block in paragraphs(_method_body())
@@ -558,4 +558,33 @@ def test_an_open_blind_value_is_filled_from_the_challengers_own_check():
     assert any("left open" in b and "your own" in b and "not the oracle" in b for b in owning), (
         "the blind_answer_satisfies block never says an open value is filled with the figure "
         "the challenger's own check produced, not the oracle's"
+    )
+
+
+def test_the_blind_answer_is_stripped_by_rule_before_the_criterion_is_judged():
+    """Round 2 measured two shipped criteria that failed a minimal correct answer --
+    one demanding a reason for declining, one an identifier the user never asked
+    for -- while this check recorded `true`, because the challenger's blind answer
+    was fuller than minimal. "Minimal" has to be an operation: strip reasons unless
+    the question asks why, strip identifiers the question neither asks for nor
+    needs, strip restated inputs, then judge the criterion against what is left."""
+    flat = [
+        " ".join(block.lower().split())
+        for block in paragraphs(_method_body())
+        if "`blind_answer_satisfies` --" in block
+    ]
+    assert flat, "no Method block owns the blind_answer_satisfies check"
+    block = flat[0]
+    assert re.search(r"\b(strip|remov)", block), "the minimal answer is not produced by stripping"
+    assert re.search(r"(reason|justification).{0,200}\bwhy\b", block), (
+        "reasons are not stripped unless the question asks why"
+    )
+    assert re.search(r"\b(identifier|ids?)\b.{0,200}\bneed", block), (
+        "identifiers the question neither asks for nor needs are not stripped"
+    )
+    assert re.search(r"\b(supplied|already gave|already said|restat)", block), (
+        "restated user inputs are not stripped"
+    )
+    assert re.search(r"(stripped|minimal) answer.{0,300}`false`", block), (
+        "the criterion is not evaluated against the stripped answer, with a failing clause false"
     )

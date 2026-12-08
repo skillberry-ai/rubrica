@@ -4447,7 +4447,32 @@ def check_instances(run: RunPaths) -> list[Finding]:
             )
         scenario_caps = {ref["capability_id"] for ref in scenario["capability_refs"]}
         _check_reachability(out_exp, world, seed, expected, scenario_caps)
+        _check_not_judge_only(out_exp, expected)
     return out
+
+
+def _check_not_judge_only(report, expected: dict) -> None:
+    """rb-instantiate's Invariant 9, the part a gate can decide: not every assertion is a judge.
+
+    An instance graded by llm_judge alone has a model call as its whole answer
+    oracle, so one wrong or wavering verdict is the whole data score, and nothing
+    deterministic beside it would notice. The invariant asks more -- every judge
+    beside a text check -- and whether a tool_called companion is enough is
+    prose for rb-challenge and gate 3 to read; an all-judge list is the shape
+    that needs no reading. Filed against expected.json, which rb-instantiate
+    writes, so the one repair attempt goes to the stage that can add the check.
+    Read defensively, because nothing orders validate before check-refs.
+    """
+    assertions = expected.get("assertions")
+    if not isinstance(assertions, list) or not assertions:
+        return
+    if all(isinstance(a, dict) and a.get("kind") in JUDGE_KINDS for a in assertions):
+        report(
+            "/assertions",
+            "every assertion is llm_judge, so a model call alone grades the answer; "
+            "rb-instantiate Invariant 9 puts each llm_judge beside at least one text check "
+            "(answer_contains, answer_excludes or value_equals)",
+        )
 
 
 def _check_judge_checks(report, expected: dict, verdict: dict) -> None:

@@ -93,10 +93,18 @@ defects.** `alternative_answers` is populated when the adversary found a
 failure of the uniqueness requirement stated below. It arrives *empty* for the
 other cases `rb-challenge` re-seeds on, where the defect is not ambiguity at
 all: a call it needed that your scenario never declared, an oracle it believes is
-wrong, or its own self-reported anchoring. In those the `notes` carry the entire
-reason, and the reason is what you act on.
+wrong, its own self-reported anchoring, an `llm_judge` criterion that failed one
+of its `judge_checks`, or a rule-made number whose carrying assertion states no
+derivation. In those the `notes` carry the entire reason, and the reason is what
+you act on.
 
-Either way, act by changing the *world*, not the question. Given an alternative
+Two of those are defects in `expected.json` and are repaired there, not in the
+world: a failed `judge_checks` entry is fixed by rewording the criterion the
+`notes` name, and a missing derivation by writing it into that assertion's
+`rationale` -- the rule as you read it, the seed values, the arithmetic. Leave the
+seed alone for both; changing the world to fit a criterion is the wrong repair.
+
+Otherwise, act by changing the *world*, not the question. Given an alternative
 answer, find what in the seed makes it answerable and remove that -- then check
 that the alternative is now plainly *wrong* rather than merely less attractive. A
 near-miss that is still a correct answer is the defect; a near-miss that is now
@@ -484,9 +492,10 @@ artifacts that validate and mean nothing.
    criterion as a part a correct answer must contain, so a clause the
    question does not ask for fails the terse correct answer. Do not require a
    detail the user supplied (restating the request back), an id or value the
-   user did not ask for, or one particular justification when the rule offers
-   several sufficient ones -- why the answer is right belongs in the
-   `rationale`, not in the criterion.
+   user did not ask for, or any reason or justification the question does not
+   ask for -- not even one of several sufficient ones. Why the answer is right
+   belongs in the `rationale`, not in the criterion, unless the question itself
+   asks why.
 
    Keep one decisive claim plus its exclusions, and name each trap by a value
    the answer text can show -- "does not give 120 as the charge" -- never by a
@@ -509,6 +518,16 @@ artifacts that validate and mean nothing.
    more -- and drop every clause of the criterion that answer does not need
    to satisfy. `rb-challenge` holds the criterion to its own minimal answer
    and re-seeds on the clause it fails.
+
+   Make that answer minimal by stripping, not by what reads naturally. Start
+   from `answer_reference` and keep only what the question explicitly asks
+   for, each part stated once. Strip every reason or justification unless the
+   question asks why (or whether and why): "Can I get a refund?" is answered
+   by "no". Strip every identifier -- an item number, a record id, a card or
+   account id, a reference code -- that the question neither asks for nor
+   needs to tell the user's records apart. Strip everything the user already
+   supplied. Then read the criterion clause by clause against what is left:
+   drop or loosen every clause the stripped answer does not satisfy.
 
    Its `seed_pointer` is the record the criterion's fact lives in, and
    `check-refs` accepts it if it resolves in your seed, or points one past the

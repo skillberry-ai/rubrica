@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -70,9 +71,11 @@ def verifier_timeout_sec(judges: int) -> float:
     return VERIFIER_TIMEOUT_SEC + JUDGE_CALL_BUDGET_SEC * judges
 
 
-# The only host a judged verifier may reach: the default judge endpoint. A user who
-# points RUBRICA_JUDGE_URL elsewhere must widen the allowlist in the emitted task.toml.
-JUDGE_ALLOWED_HOSTS = ("api.anthropic.com",)
+# The only host a judged verifier may reach: the default judge endpoint's, derived
+# from verify.JUDGE_DEFAULT_URL so the two cannot drift apart. A user who points
+# RUBRICA_JUDGE_URL elsewhere admits that host at run time with Harbor's
+# `--allow-verifier-host <host>` (docs/reference/cli.md), not by editing the package.
+JUDGE_ALLOWED_HOSTS = (urllib.parse.urlsplit(JUDGE_DEFAULT_URL).hostname,)
 AGENT_TIMEOUT_SEC = 600.0
 SUITE_NAME = "rubrica"
 

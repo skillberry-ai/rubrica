@@ -857,10 +857,12 @@ Then read each verdict and act:
 - **`re-seed`** -- re-dispatch `rb-instantiate` for that scenario **once**,
   with the adversary's `alternative_answers` **and its `notes`** appended --
   both quoted from the verdict file, never paraphrased -- then re-dispatch
-  `rb-challenge` for it. Both fields, because three of the cases `rb-challenge`
-  prescribes `re-seed` for produce no alternative answer at all: a call the
-  adversary needed that the scenario never declared, an oracle it believes is
-  wrong, and its own self-reported anchoring. In those, `alternative_answers`
+  `rb-challenge` for it. Both fields, because every case `rb-challenge`
+  prescribes `re-seed` for except a second answer produces no alternative answer
+  at all: a call the adversary needed that the scenario never declared, an
+  oracle it believes is wrong, its own self-reported anchoring, an `llm_judge`
+  criterion that failed one of its `judge_checks`, and a rule-made number with
+  no stated derivation. In those, `alternative_answers`
   arrives empty and the `notes` are the entire reason for the re-seed, so
   appending only the alternatives hands the stage a repair dispatch with nothing
   in it. `rb-instantiate` is written to act on either shape and says what it owes

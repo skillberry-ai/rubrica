@@ -47,7 +47,7 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.manifest import read_run_id
 from rubrica.paths import RunPaths
-from rubrica.suite.verify import JUDGE_KINDS
+from rubrica.suite.verify import JUDGE_KINDS, judge_config
 from rubrica.validate import validate_artifact
 
 # Pipeline order, and the order the report lists agents in.
@@ -821,11 +821,19 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
 
     # Before any agent runs, for the reason run_id is read first: a judge suite with
     # no key would otherwise spend every agent invocation and then score every judge
-    # assertion as a refusal. A setup error, so exit 2 via UsageError.
-    if not os.environ.get("RUBRICA_JUDGE_API_KEY") and _suite_has_judges(run, sids):
-        raise UsageError(
-            "the suite contains llm_judge assertions but RUBRICA_JUDGE_API_KEY is not set"
-        )
+    # assertion as a refusal. A setup error, so exit 2 via UsageError. The rest of
+    # the judge settings are checked by the verifier's own judge_config, so a bad
+    # RUBRICA_JUDGE_FORMAT or a non-http RUBRICA_JUDGE_URL is refused here, by the
+    # same rule and naming the same variable, rather than once per package after
+    # every agent has run. Its problem text names the variable and never the key.
+    if _suite_has_judges(run, sids):
+        if not os.environ.get("RUBRICA_JUDGE_API_KEY"):
+            raise UsageError(
+                "the suite contains llm_judge assertions but RUBRICA_JUDGE_API_KEY is not set"
+            )
+        _, problem = judge_config(os.environ)
+        if problem:
+            raise UsageError(f"the suite contains llm_judge assertions, but {problem}")
 
     roles = tuple(spec.role for spec in specs)
     for role in REQUIRED_ROLES:

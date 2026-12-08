@@ -138,6 +138,23 @@ inputs closes that off. Every other stage is judgment by design; emit is
 input-in, package-out by design, for the same reason a scorer has to be
 trustworthy rather than merely plausible.
 
+The scorer emit ships is held to the same standard, with one exception that is
+deliberate and confined. A package whose contract carries an `llm_judge`
+assertion is scored in part by one model call per such assertion, so for those
+packages, and only those, a non-deterministic grader sits in the scoring path.
+It is admitted because some correct answers have no string to match — a
+paraphrase, a value ruled out in passing — and a text check then scores a right
+answer wrong; the judge sits beside the text checks and never overrules one.
+None of this touches emit's own argument: emit stays a pure function of its
+inputs, and two runs with identical stage-4 and stage-5 artifacts still emit
+byte-identical packages, judge criteria included. The non-determinism is in the
+*verdict* at scoring time, not in the suite. And it fails closed: every way a
+judge call can fail to produce a verdict — no key, an HTTP or network error, a
+timeout, a reply cut off or not of the one shape asked for — is a refusal with no
+`reward.txt`, never a score of 0, so a flaky judge is visible rather than averaged
+in. What remains, rerun variance and an answer written to the judge, is recorded
+in [`limitations.md`](limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
+
 ## Why gate 0 cannot be triage's own gate
 
 Rubrica has four human gates. Gates 1 through 3 all share a shape: each

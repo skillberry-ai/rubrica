@@ -12,10 +12,28 @@ from __future__ import annotations
 import http.server
 import json
 import threading
+import urllib.request
 
 import pytest
 
+import rubrica.suite.verify as verify
 from rubrica.suite.verify import http_post
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch):
+    """Reach the stub directly, whatever *_proxy variables this host exports.
+
+    verify._OPENER is built at import with urllib's default ProxyHandler, which
+    reads http_proxy/https_proxy from the environment, so on a host that sets one
+    (and does not exempt 127.0.0.1) these requests would go to the proxy and the
+    tests would measure it. The replacement keeps _NoRedirect -- the handler
+    under test -- and drops only the proxies; http_post looks _OPENER up at call
+    time, so it uses this one.
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), verify._NoRedirect)
+    assert any(isinstance(h, verify._NoRedirect) for h in opener.handlers)
+    monkeypatch.setattr(verify, "_OPENER", opener)
 
 
 class _Stub(http.server.BaseHTTPRequestHandler):

@@ -376,6 +376,40 @@ def test_a_judge_suite_without_a_key_exits_2_before_any_agent_runs(tmp_path, mon
     assert not run.report.exists()
 
 
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("RUBRICA_JUDGE_FORMAT", "gemini"), ("RUBRICA_JUDGE_URL", "file:///etc/passwd")],
+)
+def test_a_judge_suite_with_a_bad_judge_setting_exits_2_before_any_agent_runs(
+    tmp_path, monkeypatch, variable, value
+):
+    """The verifier would refuse every judged package on these, after every agent
+    had run; smoke reuses verify.judge_config so the same refusal comes first."""
+    from rubrica.errors import UsageError
+
+    secret = "sk-must-not-appear"  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", secret)
+    monkeypatch.setenv(variable, value)
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    marker, specs = _agents_that_must_not_run(tmp_path)
+    with pytest.raises(UsageError) as err:
+        smoke_run(run, specs)
+    assert variable in str(err.value)
+    assert "llm_judge" in str(err.value)
+    assert secret not in str(err.value)
+    assert not marker.exists()
+    assert not run.report.exists()
+
+
+def test_a_bad_judge_setting_does_not_stop_a_suite_without_judges(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    monkeypatch.setenv("RUBRICA_JUDGE_FORMAT", "gemini")
+    report, findings = smoke_run(_run(tmp_path), _roster(tmp_path))
+    assert findings == [], findings
+    assert report["verdict"] == "healthy"
+
+
 def test_a_judge_suite_with_a_key_gets_past_the_preflight(tmp_path, monkeypatch):
     monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k")
     run = _run(tmp_path)
