@@ -265,6 +265,25 @@ def test_a_broken_target_is_refused(change, finding):
             None,
             "required[0].select.reached_by: unknown key 'paht'",
         ),
+        (
+            # Each weight is finite, the total is not: measured scoring 0.0 with both held.
+            [
+                fact("r1", weight=1e308, kind="count", select={}),
+                fact("r2", weight=1e308, kind="count", select={}),
+            ],
+            [],
+            None,
+            "task required weights do not sum to a finite number",
+        ),
+        (
+            [fact("r1", kind="count", select={})],
+            [
+                fact("f1", weight=1e308, kind="count", select={}),
+                fact("f2", weight=1e308, kind="count", select={}),
+            ],
+            None,
+            "task forbidden weights do not sum to a finite number",
+        ),
     ],
 )
 def test_a_broken_task_is_refused(required, forbidden, vocabulary, finding):
@@ -359,6 +378,23 @@ def test_an_out_that_cannot_be_cleared_is_refused_by_name(tmp_path, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert f"a leftover verdict {out} could not be removed" in captured.err
+
+
+@pytest.mark.parametrize("spelling", ["same", "through-a-subdirectory"])
+def test_an_out_that_names_an_input_is_refused_and_the_input_kept(tmp_path, capsys, spelling):
+    # The stale-verdict removal runs first, so without this refusal the task is deleted.
+    argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
+    task_path = tmp_path / "task.json"
+    before = task_path.read_bytes()
+    out = str(task_path)
+    if spelling == "through-a-subdirectory":
+        (tmp_path / "sub").mkdir()
+        out = str(tmp_path / "sub" / ".." / "task.json")
+    assert va.main([*argv, "--out", out]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"--out {out} is the same file as --task {task_path}" in captured.err
+    assert task_path.read_bytes() == before
 
 
 def _deep_reached_by(depth):

@@ -695,6 +695,16 @@ def task_problems(task, target):
                 if aid in seen:
                     found.append(f"{side}[{i}]: duplicate assertion id {aid!r}")
                 seen.add(aid)
+        # Each weight can be finite and the side's total still overflow: two
+        # required weights of 1e308 passed, both held, and the run scored 0.0,
+        # since the total was inf, inf/inf is NaN and max(0.0, nan) is 0.0. The
+        # weights are non-negative, so a finite total keeps every partial sum
+        # score_graph takes finite too.
+        weights = [
+            float(a["weight"]) for a in items if isinstance(a, dict) and _is_weight(a.get("weight"))
+        ]
+        if not math.isfinite(sum(weights)):
+            found.append(f"task {side} weights do not sum to a finite number")
     return found
 
 
@@ -802,17 +812,51 @@ def main(argv=None):
     # unforeseen must still exit 2 with no verdict rather than 1 with a bare
     # traceback (a 200,000-deep JSON array, a reached_by nested 1,200 deep). The
     # traceback is still printed, because an internal error is a bug in this file.
+    # The net removes --out only once --out is known not to name an input.
+    out_is_clear = False
     try:
+        if args.out is not None:
+            clashes = _input_clashes(args)
+            if clashes:
+                return _refuse(clashes)
+            out_is_clear = True
         return _verify(args)
     except Exception as exc:
         traceback.print_exc(file=sys.stderr)
         problems = [f"internal error: {type(exc).__name__}: {exc}"]
-        if args.out is not None:
+        if out_is_clear:
             try:
                 Path(args.out).unlink(missing_ok=True)
             except OSError as removal_exc:
                 problems.append(f"a partial {args.out} could not be removed: {removal_exc}")
         return _refuse(problems)
+
+
+INPUTS = ("graph", "target", "task")
+
+
+def _input_clashes(args):
+    """A problem for each input --out names. Checked before anything is removed or read.
+
+    _verify removes a stale --out first, so an --out naming the task would delete
+    the task, and the refusal that followed would leave the input gone.
+    """
+    return [
+        f"--out {args.out} is the same file as --{what} {getattr(args, what)}; "
+        "the verdict must not replace an input"
+        for what in INPUTS
+        if _same_file(args.out, getattr(args, what))
+    ]
+
+
+def _same_file(a, b):
+    """Whether two paths name one file: samefile when both exist, else their resolved paths."""
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return Path(a).resolve() == Path(b).resolve()
 
 
 def _refuse(problems):
@@ -838,7 +882,7 @@ def _verify(args):
             removal.append(f"a leftover verdict {args.out} could not be removed: {exc}")
 
     docs, problems = {}, []
-    for what in ("graph", "target", "task"):
+    for what in INPUTS:
         docs[what], found = read_json(getattr(args, what), what)
         problems += found
     if not problems:
