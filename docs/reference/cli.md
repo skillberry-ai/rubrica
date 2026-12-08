@@ -684,7 +684,9 @@ either half alone is exit 2, since argv is where it came from and no stage re-di
 fixes a flag. `KIND` is checked against the catalogue's own kind enum
 (`catalogue-0.1.json`'s `$defs/kind`, read at parser-build time), so an unknown one is
 exit 2 as well: a `--defer-kind` naming a kind no candidate can carry would defer
-nothing while the run still reported a phase.
+nothing while the run still reported a phase. `N` must be a whole number of 1 or more
+(the minimum is read from `triage-0.1.json`'s `$defs/phase`), otherwise exit 2, before
+anything is written.
 
 Deferred candidates stay in their slice's `candidate_ids` — the partition is
 phase-independent, so a slice id means the same thing in phase 1 and phase 3 — and are

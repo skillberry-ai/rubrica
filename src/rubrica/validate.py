@@ -255,6 +255,35 @@ def catalogue_candidate_kinds() -> tuple[str, ...]:
 
 
 @functools.cache
+def _phase_number_minimum(schema_root: Path) -> int:
+    """The cached half of phase_number_minimum, keyed on schema_root for
+    _catalogue_candidate_kinds' reason."""
+    schema = read_json(schema_root / ARTIFACT_SCHEMAS["triage"])
+    minimum = schema["$defs"]["phase"]["properties"]["number"]["minimum"]
+    # bool is an int subclass, and `minimum: true` is a schema nobody meant; a
+    # TypeError here is caught by cli.main's parser-build guard and exits 2.
+    if isinstance(minimum, bool) or not isinstance(minimum, int):
+        raise TypeError(f"$defs/phase/properties/number/minimum is not an integer: {minimum!r}")
+    return minimum
+
+
+def phase_number_minimum() -> int:
+    """The smallest phase number a `phase` block may carry, read out of the active
+    triage schema.
+
+    `triage-slices --phase` uses this to refuse a number below it at parse time,
+    so a flag typo is exit 2 -- argv is where it came from, and no stage
+    re-dispatch fixes a flag. Without it `--phase 0` exited 0 and wrote a
+    00-slices.json its own schema rejects, so the typo surfaced one stage later
+    as an exit-1 finding against an artifact whose producer did nothing wrong.
+    Read from triage-0.1.json, which owns `$defs/phase` and is $ref'd by the
+    other three documents carrying the block, so there is no second copy of the
+    bound to keep in step.
+    """
+    return _phase_number_minimum(schema_dir())
+
+
+@functools.cache
 def _schema_registry(schema_root: Path) -> Registry:
     """Every schema in `schema_root`, keyed by filename, for cross-file `$ref`.
 
