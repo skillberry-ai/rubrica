@@ -233,11 +233,15 @@ browse; default your home directory), `--lab` (the console's own records; defaul
 
 The skills the console checks (with `check-skills`) and records (the
 `skill_sha256` in `manifest.stages`) are the ones the dispatch script actually
-runs: `src/rubrica/skills/` in the checkout that holds `--dispatch-script`. The
-script ignores `RUBRICA_SKILLS_DIR`, so if that variable points at a different
-folder the console refuses every model step, naming both folders, rather than
-recording one skill set while running another. To try a candidate skill set,
-point `--dispatch-script` at a checkout that holds it.
+runs. The console and the script both follow `RUBRICA_SKILLS_DIR`: when it is
+set, that folder is the skill set checked, dispatched and recorded; when it is
+not, it is `src/rubrica/skills/` in the checkout that holds `--dispatch-script`.
+To try a candidate skill set, set `RUBRICA_SKILLS_DIR` to it before starting the
+console. A relative value is read from the root of the checkout the console was
+installed from (the folder the script is started in), not from wherever you
+started the console, and the script is handed the full path so both read the
+same folder. Where a dispatch prints the skill file it used, that file is the
+one recorded.
 
 It exits `0` when interrupted and `2` for a runs folder or run that does not exist,
 a port that cannot be bound, or a bad argument. It never exits `1`: the work it
