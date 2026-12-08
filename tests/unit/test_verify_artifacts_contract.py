@@ -61,6 +61,16 @@ RICH_TASK = task(
             to_quantifier="all",
         ),
         fact(
+            "reach-some",
+            kind="reach",
+            **{"from": FROM_A},
+            to={"where": {"kind": "study"}},
+            via=["needs"],
+            path="transitive",
+            from_quantifier="every",
+            to_quantifier="some",
+        ),
+        fact(
             "reach-two",
             kind="reach",
             **{"from": FROM_A},
@@ -107,7 +117,10 @@ UNFINISHED_GRAPH = graph(item("A"), complete=False, incomplete=["the parser stop
 @pytest.mark.parametrize("g", [RICH_GRAPH, UNFINISHED_GRAPH], ids=["complete", "unfinished"])
 def test_a_rich_valid_input_has_no_problems(g):
     assert va.check(g, TARGET, RICH_TASK) == []
-    # What check() accepts, the scorer can score.
+    # The scorer scores what check() accepted here. That is not a promise for every
+    # input check() accepts: measured, an all_of nested 600 deep passes check() and
+    # exhausts the recursion limit in score_graph, which the CLI's safety net then
+    # turns into a refusal.
     assert va.score_graph(g, TARGET, RICH_TASK)["task_id"] == "t-1"
 
 

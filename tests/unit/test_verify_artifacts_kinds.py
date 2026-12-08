@@ -1,4 +1,6 @@
-"""The six assertion kinds, each true and false, and each on an empty selection."""
+"""The six assertion kinds, each true and false, and each on an empty selection,
+where the kind has one.
+"""
 
 from __future__ import annotations
 
@@ -108,6 +110,17 @@ def test_reach_all_holds_when_to_selects_nothing_and_some_does_not():
     assert not held(G, _reach(to=NONE))
 
 
+def test_reach_all_from_every_record_means_every_other_record():
+    # Over a complete digraph each record reaches both others and never itself, so
+    # "all" holds only because it means `to` without the source. One edge fewer
+    # and A reaches only C.
+    names = ("A", "B", "C")
+    edges = [(a, b, "needs") for a in names for b in names if a != b]
+    a = _reach(**{"from": {}, "to": {}}, to_quantifier="all")
+    assert held(graph(*map(item, names), edges=edges), a)
+    assert not held(graph(*map(item, names), edges=[e for e in edges if e[:2] != ("A", "B")]), a)
+
+
 def test_a_record_reaching_only_itself_does_not_reach():
     g = graph(item("A"), edges=[("A", "A", "needs")])
     assert not held(g, _reach(**{"from": {}, "to": {}}))
@@ -138,6 +151,10 @@ def test_distinct_values_counts_different_non_null_values():
     assert held(G, {"kind": "distinct_values", "select": BUILD, "field": "area", "min": 2})
     assert not held(G, {"kind": "distinct_values", "select": BUILD, "field": "area", "min": 3})
     assert not held(G, {"kind": "distinct_values", "select": STUDY, "field": "area", "min": 1})
+
+
+def test_distinct_values_is_false_on_an_empty_selection():
+    assert not held(G, {"kind": "distinct_values", "select": NONE, "field": "area", "min": 1})
 
 
 def test_all_of_needs_every_part():

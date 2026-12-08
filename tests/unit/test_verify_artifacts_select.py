@@ -88,6 +88,15 @@ def test_two_edge_kinds_must_reach_the_same_record():
     assert Graph(CHAIN).reached("A", ["needs", "blocks"], "direct") == {"B"}
 
 
+def test_two_edge_kinds_each_follow_their_own_chain_and_then_must_agree():
+    # Transitive, each kind's chain is followed on its own: n reaches B and C, g
+    # reaches only C, so only C counts. Unioned instead, B would count too.
+    g = graph(
+        item("A"), item("B"), item("C"), edges=[("A", "B", "n"), ("B", "C", "n"), ("A", "C", "g")]
+    )
+    assert Graph(g).reached("A", ["n", "g"], "transitive") == {"C"}
+
+
 def test_a_record_never_reaches_itself():
     loop = graph(item("A"), item("B"), edges=[("A", "B", "needs"), ("B", "A", "needs")])
     assert Graph(loop).reached("A", ["needs"], "transitive") == {"B"}

@@ -1,4 +1,4 @@
-"""Completion, validity and the score formula. A1 holds all three to epicbench's."""
+"""Completion, validity, and the score formula that multiplies them."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_no_required_weight_counts_as_all_held():
     assert score(graph(item("A")), task([fact("r1", 0.0, **NEVER)]))["facts"] == 1.0
 
 
-def test_a_held_forbidden_fact_costs_its_weight_capped_at_one_floored_at_zero():
+def test_a_held_forbidden_fact_costs_its_weight_capped_at_one():
     one = task([fact("r1", **ALWAYS)], [fact("f1", 0.25, **ALWAYS)])
     assert score(graph(item("A")), one)["facts"] == 0.75
     two = task([fact("r1", **ALWAYS)], [fact("f1", 0.7, **ALWAYS), fact("f2", 0.7, **ALWAYS)])
@@ -122,6 +122,21 @@ def test_a_cycle_in_an_acyclic_edge_kind_makes_validity_zero():
     g = graph(item("A"), item("B"), edges=[("A", "B", "needs"), ("B", "A", "needs")])
     v = score(g, task([fact("r1", **ALWAYS)]))
     assert (v["validity"], v["score"], v["cycle"]) == (0.0, 0.0, "needs")
+
+
+def test_a_diamond_is_not_a_cycle():
+    # D is reached twice, through B and through C. The second arrival finds D
+    # finished, not on the current path, so it is no cycle.
+    edges = [("A", "B", "needs"), ("A", "C", "needs"), ("B", "D", "needs"), ("C", "D", "needs")]
+    g = graph(item("A"), item("B"), item("C"), item("D"), edges=edges)
+    v = score(g, task([fact("r1", **ALWAYS)]))
+    assert (v["validity"], v["cycle"]) == (1.0, None)
+
+
+def test_a_cycle_through_three_records_makes_validity_zero():
+    edges = [("A", "B", "needs"), ("B", "C", "needs"), ("C", "A", "needs")]
+    v = score(graph(item("A"), item("B"), item("C"), edges=edges), task([fact("r1", **ALWAYS)]))
+    assert (v["validity"], v["cycle"]) == (0.0, "needs")
 
 
 def test_a_self_loop_is_a_cycle_and_other_edge_kinds_may_cycle():
