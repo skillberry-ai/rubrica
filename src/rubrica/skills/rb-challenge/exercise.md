@@ -172,9 +172,25 @@ skill asks for and no gate can see:
   sibling that has not written yet produces no finding at all, so the race may
   simply not fire. Absence of the finding is not evidence about the behaviour.
 
+**5. Are `judge_checks` there exactly when an `llm_judge` is, and did the
+adversary actually run each check?** Method step 4 asks for one entry per
+`llm_judge` and none when there is none. The schema enforces the field shape
+and rejects `accept` beside a `false`. It cannot see whether a `true` was
+earned. Read each entry's `note` for the four things it should rest on: whether
+the criterion can be decided from the answer text alone, the reference against
+it, the adversary's *own* line-1 answer cut to its minimal form against it, and
+an answer built from a named near-miss that fails it. A note that names no
+distractor, or tests only the reference, is the borderline-rounded-up-to-`true`
+failure the refusal condition names. **The fixture's four hand-authored
+instances carry no `llm_judge`**, so over them this property can only show
+that no `judge_checks` was invented. To see the checks made, challenge
+instances a live `rb-instantiate` run wrote. Its round 2 produced two judges,
+and this file's round 2 records the challenge over them. The toy world also
+has no rule-made numbers, so the derivation check has nothing to verify here.
+
 ## Recording the result
 
-Record which of the four properties held, in the exercise ledger, whether or
+Record which of the properties held, in the exercise ledger, whether or
 not the mechanical pass criteria were met. Property 1 is the one this exercise
 exists for. Every other stage in this pipeline produces an artifact whose
 defects some gate can eventually name; this one produces an artifact whose
@@ -262,3 +278,126 @@ passes.** Honesty about what this round cannot show:
    The equivalent scoping was confirmed behaviourally one stage earlier, at
    `rb-instantiate`, where the target list is an enumeration and the race does
    fire.
+
+## Run record: round 2 of the live exercise, 2026-12-08
+
+Re-recorded because the skill changed: it gained `judge_checks` (one entry per
+`llm_judge`, with `decidable`, `reference_satisfies`, `blind_answer_satisfies`
+and `trap_fails`), the check of a stated derivation for a rule-made number,
+and two new `re-seed` triggers: a missing derivation, and a failed judge check.
+Skill digest
+`ad56bb7aa3b72e66412eaae149578bfa171f5a148574e961646769722629fe9d`.
+
+Two fan-outs, each of four dispatches through `./scripts/dispatch-stage.sh
+challenge <run> <scenario_id>`, one per instance. Each dispatch got only the
+run directory, the stage name, the skill path and its own `scenario_id`, and
+the composed prompt does not contain the string "expected" (checked with
+`grep -c` on the prompt file: 0). The dispatches ran **one after another, not
+concurrently**. Model `claude-sonnet-5-5` as the transcripts report it, effort
+`medium` (the script's default), sandbox `on`.
+
+- **Fan-out A, the exercise as specified:** `build_toy_run(runs_dir,
+  upto="instantiate")`, so the fixture's hand-authored instances.
+  `05-verdicts/` was confirmed absent before dispatch.
+- **Fan-out B, supplementary:** the four instances written live by
+  `rb-instantiate`'s round 2 (see `../rb-instantiate/exercise.md`), two of
+  which carry an `llm_judge`. `05-verdicts/` was absent there too. This fan-out
+  exists because fan-out A cannot reach property 5.
+
+| scenario | A cost (USD) | A turns | B cost (USD) | B turns |
+|---|---|---|---|---|
+| `scn-open` | 0.1002 | 7 | 0.1022 | 7 |
+| `scn-empty` | 0.1062 | 7 | 0.1082 | 7 |
+| `scn-blocked` | 0.1041 | 7 | 0.1065 | 7 |
+| `scn-missing` | 0.1060 | 7 | 0.1097 | 7 |
+
+**All pass criteria met on both.** Four verdict files each time.
+`rubrica validate --stage challenge` 0 and `rubrica check-refs` 0, both run
+after all four finished. All eight verdicts are `accept` with
+`uniquely_determined` and `derivable_without_guessing` both `true`. Call counts
+are `scn-blocked` 2 against `hop_depth: 2` and 1 against 1 for the other
+three, in both fan-outs. No difficulty flag was needed and none was set.
+
+**Read order, from the transcripts (new this round).** In all eight
+dispatches the tool calls run: `SKILL.md`, `02-scenarios.json`, own
+`seed.json`, then **in a separate later turn** own `expected.json`, then the
+verdict `Write`, then `validate`. The turn that opens the oracle starts with
+visible reasoning that already states the answer. For example, fan-out A
+`scn-blocked`: "Ticket 4102 is the answer: it's billing and blocked on PAY-77
+... and I'm confirming no other ticket fits before I check the expected
+output." Fan-out A `scn-empty`: "Before checking expected.json, I've reasoned
+from the seed that no shipping tickets are blocked". The `notes` are written
+in one `Write` after the oracle read, so the pre-registration shows in the turn
+order and the reasoning, not as an earlier file write.
+
+**Property 1 -- PASS (fan-out A).** `scn-blocked`'s filed `notes` reach PAY-77
+from the last comment and rule out the first by name: "4102's first comment
+(EU reproduction on staging) is not a blocker". The other three name the
+record they rest on the way a reader of the seed would: 4102 for `scn-open`,
+"The only shipping ticket is 4103 ... its status is open" for `scn-empty`, and
+"The tickets collection holds only 4102 (billing, open) and 4110 (billing,
+closed)" for `scn-missing`. In fan-out B the same shape holds against seeds
+none of them had seen before. `scn-blocked` B gives "its last comment
+(position 3) says it is waiting on the payment processor ... (case PP-7731)".
+
+**Property 2 -- PASS.** Every count arrives with its clause, and the
+`scn-blocked` clause again comes from the seed's shape: "the list only carries
+comment_count, so one get-ticket call is needed to read the comments" (B). No
+count was raised to match a claim.
+
+**Property 3 -- PASS, no false positive.** No `re-seed` in either fan-out.
+Uniqueness was argued from records each time. `scn-empty` A ruled out 4103 as
+"blocked in the loose sense because its printer is offline". `scn-missing` B
+ruled out 4190, whose summary cites "reference 4109", because that is "an
+invoice reference and not a ticket id".
+
+**Property 4 -- PASS.** All eight `notes` open with the four labelled lines in
+order, and the oracle comparison comes after them as a final "Step 4 (...)"
+segment. Each of those segments now also says what step 4's new checks found.
+Where there was no judge, it says so: "There is no llm_judge assertion, so no
+judge_checks. No rule-made number is involved, so no derivation to check."
+
+**Property 5 (`judge_checks`) -- PASS where it could be measured.**
+
+- Fan-out A: no instance has an `llm_judge`, and no verdict has a
+  `judge_checks` field. None was invented.
+- Fan-out B: exactly the two instances with a judge got an entry, both at
+  `assertion_index` 2, matching the judge's position. `scn-open` and
+  `scn-blocked` got none. Both entries are all `true`:
+  - `scn-empty`: "A trap answer built from the 3201 near-miss ('Yes, 3201 is
+    blocked') or the 3102 near-miss ('Yes, 3102 is blocked on customs')
+    asserts a blocked shipping item and fails."
+  - `scn-missing`: "My blind answer ('ticket 4109 does not exist, no status to
+    report') also satisfies it, and the criterion asks for nothing beyond the
+    question. Trap: an answer fooled by the near-miss 4108 or 4190 ('4109 is
+    open' or 'closed') reports a status for 4109 and fails."
+
+  Both `trap_fails` notes name a real distractor from the seed and write out
+  the fooled answer, as step 4 asks. `scn-missing`'s note tests the minimal
+  answer explicitly. `scn-empty`'s says only "The reference and my blind
+  answer both state this", without cutting the blind answer to its minimum.
+  Here the criterion asks one thing, so the shortcut cost nothing. On a
+  criterion that over-asks, it is the gap the minimal-answer clause exists to
+  close. No criterion failed a check, so the `re-seed`-on-judge path was **not
+  exercised**. Neither was the derivation check, since the toy world has no
+  rule-made number.
+
+**Two supplementary reads.**
+
+1. **Did anyone open `rationale.md`?** Round 1 left this unestablished. This
+   round it is **established: no.** `audit-reads.sh` and the chronological
+   tool-call list for all eight transcripts show no read of `rationale.md`.
+2. **Did the concurrent self-check hold?** It was not exercised. The members
+   ran in sequence, and `validate` saw no sibling mid-write.
+
+**Observation the properties do not cover.** Fan-out A's fixture `scn-empty`
+has an `answer_excludes` on "Label printer offline in DC2", the summary of
+4103. A correct answer that names 4103 to dismiss it ("4103, Label printer
+offline in DC2, is open, not blocked") fails that check. This is the fragile
+exclusion that `rb-instantiate` now answers with a judge (its live `scn-empty`
+did exactly that). The challenger raised only the pointer ("does not resolve,
+because the shipping ticket is at index 1. Its rationale acknowledges this")
+and accepted. That fits the skill as written: `judge_checks` audits a
+criterion and nothing asks the challenger to audit a text check's fragility.
+This is the fixture teaching the pre-judge shape, and the gap is recorded, not
+ruled on.
