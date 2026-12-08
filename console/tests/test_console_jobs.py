@@ -16,12 +16,14 @@ import os
 import shutil
 import stat
 import textwrap
+import threading
 import time
 import types
 from pathlib import Path
 
 import pytest
 from rubrica_console import credentials, dispatch, pipeline
+from rubrica_console import jobs as jobs_mod
 from rubrica_console.jobs import (
     CANCELLED,
     FAILED,
@@ -393,6 +395,38 @@ def test_cancel_stops_running_dispatches(tmp_path, fake, intake_run, monkeypatch
     console.cancel(job.id)
     done = console.wait(job.id, timeout=20)
     assert done.status == CANCELLED
+
+
+def test_cancel_during_process_start_kills_the_dispatch(tmp_path, fake, intake_run, monkeypatch):
+    # The race: a member passes its "cancelled?" check, then cancel() copies the
+    # tracked processes before this member's Popen has returned and been tracked.
+    # Hold every dispatch-script Popen until cancel() has run; the check-skills
+    # preflight (a rubrica CLI call) passes straight through.
+    monkeypatch.setenv("FAKE_SLEEP", "8")
+    real_popen = jobs_mod.subprocess.Popen
+    entered, release = threading.Event(), threading.Event()
+    script = str(fake["script"])
+
+    def popen(argv, *a, **kw):
+        if script in [str(x) for x in argv]:
+            entered.set()
+            release.wait(10)
+        return real_popen(argv, *a, **kw)
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    job = console.run_step(intake_run.root.name, "extract", OPTS)
+    assert entered.wait(10)
+    start = time.time()
+    console.cancel(job.id)
+    release.set()
+    done = console.wait(job.id, timeout=20)
+    elapsed = time.time() - start
+    assert done.status == CANCELLED
+    launched = [m for m in done.members.values() if m.exit is not None]
+    assert launched
+    assert all(m.exit < 0 for m in launched), [m.exit for m in launched]
+    assert elapsed < 5
 
 
 def test_deleting_a_run_removes_it_and_the_consoles_records(tmp_path, fake, intake_run):
