@@ -172,3 +172,124 @@ def select(g, selector, main_type):
             continue
         picked.append(rid)
     return picked
+
+
+QUANTIFIERS = ("some", "every")
+# How many record ids one rationale line names before it says "and N more".
+_SHOWN = 8
+
+
+def _names(ids):
+    ids = list(ids)
+    if not ids:
+        return "none"
+    shown = ", ".join(ids[:_SHOWN])
+    return shown if len(ids) <= _SHOWN else f"{shown} and {len(ids) - _SHOWN} more"
+
+
+def _count(g, a, main_type):
+    ids = select(g, a["select"], main_type)
+    low, high = a.get("min", 1), a.get("max")
+    held = len(ids) >= low and (high is None or len(ids) <= high)
+    need = f"at least {low}" if high is None else f"{low} to {high}"
+    return held, f"{len(ids)} selected ({_names(ids)}); need {need}"
+
+
+def _every(g, a, main_type):
+    ids = select(g, a["select"], main_type)
+    if not ids:
+        return False, "nothing selected"
+    field, allowed = a["field"], [literal(o) for o in a["any_of"]]
+    good = [rid for rid in ids if one_of(g.field(rid, field), allowed)]
+    if a.get("quantifier", "every") == "some":
+        if good:
+            return True, f"{_names(good)} has {field} in {allowed}"
+        return False, f"none of {_names(ids)} has {field} in {allowed}"
+    bad = [rid for rid in ids if rid not in good]
+    if not bad:
+        return True, f"all of {_names(ids)} have {field} in {allowed}"
+    shown = "; ".join(f"{rid} has {field} {g.field(rid, field)!r}" for rid in bad[:_SHOWN])
+    return False, f"{shown}; allowed: {allowed}"
+
+
+def _reach(g, a, main_type):
+    sources = select(g, a["from"], main_type)
+    if not sources:
+        return False, "`from` selects nothing"
+    targets = set(select(g, a["to"], main_type))
+    want = a["to_quantifier"]
+    hits = {s: g.reached(s, a["via"], a["path"]) & targets for s in sources}
+
+    def enough(s):
+        if want == "some":
+            return bool(hits[s])
+        if want == "all":
+            return (targets - {s}) <= hits[s]
+        return len(hits[s]) >= want["at_least"]
+
+    failing = [s for s in sources if not enough(s)]
+    held = not failing if a["from_quantifier"] == "every" else len(failing) < len(sources)
+    need = want if isinstance(want, str) else f"at least {want['at_least']}"
+    to = _names(g.ordered(targets))
+    if held:
+        reaching = [s for s in sources if s not in failing]
+        return True, f"{_names(reaching)} reach {need} of `to` ({to})"
+    shown = "; ".join(f"{s} reaches {_names(g.ordered(hits[s]))}" for s in failing[:_SHOWN])
+    return False, f"{shown}; need {need} of `to` ({to}) via {' and '.join(a['via'])}"
+
+
+def _differ(g, a, main_type):
+    first, second = select(g, a["a"], main_type), select(g, a["b"], main_type)
+    if not first or not second:
+        return False, (
+            f"`a` selects {_names(first)} and `b` selects {_names(second)}; "
+            "both must select something"
+        )
+    if set(first) == set(second):
+        return False, f"`a` and `b` both select {_names(first)}"
+    return True, f"`a` selects {_names(first)}, `b` selects {_names(second)}"
+
+
+def _distinct_values(g, a, main_type):
+    ids = select(g, a["select"], main_type)
+    values = []
+    for rid in ids:
+        value = g.field(rid, a["field"])
+        if value is not None and not any(same(value, seen) for seen in values):
+            values.append(value)
+    held = len(values) >= a["min"]
+    return held, (
+        f"{len(values)} distinct {a['field']} values {values!r} over {_names(ids)}; need {a['min']}"
+    )
+
+
+def _all_of(g, a, main_type):
+    for i, part in enumerate(a["of"], 1):
+        held, detail = evaluate(g, part, main_type)
+        if not held:
+            return False, f"part {i} ({part['kind']}) does not hold: {detail}"
+    return True, f"all {len(a['of'])} parts hold"
+
+
+_EVALUATORS = {
+    "count": _count,
+    "every": _every,
+    "reach": _reach,
+    "differ": _differ,
+    "distinct_values": _distinct_values,
+    "all_of": _all_of,
+}
+# The closed vocabulary: adding a kind is an edit to this file and a review of it.
+KINDS = tuple(_EVALUATORS)
+
+
+def evaluate(g, assertion, main_type):
+    """-> (held, detail) for one assertion that check() accepted.
+
+    `detail` names the records and values behind the verdict, because it is what
+    a person or an optimizer reads. No kind is vacuously true: `every`, and
+    `reach` under either from_quantifier, are false on an empty selection. The
+    one exception is to_quantifier "all" over an empty `to`, which holds: "the
+    docs epic depends on every Implementation" is met by a plan that has none.
+    """
+    return _EVALUATORS[assertion["kind"]](g, assertion, main_type)
