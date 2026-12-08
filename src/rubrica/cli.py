@@ -92,6 +92,7 @@ from rubrica.validate import (
     UnknownStage,
     catalogue_candidate_kinds,
     manifest_stage_efforts,
+    phase_number_minimum,
     validate_stage,
 )
 
@@ -168,6 +169,27 @@ def _round_number(raw: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"rounds are numbered from 1, got {value}")
     return value
+
+
+def _phase_number_type(minimum: int):
+    """An argparse `type` accepting only a whole number >= `minimum`.
+
+    Raising ArgumentTypeError is what makes argparse print a usage error and
+    raise SystemExit(2), which main() turns into USAGE before anything is written.
+    """
+
+    def parse(text: str) -> int:
+        try:
+            number = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+        if number < minimum:
+            raise argparse.ArgumentTypeError(
+                f"must be {minimum} or more (the triage schema's phase minimum), got {number}"
+            )
+        return number
+
+    return parse
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -253,7 +275,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # Re-running this command with a different --defer-kind is how a human at gate
     # 0 reverses the decision, which is affordable precisely because triage-slices
     # is code.
-    p_slices.add_argument("--phase", type=int, default=None, metavar="N")
+    # A whole number at or above the schema's own minimum, refused by argparse so
+    # a typo is exit 2: a bare `type=int` let `--phase 0` exit 0 and write a
+    # 00-slices.json its own schema rejects, surfacing one stage later as an
+    # exit-1 finding no re-dispatch can repair. The bound is read from
+    # triage-0.1.json's `$defs/phase`, the --defer-kind choices' precedent.
+    p_slices.add_argument(
+        "--phase", type=_phase_number_type(phase_number_minimum()), default=None, metavar="N"
+    )
     # choices from the schema, not a literal: a --defer-kind naming a kind no
     # candidate can carry would defer nothing and still report a phase, so the run
     # would cost full price and claim a saving.
