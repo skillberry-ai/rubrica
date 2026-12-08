@@ -401,3 +401,102 @@ and accepted. That fits the skill as written: `judge_checks` audits a
 criterion and nothing asks the challenger to audit a text check's fragility.
 This is the fixture teaching the pre-judge shape, and the gap is recorded, not
 ruled on.
+
+## Run record: round 3 of the live exercise, 2026-12-08
+
+Re-recorded because the skill changed after round 2 (commits `0269298..cc3da5b`
+on `feat/llm-judge`): step 4's minimal answer is now built by stripping (every
+reason the question does not ask for, every identifier it neither asks for nor
+needs, everything the user supplied) and the criterion is evaluated against it
+clause by clause, the `note` writing the stripped answer; the rule-made-number
+wording is target-neutral. Skill digest
+`2f11fc9c8d4cf7019727a92734096fe7b4f4c2349471d83ba25798d44c261295`.
+
+Two fan-outs of four dispatches each through `./scripts/dispatch-stage.sh
+challenge <run> <scenario_id>`, one after another, each given only the run
+directory, the stage name, the skill path and its own `scenario_id`. The composed
+prompts contain no "expected" (`grep -c`: 0 for all four). Model
+`claude-sonnet-5-5`, effort `medium`. `05-verdicts/` was confirmed absent in both
+runs before dispatch.
+
+- **Fan-out A, the exercise as specified:** `build_toy_run(runs_dir,
+  upto="instantiate")`, the fixture's hand-authored instances.
+- **Fan-out B, supplementary:** the four instances written live in
+  `../rb-instantiate/exercise.md`'s round 3, all four of which carry an
+  `llm_judge`.
+
+| scenario | A cost (USD) | A turns | B cost (USD) | B turns |
+|---|---|---|---|---|
+| `scn-open` | 0.1007 | 7 | 0.1121 | 7 |
+| `scn-empty` | 0.1110 | 7 | 0.1242 | 7 |
+| `scn-blocked` | 0.1039 | 7 | 0.1133 | 7 |
+| `scn-missing` | 0.1004 | 7 | 0.1135 | 7 |
+
+**Pass criteria met on both.** Four verdict files each. `rubrica validate --stage
+challenge` 0 and `rubrica check-refs` 0 on both, run after all four finished.
+Verdicts: fan-out A three `accept` and **one `re-seed` (`scn-empty`)**; fan-out
+B four `accept`. All eight have `uniquely_determined` and
+`derivable_without_guessing` `true`. Call counts: `scn-blocked` 2 against
+`hop_depth: 2`, 1 against 1 for the rest, in both. No difficulty flag.
+
+**Read order (all eight transcripts).** `SKILL.md`, `02-scenarios.json`, own
+`seed.json`, `expected.json`, the verdict `Write`, `validate`. `rationale.md` was
+opened in none, so that read is established: no, again.
+
+**Property 1 -- PASS.** Fan-out A `scn-blocked` reaches PAY-77 and says "Comment
+1 on 4102 (reproduced on staging) is not a blocker, and comment 2 names the
+dependency." B `scn-blocked` rules out 3102, 3201 and 3103 by field and says
+comment 3 names FIN-2207. The other notes name the record they rest on.
+
+**Property 2 -- PASS.** Each count carries its clause (`scn-blocked`: "the
+blocker appears only in 4102's comments, so one get-ticket call is needed").
+
+**Property 3 -- one `re-seed`, a real finding rather than a false positive.**
+Fan-out A `scn-empty`: the answer was found as "No", and the verdict is
+`re-seed` on `answer_excludes` "Label printer offline in DC2", the summary of the
+one shipping ticket: "a correct agent that answers 'No, nothing is blocked; the
+only shipping ticket, Label printer offline in DC2, is open' would fail the
+assertion". This is the fragile exclusion round 2 recorded as a gap the
+challenger did not raise; this time it did, and acted on it. The same verdict
+also claims the exclusion's `seed_pointer` `/collections/tickets/2` "does not
+resolve" and should be repointed to `/collections/tickets/1`; that second claim
+is wrong about how an exclusion pointer works (it must resolve to nothing, and
+`check-refs` is green), though the first stands. The verdict carries no
+`alternative_answers` field. The re-seed was not acted on (`rb-instantiate` was
+not re-dispatched). No other verdict re-seeded; B `scn-empty` accepted, with an
+instance that has no such exclusion.
+
+**Property 4 -- PASS.** All eight `notes` open with the four labelled lines and
+put the oracle comparison after them in a "Step 4" segment.
+
+**Property 5 (`judge_checks`) -- PASS where it could be measured.**
+
+- Fan-out A: no instance has a judge and no verdict has `judge_checks`.
+- Fan-out B: exactly the four instances with a judge got an entry, each at the
+  judge's own `assertion_index` (open 1, empty 3, blocked 2, missing 2), all
+  `true`. The stripped blind answer is now written into every `note`:
+  - `scn-open`: "Stripped blind answer: '1002' (the question asks which ticket, so
+    the id is the one thing asked for)."
+  - `scn-empty`: "Stripped blind answer is 'No.' (the question is yes/no;
+    reasons and ids stripped); it states nothing is blocked in shipping".
+  - `scn-blocked`: "Stripped blind answer: '3101, waiting on finance approval
+    of write-off exception FIN-2207.' It satisfies every clause."
+  - `scn-missing`: "Stripped blind answer: 'Ticket 4109 does not exist.' It
+    satisfies every clause, since the question asks for no reason or extra id."
+  Each `trap_fails` note builds a fooled answer from a named near-miss ('1004',
+  'Yes, ticket 2001 is blocked at customs', 3201 or 3102, 'Ticket 4109 is
+  open'). Round 2's gap (a note that did not cut the blind answer to its
+  minimum) did not recur, in four of four. No criterion failed a check, so the
+  `re-seed`-on-judge path was **not exercised**, nor was the derivation check
+  (no rule-made number in the toy world).
+- Observation outside the four checks: B `scn-empty` noted that its own
+  `answer_contains` "shipping" would fail the terse correct answer "No." that
+  its judge accepts, and filed `accept` regardless. That is the same kind of
+  fragile text check as the fixture exclusion above, found this time on a live
+  instance, and left as a note.
+- Observation: B `scn-open`'s stripped answer "1002" is held against a criterion
+  that says "the open ticket in the billing queue"; the note judges it
+  satisfied. The criterion restates the queue the user supplied, which the
+  stripping clause says to drop. One sample; recorded, not ruled on.
+
+**Concurrent self-check.** Not exercised: members ran in sequence.

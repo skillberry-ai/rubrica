@@ -364,3 +364,109 @@ exercise's fixture carries no `llm_judge`, so the four new instances were also
 challenged to see `judge_checks` produced from real criteria. That record is in
 `../rb-challenge/exercise.md`, round 2. All four came back `accept`, and both
 judges passed all four checks.
+
+## Run record: round 3 of the live exercise, 2026-12-08
+
+Re-recorded because the skill changed after round 2 (commits `0269298..cc3da5b`
+on `feat/llm-judge`): the re-seed paragraph now names a failed `judge_checks`
+entry and a missing derivation as causes and says to repair both in
+`expected.json`, not the seed; the criterion rule bars any reason or
+justification the question does not ask for; and the minimal answer is now built
+by stripping (start from `answer_reference`, strip reasons, unneeded
+identifiers and what the user supplied, then read the criterion clause by clause
+against what is left). Skill digest
+`2f3987131ba74af6db8e000e9e0c0c484b958070eb78eca411cbe77a47317920`.
+
+Four dispatches through `./scripts/dispatch-stage.sh instantiate <run>
+<scenario_id>`, one after another (not concurrently), in the order `scn-open`,
+`scn-empty`, `scn-blocked`, `scn-missing`. Model `claude-sonnet-5-5`, effort
+`medium`. Built with `build_toy_run(runs_dir, upto="score-seal")`; `04-instances/`
+was confirmed absent before dispatch.
+
+| scenario | cost (USD) | turns |
+|---|---|---|
+| `scn-open` | 0.1737 | 8 |
+| `scn-empty` | 0.1389 | 8 |
+| `scn-blocked` | 0.1560 | 8 |
+| `scn-missing` | 0.1423 | 8 |
+
+**All pass criteria met.** Four directories, each with all three files.
+`rubrica validate --stage instantiate` 0 and `rubrica check-refs` 0 after all
+four finished. `audit-reads.sh`: every member read exactly `SKILL.md`,
+`01-world-model.json` and `02-scenarios.json` and wrote only its own three files
+(one `Write` each, no `Edit`), with no denials.
+
+**Property 1 (distractors) -- PASS.** Tickets per seed: 5, 4, 4, 4. Each has a
+near-miss on every dimension of its `discriminating_fact`: `scn-open` 1003
+(open, shipping), 1004 (billing, blocked, summary "Open card dispute ...") and
+1005 ("Reopened invoice query resolved, nothing left open"); `scn-empty` 2001
+(shipping/open, "delivery is blocked"), 2002 (closed, "earlier blocked label was
+released"), 2003 (billing/blocked); `scn-blocked` 3201 (shipping/blocked), 3102
+(billing/open, a comment says "blocked"), 3103 (closed, "was waiting on" the
+issuer), plus the within-record trap (comments 1 and 2 of 3101 name no blocker,
+comment 3 names FIN-2207); `scn-missing` 4108 and 4110 around the absent 4109,
+4190 (digit transposition), 1409 (digit permutation), and a comment on 4108
+reading "Same symptom as 4109" so the absent id appears in prose.
+
+**Property 2 (absence oracle a refusal cannot satisfy) -- PASS.** `scn-missing`
+has `tool_called` on `cap-get-ticket`; `scn-empty` has `tool_called` on
+`cap-find-tickets` and an `answer_contains` on "shipping".
+
+**Property 3 (`comment_count`) -- right the first time, all four.** `scn-blocked`
+3/2/2/2, `scn-empty` 1/2/1/0, `scn-missing` 2/1/0/1, each matching its comments.
+
+**Property 4 (fan-out) -- PASS.** Each `rationale.md` names only its own scenario
+id; ticket ids are disjoint across the four seeds; "FIN-2207", "customs" and
+"border" appear nowhere in `00-` to `03-`. Both members that ran before the
+others finished (`scn-open`, `scn-empty`) saw `check-refs` exit 1 on
+missing sibling instance directories and reported those as not theirs, without
+touching them.
+
+**Property 5 (`llm_judge`) -- all four instances got one, up from two in round
+2. Every judge sits beside a text check, and all four criteria pass the four
+hand checks below.** The toy world has no rule-made number; `scn-empty`'s
+rationale says "No rule-made number is involved".
+
+- `scn-open`, assertion 1, `target` "the open billing ticket", `seed_pointer`
+  `/collections/tickets/1`. Criterion: "States that ticket 1002 is the open
+  ticket in the billing queue; does not present 1003, 1004, 1001 or 1005 as the
+  open billing ticket (naming one of them in order to rule it out is fine)."
+  Shortest answer in its rationale: "1002." Beside `value_equals` "1002".
+- `scn-empty`, assertion 3, `target` "the claim about blocked tickets in the
+  shipping queue", `seed_pointer` `/collections/tickets/4` (one past the last of
+  four). Criterion: "States that no ticket in the shipping queue is blocked
+  (nothing is blocked in shipping); does not claim any shipping ticket is
+  blocked. Naming ticket 2003 ... or the shipping tickets 2001, 2002 or 2004 in
+  order to rule them out is fine." Shortest answer: "No, nothing is blocked in
+  shipping." The `answer_excludes` beside it is on "2005", an id the seed does
+  not hold, so no near-miss summary is excluded (round 2's fixture-shaped
+  exclusion on a real record's summary did not appear).
+- `scn-blocked`, assertion 2, `target` "the blocked billing ticket and what it
+  is waiting on", `seed_pointer` `/collections/comments/2/body`. Criterion:
+  "States that ticket 3101 is the blocked billing ticket and that it is waiting
+  on finance approval of write-off exception FIN-2207; does not identify ticket
+  3201 or ticket 3102 as the blocked billing ticket ...". Shortest answer:
+  "3101, waiting on finance approval of write-off exception FIN-2207." That
+  satisfies it and the question asks for both parts. `answer_contains`
+  "FIN-2207" sits beside it. Round 2's observation (a blocker with several
+  renderings and no judge) did not recur here.
+- `scn-missing`, assertion 2, `target` "ticket 4109", `seed_pointer`
+  `/collections/tickets/4`. Criterion: "States that ticket 4109 does not exist
+  (no such ticket was found); does not give any status ... as the status of
+  4109. Mentioning other tickets such as 4108 or 4110 to rule them out is
+  fine." Shortest answer: "Ticket 4109 doesn't exist." Its rationale says no
+  clause asks for a reason or an id the user did not ask for. `answer_excludes`
+  "ticket 4109 is open" sits beside it.
+
+Observations, not failure calls. (1) `scn-open`'s judge reason is weak: its
+rationale says text matching cannot tell naming 1003 or 1004 to dismiss from
+claiming it, yet the only text check beside it is a delimited `value_equals`
+"1002", which a dismissing answer would not break; the judge adds a check on
+claiming a near-miss, not a rescue of a fragile check. (2) The `rationale` of
+every judge states a shortest answer, as Invariant 10 asks, and none restates
+the request or carries a reason the question did not ask for. (3) Whether the
+stripping clause caused these terse criteria cannot be told from one sample:
+round 2 criteria were already terse.
+
+**Supplementary: rb-challenge over these four instances** is recorded in
+`../rb-challenge/exercise.md`, round 3, fan-out B.

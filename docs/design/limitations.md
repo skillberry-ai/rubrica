@@ -4053,6 +4053,32 @@ independence rests on reading little, and no deterministic gate can recompute a
 prose rule. The remedy available today is a human at gate 3 reading the stated
 derivation against the world model.
 
+### A wrong rule-made number in a scenario costs the scenario, not the test
+
+`rb-propose` writes each scenario's `discriminating_fact`, and `rb-instantiate` must
+copy it verbatim (its Invariant 1). When the fact carries a rule-made number the
+proposer got wrong, `rb-instantiate` derives the number in the open, finds the
+contradiction, and refuses the scenario rather than copy the wrong value or quietly
+correct it. That keeps a wrong label out of the suite, but the scenario then ships no
+test at all: the capability cell it was proposed for stays a hole until a later round
+proposes it again. Observed once, on a tau2 airline run (a baggage fee).
+
+**Why it is parked.** `rb-propose` is not held to derive rule-made numbers, nor to
+declare the lookups a rule needs (see the `rb-propose` entry above on the declared
+entity set). Holding it to both is a change to that stage's prompt and contract, and
+it is out of scope for the change that introduced `llm_judge`.
+
+### `rb-instantiate` adds a judge more often than "only where fragile" asks
+
+`rb-instantiate` is told to add an `llm_judge` only where text matching is fragile
+(an exclusion a correct answer would name to dismiss it, a value with several natural
+renderings, an answer longer than a token or two). In recorded dispatches it added
+one to most instances, including some whose text checks were already sound. That
+costs one judge call per such test and adds a non-deterministic item where none was
+needed, but it was not observed to change a correct verdict. Nothing mechanical
+enforces the rule. Whether a check is fragile is a semantic judgment, and layer 2
+does not make those.
+
 ---
 
 ## What phased deferral accepts
