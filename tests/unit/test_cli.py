@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -809,6 +810,50 @@ def test_an_unbuildable_parser_is_exit_2_on_every_subcommand(
     assert code == 2, captured.out
     assert captured.out.strip() == "", "a misconfigured harness must not print a finding line"
     assert captured.err.startswith("error: ")
+
+
+def _drop_phase_def(schema: dict) -> None:
+    del schema["$defs"]["phase"]
+
+
+def _drop_kind_enum(schema: dict) -> None:
+    del schema["$defs"]["kind"]["enum"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "breakage"),
+    [("triage", _drop_phase_def), ("catalogue", _drop_kind_enum)],
+    ids=["triage-phase", "catalogue-kind"],
+)
+def test_an_unbuildable_parser_names_the_schema_that_failed(
+    tmp_path, capsys, monkeypatch, kind, breakage
+):
+    """The parser reads choices from three schemas, so the error must say which.
+
+    The hint used to always blame the manifest schema: deleting `$defs/phase`
+    from triage-0.1.json printed `KeyError: 'phase'. record-stage's --effort
+    choices are read from the manifest schema ...`, naming no file at all and
+    pointing the reader at one that was fine. Copies the whole shipped schema
+    set, so the other two reads succeed and only the broken file can fail.
+    """
+    shipped = Path(rubrica.validate.__file__).parent / "schema"
+    schema_dir = tmp_path / "schema"
+    shutil.copytree(shipped, schema_dir)
+    name = rubrica.validate.ARTIFACT_SCHEMAS[kind]
+    schema = read_json(schema_dir / name)
+    breakage(schema)
+    write_json(schema_dir / name, schema)
+    monkeypatch.setenv("RUBRICA_SCHEMA_DIR", str(schema_dir))
+
+    code = main(["check-skills"])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out.strip() == "", "a misconfigured harness must not print a finding line"
+    assert captured.err.startswith("error: ")
+    assert name in captured.err
+    manifest = rubrica.validate.ARTIFACT_SCHEMAS["manifest"]
+    assert manifest not in captured.err
+    assert "read from the manifest schema" not in captured.err
 
 
 def test_check_skills_is_clean_on_the_shipped_skills():
