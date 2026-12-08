@@ -45,7 +45,9 @@ Its three inputs are JSON documents:
 import argparse
 import json
 import math
+import os
 import sys
+import traceback
 from pathlib import Path
 
 CONTRACT = "rubrica-artifact/v1"
@@ -461,13 +463,18 @@ def rationale(verdict):
 
 
 def _is_weight(value):
-    """A real, finite, non-negative number. True is not a weight, and neither is NaN."""
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value >= 0
-    )
+    """A real, finite, non-negative number. True is not a weight, and neither is NaN.
+
+    Nor is an int too large for a float: score_graph calls float() on every
+    weight, and a 400-digit one made math.isfinite raise OverflowError here.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        number = float(value)
+    except OverflowError:
+        return False
+    return math.isfinite(number) and number >= 0
 
 
 def _is_count(value):
@@ -519,6 +526,25 @@ def target_problems(target):
     return found
 
 
+# The keys an assertion may carry, and no others. A misspelt optional key used to
+# be ignored, which changed the verdict where it should have refused the task:
+# `"quantifer": "some"` left an every-assertion on its default, and a forbidden
+# count's `"mx": 0` read as "no max", so it always held. A top-level assertion
+# takes ASSERTION_KEYS and its kind's PARAMETERS. A part inside all_of takes only
+# `kind` and the parameters: its parent's id, weight and rationale are the ones
+# scored and reported, so a part's own would be ignored the same way.
+ASSERTION_KEYS = ("id", "weight", "kind", "rationale")
+PARAMETERS = {
+    "count": ("select", "min", "max"),
+    "every": ("select", "field", "any_of", "quantifier"),
+    "reach": ("from", "to", "via", "path", "from_quantifier", "to_quantifier"),
+    "differ": ("a", "b"),
+    "distinct_values": ("select", "field", "min"),
+    "all_of": ("of",),
+}
+REACHED_BY_KEYS = ("from", "via", "path")
+
+
 def _path_problems(obj, where):
     found = []
     if not (_strings(obj.get("via")) and obj["via"]):
@@ -546,6 +572,11 @@ def _selector_problems(selector, where, types):
         if not isinstance(by, dict):
             found.append(f"{where}: reached_by must be an object")
         else:
+            found += [
+                f"{where}.reached_by: unknown key {k!r}; it takes {', '.join(REACHED_BY_KEYS)}"
+                for k in by
+                if k not in REACHED_BY_KEYS
+            ]
             found += _selector_problems(by.get("from"), f"{where}.reached_by.from", types)
             found += _path_problems(by, f"{where}.reached_by")
     return found
@@ -567,6 +598,12 @@ def _assertion_problems(a, where, types, top=True):
             f"{where}: unknown assertion kind {kind!r}; "
             f"the vocabulary is closed ({', '.join(KINDS)})",
         ]
+    allowed = (ASSERTION_KEYS if top else ("kind",)) + PARAMETERS[kind]
+    found += [
+        f"{where}: unknown key {k!r} for kind {kind!r}; it takes {', '.join(allowed)}"
+        for k in a
+        if k not in allowed
+    ]
     if kind in ("count", "every", "distinct_values"):
         found += _selector_problems(a.get("select"), f"{where}.select", types)
     if kind == "count":
@@ -760,17 +797,55 @@ def main(argv=None):
     parser.add_argument("--out", help="write the verdict to this file instead of stdout")
     args = parser.parse_args(argv)
 
+    # The safety net, as in verify.py: each input this file is known to choke on
+    # has its own refusal, but those were found one crash at a time, and anything
+    # unforeseen must still exit 2 with no verdict rather than 1 with a bare
+    # traceback (a 200,000-deep JSON array, a reached_by nested 1,200 deep). The
+    # traceback is still printed, because an internal error is a bug in this file.
+    try:
+        return _verify(args)
+    except Exception as exc:
+        traceback.print_exc(file=sys.stderr)
+        problems = [f"internal error: {type(exc).__name__}: {exc}"]
+        if args.out is not None:
+            try:
+                Path(args.out).unlink(missing_ok=True)
+            except OSError as removal_exc:
+                problems.append(f"a partial {args.out} could not be removed: {removal_exc}")
+        return _refuse(problems)
+
+
+def _refuse(problems):
+    """Print the problems and write no verdict. -> 2.
+
+    A missing score reads as a refusal, where a written 0 would read as a failed agent.
+    """
+    print("verify_artifacts.py: " + "; ".join(problems), file=sys.stderr)
+    return 2
+
+
+def _verify(args):
+    # An earlier run's verdict at --out is removed before any input is read, so
+    # no exit path -- score, refusal or crash -- leaves it to be read as this
+    # run's: a refusal after a scored run was measured leaving the old score 1.0
+    # in place. A removal that fails is a refusal that names the file, since a
+    # verdict that cannot be removed must not be trusted.
+    removal = []
+    if args.out is not None:
+        try:
+            Path(args.out).unlink(missing_ok=True)
+        except OSError as exc:
+            removal.append(f"a leftover verdict {args.out} could not be removed: {exc}")
+
     docs, problems = {}, []
     for what in ("graph", "target", "task"):
         docs[what], found = read_json(getattr(args, what), what)
         problems += found
     if not problems:
         problems = check(docs["graph"], docs["target"], docs["task"])
+    problems += removal
     if problems:
-        # Exit 2 and write no verdict: a missing score reads as a refusal, where a
-        # written 0 would read as a failed agent.
-        print("verify_artifacts.py: " + "; ".join(problems), file=sys.stderr)
-        return 2
+        return _refuse(problems)
 
     verdict = score_graph(docs["graph"], docs["target"], docs["task"])
     verdict["rationale"] = rationale(verdict)
@@ -779,11 +854,29 @@ def main(argv=None):
         sys.stdout.write(text)
         return 0
     try:
-        Path(args.out).write_text(text, encoding="utf-8")
+        _write_atomically(Path(args.out), text)
     except OSError as exc:
-        print(f"verify_artifacts.py: could not write {args.out}: {exc}", file=sys.stderr)
-        return 2
+        return _refuse([f"could not write {args.out}: {exc}"])
     return 0
+
+
+def _write_atomically(path, text):
+    """Write `text` to a temporary file beside `path`, then os.replace it into place.
+
+    A reader then finds either no verdict or a whole one, never the truncated
+    JSON a run killed mid-write would leave. The temporary name is random and
+    opened exclusively rather than made by tempfile.mkstemp, which creates the
+    file 0600; the verdict keeps the mode a plain write gives it, for a reader
+    that is another user.
+    """
+    tmp = path.with_name(f".{path.name}.{os.urandom(8).hex()}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 if __name__ == "__main__":

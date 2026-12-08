@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from rubrica.suite import verify_artifacts as va
-from tests.artifact_graphs import TARGET, fact, graph, item, task
+from tests.artifact_graphs import TARGET, fact, graph, item, rec, task
 
 GOOD_GRAPH = graph(item("A"))
 GOOD_TASK = task([fact("r1", kind="count", select={})])
@@ -21,6 +22,92 @@ GOOD_TASK = task([fact("r1", kind="count", select={})])
 
 def test_good_inputs_have_no_problems():
     assert va.check(GOOD_GRAPH, TARGET, GOOD_TASK) == []
+
+
+# Acceptance, the other direction from the refusals below: every kind, every
+# selector part, every optional parameter and quantifier form the translator
+# emits, a grounded literal wherever a literal goes, and a graph that carries
+# edges, priced parser problems, and an unfinished twin.
+SEEDED = {"value": "edge", "seed": "/areas/1"}
+EVERY_PART = {
+    "type": "item",
+    "where": {"kind": "build", "area": ["core", SEEDED]},
+    "not_where": {"name": ["Z"]},
+    "has": {"tags": [{"value": "x", "seed": "/tags/0"}]},
+    "lacks": {"tags": ["z"]},
+    "reached_by": {"from": {"where": {"name": "A"}}, "via": ["needs"], "path": "transitive"},
+}
+FROM_A = {"where": {"name": "A"}}
+RICH_TASK = task(
+    [
+        fact("count-from-0", kind="count", select=EVERY_PART, min=0),
+        fact(
+            "every-some",
+            kind="every",
+            select={"type": "item"},
+            field="area",
+            any_of=["core", SEEDED],
+            quantifier="some",
+        ),
+        fact(
+            "reach-all",
+            kind="reach",
+            **{"from": FROM_A},
+            to={"where": {"kind": "build"}},
+            via=["needs"],
+            path="transitive",
+            from_quantifier="every",
+            to_quantifier="all",
+        ),
+        fact(
+            "reach-two",
+            kind="reach",
+            **{"from": FROM_A},
+            to={},
+            via=["needs", "uses"],
+            path="direct",
+            from_quantifier="some",
+            to_quantifier={"at_least": 2},
+        ),
+        fact("differ", kind="differ", a={"has": {"tags": ["x"]}}, b={"lacks": {"tags": ["x"]}}),
+        fact("distinct", kind="distinct_values", select={}, field="area", min=2),
+        fact(
+            "all-of",
+            kind="all_of",
+            of=[
+                {"kind": "count", "select": {"type": "summary"}, "min": 1, "max": 1},
+                {
+                    "kind": "every",
+                    "select": {"type": "summary"},
+                    "field": "triage",
+                    "any_of": ["none"],
+                    "quantifier": "every",
+                },
+            ],
+        ),
+    ],
+    [fact("no-loose-study", weight=0.5, kind="count", select={"not_where": {"area": "core"}})],
+    vocabulary={"item": {"area": ["core", "edge"]}},
+)
+RICH_GRAPH = graph(
+    item("A", area="core", tags=["x", "y"]),
+    item("B", area="edge", tags=["x"]),
+    item("C", kind="study", area="core", tags=["y"]),
+    rec("S", "summary", triage="none"),
+    edges=[("A", "B", "needs"), ("B", "C", "needs"), ("A", "B", "uses"), ("A", "C", "uses")],
+    problems=[
+        ("dangling", "B", "needs D, which the run never wrote"),
+        ("count", "S", "two summaries expected, one written"),
+    ],
+)
+UNFINISHED_GRAPH = graph(item("A"), complete=False, incomplete=["the parser stopped at out/B.md"])
+
+
+@pytest.mark.parametrize("g", [RICH_GRAPH, UNFINISHED_GRAPH], ids=["complete", "unfinished"])
+def test_a_rich_valid_input_has_no_problems(g):
+    assert va.check(g, TARGET, RICH_TASK) == []
+    # What check() accepts, the scorer can score.
+    assert va.score_graph(g, TARGET, RICH_TASK)["task_id"] == "t-1"
 
 
 def _target(change):
@@ -38,6 +125,10 @@ def _target(change):
         (lambda t: t.update(acyclic_edges="needs"), "acyclic_edges"),
         (lambda t: t["artifact_types"]["item"].update(enums={"kind": []}), "enums"),
         (lambda t: t["caps"].update(enum=-1), "caps"),
+        (
+            lambda t: t["penalties"].update(dangling="0.1"),
+            "target penalties does not map each rule to a non-negative number",
+        ),
     ],
 )
 def test_a_broken_target_is_refused(change, finding):
@@ -108,6 +199,72 @@ def test_a_broken_target_is_refused(change, finding):
             "of[0]: unknown assertion kind",
         ),
         ([], [], {"item": {"kind": ["build"]}}, "does not declare a vocabulary field"),
+        (
+            [fact("r1", kind="count", select={"has": {"tags": "x"}})],
+            [],
+            None,
+            "select: has must map fields to lists of values",
+        ),
+        ([], [], {"item": {"area": "core"}}, "task vocabulary for item.area is not a list"),
+        (
+            [fact("r1", weight=True, kind="count", select={})],
+            [],
+            None,
+            "required[0]: weight must be a non-negative number",
+        ),
+        (
+            [fact("r1", weight=float("nan"), kind="count", select={})],
+            [],
+            None,
+            "required[0]: weight must be a non-negative number",
+        ),
+        (
+            [fact("r1", weight=-1, kind="count", select={})],
+            [],
+            None,
+            "required[0]: weight must be a non-negative number",
+        ),
+        (
+            # Too large for a float, which math.isfinite needs: it raised OverflowError.
+            [fact("r1", weight=int("9" * 400), kind="count", select={})],
+            [],
+            None,
+            "required[0]: weight must be a non-negative number",
+        ),
+        (
+            # Measured before the keys were closed: scored as `every`, 0.0 not 1.0.
+            [fact("r1", kind="every", select={}, field="area", any_of=["core"], quantifer="some")],
+            [],
+            None,
+            "required[0]: unknown key 'quantifer' for kind 'every'",
+        ),
+        (
+            # Measured before the keys were closed: read as "min 0, no max", always held.
+            [fact("r1", kind="count", select={})],
+            [fact("f1", kind="count", select={}, min=0, mx=0)],
+            None,
+            "forbidden[0]: unknown key 'mx' for kind 'count'",
+        ),
+        (
+            [fact("r1", kind="all_of", of=[{"kind": "count", "select": {}, "mn": 0}])],
+            [],
+            None,
+            "required[0].of[0]: unknown key 'mn' for kind 'count'",
+        ),
+        (
+            [
+                fact(
+                    "r1",
+                    kind="count",
+                    select={
+                        "reached_by": {"from": {}, "via": ["needs"], "path": "direct", "paht": 1}
+                    },
+                )
+            ],
+            [],
+            None,
+            "required[0].select.reached_by: unknown key 'paht'",
+        ),
     ],
 )
 def test_a_broken_task_is_refused(required, forbidden, vocabulary, finding):
@@ -133,6 +290,9 @@ def test_a_broken_task_is_refused(required, forbidden, vocabulary, finding):
             lambda g: g["records"].append({"type": "nope", "id": "B", "fields": {}}),
             "is not an artifact type",
         ),
+        (lambda g: g.update(records={}), "record graph records is not a list"),
+        (lambda g: g.update(edges={}), "record graph edges is not a list"),
+        (lambda g: g.update(problems="none"), "record graph problems is not a list"),
     ],
 )
 def test_a_broken_graph_is_refused(change, finding):
@@ -153,14 +313,93 @@ def _write(tmp_path, graph_doc, target_doc, task_doc):
 
 def test_the_cli_prints_the_verdict_and_exits_zero(tmp_path, capsys):
     assert va.main(_write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)) == 0
-    verdict = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    verdict = json.loads(captured.out)
     assert verdict["score"] == 1.0 and verdict["rationale"].startswith("t-1: score 1.000")
+    assert captured.err == ""
 
 
-def test_the_cli_writes_the_verdict_to_out(tmp_path):
+def test_the_cli_writes_the_verdict_to_out(tmp_path, capsys):
     out = tmp_path / "verdict.json"
     assert va.main([*_write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK), "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["score"] == 1.0
+    assert capsys.readouterr().out == ""
+    # The write goes through a temporary file beside --out; none is left over.
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "graph.json",
+        "target.json",
+        "task.json",
+        "verdict.json",
+    ]
+
+
+# Nested deeper than json.loads can decode, so it raises RecursionError.
+DEEP_ARRAY = "[" * 200_000 + "]" * 200_000
+
+
+@pytest.mark.parametrize(
+    "graph_doc, task_doc", [(GOOD_GRAPH, task([fact("r1", kind="regex")])), (DEEP_ARRAY, GOOD_TASK)]
+)
+def test_a_refusal_with_out_leaves_no_verdict_not_even_a_stale_one(
+    tmp_path, capsys, graph_doc, task_doc
+):
+    # Measured before the fix: the first run's 1.0 survived the second run's exit 2.
+    out = tmp_path / "verdict.json"
+    assert va.main([*_write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK), "--out", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["score"] == 1.0
+    assert va.main([*_write(tmp_path, graph_doc, TARGET, task_doc), "--out", str(out)]) == 2
+    assert not out.exists()
+    assert capsys.readouterr().out == ""
+
+
+def test_an_out_that_cannot_be_cleared_is_refused_by_name(tmp_path, capsys):
+    out = tmp_path / "verdict.json"
+    out.mkdir()  # unlink() cannot remove a directory
+    assert va.main([*_write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK), "--out", str(out)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"a leftover verdict {out} could not be removed" in captured.err
+
+
+def _deep_reached_by(depth):
+    """GOOD_TASK with its selector nested `depth` reached_by deep, as JSON text.
+
+    Built as text because json.dumps recurses too, and would fail first.
+    """
+    by = (
+        '{"reached_by": {"from": ' * depth + "{}" + ', "via": ["needs"], "path": "direct"}}' * depth
+    )
+    text = json.dumps(GOOD_TASK)
+    assert '"select": {}' in text
+    return text.replace('"select": {}', f'"select": {by}', 1)
+
+
+def _huge_weight():
+    huge = copy.deepcopy(GOOD_TASK)
+    huge["required"][0]["weight"] = int("9" * 400)
+    return huge
+
+
+@pytest.mark.parametrize(
+    "graph_doc, task_doc, finding",
+    [
+        # json.loads raises RecursionError, which read_json does not catch.
+        (DEEP_ARRAY, GOOD_TASK, "internal error: RecursionError"),
+        # json.loads decodes it, then check() recurses once per reached_by.
+        (GOOD_GRAPH, _deep_reached_by(1_200), "internal error: RecursionError"),
+        # math.isfinite raised OverflowError; the weight check now refuses it itself.
+        (GOOD_GRAPH, _huge_weight(), "required[0]: weight must be a non-negative number"),
+    ],
+    ids=["deep-json", "deep-reached-by", "huge-weight"],
+)
+def test_an_input_that_crashed_the_cli_exits_two_with_no_verdict(
+    tmp_path, capsys, graph_doc, task_doc, finding
+):
+    out = tmp_path / "verdict.json"
+    argv = [*_write(tmp_path, graph_doc, TARGET, task_doc), "--out", str(out)]
+    assert va.main(argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and finding in captured.err and not out.exists()
 
 
 def test_an_unwritable_out_exits_two(tmp_path, capsys):
@@ -195,9 +434,25 @@ def test_an_unreadable_input_exits_two(tmp_path, capsys):
     assert "could not be read" in capsys.readouterr().err
 
 
+def test_the_verifier_imports_nothing_but_the_standard_library():
+    # Static, so it also sees an import inside a function no test run reaches.
+    tree = ast.parse(Path(va.__file__).read_text(encoding="utf-8"))
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            # A relative import (level > 0) reaches into a package, never the stdlib.
+            top = (node.module or "").split(".")[0]
+            modules.add(top if node.level == 0 else "." * node.level + top)
+    assert "json" in modules, modules  # the walk found the imports at all
+    assert modules <= sys.stdlib_module_names, modules - sys.stdlib_module_names
+
+
 def _isolated(script, tmp_path, argv):
-    # -I ignores PYTHON* variables and the user site; -S skips site-packages, so
-    # only the standard library is importable -- rubrica included is not.
+    # -I ignores PYTHON* variables and the user site, and implies -P, so the
+    # script's directory is not on sys.path; -S skips site-packages. Only the
+    # standard library is importable -- rubrica included is not.
     return subprocess.run(
         [sys.executable, "-I", "-S", str(script), *argv],
         capture_output=True,
@@ -215,12 +470,13 @@ def test_the_verifier_runs_with_the_standard_library_alone(tmp_path):
     assert json.loads(proc.stdout)["score"] == 1.0
 
 
-def test_the_isolated_run_would_catch_a_third_party_import(tmp_path):
-    # The other direction, measured: the same harness fails on a non-stdlib
-    # import, so the test above is a guard and not a run that cannot fail.
+def test_the_isolated_run_would_catch_an_import_of_rubrica(tmp_path):
+    # The other direction, measured: the same harness fails on the import this
+    # file must never make, so the test above is a guard and not a run that
+    # cannot fail.
     script = tmp_path / "verify_artifacts.py"
     script.write_text(
-        "import yaml\n" + Path(va.__file__).read_text(encoding="utf-8"), encoding="utf-8"
+        "import rubrica\n" + Path(va.__file__).read_text(encoding="utf-8"), encoding="utf-8"
     )
     proc = _isolated(script, tmp_path, _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK))
-    assert proc.returncode != 0 and "ModuleNotFoundError" in proc.stderr
+    assert proc.returncode != 0 and "ModuleNotFoundError: No module named 'rubrica'" in proc.stderr
