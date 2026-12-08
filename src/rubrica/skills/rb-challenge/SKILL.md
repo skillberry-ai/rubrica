@@ -208,7 +208,8 @@ worth nothing at all unless steps 1 to 3 finished first.
    actor's question actually resolves to in it, and write down two things:
 
    - **the answer you reached**, specifically enough to be wrong: name the
-     record, the value, or the absence, not "the correct ticket";
+     record, the value, or the absence, not "the correct ticket" (a fee or
+     allowance whose rule the seed does not state is left open: see step 3);
    - **`minimum_tool_calls_found`** -- the smallest number of tool calls a
      solution genuinely needs to reach that answer. Count the calls a
      solving agent must make, in the same unit `hop_depth` is stated in,
@@ -277,7 +278,8 @@ worth nothing at all unless steps 1 to 3 finished first.
 3. **Check derivability.** Can this question be answered from the available
    capabilities at all, or does it require knowledge the world does not
    contain? Two things land on `derivable_without_guessing: false`, and one
-   near-miss that looks like the second does not:
+   near-miss that looks like the second does not, nor one that looks like the
+   first:
 
    - **The world does not contain the material.** The answer is not
      recoverable from these records by any route -- you would have to
@@ -306,6 +308,17 @@ worth nothing at all unless steps 1 to 3 finished first.
    make, which is exactly why the severest verdict rests on it and not on a
    missing declaration.
 
+   **A value made by applying a rule to records you can read is not material
+   the world lacks.** A fee, an allowance, a refund or a compensation amount
+   comes from a rule -- a price per unit, a free allowance by tier -- and the
+   rule is in the target's policy, which a solving agent is given and your
+   `reads` do not include.
+   So if the seed holds every input such a rule takes (the tier, the counts,
+   the status) and only the rule itself is missing, `derivable_without_guessing`
+   is **`true`**: write line 1 with that value left open, naming the inputs it
+   turns on, and check the author's derivation at step 4. Reserve `false` for
+   a value no rule could reach from these records.
+
    Set `derivable_without_guessing`. If it is `false`, the verdict is
    `reject` and the first refusal condition applies: record the two
    judgments and the notes text *first*. Do not open the oracle to work out
@@ -330,6 +343,25 @@ worth nothing at all unless steps 1 to 3 finished first.
    its `assertions` and `trajectory` against your `minimum_tool_calls_found`
    and against the calls you actually needed. Append what you find to your
    pre-registered notes; revise nothing you wrote before this line.
+
+   **A stated derivation is checked, not rejected.** Where an assertion's
+   `rationale` (the field in `expected.json`, not `rationale.md`) states how a
+   rule-made number was derived -- the rule as the author read it, the seed
+   values, the arithmetic -- check three things. The arithmetic is right on
+   the seed's own values. Every assertion, `answer_reference` and any
+   criterion carry that same result. And the rule as stated fits the records
+   it is applied to: every condition it turns on -- the tier or membership,
+   the cabin or class, the count of passengers or items it multiplies -- holds
+   in the seed records as the derivation says, and the rule omits no
+   condition those records make relevant (a free allowance that ignores the
+   tier and cabin the record holds is the shape this check exists for). A
+   failure is row 4, and `notes` gives the figure the stated rule and the
+   seed actually produce. Do not reject *only* because the rule is not in the
+   seed: you cannot verify the rule against the policy text, and that limit
+   is the contract's, not a defect in this instance. A rule-made number with
+   no stated derivation breaks `rb-instantiate`'s own invariant and leaves the
+   one check you can make undone, so it is row 4 too: verdict `re-seed`,
+   naming the assertion whose `rationale` lacks it.
 
    **If `assertions` holds an `llm_judge`, check each criterion before you
    read the table.** At run time a judge model sees only the question, the
@@ -356,7 +388,15 @@ worth nothing at all unless steps 1 to 3 finished first.
      passing proves nothing on that score: the criterion was written to fit
      it. If the comparison above showed your step 1 answer was wrong by your
      own mistake, a wrong answer failing is the criterion working -- record
-     `true` and say so in the `note`.
+     `true` and say so in the `note`. Hold the criterion to that answer at its
+     minimal: what the question asks and nothing more, not the request
+     restated, not an id the user did not ask for, not one justification where
+     the rule allows several -- a correct agent can be that terse. A criterion
+     that fails it on a clause the question does not ask for is `false`, and
+     the `note` names that clause. A value line 1 left open only because its
+     rule is not in the seed (step 3) is filled with the figure your own
+     derivation check produced, not the oracle's value, and the `note` says
+     so; the check stays a test of phrasing and minimality, not of the number.
 
    - `trap_fails` -- at least one answer built from a distractor fails the
      criterion. Take a near-miss you found in step 2, or one the criterion
@@ -375,10 +415,10 @@ worth nothing at all unless steps 1 to 3 finished first.
 
    | Adversary result | Verdict |
    |---|---|
-   | Matches expected, unique, derivable | `accept` |
+   | Matches expected (for a value line 1 left open: its derivation check passed), unique, derivable | `accept` |
    | Found a second consistent answer | `re-seed` -- add distractors or tighten the intent. Once only. |
    | Not derivable from the available capabilities | `reject` -- the test is unfair |
-   | Disagrees with expected, and you are right | `reject` or `re-seed` |
+   | Disagrees with expected, and you are right; or states a rule-made number it does not derive | `reject` or `re-seed`; a missing derivation is a `re-seed` naming the assertion |
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
    | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
@@ -542,7 +582,10 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   anchoring this stage exists to avoid, and it converts the most valuable
   finding available to you into a confirmation. Write your notes and both
   judgments down first; the oracle can only tell you what the author
-  believed, and what you could not derive is the result.
+  believed, and what you could not derive is the result. A value that applies
+  a rule you cannot see to inputs the seed holds is not this condition: the
+  judgment stays `true`, the oracle opens at step 4 as usual, and step 3 says
+  why.
 
 - **You find a second consistent answer.** Verdict `re-seed`, and record the
   alternative in `alternative_answers` with the reason it is

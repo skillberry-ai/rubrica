@@ -7,6 +7,8 @@ layer 2 will report *after* a fan-out has been paid for.
 
 from __future__ import annotations
 
+import re
+
 from rubrica.skills import SECTIONS, load, section_body, skills_dir
 from rubrica.suite.verify import ASSERTION_KINDS, DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.validate import STAGE_ARTIFACTS
@@ -381,3 +383,108 @@ def test_it_requires_a_target_on_a_judge_assertion():
         if "judge kind" in para.lower() and "`target`" in para
     ]
     assert bullet, "the Method judge-kind grounding bullet does not list `target`"
+
+
+# --- criterion correctness and minimality (round 2) --------------------------
+#
+# Measured on a real run: the judge follows a criterion literally, so a wrong
+# policy number is rewarded and every clause the question did not ask for fails
+# a terse correct answer. Each rule below is a co-occurrence in one Method
+# paragraph that talks about the criterion.
+
+
+def test_a_rule_derived_number_carries_its_derivation_in_the_rationale():
+    """A fee or allowance is not in any record: it is a world-model rule applied
+    to seed values, which is where an oracle goes wrong unseen. The derivation
+    has to be written where rb-challenge can read it -- an assertion's
+    `rationale`, since `discriminating_fact` is copied verbatim (Invariant 1)
+    -- and one result has to feed the values, the reference and the criterion.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "`rationale`" in para
+        and "arithmetic" in para.lower()
+        and "rule" in para.lower()
+        and "answer_reference" in para
+    ]
+    assert owning, (
+        "no Method paragraph says a rule-derived number's derivation (rule, seed values, "
+        "arithmetic) goes in the `rationale` and feeds answer_reference and the criterion"
+    )
+    assert any("discriminating_fact" in para for para in owning), (
+        "that paragraph must say `discriminating_fact` stays verbatim, or the derivation is "
+        "written into the one field Invariant 1 forbids editing"
+    )
+
+
+def test_a_criterion_asks_only_what_the_question_asks():
+    """Three over-asks measured to fail correct terse answers: restating what
+    the user supplied, an id the user did not ask for, and one justification
+    where the rule offers several. All three named, with the "why" sent to the
+    `rationale` instead.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "supplied" in para.lower()
+        and "did not ask" in para.lower()
+        and "justification" in para.lower()
+        and "`rationale`" in para
+    ]
+    assert owning, (
+        "no Method paragraph forbids a criterion from requiring a user-supplied detail, an "
+        "unasked id or value, or a single justification among several, with the why moved "
+        "to the `rationale`"
+    )
+
+
+def test_a_criterion_is_checked_against_the_shortest_acceptable_answer():
+    """`answer_reference` restates everything, so it satisfies an over-asking
+    criterion as easily as a minimal one: passing it is necessary, not enough.
+    The paragraph must name the shortest acceptable answer and say why the
+    reference does not suffice.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "shortest" in para.lower()
+        and "answer_reference" in para
+        and "not enough" in para.lower()
+    ]
+    assert owning, (
+        "no Method paragraph checks the criterion against the shortest answer a user would "
+        "accept and says answer_reference passing is not enough"
+    )
+
+
+def test_each_trap_is_named_by_a_value_the_answer_can_show():
+    """An exclusion the answer text cannot distinguish ("the other user's
+    certificate" when both carry the same id) is undecidable to a judge that
+    sees only the text. One decisive claim, and each trap named by value.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "trap" in para.lower()
+        and "distinguish" in para.lower()
+        and re.search(r"\bone decisive claim\b", para.lower())
+    ]
+    assert owning, (
+        "no Method paragraph asks for one decisive claim with each trap named by a value the "
+        "answer text can distinguish"
+    )
+
+
+def test_an_invariant_requires_the_derivation_and_the_minimal_answer():
+    """The checkable form, in Invariants, so the author verifies both before
+    reporting done."""
+    owning = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[3]))
+        if "derivation" in para.lower() and "shortest" in para.lower() and "llm_judge" in para
+    ]
+    assert owning, (
+        "no Invariant requires a rule-derived number's derivation in the rationale and an "
+        "llm_judge's shortest acceptable answer"
+    )

@@ -437,3 +437,125 @@ def test_the_judge_row_is_one_of_the_rows_that_decide_the_verdict():
         f"the llm_judge row is row {number}, but the sentence naming the rows that decide "
         f"the verdict covers only {sorted(covered)}; a re-seed row outside it reads as a flag"
     )
+
+
+# --- rule-derived numbers and minimal answers (round 2) ----------------------
+#
+# Measured on a real run: three correct policy-derived scenarios were rejected
+# as "not derivable from the seed" because the challenger cannot see the rule,
+# and the one wrong fee was missed for the same reason. The rule lives in the
+# world model, which is not in this stage's reads; the derivation the author
+# states in an assertion's `rationale` is what this stage can check.
+
+
+def test_step_3_does_not_call_a_rule_applied_value_underivable():
+    """A value that applies a rule to records the seed holds is not material
+    the world lacks. The block must tie the missing rule to
+    `derivable_without_guessing` being `true` and to the target's policy, which
+    the solving agent is given and this stage does not read."""
+    owning = [
+        block
+        for block in paragraphs(_method_body())
+        if "rule" in block.lower()
+        and "derivable_without_guessing" in block
+        and "`true`" in block
+        and "policy" in block.lower()
+        and "inputs" in block.lower()
+    ]
+    assert owning, (
+        "no Method block says a value whose rule is missing from the seed, but whose inputs "
+        "are all there, keeps derivable_without_guessing true"
+    )
+
+
+def test_step_4_checks_a_stated_derivation_instead_of_rejecting_it():
+    """The arithmetic against the seed, one result everywhere, the rule
+    consistent with the seed it is applied to -- and never a reject only
+    because the rule is not in the seed."""
+    owning = [
+        block
+        for block in paragraphs(_method_body())
+        if "`rationale`" in block
+        and "arithmetic" in block.lower()
+        and "derivation" in block.lower()
+        and "reject" in block
+        and "answer_reference" in block
+    ]
+    assert owning, (
+        "no Method block checks an assertion rationale's stated derivation (arithmetic, one "
+        "result across assertions and answer_reference) and forbids rejecting it for the "
+        "rule's absence from the seed"
+    )
+    # A wrong rule stated consistently passes the arithmetic and one-result checks;
+    # only checking the rule's conditions against the records, and what it omits,
+    # can catch it.
+    flat = [" ".join(block.lower().split()) for block in owning]
+    assert any("condition" in b and "records" in b and "omits" in b for b in flat), (
+        "the derivation block never checks every condition the stated rule turns on against "
+        "the seed records, nor that the rule omits no condition the records make relevant"
+    )
+
+
+def test_the_blind_answer_is_written_minimally():
+    """`answer_reference` restates everything; a minimal correct answer is the
+    one an over-asking criterion fails. The blind-answer check must say the
+    step 1 answer is minimal and that a failing clause is named."""
+    owning = [
+        block
+        for block in paragraphs(_method_body())
+        if "`blind_answer_satisfies` --" in block
+        and "minimal" in block.lower()
+        and "nothing more" in block.lower()
+        and "clause" in block.lower()
+    ]
+    assert owning, (
+        "the blind_answer_satisfies block never says the step 1 answer is written minimally "
+        "-- what the question asks and nothing more -- or that the over-asking clause is named"
+    )
+
+
+def test_the_underivable_refusal_excludes_a_rule_applied_value():
+    """Section 5's first condition fires on `derivable_without_guessing: false`
+    and closes the oracle, which is exactly how the three correct scenarios were
+    rejected. It must say a value resting on a rule you cannot see is not it."""
+    owning = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[4]))
+        if "`derivable_without_guessing: false`" in para and "rule" in para.lower()
+    ]
+    assert owning, (
+        "the cannot-answer refusal condition does not exclude a value that applies a rule "
+        "the seed does not state to inputs it does"
+    )
+
+
+def test_a_rule_made_number_with_no_derivation_is_a_re_seed():
+    """Step 3 keeps `derivable_without_guessing` true for a rule-made value, so
+    an old-style oracle with a wrong fee and no derivation would otherwise match
+    row 1 and be accepted. The missing derivation is detectable (rb-instantiate's
+    Invariant 10 requires it), so the Method must make it a `re-seed`, and the
+    verdict table must carry it in a row that decides the verdict."""
+    method = _method_body()
+    flat = [" ".join(block.split()) for block in paragraphs(method)]
+    assert any("no stated derivation" in b and "re-seed" in b for b in flat), (
+        "no Method block makes a rule-made number with no stated derivation a re-seed"
+    )
+    rows = [line for line in method.splitlines() if line.lstrip().startswith("|")][2:]
+    assert any("does not derive" in row and "re-seed" in row for row in rows), (
+        "no verdict-table row carries the missing-derivation re-seed"
+    )
+
+
+def test_an_open_blind_value_is_filled_from_the_challengers_own_check():
+    """Filling line 1's open value with the oracle's figure would turn the
+    blind-answer check into reference_satisfies a second time. It must be the
+    figure the challenger's own derivation check produced."""
+    owning = [
+        " ".join(block.lower().split())
+        for block in paragraphs(_method_body())
+        if "`blind_answer_satisfies` --" in block
+    ]
+    assert any("left open" in b and "your own" in b and "not the oracle" in b for b in owning), (
+        "the blind_answer_satisfies block never says an open value is filled with the figure "
+        "the challenger's own check produced, not the oracle's"
+    )

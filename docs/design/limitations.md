@@ -3998,6 +3998,36 @@ and use `value_equals` on the right answer to rule out a near-miss that exists. 
 mechanical catches an exclusion that breaks this rule, because `check-refs` resolves
 the pointer and not the string.
 
+### `rb-challenge` checks a rule-made number's arithmetic, never its rule
+
+A fee, an allowance, a refund or a compensation amount in an oracle is a policy rule
+applied to seed values. `rb-instantiate` writes that derivation (the rule as it read
+it, the seed values, the arithmetic) into each carrying assertion's `rationale`, and
+`rb-challenge` checks the arithmetic, that every assertion and the criterion carry one
+result, that every condition the stated rule turns on (tier, cabin or class, the count
+it multiplies) holds in the seed records, and that the rule omits no condition those
+records make relevant. A rule-made number with no stated derivation is a `re-seed`.
+What it cannot check is the rule text itself: its `reads` are `scenarios`, `seed` and
+`expected`, and the rule lives in the world model. An oracle that misstates the rule
+in a way the records cannot expose (a wrong unit price, applied with correct
+arithmetic and the right conditions) passes the challenge, and an `llm_judge`
+criterion built on it then rewards the wrong answer, since the judge applies the
+criterion as written.
+
+**The step-3 change removed an accidental catch.** Before it, a challenger that could
+not see the fee rule set `derivable_without_guessing: false` and rejected the scenario,
+which is how the one wrong fee measured on a real airline run (1 of 11 judge criteria)
+was stopped: for the wrong reason. The same rule also rejected 3 correct policy-derived
+scenarios. That reject no longer happens, so keeping wrong facts out now rests on
+`rb-instantiate` deriving every rule-made number in the open and on `rb-challenge`'s
+consistency check above; neither verifies the rule text.
+
+**Why it is parked.** Ruled *a contract change, for the maintainers*: giving
+`rb-challenge` the world model's rules widens the `reads` of the stage whose
+independence rests on reading little, and no deterministic gate can recompute a
+prose rule. The remedy available today is a human at gate 3 reading the stated
+derivation against the world model.
+
 ---
 
 ## What phased deferral accepts

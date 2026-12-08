@@ -464,12 +464,51 @@ artifacts that validate and mean nothing.
    checks get wrong. The verdict is binary and counts as one item in the
    denominator, so check one claim, not the whole oracle.
 
+   **Derive every rule-made number in the open.** A fee, an allowance, a
+   refund, a price difference or a compensation amount is in no record: it is
+   a world-model rule applied to seed values, and that application is where
+   an oracle goes wrong unseen -- forget a "first item ships free" rule on an
+   order of three and you charge three shipments instead of two, and the judge
+   then rewards the overcharge, because it applies the criterion as written.
+   So derive the number once, and write the derivation -- the rule as the
+   world model states it, the seed values it takes, the arithmetic -- into the
+   `rationale` of every assertion that carries the number, the `llm_judge`
+   included. That one result feeds the assertion values, `answer_reference`
+   and the criterion. `discriminating_fact` stays verbatim (Invariant 1); if
+   your derivation contradicts a number it states, that is step 4's fact that
+   cannot be realised as written, to report, not to round. `rb-challenge` does
+   not read the world model, so the `rationale` is the only place it can check
+   your arithmetic.
+
+   **Ask only what the question asks.** The judge reads every clause of the
+   criterion as a part a correct answer must contain, so a clause the
+   question does not ask for fails the terse correct answer. Do not require a
+   detail the user supplied (restating the request back), an id or value the
+   user did not ask for, or one particular justification when the rule offers
+   several sufficient ones -- why the answer is right belongs in the
+   `rationale`, not in the criterion.
+
+   Keep one decisive claim plus its exclusions, and name each trap by a value
+   the answer text can show -- "does not give 120 as the charge" -- never by a
+   description the text could not distinguish, such as "does not use the
+   other customer's voucher" when both vouchers carry the same id. The judge
+   sees only the answer, so a trap it could tell apart only in the seed is one
+   the criterion cannot exclude.
+
    Then hold the criterion against step 4: `answer_reference` must satisfy it
    as written. A criterion your own reference answer fails will fail every
    correct agent the same way, and `rb-challenge` will send it back for a
    re-seed. Reword the criterion, never the reference answer -- the reference
    was read out of the seed and the criterion was not. If no wording works,
    drop the judge assertion; the text checks beside it still stand.
+
+   `answer_reference` passing is necessary and not enough: a reference
+   restates everything, so it satisfies an over-asking criterion as easily as
+   a minimal one. So also write, in the judge assertion's `rationale`, the
+   shortest answer a user would accept -- what the question asks and nothing
+   more -- and drop every clause of the criterion that answer does not need
+   to satisfy. `rb-challenge` holds the criterion to its own minimal answer
+   and re-seeds on the clause it fails.
 
    Its `seed_pointer` is the record the criterion's fact lives in, and
    `check-refs` accepts it if it resolves in your seed, or points one past the
@@ -572,6 +611,12 @@ artifacts that validate and mean nothing.
 9. No scenario's assertions are `llm_judge` alone: every `llm_judge` sits
    beside at least one text check (`answer_contains`, `answer_excludes` or
    `value_equals`), and `answer_reference` satisfies each criterion.
+
+10. Every number made by applying a world-model rule carries its derivation
+    -- the rule, the seed values, the arithmetic -- in the `rationale` of
+    each assertion that states it, and all of them state the same result.
+    Every `llm_judge` `rationale` holds the shortest answer a user would
+    accept, and that answer satisfies the criterion.
 
 Before you report done, run `rubrica validate --stage instantiate --run <run>`
 and then `rubrica check-refs --run <run>`, where `<run>` is the run directory
