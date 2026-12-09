@@ -158,6 +158,9 @@ def select(g, selector, main_type):
     - `reached_by` {"from": selector, "via": [edge kind], "path": "direct" or
       "transitive"}: some record of the `from` selection reaches it (Graph.reached).
 
+    check() refuses an empty list of values in `where`, `not_where`, `has` and
+    `lacks` (EMPTY_VALUES), so none reaches this function from the command.
+
     `type` names an artifact type, while `where: {"type": ...}` reads a field
     that happens to be called type: epic-creator's epics carry one.
     """
@@ -650,6 +653,17 @@ REACHED_BY_KEYS = ("from", "via", "path")
 # closing them would refuse a correct pack. docs/design/limitations.md records
 # what that leaves unchecked.
 TASK_KEYS = ("contract", "task_id", "vocabulary", "required", "forbidden")
+# What an empty value list does in each selector part, refused as an empty any_of
+# is. Measured on two items, one with tags ["x"] and one with no tags: where
+# {"area": []} selected neither, not_where and lacks excluded neither, and has
+# {"tags": []} selected both, the untagged one included. check() passed each, so
+# a forbidden count over where {"area": []} never held, whatever the agent wrote.
+EMPTY_VALUES = {
+    "where": "selects no record",
+    "not_where": "excludes no record",
+    "has": "selects every record",
+    "lacks": "excludes no record",
+}
 
 
 def _path_problems(obj, where):
@@ -674,6 +688,14 @@ def _selector_problems(selector, where, types):
         value = selector.get(part, {})
         if not (isinstance(value, dict) and all(isinstance(v, list) for v in value.values())):
             found.append(f"{where}: {part} must map fields to lists of values")
+    for part, effect in EMPTY_VALUES.items():
+        value = selector.get(part)
+        if isinstance(value, dict):
+            found += [
+                f"{where}: {part} {f!r} must list at least one value; an empty list {effect}"
+                for f, values in value.items()
+                if isinstance(values, list) and not values
+            ]
     if "reached_by" in selector:
         by = selector["reached_by"]
         if not isinstance(by, dict):

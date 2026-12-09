@@ -355,6 +355,50 @@ def test_a_list_field_may_be_any_field_the_type_names():
             None,
             "required[0]: rationale must be a string",
         ),
+        (
+            # Measured before the refusal: passed check(), and a forbidden count over it
+            # never held, whatever the agent wrote.
+            [fact("r1", kind="count", select={})],
+            [fact("f1", kind="count", select={"where": {"area": []}})],
+            None,
+            "forbidden[0].select: where 'area' must list at least one value",
+        ),
+        (
+            [fact("r1", kind="count", select={"not_where": {"area": []}})],
+            [],
+            None,
+            "required[0].select: not_where 'area' must list at least one value",
+        ),
+        (
+            [fact("r1", kind="count", select={"has": {"tags": []}})],
+            [],
+            None,
+            "required[0].select: has 'tags' must list at least one value",
+        ),
+        (
+            [fact("r1", kind="count", select={"lacks": {"tags": []}})],
+            [],
+            None,
+            "required[0].select: lacks 'tags' must list at least one value",
+        ),
+        (
+            [
+                fact(
+                    "r1",
+                    kind="count",
+                    select={
+                        "reached_by": {
+                            "from": {"where": {"area": []}},
+                            "via": ["needs"],
+                            "path": "direct",
+                        }
+                    },
+                )
+            ],
+            [],
+            None,
+            "required[0].select.reached_by.from: where 'area' must list at least one value",
+        ),
     ],
 )
 def test_a_broken_task_is_refused(required, forbidden, other, finding):
