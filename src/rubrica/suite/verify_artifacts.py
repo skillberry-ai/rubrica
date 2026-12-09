@@ -34,7 +34,8 @@ Its three inputs are JSON documents:
   record is one of the parser's problems, never an edge.
 - the target, from the target pack:
     {"contract": "rubrica-target/v1", "main_type",
-     "artifact_types": {name: {"required_fields", "enums", "vocabulary_fields"}},
+     "artifact_types": {name: {"required_fields", "enums", "vocabulary_fields",
+                               "list_fields"}},
      "acyclic_edges": [kind], "penalties": {rule: amount}, "caps": {rule: cap}}
 - the task:
     {"contract": "rubrica-artifact/v1", "task_id",
@@ -376,6 +377,21 @@ def find_cycle(g, kinds):
     return None
 
 
+def _outside(field, value, allowed, listed):
+    """-> how `field`'s `value` falls outside `allowed`, or None when it does not.
+
+    A field the type lists in `list_fields` is checked element by element, and a
+    scalar there as one element; an absent one (null) is checked whole, as any
+    field is. Every other field is checked whole, so a list there is charged.
+    """
+    if not listed or value is None:
+        return None if one_of(value, allowed) else f"{field} {value!r}"
+    bad = [v for v in (value if isinstance(value, list) else [value]) if not one_of(v, allowed)]
+    if not bad:
+        return None
+    return f"{field} element{'s' if len(bad) > 1 else ''} {', '.join(repr(v) for v in bad)}"
+
+
 def structural_problems(g, graph, target, task):
     """-> [(rule, message)]: the parser's problems, then the ones found here.
 
@@ -387,28 +403,39 @@ def structural_problems(g, graph, target, task):
     only when it is present (not null) and the task's list for it is non-empty:
     an absent one is never charged here (missing_fields charges it once, if it
     is required), and an empty list checks nothing.
+
+    The enum and vocabulary checks compare a field's whole value, so a list
+    matches no allowed value and is charged: the agent wrote a list where the
+    type takes one value. The exception is a field the artifact type names in
+    `list_fields`. There each element is checked with one_of, a null element
+    included, so tags ["x", "y"] passes an allowed ["x", "y"]; a scalar is
+    checked as one element, an empty list has no element to charge, and an
+    absent field is read as above. A record with two elements out still costs
+    one penalty for the rule.
     """
     found = [(p["rule"], f"{p['record']}: {p['detail']}") for p in graph["problems"]]
     vocabulary = task.get("vocabulary", {})
     for rid in g.order:
         rtype = g.records[rid]["type"]
         at = target["artifact_types"][rtype]
+        lists = at.get("list_fields", [])
         missing = [f for f in at.get("required_fields", []) if g.field(rid, f) is None]
         if missing:
             found.append(("missing_fields", f"{rid}: missing {', '.join(missing)}"))
-        enums = at.get("enums", {}).items()
-        off = [
-            f"{f} {g.field(rid, f)!r}"
-            for f, allowed in enums
-            if not one_of(g.field(rid, f), allowed)
-        ]
+        off = []
+        for f, allowed in at.get("enums", {}).items():
+            fault = _outside(f, g.field(rid, f), allowed, f in lists)
+            if fault:
+                off.append(fault)
         if off:
             found.append(("enum", f"{rid}: {', '.join(off)} out of enum"))
         unknown = []
         for f, allowed in vocabulary.get(rtype, {}).items():
             value = g.field(rid, f)
-            if allowed and value is not None and not one_of(value, allowed):
-                unknown.append(f"{f} {value!r}")
+            if allowed and value is not None:
+                fault = _outside(f, value, allowed, f in lists)
+                if fault:
+                    unknown.append(fault)
         if unknown:
             found.append(
                 ("vocabulary", f"{rid}: {', '.join(unknown)} not in the task's vocabulary")
@@ -555,7 +582,7 @@ def target_problems(target):
         if not isinstance(at, dict):
             found.append(f"target artifact type {name!r} is not an object")
             continue
-        for key in ("required_fields", "vocabulary_fields"):
+        for key in ("required_fields", "vocabulary_fields", "list_fields"):
             if key in at and not _strings(at[key]):
                 found.append(f"target artifact type {name!r}: {key} is not a list of strings")
         enums = at.get("enums", {})
@@ -563,6 +590,23 @@ def target_problems(target):
             found.append(
                 f"target artifact type {name!r}: enums does not map each field to a non-empty list"
             )
+        # A list field must be one the type already names. A misspelt one would
+        # declare nothing and leave the real field compared whole, so a run whose
+        # every tag is allowed is charged for each record; that is the silent typo
+        # the task's closed keys stop. A required field may be one too: its check
+        # reads only presence, so there the declaration describes and changes nothing.
+        lists = at.get("list_fields", [])
+        if _strings(lists):
+            named = set(enums) if isinstance(enums, dict) else set()
+            for key in ("required_fields", "vocabulary_fields"):
+                if _strings(at.get(key, [])):
+                    named.update(at.get(key, []))
+            found += [
+                f"target artifact type {name!r}: list_fields names {f!r}, which is not one of "
+                "its required, enum or vocabulary fields"
+                for f in lists
+                if f not in named
+            ]
     main_type = target.get("main_type")
     if not (isinstance(main_type, str) and main_type in types):
         found.append(f"target main_type {main_type!r} is not one of its artifact types")

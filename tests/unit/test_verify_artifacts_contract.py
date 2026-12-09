@@ -143,11 +143,31 @@ def _target(change):
             lambda t: t["penalties"].update(dangling="0.1"),
             "target penalties does not map each rule to a non-negative number",
         ),
+        (
+            lambda t: t["artifact_types"]["item"].update(list_fields="kind"),
+            "target artifact type 'item': list_fields is not a list of strings",
+        ),
+        (
+            # A misspelt list field would leave the real one compared whole, and charged.
+            lambda t: t["artifact_types"]["item"].update(list_fields=["aera"]),
+            "target artifact type 'item': list_fields names 'aera', which is not one of its "
+            "required, enum or vocabulary fields",
+        ),
     ],
 )
 def test_a_broken_target_is_refused(change, finding):
     problems = va.check(GOOD_GRAPH, _target(change), GOOD_TASK)
     assert any(finding in p for p in problems), problems
+
+
+def test_a_list_field_may_be_any_field_the_type_names():
+    # Only required, only an enum, only a vocabulary field: each is one the type names.
+    # The toy's `kind` is both required and an enum, so `labels` is the enum-only one.
+    def declare(t):
+        t["artifact_types"]["item"]["enums"]["labels"] = ["p", "q"]
+        t["artifact_types"]["item"]["list_fields"] = ["name", "labels", "area"]
+
+    assert va.check(GOOD_GRAPH, _target(declare), GOOD_TASK) == []
 
 
 @pytest.mark.parametrize(

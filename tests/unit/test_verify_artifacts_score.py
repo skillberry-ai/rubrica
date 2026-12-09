@@ -108,6 +108,69 @@ def test_an_empty_vocabulary_list_checks_nothing():
     assert score(graph(item("A", area="z")), t)["validity"] == 1.0
 
 
+def _tagged(enum=None):
+    """TARGET with item's `tags` declared a list field: a vocabulary field, or an enum one."""
+    target = copy.deepcopy(TARGET)
+    at = target["artifact_types"]["item"]
+    at["list_fields"] = ["tags"]
+    if enum is None:
+        at["vocabulary_fields"].append("tags")
+    else:
+        at["enums"]["tags"] = enum
+    return target
+
+
+TAGS = task([fact("r1", **ALWAYS)], vocabulary={"item": {"tags": ["x", "y"]}})
+
+
+def test_a_declared_list_field_checks_each_element_against_the_vocabulary():
+    # Measured before list_fields: tags ["x"] and tags ["y", "x"] were each compared
+    # whole with the allowed ["x", "y"], matched no value, and took validity to 0.8.
+    target = _tagged()
+    clean = graph(item("A", tags=["x"]), item("B", tags=["y", "x"]))
+    assert score_graph(clean, target, TAGS)["validity"] == 1.0
+    # Two elements out cost one penalty, as two fields out do; a null element is one.
+    v = score_graph(graph(item("A", tags=["x", "z", None])), target, TAGS)
+    assert v["problems"] == ["A: tags elements 'z', None not in the task's vocabulary"]
+    assert v["validity"] == 0.9
+
+
+def test_a_declared_list_field_checks_each_element_against_its_enum():
+    target, t = _tagged(enum=["x", "y"]), task([fact("r1", **ALWAYS)])
+    assert score_graph(graph(item("A", tags=["y", "x"])), target, t)["validity"] == 1.0
+    v = score_graph(graph(item("A", tags=["x", "z"])), target, t)
+    assert v["problems"] == ["A: tags element 'z' out of enum"]
+    # Absent, as before list_fields: an absent enum field is out of enum.
+    assert score_graph(graph(item("A")), target, t)["problems"] == ["A: tags None out of enum"]
+
+
+@pytest.mark.parametrize("enum", [None, ["x", "y"]], ids=["vocabulary", "enum"])
+def test_a_scalar_in_a_declared_list_field_is_checked_as_one_element(enum):
+    target, t = _tagged(enum), TAGS if enum is None else task([fact("r1", **ALWAYS)])
+    assert score_graph(graph(item("A", tags="x")), target, t)["validity"] == 1.0
+    v = score_graph(graph(item("A", tags="z")), target, t)
+    assert v["validity"] == 0.9
+    assert v["problems"][0].startswith("A: tags element 'z' ")
+
+
+@pytest.mark.parametrize("enum", [None, ["x", "y"]], ids=["vocabulary", "enum"])
+def test_an_empty_list_in_a_declared_list_field_has_no_element_to_charge(enum):
+    target, t = _tagged(enum), TAGS if enum is None else task([fact("r1", **ALWAYS)])
+    assert score_graph(graph(item("A", tags=[])), target, t)["problems"] == []
+
+
+def test_a_list_in_a_field_not_declared_a_list_is_still_charged():
+    # The agent wrote a list where the type takes one value: the wrong shape.
+    t = task([fact("r1", **ALWAYS)], vocabulary={"item": {"area": ["x"]}})
+    v = score(graph(item("A", area=["x"]), item("B", kind=["build"])), t)
+    assert v["problems"] == [
+        "A: area ['x'] not in the task's vocabulary",
+        "B: kind ['build'] out of enum",
+    ]
+    # Declaring a different field a list leaves area read whole.
+    assert score_graph(graph(item("A", area=["x"])), _tagged(), t)["validity"] == 0.9
+
+
 def test_parser_problems_cost_the_targets_penalty_for_their_rule():
     g = graph(
         item("A"),

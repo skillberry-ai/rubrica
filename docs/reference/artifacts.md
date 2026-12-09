@@ -1120,12 +1120,24 @@ verifier checks before it trusts anything else in the file:
   is a problem, never an edge;
 - the **target** (`rubrica-target/v1`): its `main_type`, the artifact type a
   selector picks when it names none; the artifact types, each with its
-  required fields, allowed values and vocabulary fields; the edge kinds that
-  must be acyclic; and the validity `penalties` and `caps`, by rule. Every rule
-  needs a penalty, both those the verifier finds itself and every rule a
-  parser problem names, while a cap is optional and is 1.0 when absent;
+  required fields, allowed values, vocabulary fields and `list_fields`; the
+  edge kinds that must be acyclic; and the validity `penalties` and `caps`, by
+  rule. Every rule needs a penalty, both those the verifier finds itself and
+  every rule a parser problem names, while a cap is optional and is 1.0 when
+  absent;
 - the **task** (`rubrica-artifact/v1`): the values the seed allows for each
   vocabulary field, and the `required` and `forbidden` assertions.
+
+An artifact type's `list_fields` names the fields that hold a list, such as
+`tags`. On those, the enum and vocabulary checks test each element, so
+`tags: ["x"]` passes an allowed `["x"]`. A single value there is checked as
+one element, and an empty list has no element to charge. On any other field
+a list is compared whole and is charged, because the agent wrote a list where
+the type takes one value. Each name must be one of the type's required, enum
+or vocabulary fields, or the target is refused. `list_fields` changes those
+two checks only: `where`, `not_where`, and the `every` and `distinct_values`
+kinds still compare a field's whole value, and `has` and `lacks` look inside
+a list whether or not the field is declared.
 
 The score is completion × validity × facts. The selectors, the assertion kinds
 and the formula are stated once, in the verifier's own docstrings.
