@@ -1154,7 +1154,11 @@ beside `--out` and is moved into place, so a reader finds a whole verdict or
 none. An `--out` that names one of the inputs, or that exists and is not a
 regular file, is refused before anything is removed. A symlink is refused
 even when it points to a regular file, so neither the link nor its target is
-touched. An internal error is a refusal too, with its traceback on stderr.
+touched. An input that is not a regular file, such as a FIFO, a pipe or a
+directory, is refused without being read, since a read of a FIFO nobody
+writes to would never return; an input that is a link to a regular file is
+read as that file. An internal error is a refusal too, with its traceback on
+stderr.
 
 ## `report`
 

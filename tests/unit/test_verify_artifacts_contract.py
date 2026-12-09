@@ -654,6 +654,49 @@ def test_an_input_that_is_not_an_object_exits_two(tmp_path, capsys):
     assert "not an object" in capsys.readouterr().err
 
 
+def _command(argv):
+    """The verifier run as a command in a child process. A FIFO input that blocks the
+    read then fails the test at the timeout, where a call to main() would hang it."""
+    return subprocess.run(
+        [sys.executable, str(Path(va.__file__)), *argv],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("what", va.INPUTS)
+@pytest.mark.parametrize("kind", ["fifo", "directory"])
+def test_an_input_that_is_not_a_regular_file_is_refused_unread(tmp_path, kind, what):
+    # Measured before the refusal: with a FIFO nobody writes to as an input, the
+    # command was still blocked in its read when this test's 20 s timeout killed it.
+    argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
+    path = tmp_path / f"{what}.json"
+    path.unlink()
+    if kind == "fifo":
+        os.mkfifo(path)
+    else:
+        path.mkdir()
+    out = tmp_path / "verdict.json"
+    out.write_text('{"score": 1.0}', encoding="utf-8")  # an earlier run's verdict
+    proc = _command([*argv, "--out", str(out)])
+    assert proc.returncode == 2 and proc.stdout == ""
+    assert f"--{what} {path} is not a regular file" in proc.stderr
+    # Refused after the stale verdict was removed, as any refusal of an input is.
+    assert not out.exists()
+
+
+def test_an_input_that_links_to_a_regular_file_is_read(tmp_path, capsys):
+    # The input check follows links, unlike --out's: an input is only read.
+    argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)
+    link = tmp_path / "linked-task.json"
+    link.symlink_to(tmp_path / "task.json")
+    argv[argv.index("--task") + 1] = str(link)
+    assert va.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["score"] == 1.0
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_an_unreadable_input_exits_two(tmp_path, capsys):
     argv = _write(tmp_path, GOOD_GRAPH, TARGET, GOOD_TASK)

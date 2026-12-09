@@ -925,7 +925,13 @@ def check(graph, target, task):
 
 
 def read_json(path, what):
-    """-> (document, problems). A file that cannot be read or parsed is a problem."""
+    """-> (document, problems). A file that cannot be read or parsed is a problem.
+
+    So is one that is not a regular file (_irregular_input), which is never opened.
+    """
+    irregular = _irregular_input(path, what)
+    if irregular:
+        return None, irregular
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -1015,6 +1021,33 @@ def _irregular_out(out):
     if stat.S_ISREG(mode):
         return []
     return [f"--out {out} exists and is not a regular file; the verdict must not replace it"]
+
+
+def _irregular_input(path, what):
+    """A problem when an input is not a regular file, links followed. Checked before it is read.
+
+    A read of a FIFO that nobody writes to never returns, so the verifier neither
+    scored nor refused, and a harness waiting for its verdict hung until its own
+    timeout: each of --graph, --target and --task given as such a FIFO was measured
+    still blocked when a 20 s timeout killed it. A pipe is refused with it, and so
+    is /dev/stdin when stdin is one.
+
+    os.stat, not _irregular_out's lstat: an input is only read, never removed or
+    replaced, so a link to a regular file is read as that file, and a link to
+    anything else is refused as its target is. read_json runs this after _verify
+    has removed a stale --out, so this refusal leaves no verdict, as every refusal
+    of an input does.
+
+    A path stat cannot read (a missing file, a parent this user cannot search)
+    passes here, and the read that follows fails on it and refuses it by name.
+    """
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return []
+    if stat.S_ISREG(mode):
+        return []
+    return [f"--{what} {path} is not a regular file, so it is not read"]
 
 
 def _same_file(a, b):
