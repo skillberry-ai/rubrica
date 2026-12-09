@@ -1,0 +1,34 @@
+# Exclusions for the `docs-links` CI job (.github/workflows/ci.yml). A local run
+# that checks exactly what CI checks:
+#
+#   lychee --offline --no-progress --include-fragments \
+#     README.md CONTRIBUTING.md CLAUDE.md 'docs/**/*.md' 'src/rubrica/skills/**/*.md'
+#
+# lychee reads this file from the working directory on its own. The flags stay on
+# the command line rather than here: `include_fragments` changed type between
+# lychee releases (a bool, then a mode string), and the version lychee-action
+# bundles is not the one a contributor has installed, so a key here that one
+# version parses is a config error in the other. The flag form works in both.
+#
+# --offline: only relative links and in-page anchors are checked. The docs
+# cross-link each other far more than they link out, and an external URL that is
+# down for an hour is not a defect in this repository -- it would turn the job red
+# for a reason no commit here can fix.
+#
+# --include-fragments: a link to `pipeline.md#some-heading` whose heading was
+# renamed is as broken as a link to a missing file; without it lychee only checks
+# that the file exists.
+
+# Regexes over the path of each *scanned* file. Links *into* these directories
+# from current docs are still checked; only the files inside are not read.
+exclude_path = [
+  # The dated build records. CLAUDE.md: they must never be edited, because a
+  # later edit falsifies a record of what happened. A link that has gone dead
+  # since its date is part of that record, not a defect to fix.
+  "docs/superpowers/",
+  # Test fixtures are input data, not documentation: the golden world is the
+  # model answer a skill imitates, and the gap fixture's wording is its
+  # specification. Outside the globs above today; listed so a widened glob cannot
+  # pull them in.
+  "tests/fixtures/",
+]

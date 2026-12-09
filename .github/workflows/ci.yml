@@ -179,3 +179,47 @@ jobs:
       # `rubrica` runs. The script makes its own venv.
       - name: Build, install and run the wheel
         run: ./scripts/install-smoke.sh
+
+  # Relative links and in-page anchors across the prose a reader follows. The docs
+  # cross-link heavily -- a renamed heading or a moved file breaks a link with
+  # every other gate green, and test_docs_accuracy.py checks what the docs say,
+  # not where they point. `--offline` keeps this to links inside the repository:
+  # an external site that is down for an hour is not a defect any commit here can
+  # fix. `--include-fragments` is what catches the renamed heading; without it
+  # lychee only checks the file exists. lychee.toml (read from the checkout root)
+  # holds the paths it must not scan, each with its reason -- the dated build
+  # records in docs/superpowers/ above all, which are never edited, so a link gone
+  # dead since their date is part of the record. The generated diagram and SVGs
+  # are not Markdown and fall outside the globs. Not a required check.
+  docs-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check relative links and anchors (offline)
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --offline --no-progress --include-fragments
+            README.md CONTRIBUTING.md CLAUDE.md
+            'docs/**/*.md' 'src/rubrica/skills/**/*.md'
+          fail: true
+
+  # codespell over the same prose, skills included: a typo in a SKILL.md is read
+  # by every dispatched model. Its settings live in .codespellrc so a local
+  # `uvx codespell` with the same paths behaves the same; that file gives the
+  # reason for each skipped path (the build records, the generated drawings, the
+  # fixtures) and each ignored word. `skip: ""` is load-bearing: the action
+  # defaults it to `./.git` and passes it as `--skip`, which would override the
+  # file's list and spellcheck the build records after all. Not a required check.
+  spellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: codespell
+        uses: codespell-project/actions-codespell@v2
+        with:
+          path: README.md CONTRIBUTING.md CLAUDE.md docs src/rubrica/skills
+          config: .codespellrc
+          skip: ""
