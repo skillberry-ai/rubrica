@@ -1,0 +1,56 @@
+# Second half of pull-request labelling. Copied from skillberry-ai/cap-evolve,
+# which hands the work to the org's shared reusable workflow
+# skillberry-ai/skillberry-common/.github/workflows/label-new-prs.yml. That
+# workflow asks IBM Bob Shell to pick labels, then applies them and leaves a
+# comment on the PR saying which it chose.
+#
+# Why two files: a `pull_request` run started from a fork gets no secrets, so
+# label-new-prs-trigger.yml only saves the PR's number as an artifact. This file
+# runs on `workflow_run` once that trigger finishes; `workflow_run` always runs
+# in this repository's own context, with secrets, so it can do the labelling.
+# `workflow_dispatch` labels one PR by hand, without the trigger.
+#
+# What the shared workflow expects, read from its source:
+#   - org or repo secrets BOBSHELL_API_KEY (the Bob Shell API key) and
+#     SKILLBERRY_BOT_TOKEN, passed through by `secrets: inherit`. It uses
+#     SKILLBERRY_BOT_TOKEN for everything, including downloading the trigger's
+#     artifact, so that token must be able to read Actions artifacts here as well
+#     as write pull requests and issues;
+#   - the artifact `pr-context` holding `pr-context.json` with a `pr_number`;
+#   - labels: none are required. It offers every label that exists in this
+#     repository except `fix-with-bob`, which it never applies.
+#
+# Pinned to @main because that is how cap-evolve calls it: the shared workflow has
+# no release tags to pin to.
+
+name: Label New PRs
+
+on:
+  workflow_run:
+    # Must equal the `name:` of label-new-prs-trigger.yml.
+    workflows: ["Label New PRs - Trigger"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to label'
+        required: true
+        type: number
+
+# Nothing by default; the one job below widens this to exactly what cap-evolve's
+# job is given.
+permissions: {}
+
+jobs:
+  call-label-prs:
+    # A failed trigger uploaded no artifact, and the shared workflow would only
+    # fail again looking for it. cap-evolve does not have this check.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    uses: skillberry-ai/skillberry-common/.github/workflows/label-new-prs.yml@main
+    secrets: inherit  # pragma: allowlist secret -- a keyword, not a value
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: read

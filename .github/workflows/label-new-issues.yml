@@ -1,0 +1,44 @@
+# Labels a newly opened issue. Copied from skillberry-ai/cap-evolve, which hands
+# the work to the org's shared reusable workflow
+# skillberry-ai/skillberry-common/.github/workflows/label-new-issues.yml. That
+# workflow asks IBM Bob Shell to pick labels, then applies them and leaves a
+# comment on the issue saying which it chose.
+#
+# Issues need no trigger/companion split, unlike pull requests (see
+# label-new-prs-trigger.yml): an `issues` event always runs in this repository's
+# own context, so it gets the secrets even when the issue's author has no access.
+#
+# What the shared workflow expects, read from its source:
+#   - org or repo secrets BOBSHELL_API_KEY (the Bob Shell API key) and
+#     SKILLBERRY_BOT_TOKEN (a token allowed to write issues here), passed through
+#     by `secrets: inherit`;
+#   - labels: none are required. It offers every label that exists in this
+#     repository and drops any suggestion that does not exist. It never applies
+#     `fix-with-bob` or `good first issue`, which are left for a person to set.
+#
+# Pinned to @main because that is how cap-evolve calls it: the shared workflow has
+# no release tags to pin to.
+
+name: Label New Issues
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 'Issue number to label'
+        required: true
+        type: number
+
+# Nothing by default; the one job below widens this to exactly what cap-evolve's
+# job is given.
+permissions: {}
+
+jobs:
+  call-label-issues:
+    uses: skillberry-ai/skillberry-common/.github/workflows/label-new-issues.yml@main
+    secrets: inherit  # pragma: allowlist secret -- a keyword, not a value
+    permissions:
+      issues: write
+      contents: read
