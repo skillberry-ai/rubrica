@@ -496,22 +496,26 @@ def _report(findings) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # Inside a try, because _build_parser reads the active manifest schema off
-    # disk for record-stage's --effort choices. The catch is wider than the one
-    # around the subcommand bodies below on purpose, and it is still narrow in
-    # the way that matters: no run artifact is read here, so nothing this can
-    # catch is a repairable stage defect. ArtifactError is the schema file
-    # missing or not being JSON; KeyError and TypeError are a schema whose
-    # effort enum has moved or is no longer a list of strings; OSError is the
-    # file being unreadable rather than absent.
+    # Inside a try, because _build_parser reads three schemas off disk for
+    # argparse choices: the manifest schema for record-stage's --effort, the
+    # catalogue schema for triage-slices --defer-kind, and the triage schema
+    # for triage-slices --phase. The catch is wider than the one around the
+    # subcommand bodies below on purpose, and it is still narrow in the way that
+    # matters: no run artifact is read here, so nothing this can catch is a
+    # repairable stage defect. ArtifactError is a schema file missing or not
+    # being JSON; KeyError (validate.SchemaShapeError) and TypeError are a
+    # schema whose value has moved or has the wrong shape; OSError is a file
+    # being unreadable rather than absent. Each names the file that failed, so
+    # the hint below does not guess which one -- it used to always blame the
+    # manifest schema, even when the triage schema was the broken one.
     try:
         parser = _build_parser()
     except (ArtifactError, OSError, KeyError, TypeError) as exc:
         print(
             f"error: cannot build the command-line parser: {type(exc).__name__}: {exc}. "
-            "record-stage's --effort choices are read from the manifest schema, so every "
-            "subcommand needs it; check RUBRICA_SCHEMA_DIR and that the package's schema/ "
-            "data is installed",
+            "Subcommand choices are read from the manifest, catalogue and triage "
+            "schemas, so every subcommand needs all three; check RUBRICA_SCHEMA_DIR and "
+            "that the package's schema/ data is installed",
             file=sys.stderr,
         )
         return USAGE

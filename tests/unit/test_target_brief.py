@@ -954,3 +954,38 @@ def test_completeness_keeps_the_sentence_when_only_the_count_is_unreadable(tmp_p
     result = target_brief.completeness(run)
     assert result.kind_labels == ("Recorded interactions",)
     assert result.count == 0
+
+
+@pytest.mark.parametrize("bad_id", [7, ["api-json"]], ids=["number", "list"])
+@pytest.mark.parametrize(
+    ("claims_file", "position"), [("api-json.json", 0), ("trace-json.json", 1)]
+)
+def test_target_brief_survives_an_evidence_artifact_id_that_is_not_a_string(
+    tmp_path, capsys, bad_id, claims_file, position
+):
+    """A hand-edited `"artifact_id": 7` (or a list) once became `SourceRef.path`
+    raw, and the page died with exit 1 and nothing written: a `TypeError` from
+    `sorted()` in `provenance` for the api claim, an `AttributeError` from
+    `.partition` in `_file_and_piece` for the trace one -- both measured. The page
+    promises exit 0 even when it cannot cite its sources, so the claim must come
+    through as naming no file, never as the characters of the bad value."""
+    from rubrica.cli import main
+
+    run = build_toy_run(tmp_path, upto="reconcile-seal")
+    path = run.claims_dir / claims_file
+    payload = json.loads(path.read_text())
+    claim = payload["claims"][position]
+    claim["evidence"] = [{"artifact_id": bad_id, "locator": "#/x"}]
+    path.write_text(json.dumps(payload))
+
+    ref = target_brief.source_index(run)[claim["id"]]
+    assert ref.path == ""
+    assert ref.kind == ""
+
+    destination = tmp_path / "brief.html"
+    assert main(["target-brief", "--run", str(run.root), "-o", str(destination)]) == 0
+    capsys.readouterr()
+    page = destination.read_text(encoding="utf-8")
+    assert page.startswith("<!doctype html>")
+    assert f'<span class="file">{bad_id}</span>' not in page
+    assert '<span class="file">[' not in page

@@ -1,0 +1,68 @@
+# First half of pull-request labelling. Copied from skillberry-ai/cap-evolve.
+#
+# Why two files: a `pull_request` run started from a fork gets no secrets and a
+# read-only token, so it cannot label anything. This half runs on
+# `pull_request`, needs no secrets, and only saves the PR's details as the
+# `pr-context` artifact. Its finishing starts label-new-prs.yml through
+# `workflow_run`, which runs in this repository's own context, with secrets, and
+# calls the shared labelling workflow.
+#
+# The artifact name `pr-context` and file `pr-context.json` are what the shared
+# workflow (skillberry-ai/skillberry-common/.github/workflows/label-new-prs.yml)
+# looks for; it reads only `pr_number` from it and fetches the rest from the API.
+# The other fields are kept so the file stays the same shape as cap-evolve's.
+#
+# One change from cap-evolve: the PR's title and body reach the shell through
+# `env:` rather than being pasted into the script with `${{ }}`. Both are
+# written by whoever opens the PR, so pasting them in lets a crafted title run
+# commands on the runner.
+
+name: Label New PRs - Trigger
+
+on:
+  pull_request:
+    types: [opened]
+
+# This job reads nothing from the repository and writes nothing to it; uploading
+# an artifact does not use the token's permissions.
+permissions: {}
+
+jobs:
+  trigger-labeling-workflow:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Save PR information
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          jq -n \
+            --arg pr_number "$PR_NUMBER" \
+            --arg pr_title "$PR_TITLE" \
+            --arg pr_author "$PR_AUTHOR" \
+            --arg pr_body "$PR_BODY" \
+            --arg head_ref "$HEAD_REF" \
+            --arg head_repo "$HEAD_REPO" \
+            --arg base_ref "$BASE_REF" \
+            '{
+              pr_number: ($pr_number | tonumber),
+              pr_title: $pr_title,
+              pr_author: $pr_author,
+              pr_body: $pr_body,
+              head_ref: $head_ref,
+              head_repo: $head_repo,
+              base_ref: $base_ref
+            }' > pr-context.json
+          cat pr-context.json
+
+      - name: Upload PR context
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-context
+          path: pr-context.json
+          retention-days: 1
