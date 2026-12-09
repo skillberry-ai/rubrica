@@ -252,8 +252,16 @@ def source_index(run: RunPaths) -> dict[str, SourceRef] | Marker:
                 claim_id=claim_id,
                 # The artifact id when the manifest does not register the
                 # artifact: it names *something* the reader can chase, where a
-                # blank names nothing. Never a constructed path.
-                path=_shorten(source, prefix) if source else (artifact_id or ""),
+                # blank names nothing. Never a constructed path. Only a non-empty
+                # string, though: a hand-edited `"artifact_id": 7` or a list made
+                # `path` a non-string, and target-brief crashed with exit 1 and no
+                # page (measured: `sorted()` in `provenance`, `.partition` in
+                # `_file_and_piece`). Blank, never `str()` of the bad value -- where
+                # we cannot work out which file a claim came from, the page says so
+                # rather than guessing.
+                path=_shorten(source, prefix)
+                if source
+                else (artifact_id if isinstance(artifact_id, str) and artifact_id else ""),
                 locator=_text(locator),
                 quote=_text(quote),
                 kind=kind,
