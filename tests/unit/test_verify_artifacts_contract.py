@@ -336,6 +336,25 @@ def test_a_list_field_may_be_any_field_the_type_names():
             None,
             "task forbidden weights do not sum to a finite number",
         ),
+        (
+            [fact("r1", kind="count", select={}, rationale=float("nan"))],
+            [],
+            None,
+            "required[0]: rationale must be a string",
+        ),
+        (
+            # A falsy one, 0 or [], passed too, and rationale() prints only a truthy one.
+            [fact("r1", kind="count", select={})],
+            [fact("f1", kind="count", select={}, rationale=0)],
+            None,
+            "forbidden[0]: rationale must be a string",
+        ),
+        (
+            [fact("r1", kind="count", select={}, rationale=[])],
+            [],
+            None,
+            "required[0]: rationale must be a string",
+        ),
     ],
 )
 def test_a_broken_task_is_refused(required, forbidden, other, finding):
@@ -553,6 +572,22 @@ def test_an_input_that_crashed_the_cli_exits_two_with_no_verdict(
     assert va.main(argv) == 2
     captured = capsys.readouterr()
     assert captured.out == "" and finding in captured.err and not out.exists()
+
+
+def test_a_nan_rationale_is_refused_and_never_reaches_the_verdict(tmp_path, capsys):
+    # json.loads accepts NaN, and score_graph copies the rationale into the verdict as
+    # it is. Measured before the check: exit 0, and the verdict on stdout carried
+    # `"rationale": NaN`, which a strict JSON reader rejects.
+    bad = task([fact("r1", kind="count", select={}, rationale=float("nan"))])
+    code = va.main(_write(tmp_path, GOOD_GRAPH, TARGET, bad))
+    captured = capsys.readouterr()
+    assert "NaN" not in captured.out
+    assert code == 2 and "required[0]: rationale must be a string" in captured.err
+
+
+def test_a_rationale_may_be_absent_or_empty():
+    bare = {"id": "r1", "weight": 1.0, "kind": "count", "select": {}}
+    assert va.check(GOOD_GRAPH, TARGET, task([bare, {**bare, "id": "r2", "rationale": ""}])) == []
 
 
 def test_an_unwritable_out_exits_two(tmp_path, capsys):

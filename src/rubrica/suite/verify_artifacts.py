@@ -698,6 +698,12 @@ def _assertion_problems(a, where, types, top=True):
             found.append(f"{where}: an assertion needs a non-empty string id")
         if not _is_weight(a.get("weight")):
             found.append(f"{where}: weight must be a non-negative number")
+        # score_graph copies the rationale into the verdict as it is. A NaN, which
+        # json.loads accepts, was measured coming out as a bare NaN that strict JSON
+        # readers reject; and rationale() prints only a truthy one, so 0 or [] went
+        # unsaid. An all_of part carries no rationale, so only here is it checked.
+        if "rationale" in a and not isinstance(a["rationale"], str):
+            found.append(f"{where}: rationale must be a string")
     kind = a.get("kind")
     if kind not in KINDS:
         return [
