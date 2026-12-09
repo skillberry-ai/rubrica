@@ -374,50 +374,37 @@ class Console:
     def skills_dir(self) -> Path:
         """The skill set the dispatch script actually dispatches.
 
-        `dispatch-stage.sh` reads `$REPO/src/rubrica/skills/rb-<stage>/SKILL.md`,
-        where `$REPO` is the parent of the script's own directory, and it ignores
-        `RUBRICA_SKILLS_DIR`. So the digest record-stage writes and the set
-        check-skills checks must come from here, not from `skills.skills_dir()`:
-        otherwise a run records (and preflights) one skill and runs another,
-        which breaks "record-stage hashes the skill file the run actually used".
-        """
-        return self.dispatch_script.parent.parent / "src" / "rubrica" / "skills"
+        `dispatch-stage.sh` asks its checkout's package for `skills_dir()`, run
+        with the environment the console passes down (which keeps
+        `RUBRICA_SKILLS_DIR`): the override when it is set, else that checkout's
+        `src/rubrica/skills`, where the checkout is the parent of the script's own
+        directory. This mirrors that rule rather than calling `skills.skills_dir()`
+        in this process, whose fallback is the *installed* package's folder and
+        not necessarily the script's checkout. The check-skills preflight and the
+        `_skill_used` fallback both read it, so the set checked and the digest
+        recorded are the set the dispatch runs. The script once ignored the
+        variable, and the console refused every model step while it was set; that
+        refusal went when the script started following it.
 
-    def _skills_dir_conflict(self) -> str | None:
-        """A reason to refuse prompt steps when RUBRICA_SKILLS_DIR names another set.
-
-        The console cannot honour the override -- the script would run its own
-        checkout's skills anyway -- and silently ignoring it would let a person
-        probing a candidate set believe the candidate is what ran.
+        A relative override is taken against `dispatch.repo_root()`, not this
+        process's working folder: the script resolves it before its own `cd`, so
+        against the folder the console starts it in, which is `repo_root()`. The
+        dispatch is then handed this absolute path (in `_dispatch_members`), so the
+        two cannot drift apart even if that starting folder ever changes.
         """
         override = os.environ.get("RUBRICA_SKILLS_DIR")
-        if not override:
-            return None
-        if Path(override).resolve() == self.skills_dir.resolve():
-            return None
-        return (
-            f"RUBRICA_SKILLS_DIR is {override}, but the dispatch script "
-            f"{self.dispatch_script} runs the skills in {self.skills_dir}; "
-            "unset RUBRICA_SKILLS_DIR, or point --dispatch-script at the checkout "
-            "that holds the skills you want to run"
-        )
+        if override:
+            return (dispatch.repo_root() / override).resolve()
+        return self.dispatch_script.parent.parent / "src" / "rubrica" / "skills"
 
     def prompt_ready(self) -> bool:
-        return (
-            self.dispatch_script.is_file()
-            and self.bash is not None
-            and self._skills_dir_conflict() is None
-            and self._creds().configured
-        )
+        return self.dispatch_script.is_file() and self.bash is not None and self._creds().configured
 
     def prompt_unavailable_reason(self) -> str:
         if not self.dispatch_script.is_file():
             return f"Needs a repository checkout: {self.dispatch_script} does not exist"
         if self.bash is None:
             return "Needs bash 4 or newer (macOS: brew install bash)"
-        conflict = self._skills_dir_conflict()
-        if conflict:
-            return conflict
         return "Set up model access in Settings first: the console uses its own credentials"
 
     def ledger_view(self, name: str) -> dict:
@@ -697,8 +684,9 @@ class Console:
         """B0, once per server: a broken skill contract halts before any dispatch."""
         if self._skills_checked:
             return
-        # The set the dispatch script runs, named explicitly: inheriting the
-        # environment would check RUBRICA_SKILLS_DIR's set instead.
+        # The set the dispatch script runs, named explicitly: with no override,
+        # check-skills on its own would check the installed package's set, which
+        # need not be the script checkout's.
         code, out = self._cli(
             job, ["check-skills", "--skills-dir", str(self.skills_dir)], "check-skills"
         )
@@ -963,6 +951,12 @@ class Console:
                 reseed=reseed,
                 reject=reject,
             )
+            if env.get("RUBRICA_SKILLS_DIR"):
+                # Pinned to the folder the preflight checked, as an absolute path,
+                # so a relative value cannot mean one folder here and another in
+                # the script (a relative value resolves against each process's own
+                # working folder).
+                env["RUBRICA_SKILLS_DIR"] = str(self.skills_dir)
             argv = [self.bash or "bash", str(self.dispatch_script), stage, str(run.root)]
             if member_id:
                 argv.append(member_id)
@@ -1022,8 +1016,8 @@ class Console:
         """The SKILL.md `record-stage` should hash for `stage` in run `name`.
 
         The path the dispatch itself reported when there is one. The fallback is
-        the skills folder of the checkout the dispatch script lives in, which is
-        the set the script runs from, so a dispatch that printed no summary line
+        `skills_dir`, resolved by the script's own rule (`RUBRICA_SKILLS_DIR`, else
+        the script checkout's folder), so a dispatch that printed no summary line
         is still hashed against its own skill files and not the installed package's.
         """
         reported = self._state(name).data["skills"].get(stage)

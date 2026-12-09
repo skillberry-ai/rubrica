@@ -21,7 +21,7 @@ import types
 from pathlib import Path
 
 import pytest
-from rubrica_console import credentials, pipeline
+from rubrica_console import credentials, dispatch, pipeline
 from rubrica_console.jobs import (
     CANCELLED,
     FAILED,
@@ -63,6 +63,7 @@ _FAKE = textwrap.dedent(
             "api_key": os.environ.get("ANTHROPIC_API_KEY"),
             "base_url": os.environ.get("ANTHROPIC_BASE_URL"),
             "headers": os.environ.get("ANTHROPIC_CUSTOM_HEADERS"),
+            "skills_dir": os.environ.get("RUBRICA_SKILLS_DIR"),
         }) + "\\n")
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     key = f"{stage}:{member}" if member else stage
@@ -563,23 +564,58 @@ def test_the_recorded_digest_is_the_dispatch_scripts_own_skill(tmp_path, fake, i
     assert str(fake["skills"]) in Path(preflight.log).read_text()
 
 
-def test_a_skills_dir_override_elsewhere_refuses_prompt_steps(
+def test_a_skills_dir_override_is_the_set_checked_dispatched_and_recorded(
     tmp_path, fake, intake_run, monkeypatch
 ):
-    """The script ignores RUBRICA_SKILLS_DIR, so the console refuses rather than mislabel."""
-    other = tmp_path / "candidate-skills"
-    shutil.copytree(_SKILLS, other)
-    monkeypatch.setenv("RUBRICA_SKILLS_DIR", str(other))
+    """The script follows RUBRICA_SKILLS_DIR, so the console must follow it too.
+
+    The fake prints no `skill` line here, so the digest comes from the console's
+    own fallback: a console still resolving the script checkout's folder records
+    that checkout's digest, and one still refusing the override never dispatches.
+    """
+    copy = _candidate_skills(tmp_path)
+    monkeypatch.setenv("RUBRICA_SKILLS_DIR", str(copy))
     console = _console(tmp_path, intake_run.root.parent, fake)
-    with pytest.raises(ConsoleError) as exc:
-        console.run_step(intake_run.root.name, "extract", OPTS)
-    assert str(other) in str(exc.value) and str(fake["skills"]) in str(exc.value)
-    extract = pipeline.find(console.steps(intake_run.root.name), "extract")
-    assert str(other) in extract.reason and str(fake["skills"]) in extract.reason
-    assert _calls(fake) == []
-    # Pointing it at the script's own set is no conflict.
-    monkeypatch.setenv("RUBRICA_SKILLS_DIR", str(fake["skills"]))
     assert console.prompt_ready()
+    assert console.skills_dir == copy.resolve()
+    job = console.wait(console.run_step(intake_run.root.name, "extract", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert _calls(fake), "the dispatch never ran"
+    # The preflight was handed the override's folder, by name.
+    preflight = next(e for e in job.entries if e.label == "check-skills")
+    assert f"--skills-dir {copy.resolve()}" in Path(preflight.log).read_text()
+    recorded = json.loads(intake_run.manifest.read_text())["stages"]["extract"]["skill_sha256"]
+    assert recorded == skills.skill_sha256(copy / "rb-extract" / "SKILL.md")
+    checkout_copy = fake["skills"] / "rb-extract" / "SKILL.md"
+    assert recorded != skills.skill_sha256(checkout_copy)
+    assert _calls(fake)[0]["skills_dir"] == str(copy.resolve())
+
+
+def test_a_relative_skills_dir_override_means_the_same_folder_to_console_and_script(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """A relative RUBRICA_SKILLS_DIR is one folder to the console and the script.
+
+    The script resolves it against the folder the console starts it in,
+    `dispatch.repo_root()`, not the folder the console itself was started in. The
+    console is started elsewhere here, so taking the value against its own
+    working folder checks and records a folder the dispatch never uses; and the
+    dispatch is handed the absolute path, so the script cannot read it otherwise.
+    """
+    copy = _candidate_skills(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("RUBRICA_SKILLS_DIR", os.path.relpath(copy, dispatch.repo_root()))
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    assert console.skills_dir == copy.resolve()
+    job = console.wait(console.run_step(intake_run.root.name, "extract", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    preflight = next(e for e in job.entries if e.label == "check-skills")
+    assert f"--skills-dir {copy.resolve()}" in Path(preflight.log).read_text()
+    assert _calls(fake)[0]["skills_dir"] == str(copy.resolve())
+    recorded = json.loads(intake_run.manifest.read_text())["stages"]["extract"]["skill_sha256"]
+    assert recorded == skills.skill_sha256(copy / "rb-extract" / "SKILL.md")
 
 
 def test_create_run_from_a_folder_and_a_loose_file(tmp_path, fake):
