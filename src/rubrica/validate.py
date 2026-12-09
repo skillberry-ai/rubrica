@@ -188,6 +188,57 @@ def schema_dir() -> Path:
     return Path(__file__).resolve().parent / "schema"
 
 
+class SchemaShapeError(KeyError):
+    """A schema the parser reads its choices from lacks the value, or has it in
+    the wrong shape.
+
+    A KeyError subclass so cli.main's parser-build guard, which already catches
+    KeyError, still turns it into exit 2 -- this is a misconfigured harness, not
+    a stage defect. It exists because a bare KeyError prints only the missing
+    key: deleting `$defs/phase` from triage-0.1.json printed `KeyError: 'phase'`
+    and no file name, and the hint beside it blamed the manifest schema. The
+    message names the file and the path being read, so the reader is pointed at
+    the schema that actually failed. `__str__` is overridden because KeyError's
+    own wraps the message in quotes as if it were a key.
+    """
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
+def _schema_value(schema_root: Path, kind: str, keys: tuple[str, ...], wanted: str) -> object:
+    """Read the value at `keys` inside the `kind` schema, naming the file on failure.
+
+    `wanted` says what the caller was looking for, in words, so the error reads
+    as a sentence rather than a bare JSON pointer. A missing key, or a non-object
+    on the way down, is a SchemaShapeError; the callers check the shape of the
+    value itself.
+    """
+    name = ARTIFACT_SCHEMAS[kind]
+    node: object = read_json(schema_root / name)
+    walked: list[str] = []
+    for key in keys:
+        if not isinstance(node, dict) or key not in node:
+            pointer = "/" + "/".join([*walked, key])
+            raise SchemaShapeError(f"{name} has no {pointer} ({wanted}) in {schema_root}")
+        node = node[key]
+        walked.append(key)
+    return node
+
+
+def _string_tuple(
+    schema_root: Path, kind: str, keys: tuple[str, ...], wanted: str
+) -> tuple[str, ...]:
+    """_schema_value for an enum: the value must be a list of strings."""
+    value = _schema_value(schema_root, kind, keys, wanted)
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        pointer = "/" + "/".join(keys)
+        raise SchemaShapeError(
+            f"{ARTIFACT_SCHEMAS[kind]} {pointer} ({wanted}) is not a list of strings: {value!r}"
+        )
+    return tuple(value)
+
+
 @functools.cache
 def _manifest_stage_efforts(schema_root: Path) -> tuple[str, ...]:
     """The cached half of manifest_stage_efforts, keyed on schema_root.
@@ -201,9 +252,12 @@ def _manifest_stage_efforts(schema_root: Path) -> tuple[str, ...]:
     as long as every caller remembered to `.cache_clear()` first. Keying on
     the root makes that scaffolding unnecessary rather than merely documented.
     """
-    schema = read_json(schema_root / ARTIFACT_SCHEMAS["manifest"])
-    stage = schema["properties"]["stages"]["additionalProperties"]
-    return tuple(stage["properties"]["effort"]["enum"])
+    return _string_tuple(
+        schema_root,
+        "manifest",
+        ("properties", "stages", "additionalProperties", "properties", "effort", "enum"),
+        "the effort levels record-stage --effort accepts",
+    )
 
 
 def manifest_stage_efforts() -> tuple[str, ...]:
@@ -228,8 +282,12 @@ def _catalogue_candidate_kinds(schema_root: Path) -> tuple[str, ...]:
     parser construction happens on every CLI invocation, so there always is an
     earlier call for a RUBRICA_SCHEMA_DIR override to lose to.
     """
-    schema = read_json(schema_root / ARTIFACT_SCHEMAS["catalogue"])
-    return tuple(schema["$defs"]["kind"]["enum"])
+    return _string_tuple(
+        schema_root,
+        "catalogue",
+        ("$defs", "kind", "enum"),
+        "the candidate kinds triage-slices --defer-kind accepts",
+    )
 
 
 def catalogue_candidate_kinds() -> tuple[str, ...]:
@@ -258,12 +316,19 @@ def catalogue_candidate_kinds() -> tuple[str, ...]:
 def _phase_number_minimum(schema_root: Path) -> int:
     """The cached half of phase_number_minimum, keyed on schema_root for
     _catalogue_candidate_kinds' reason."""
-    schema = read_json(schema_root / ARTIFACT_SCHEMAS["triage"])
-    minimum = schema["$defs"]["phase"]["properties"]["number"]["minimum"]
+    minimum = _schema_value(
+        schema_root,
+        "triage",
+        ("$defs", "phase", "properties", "number", "minimum"),
+        "the smallest number triage-slices --phase accepts",
+    )
     # bool is an int subclass, and `minimum: true` is a schema nobody meant; a
     # TypeError here is caught by cli.main's parser-build guard and exits 2.
     if isinstance(minimum, bool) or not isinstance(minimum, int):
-        raise TypeError(f"$defs/phase/properties/number/minimum is not an integer: {minimum!r}")
+        raise TypeError(
+            f"{ARTIFACT_SCHEMAS['triage']} $defs/phase/properties/number/minimum "
+            f"is not an integer: {minimum!r}"
+        )
     return minimum
 
 
