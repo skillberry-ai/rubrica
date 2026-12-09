@@ -2718,6 +2718,49 @@ today because the golden fixture uses no `join` invariant, and adding one
 purely to reach the sentinel bug would be building a fixture to exercise a
 fix nobody is making.
 
+### `verify_artifacts.py` never checks a field name or an edge kind against the target, nor the target's own keys
+
+`check()` holds an artifact task to its closed vocabulary: every assertion
+kind and selector part is checked, and a misspelt assertion, selector or task
+key is refused. The names *inside* those keys are not. A field name in a `where`,
+`not_where`, `has`, `lacks` or `field`, and an edge kind in a `via`, are taken
+as written, and a misspelt one reads as absent rather than as wrong: a `where`
+on a field no record carries selects nothing, and a `via` naming a kind no edge
+has reaches nothing. The assertion's verdict then follows from the typo, not
+from the agent's files. Usually that makes it false for every agent, a required
+fact nobody can meet or a forbidden one nobody can trip, where it should have
+been refused as a misspelt key is. Measured on the verifier's own toy target: a
+`count` whose `where` names `aera` for `area`, and a `reach` whose `via` names
+`neeeds` for `needs`, each passed `check()` and failed on a graph where the
+correctly spelt assertion held.
+
+Nothing declares the names to check them against. `rubrica-target/v1` names
+some of each artifact type's fields (the required ones, the enum fields and the
+vocabulary fields) but never all of them, and of the edge kinds only those that
+must be acyclic. To the verifier, an optional field that no record happens to
+carry and a misspelt one look the same.
+
+The target's own keys are not checked either. Its required keys are, since a
+missing one is refused, but its optional keys and each artifact type's are
+left open, so a misspelt one reads as absent and silently turns its check off.
+Measured on the toy target, and `check()` refused neither: `acyclic_edge` for
+`acyclic_edges` took a run whose edges of that kind form a cycle from validity
+0.0 to 1.0, and `enum` for `enums` on an artifact type took a run whose one
+record lacks its enum field from 0.8 to 0.9. They stay open because a target
+pack carries descriptive keys the verifier never reads, such as a `target` and
+a `source` at its top and a `role`, a `path`, an `id`, `references` and
+`derived_fields` on its artifact types, and closing the keys would refuse a
+correct pack.
+
+Both halves are parked until the world model carries artifact types and
+`check-refs` grounds an artifact task. The checks belong there, not in
+`verify_artifacts.py`: the verifier sees only its three inputs and must never
+import rubrica, so it has no world model to ask what a type's fields are, and
+no declared list to tell a descriptive key from a misspelt one. It is
+unreachable through the pipeline today, because no stage writes an artifact
+task or a target yet, so a misspelling comes from whoever wrote the file, never
+from a stage.
+
 ### Two content-derived failures exit 2 rather than 1
 
 Both measured.

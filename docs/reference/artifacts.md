@@ -1,15 +1,22 @@
 # Artifact reference
 
 One entry per artifact kind Rubrica's schemas define, plus the two
-human-authored config files no stage produces. Each stage-produced entry
-states its schema under `src/rubrica/schema/`, the stage that writes it
-(`validate.STAGE_ARTIFACTS`), which stages read it, its on-disk path within a
-run (`paths.py`), what it is for, and the fields worth knowing before you open
-one. Entries are ordered the way a run produces them, not alphabetically.
+human-authored config files no stage produces, and the inputs of the artifact
+verifier. Each stage-produced entry states its schema under
+`src/rubrica/schema/`, the stage that writes it (`validate.STAGE_ARTIFACTS`),
+which stages read it, its on-disk path within a run (`paths.py`), what it is
+for, and the fields worth knowing before you open one. Entries are ordered the
+way a run produces them, not alphabetically.
 
-`waivers` is the one entry that is neither: it is human-authored like the
+`waivers` is neither a stage output nor a config: it is human-authored like the
 configs, and it lives inside a run like the stage outputs. Its entry sits last,
 before the configs.
+
+The artifact verifier's inputs sit outside both groups. They have no schema
+under `src/rubrica/schema/`, and no stage reads them: a file does,
+`src/rubrica/suite/verify_artifacts.py`, which checks each document's
+`contract` itself. Their entry follows `suite-expected`, the other verifier's
+input.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -1094,6 +1101,64 @@ refusal too, with `reward-detail.json` reading
 `{"error": "internal error: <type>: <message>"}` and the traceback printed to
 stderr — so no input, foreseen or not, ends in a bare crash beside an earlier
 run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
+
+## The artifact verifier's inputs
+
+- **Read by:** `src/rubrica/suite/verify_artifacts.py`, the verifier for tasks
+  whose capability shows in the files an agent writes rather than in its tool
+  calls — not itself a pipeline stage
+- **Written by:** no stage yet. A target's parser writes the record graph; the
+  target and task documents are written by hand for now.
+
+Three JSON documents, each carrying its own `contract` string, which the
+verifier checks before it trusts anything else in the file:
+
+- the **record graph** (`rubrica-graph/v1`): `records` (each with `type`,
+  `id`, `fields` and the `file` it came from), `edges` (`from`, `to`, `kind`),
+  `problems` (`rule`, `record`, `detail`), `complete`, and the `incomplete`
+  reasons. An edge always joins two records, so a reference to a missing record
+  is a problem, never an edge;
+- the **target** (`rubrica-target/v1`): its `main_type`, the artifact type a
+  selector picks when it names none; the artifact types, each with its
+  required fields, allowed values, vocabulary fields and `list_fields`; the
+  edge kinds that must be acyclic; and the validity `penalties` and `caps`, by
+  rule. Every rule needs a penalty, both those the verifier finds itself and
+  every rule a parser problem names, while a cap is optional and is 1.0 when
+  absent;
+- the **task** (`rubrica-artifact/v1`): the values the seed allows for each
+  vocabulary field, and the `required` and `forbidden` assertions.
+
+An artifact type's `list_fields` names the fields that hold a list, such as
+`tags`. On those, the enum and vocabulary checks test each element, so
+`tags: ["x"]` passes an allowed `["x"]`. A single value there is checked as
+one element, and an empty list has no element to charge. On any other field
+a list is compared whole and is charged, because the agent wrote a list where
+the type takes one value. Each name must be one of the type's required, enum
+or vocabulary fields, or the target is refused. `list_fields` changes those
+two checks only: `where`, `not_where`, and the `every` and `distinct_values`
+kinds still compare a field's whole value, and `has` and `lacks` look inside
+a list whether or not the field is declared.
+
+The score is completion × validity × facts. The selectors, the assertion kinds
+and the formula are stated once, in the verifier's own docstrings.
+
+Run as a command, the verifier writes its verdict (the score and its three
+terms, the problems, each assertion's result, and a rationale) to stdout, or
+to the file `--out` names, and exits `0` whatever the score: a low score is a
+verdict, not an error. On any problem, with an input or with `--out`, it
+writes no verdict, prints the problems to stderr, and exits `2`. It never
+exits `1`, and it never writes a 0 in place of a refusal, since a 0 would read
+as a failed agent. A stale `--out` is removed before any input is read, and a
+removal that fails is a refusal. The new verdict goes to a temporary file
+beside `--out` and is moved into place, so a reader finds a whole verdict or
+none. An `--out` that names one of the inputs, or that exists and is not a
+regular file, is refused before anything is removed. A symlink is refused
+even when it points to a regular file, so neither the link nor its target is
+touched. An input that is not a regular file, such as a FIFO, a pipe or a
+directory, is refused without being read, since a read of a FIFO nobody
+writes to would never return; an input that is a link to a regular file is
+read as that file. An internal error is a refusal too, with its traceback on
+stderr.
 
 ## `report`
 

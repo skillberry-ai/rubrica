@@ -309,6 +309,16 @@ a `method` with a stated `confidence`
 (`src/rubrica/schema/triage-0.1.json`'s `projection` definition) — it is a
 declared substitute, never a silent stand-in.
 
+## record graph
+
+What a target's parser makes of the files an agent wrote, for
+`src/rubrica/suite/verify_artifacts.py` to score: one record per artifact
+(its type, its id, and its fields, including the ones the parser derives, such
+as the requirement ids an epic lists), one edge per reference between two
+records, and the structural problems the parser found. The verifier never
+opens the agent's files, so the graph is all it sees. Its layout is under "The
+artifact verifier's inputs" in `docs/reference/artifacts.md`.
+
 ## round
 
 One `propose` → `score` iteration of the loop that stages 02 and 03 form,
