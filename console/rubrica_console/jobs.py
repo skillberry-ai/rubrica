@@ -1121,8 +1121,18 @@ class Console:
             member.cost = progress.cost
 
     def _track(self, job: Job, proc: subprocess.Popen) -> None:
+        # A cancel can land between a caller's unlocked "cancelled?" check and this
+        # call: `cancel()` then copies `_procs` before `proc` is in it, so nothing
+        # would ever kill it. Measured: such a dispatch ran its full sleep, exited 0
+        # and was shown as "cancelled". Adding and re-checking under the same lock
+        # `cancel()` sets the flag and copies under closes the gap -- either its copy
+        # holds `proc`, or this check sees the flag.
         with self._lock:
             self._procs.setdefault(job.id, set()).add(proc)
+            cancelled = job.id in self._cancel
+        if cancelled:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGTERM)
 
     def _untrack(self, job: Job, proc: subprocess.Popen) -> None:
         with self._lock:
