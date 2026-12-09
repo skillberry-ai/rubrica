@@ -154,3 +154,28 @@ jobs:
       # only place a reader of the log sees what it wanted.
       - name: Hooks
         run: uv run --extra dev pre-commit run --all-files --show-diff-on-failure
+
+  # The wheel, installed and run where the checkout cannot help it. The skills and
+  # schemas ship as package data, and the wheel was built only at release
+  # (publish.yml): every other job runs the editable checkout, where a file the
+  # package-data globs miss is still on disk and still found. So a wheel that
+  # could not find its own skills was first seen after it was published (GitHub
+  # #18). scripts/install-smoke.sh builds the wheel from a clean copy of the tree,
+  # installs only it into a fresh venv, and runs check-skills, --help and a toy
+  # survey + validate from a folder outside the repository. Measured: deleting one
+  # SKILL.md, or dropping the schema or skills glob from pyproject.toml, turns it
+  # red. Like `pre-commit`, it is not a required check unless the ruleset says so.
+  install-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+
+      # No `uv sync`: the point is that nothing but the wheel is installed where
+      # `rubrica` runs. The script makes its own venv.
+      - name: Build, install and run the wheel
+        run: ./scripts/install-smoke.sh
