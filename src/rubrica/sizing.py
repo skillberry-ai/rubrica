@@ -104,6 +104,15 @@ def implied_size(run: RunPaths) -> dict | None:
         implied = math.ceil(denominator / ACCEPTANCE_ALLOWANCE)
         manifest = read_json(run.manifest)
         ceiling = manifest["limits"]["max_scenarios"]
+        # The guard has to cover every value this function reads, not just the
+        # lookups: a `null` or `"8"` ceiling used to pass the try and then raise
+        # TypeError out of `implied > ceiling` below it, turning gate-brief at
+        # gates 1 and 2 into an exit 1 on a readable run. `bool` is rejected
+        # explicitly because Python makes it a subclass of `int`, so `true`
+        # would otherwise compare as a ceiling of 1.
+        if not isinstance(ceiling, int) or isinstance(ceiling, bool):
+            return None
+        ceiling_binding = implied > ceiling
     except Exception:  # deliberate, matching brief._quietly's reasoning
         return None
 
@@ -115,5 +124,5 @@ def implied_size(run: RunPaths) -> dict | None:
         "implied": implied,
         "basis": basis,
         "ceiling": ceiling,
-        "ceiling_binding": implied > ceiling,
+        "ceiling_binding": ceiling_binding,
     }
