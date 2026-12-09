@@ -75,6 +75,22 @@ repos:
         args: [--external-sources]
         files: ^scripts/.*\.sh$
 
+  # Lints the GitHub workflow files: expression syntax, action inputs, job `needs`,
+  # runner labels. The `actionlint` hook (not `-docker` or `-system`) builds from
+  # source with Go, which pre-commit fetches itself when none is installed, so it
+  # runs the same locally and in CI's `pre-commit` job without a job of its own.
+  #
+  # It also runs shellcheck over every `run:` block, but only when a `shellcheck`
+  # is on PATH -- and the shellcheck-py hook above does not put one there. CI's
+  # ubuntu-latest runner ships shellcheck, so the `run:` blocks are checked there;
+  # a local run without shellcheck installed checks the workflow structure only.
+  # No `.github/actionlint.yaml`: the only setting it would hold is a self-hosted
+  # runner label, and rubrica runs on GitHub-hosted runners alone.
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+
   # Static security analysis over the package. Four LOW findings when adopted, each
   # annotated at its site with `# nosec` and a reason rather than skipped by id
   # here: a blanket skip would also hide the next real subprocess finding.
