@@ -465,36 +465,64 @@ def _satisfy_every(base: dict, a: dict, ctx: Context) -> dict:
 
 
 def _satisfy_reach(base: dict, a: dict, ctx: Context) -> dict:
-    """Each source gets its targets from _reach_from.
+    """The sources get their targets from _reach_sources.
 
-    Under from_quantifier `every`, every source must get them. Under `some`,
-    the sources are tried in graph order, each from the graph before any
-    link. The first one whose links are all accepted, and whose result holds
-    after the round trip, is kept. This is the eb-014 shape: every link from
-    the first main epic makes a cycle, and a link from the second one does not.
+    When that fails, new `to` records are made, one at a time, up to as many as
+    a source needs, and _reach_sources runs again after each one. A new record
+    has no edge of its own, so a link to it makes no cycle. This is the shape of
+    two forbidden assertions that link the same two epics in opposite
+    directions: after the first one is satisfied, every link for the second one
+    makes a cycle. Under `all`, a new target is one more record to reach, so
+    none is made. When every try fails, the error is the one from the last try.
     """
     grown = copy.deepcopy(base)
     if not _selected(grown, a["from"], ctx):
         _conjure(grown, a["from"], ctx)
     want = a["to_quantifier"]
-    if want != "all":
+    if want == "all":
         # Under "all", an empty `to` already holds, so no record is added for it.
-        least = want["at_least"] if isinstance(want, dict) else 1
-        for _ in range(least - len(_selected(grown, a["to"], ctx))):
+        return _reach_sources(grown, a, ctx)
+    least = want["at_least"] if isinstance(want, dict) else 1
+    for _ in range(least - len(_selected(grown, a["to"], ctx))):
+        _conjure(grown, a["to"], ctx)
+    try:
+        return _reach_sources(grown, a, ctx)
+    except ProbeError as exc:
+        failed = exc
+    for _ in range(least):
+        try:
             _conjure(grown, a["to"], ctx)
-    sources = _selected(grown, a["from"], ctx)
-    targets = _selected(grown, a["to"], ctx)
+        except ProbeError:
+            break
+        try:
+            return _reach_sources(grown, a, ctx)
+        except ProbeError as exc:
+            failed = exc
+    raise failed
+
+
+def _reach_sources(graph: dict, a: dict, ctx: Context) -> dict:
+    """-> `graph` with links that let the `from` records reach their targets. `graph` is unchanged.
+
+    Under from_quantifier `every`, every source must get them. Under `some`,
+    the sources are tried in graph order, each from `graph`, before any link.
+    The first one whose links are all accepted, and whose result holds after
+    the round trip, is kept. This is the eb-014 shape: every link from the
+    first main epic makes a cycle, and a link from the second one does not.
+    """
+    sources = _selected(graph, a["from"], ctx)
+    targets = _selected(graph, a["to"], ctx)
     if a["from_quantifier"] == "every":
         for source in sources:
-            grown = _reach_from(grown, source, targets, a, ctx)
-        return grown
+            graph = _reach_from(graph, source, targets, a, ctx)
+        return graph
     # A source whose links are refused, or lost in the round trip, adds nothing to
     # the message. A source whose round trip the verifier cannot read is named,
     # with the problems, since that cause is not a cycle.
     unread = []
     for source in sources:
         try:
-            linked = _reach_from(grown, source, targets, a, ctx)
+            linked = _reach_from(graph, source, targets, a, ctx)
         except ProbeError:
             continue
         try:

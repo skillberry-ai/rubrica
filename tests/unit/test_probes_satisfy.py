@@ -236,18 +236,110 @@ def test_reach_some_tries_the_next_source_when_the_round_trip_loses_the_edge(tmp
 
 
 def test_reach_where_every_edge_makes_a_cycle_is_a_probe_error(toy_pack):
+    """Under `all`, a new target is one more record to reach, so none is made, and it fails."""
     g = _graph(_item("i1"), _item("i2", "study"), edges=[("i2", "i1", "needs")])
-    some = _reach(BUILD, STUDY, fq="some", aid="f1")
+    some = _reach(BUILD, STUDY, fq="some", tq="all", aid="f1")
     _refused(g, some, _ctx(toy_pack, some), "^every edge that would satisfy it makes a cycle$")
     # Under `every`, the first source that cannot get its targets is named.
-    every = _reach(BUILD, STUDY, aid="f1")
+    every = _reach(BUILD, STUDY, tq="all", aid="f1")
     _refused(g, every, _ctx(toy_pack, every), "^i1 reaches 0 of the 1 records of `to` it needs")
+
+
+def test_reach_conjures_a_new_target_when_every_link_makes_a_cycle(toy_pack):
+    """The A2 shape: two forbidden reach assertions in opposite directions, satisfied in turn.
+
+    The first adds i2 -> i1. Then i1 -> i2 makes a cycle, so a new south item, i3, is made.
+    It has no edge of its own, so i1 -> i3 makes none.
+    """
+    north, south = {"where": {"area": ["north"]}}, {"where": {"area": ["south"]}}
+    g = _graph(_item("i1", area="north"), _item("i2", area="south"))
+    f1 = _reach(south, north, fq="some", aid="f1")
+    f2 = _reach(north, south, fq="some", aid="f2")
+    ctx = _ctx(toy_pack, forbidden=[f1, f2])
+    first = _satisfy(g, f1, ctx)
+    second = _satisfy(first, f2, ctx)
+    assert held(second, f1)
+    assert _ids(second) == ["i1", "i2", "i3"]
+    assert [r for r in second["records"] if r["id"] != "i3"] == first["records"]
+    assert va.select(va.Graph(second), south, "item") == ["i2", "i3"]
+    assert _edges(second) == [("i1", "i3", "needs"), ("i2", "i1", "needs")]
+    assert va.find_cycle(va.Graph(second), ["needs"]) is None
+    assert va.graph_problems(second, toy_pack.target) == []
+
+
+def test_reach_every_links_every_source_to_one_new_target(toy_pack):
+    """i3 needs both builds, so each link from a build to i3 makes a cycle.
+
+    One new study serves both builds.
+    """
+    g = _graph(
+        _item("i1"),
+        _item("i2"),
+        _item("i3", "study"),
+        edges=[("i3", "i1", "needs"), ("i3", "i2", "needs")],
+    )
+    a = _reach(BUILD, STUDY, aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3", "i4"]
+    assert _edges(out) == [
+        ("i1", "i4", "needs"),
+        ("i2", "i4", "needs"),
+        ("i3", "i1", "needs"),
+        ("i3", "i2", "needs"),
+    ]
+
+
+def test_reach_at_least_conjures_only_the_shortfall(toy_pack):
+    """i1 can link to i2 but not to i3, so it is one target short, and one new study is made."""
+    g = _graph(
+        _item("i1"), _item("i2", "study"), _item("i3", "study"), edges=[("i3", "i1", "needs")]
+    )
+    a = _reach(BUILD, STUDY, tq={"at_least": 2}, aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3", "i4"]
+    assert _edges(out) == [("i1", "i2", "needs"), ("i1", "i4", "needs"), ("i3", "i1", "needs")]
+
+
+def test_reach_keeps_the_cycle_error_when_no_new_target_can_be_made(tmp_path):
+    """This copy's new_id gives an id in use, so no new target can be made."""
+    pack = _edited_pack(tmp_path, "render_output.py", 'return f"{prefix}i{n}"', 'return "i1"')
+    g = _graph(_item("i1"), _item("i2", "study"), edges=[("i2", "i1", "needs")])
+    a = _reach(BUILD, STUDY, fq="some", aid="f1")
+    _refused(g, a, _ctx(pack, a), "^every edge that would satisfy it makes a cycle$")
+
+
+def test_reach_names_the_sources_a_new_target_did_not_help(tmp_path):
+    """This copy's parser reports an unpriced problem for a `needs` edge of i1 or of i2.
+
+    i1's link to i3 comes back with that problem, and i2's makes a cycle. With a new
+    study, i4, i2's link comes back with the problem too, so both are named, in order.
+    """
+    line = '            fields["extra"] = rid.startswith("x-")\n'
+    unpriced = (
+        '            if rid in ("i1", "i2") and lines.get("needs"):\n'
+        '                problems.append(_problem("unpriced", rid, "a need"))\n'
+    )
+    pack = _edited_pack(tmp_path, "parse_output.py", line, line + unpriced)
+    g = _graph(_item("i1"), _item("i2"), _item("i3", "study"), edges=[("i3", "i2", "needs")])
+    a = _reach(BUILD, STUDY, fq="some", aid="f1")
+    unread = (
+        "the pack's round trip of the graph is not one the verifier reads: "
+        "problems[0]: the target sets no penalty for the 'unpriced' rule"
+    )
+    before = copy.deepcopy(g)
+    with pytest.raises(ProbeError) as raised:
+        satisfy(g, a, _ctx(pack, a))
+    assert g == before
+    assert str(raised.value) == (
+        f"every edge that would satisfy it makes a cycle; i1: {unread}; i2: {unread}"
+    )
 
 
 def test_reach_some_names_a_source_whose_round_trip_the_verifier_cannot_read(tmp_path):
     """i1's link comes back with a problem the target sets no penalty for; i2's makes a cycle.
 
     Only i1 failed for a reason other than a cycle, so only i1 is named, with its problems.
+    Under `all` no new target is made, so i2 stays short and is not named.
     """
     line = '            fields["extra"] = rid.startswith("x-")\n'
     unpriced = (
@@ -256,7 +348,7 @@ def test_reach_some_names_a_source_whose_round_trip_the_verifier_cannot_read(tmp
     )
     pack = _edited_pack(tmp_path, "parse_output.py", line, line + unpriced)
     g = _graph(_item("i1"), _item("i2"), _item("i3", "study"), edges=[("i3", "i2", "needs")])
-    a = _reach(BUILD, STUDY, fq="some", aid="f1")
+    a = _reach(BUILD, STUDY, fq="some", tq="all", aid="f1")
     before = copy.deepcopy(g)
     with pytest.raises(ProbeError) as raised:
         satisfy(g, a, _ctx(pack, a))
