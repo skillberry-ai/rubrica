@@ -351,16 +351,19 @@ task yet.
 | A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. |
 | `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
 | A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
+| A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
+| An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
 
 The two directories, `--out`, the pack and the task files are checked before
 the gate runs. Only an `--out` that cannot be written is found after the gate,
 when the verdict is written. All four task files are read before any finding
 is printed, so one repair can fix every file at once. The findings are sorted
-by file and then by message. Each finding is printed on one line: every run of
-whitespace in its message, newlines included, becomes one space. A pack's
-exception text can hold a newline, and the verdict keeps that text as it was.
+by file, then by pointer, then by layer, and then by message. Each finding is
+printed on one line: every run of whitespace in its message, newlines
+included, becomes one space. A pack's exception text can hold a newline, and
+the verdict keeps that text as it was.
 
 The verdict is written to a temporary file beside `--out` and then moved into
 place, so a reader finds a whole verdict or none. A symlink at `--out` is

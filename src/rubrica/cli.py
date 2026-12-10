@@ -62,6 +62,8 @@ import sys
 import traceback
 from pathlib import Path
 
+from referencing.exceptions import Unresolvable
+
 from rubrica import (
     brief,
     interfaces,
@@ -94,10 +96,12 @@ from rubrica.stability import diff_runs
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import (
     UnknownStage,
+    _pointer,
+    _validator_for,
     catalogue_candidate_kinds,
     manifest_stage_efforts,
     phase_number_minimum,
-    validate_artifact,
+    schema_dir,
     validate_stage,
 )
 
@@ -671,7 +675,8 @@ def _calibrate(args: argparse.Namespace) -> int:
 
     Every check that can refuse without running the gate comes first: the two
     directories, then --out, then the pack, then the four task files. So a 2
-    costs no gate run, and a 1 from a task file writes no verdict. A verdict is
+    costs no gate run, and writes nothing, and a 1 from a task file writes no
+    verdict. A verdict is
     written only when calibrate() ran, and then its path is printed before the
     findings, on exit 0 and on exit 1 alike.
     """
@@ -679,6 +684,7 @@ def _calibrate(args: argparse.Namespace) -> int:
     task_dir = _directory(args.task_dir, "--task-dir")
     _refuse_blank("--out", args.out)
     out = Path(args.out) if args.out is not None else task_dir / CALIBRATION
+    _refuse_task_file(args.out, out, task_dir)
     _refuse_irregular(out)
     pack = load_pack(pack_dir)
     docs, problems = _read_task(task_dir)
@@ -711,6 +717,35 @@ def _directory(raw: str, flag: str) -> Path:
     if not path.is_dir():
         raise UsageError(f"{flag} {raw} is not a directory")
     return path
+
+
+def _refuse_task_file(raw: str | None, out: Path, task_dir: Path) -> None:
+    """Raise a UsageError when `out` is one of calibrate.TASK_FILES in `task_dir`.
+
+    The verdict would replace an input, and the next run would read the verdict
+    as that input. Measured before this check: `--out <task-dir>/task.json` exited
+    0 and left task.json holding the verdict. The paths are compared once every
+    symlink and `..` is resolved, so a relative spelling or one through `..` is
+    caught too. Where both files exist, samefile also catches a spelling that
+    differs only in case on a file system that ignores case, where the paths
+    differ but name one file.
+    """
+    target = os.path.realpath(out)
+    for name in TASK_FILES:
+        task_file = task_dir / name
+        same = target == os.path.realpath(task_file)
+        if not same:
+            try:
+                same = os.path.samefile(out, task_file)
+            except OSError:
+                same = False
+        if same:
+            # With no --out the default is the one named, so the message does
+            # not credit the caller with a flag they never passed.
+            named = f"--out {raw}" if raw is not None else f"the default --out {out}"
+            raise UsageError(
+                f"{named} is the task file {name} in --task-dir, so the verdict does not replace it"
+            )
 
 
 def _refuse_irregular(out: Path) -> None:
@@ -749,15 +784,22 @@ def _read_task(task_dir: Path) -> tuple[dict[str, dict], list[Finding]]:
     re-dispatch can repair each of them: a 1. Every file is read before any
     finding is returned, so one repair can fix them all.
 
-    A file that exists and cannot be read raises its OSError out of read_json,
-    which main() maps to 2: no prompt fixes a file permission.
+    A file that exists and cannot be read raises its OSError out of
+    _read_task_file, which main() maps to 2: no prompt fixes a file permission.
+    So is a path that exists and is not a regular file, for the reason
+    _read_task_file gives.
+
+    The seed is checked against its schema as the document already read, not
+    by validate_artifact, which would open the file a second time with a
+    blocking read: if the path were swapped for a FIFO in between, that read
+    would never return, and the schema would pass a document the gate never saw.
     """
     docs: dict[str, dict] = {}
     problems: list[Finding] = []
     for name in TASK_FILES:
         path = task_dir / name
         try:
-            doc = read_json(path)
+            doc = _read_task_file(path)
         except ArtifactError as exc:
             problems.append(Finding(path, "calibrate", "", str(exc)))
             continue
@@ -769,8 +811,66 @@ def _read_task(task_dir: Path) -> tuple[dict[str, dict], list[Finding]]:
             continue
         docs[name] = doc
     if "seed.json" in docs:
-        problems += validate_artifact(task_dir / "seed.json", "seed")
+        problems += _seed_problems(task_dir / "seed.json", docs["seed.json"])
     return docs, problems
+
+
+def _read_task_file(path: Path) -> object:
+    """-> the JSON document in `path`, read without ever blocking on the open or the read.
+
+    The pattern of survey.py's .gitignore read: open with O_NONBLOCK, then fstat
+    what was opened, so a FIFO swapped in after any earlier look still cannot
+    block. A blocking open of a FIFO that no process writes to never returns,
+    and a link to /dev/null reads as an empty file, which was a malformed-JSON
+    finding, exit 1, for a file no re-dispatch can repair. A path that exists
+    and is not a regular file (a FIFO, a directory, a device) is therefore a
+    UsageError, exit 2. fstat runs on the bare descriptor, before os.fdopen,
+    because os.fdopen refuses a directory with its own IsADirectoryError, which
+    does not say what was wrong.
+
+    The ArtifactError messages are read_json's, word for word, so a missing,
+    non-UTF-8 or malformed file reads the same here as anywhere else.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError as exc:
+        raise ArtifactError(f"missing artifact: {path}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UsageError(f"{path} is not a regular file, so it is not read")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read()
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArtifactError(f"not UTF-8 text: {path}: {exc}") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
+
+
+def _seed_problems(path: Path, seed: dict) -> list[Finding]:
+    """-> a schema finding against `path` for each way `seed` fails the seed schema.
+
+    validate_artifact's checks, run on the document in hand. A `$ref` the
+    schemas cannot resolve is an ArtifactError naming the schema directory, as
+    there, so a broken schema set is a 2 and not a finding against the seed.
+    """
+    root = schema_dir()
+    validator = _validator_for("seed", root)
+    try:
+        return [
+            Finding(path, "schema", _pointer(error.absolute_path), error.message)
+            for error in validator.iter_errors(seed)
+        ]
+    except Unresolvable as exc:
+        raise ArtifactError(
+            f"unresolvable schema reference while validating 'seed' against the schemas "
+            f"in {root}: {exc}"
+        ) from exc
 
 
 # The JSON name of each type json.loads returns, for the finding on a file that is not an object.

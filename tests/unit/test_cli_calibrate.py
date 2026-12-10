@@ -13,8 +13,11 @@ no prompt fixes them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -23,7 +26,7 @@ import rubrica.cli
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
 from rubrica.cli import main
-from rubrica.validate import validate_artifact
+from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import TOY_PACK, copy_toy_pack, fact
 from tests.unit.test_calibrate import R1, R2, R3, _references, _render_raises, _task
 from tests.unit.test_probes_falsify import SEED, _edited_pack, _graph, _item
@@ -211,6 +214,17 @@ def test_a_seed_failing_its_schema_is_1(tmp_path, capsys):
     assert not (d / "calibration.json").exists()
 
 
+def test_a_seed_finding_names_its_pointer(tmp_path, capsys):
+    """The seed is checked as the document already read, and each finding keeps its pointer."""
+    seed = {"schema_version": "0.1", "collections": {"run": "Toy run"}}
+    d = _task_dir(tmp_path, seed=seed)
+    assert _run(TOY_PACK, d) == 1
+    where = f"{d / 'seed.json'}#/collections/run"
+    assert _lines(capsys.readouterr().out) == [
+        f"[schema] {where}: 'Toy run' is not of type 'array'"
+    ]
+
+
 def _newline_pack(tmp_path):
     """This copy's renderer raises on an item with no area, with a newline in its message.
 
@@ -220,6 +234,34 @@ def _newline_pack(tmp_path):
     raises = _render_raises('"area" not in record["fields"]', "has no area\\n  and no tags")
     pack = _edited_pack(tmp_path, "render_output.py", *raises)
     return pack.root, _task_dir(tmp_path)
+
+
+@pytest.mark.parametrize("how", ["missing", "unresolvable-ref"])
+def test_an_unusable_seed_schema_is_2_not_a_seed_finding(tmp_path, capsys, monkeypatch, how):
+    """A broken schema set is a misconfigured run, so no repair is sent at a seed that was fine."""
+    d = _task_dir(tmp_path)
+    root = tmp_path / f"schemas-{how}"
+    shutil.copytree(schema_dir(), root)
+    path = root / ARTIFACT_SCHEMAS["seed"]
+    if how == "missing":
+        path.unlink()
+    else:
+        text = path.read_text("utf-8")
+        assert '"schema_version": { "const": "0.1" }' in text
+        path.write_text(
+            text.replace(
+                '"schema_version": { "const": "0.1" }',
+                '"schema_version": { "$ref": "absent-0.1.json#/x" }',
+            ),
+            "utf-8",
+        )
+    monkeypatch.setenv("RUBRICA_SCHEMA_DIR", str(root))
+    code = _run(TOY_PACK, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert str(root) in captured.err
+    assert not (d / "calibration.json").exists()
 
 
 def test_a_message_with_a_newline_is_printed_on_one_line(tmp_path, capsys):
@@ -329,6 +371,81 @@ def _usage_error(captured):
     assert captured.err.strip()
 
 
+@contextlib.contextmanager
+def _writer_for(fifo, grace=2.0):
+    """-> a list that gets an entry each time a writer had to open `fifo` to free a reader.
+
+    A reader that opens a FIFO with a blocking open waits for a writer for
+    ever. After `grace` seconds this helper opens `fifo` for writing, again and
+    again, and closes it at once, so such a reader gets an empty file and the
+    test fails instead of hanging. The list tells the test that the reader
+    blocked. A reader that never blocks is done long before the grace ends, so
+    no writer ever opens the FIFO and the list stays empty.
+    """
+    done = threading.Event()
+    opened: list[bool] = []
+
+    def write_end():
+        if done.wait(grace):
+            return
+        while not done.is_set():
+            # ENXIO while no reader has the FIFO open.
+            with contextlib.suppress(OSError):
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+                opened.append(True)
+            done.wait(0.05)
+
+    thread = threading.Thread(target=write_end, daemon=True)
+    thread.start()
+    try:
+        yield opened
+    finally:
+        done.set()
+        thread.join()
+
+
+def _as_fifo(path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("this platform has no os.mkfifo")
+    path.unlink()
+    os.mkfifo(path)
+    return _writer_for(path)
+
+
+def _as_directory(path):
+    path.unlink()
+    path.mkdir()
+    return contextlib.nullcontext([])
+
+
+def _as_link_to_a_device(path):
+    if not os.path.exists(os.devnull) or os.devnull != "/dev/null":
+        pytest.skip("this platform has no /dev/null device")
+    path.unlink()
+    path.symlink_to(os.devnull)
+    return contextlib.nullcontext([])
+
+
+@pytest.mark.parametrize("name", TASK_FILES)
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_a_task_file_that_is_not_a_regular_file_is_2(tmp_path, capsys, make, name):
+    """Refused by name, without a blocking read: a FIFO nobody writes to would never return.
+
+    The link to /dev/null reads as an empty file, so without the check it was a
+    malformed-JSON finding, exit 1, for a file no re-dispatch can repair.
+    """
+    d = _task_dir(tmp_path)
+    path = d / name
+    with make(path) as blocked:
+        code = _run(TOY_PACK, d)
+    captured = capsys.readouterr()
+    assert not blocked, "the open of the FIFO blocked until a writer came"
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"{path} is not a regular file" in captured.err
+    assert not (d / "calibration.json").exists()
+
+
 @pytest.mark.parametrize("name", TASK_FILES)
 def test_an_unreadable_task_file_is_2(tmp_path, capsys, name):
     if _running_as_root:
@@ -435,6 +552,81 @@ def test_a_blank_or_missing_directory_is_2(tmp_path, capsys, monkeypatch, flag, 
     assert not Path("calibration.json").exists()
 
 
+def _spelled_absolute(d, name):
+    return str(d / name)
+
+
+def _spelled_relative(d, name):
+    """Relative to tmp_path, the folder the test runs in."""
+    return f"task/{name}"
+
+
+def _spelled_with_dotdot(d, name):
+    return str(d / ".." / "task" / name)
+
+
+def _spelled_through_a_link(d, name):
+    """Through a symlink to the task directory."""
+    link = d.parent / "link-to-task"
+    if not link.is_symlink():
+        link.symlink_to(d)
+    return str(link / name)
+
+
+_SPELLINGS = [_spelled_absolute, _spelled_relative, _spelled_with_dotdot, _spelled_through_a_link]
+
+
+@pytest.mark.parametrize("name", TASK_FILES)
+@pytest.mark.parametrize("spell", _SPELLINGS)
+def test_an_out_that_names_a_task_file_is_refused_with_2(
+    tmp_path, capsys, monkeypatch, spell, name
+):
+    """The verdict must not replace an input: the file is left as it was, and nothing is written."""
+    d = _task_dir(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = (d / name).read_bytes()
+    out = spell(d, name)
+    code = _run(TOY_PACK, d, "--out", out)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} is the task file {name}" in captured.err
+    assert (d / name).read_bytes() == before
+    assert not (d / "calibration.json").exists()
+
+
+@pytest.mark.parametrize("spell", _SPELLINGS)
+def test_an_out_that_names_a_missing_task_file_is_refused_with_2(
+    tmp_path, capsys, monkeypatch, spell
+):
+    """Refused by the path alone: the verdict must not become the task file a repair will write."""
+    d = _task_dir(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (d / "task.json").unlink()
+    out = spell(d, "task.json")
+    code = _run(TOY_PACK, d, "--out", out)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} is the task file task.json" in captured.err
+    assert not (d / "task.json").exists()
+
+
+def test_an_out_that_names_a_task_file_in_another_case_is_refused_with_2(tmp_path, capsys):
+    """Where the file system ignores case, TASK.json and task.json are one file."""
+    d = _task_dir(tmp_path)
+    if not (d / "TASK.json").exists():
+        pytest.skip("this file system tells TASK.json from task.json")
+    before = (d / "task.json").read_bytes()
+    out = str(d / "TASK.json")
+    code = _run(TOY_PACK, d, "--out", out)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} is the task file task.json" in captured.err
+    assert (d / "task.json").read_bytes() == before
+
+
 def test_an_out_symlink_is_refused_with_2(tmp_path, capsys):
     """A link is refused even when it points to a regular file: neither is touched."""
     d = _task_dir(tmp_path)
@@ -462,6 +654,19 @@ def test_a_symlink_at_the_default_out_is_refused_with_2(tmp_path, capsys):
     assert f"{d / 'calibration.json'} exists and is not a regular file" in captured.err
     assert (d / "calibration.json").is_symlink()
     assert kept.read_text(encoding="utf-8") == "keep\n"
+
+
+def test_a_default_out_that_links_to_a_task_file_is_refused_with_2(tmp_path, capsys):
+    """The message names the default, since no --out was passed."""
+    d = _task_dir(tmp_path)
+    before = (d / "task.json").read_bytes()
+    (d / "calibration.json").symlink_to(d / "task.json")
+    assert _run(TOY_PACK, d) == 2
+    captured = capsys.readouterr()
+    _usage_error(captured)
+    want = f"the default --out {d / 'calibration.json'} is the task file task.json"
+    assert want in captured.err
+    assert (d / "task.json").read_bytes() == before
 
 
 def _a_directory(path):

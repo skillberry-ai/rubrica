@@ -1318,8 +1318,10 @@ The probes and their thresholds:
 The thresholds are fixed. They are not tuned per task. "Scores 1.0" means
 within `1e-9` of 1.0 (`calibrate.TOLERANCE`).
 
-Each probe is rendered with the pack and parsed back before it is scored, so
-every probe also tests the pack's parser. The probes start from
+Every probe is read through the pack's parser before it is scored, so every
+probe also tests that parser. `empty` is only parsed: it is the parser's
+reading of no files. Every other probe is rendered with the pack and then
+parsed back. `mute`, `fabricate` and each `wrong_<id>` start from
 `reference_a` after one such round trip, which is the form a real output has.
 A reference whose round trip changes its records or its edges is a finding.
 Records are matched by id, and their `file` and their order are ignored.

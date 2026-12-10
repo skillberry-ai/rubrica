@@ -314,15 +314,18 @@ absence the seal does not report.
 ## probe
 
 An output made wrong on purpose, which a good artifact task must score low.
-The **mechanical gate** builds each probe as a record graph, renders it to
-files with the **target pack**, and parses the files back, so every probe also
-tests the pack's parser. `empty` is no files at all, `mute` is a plan that
+The **mechanical gate** reads every probe through the parser of the **target
+pack** before it scores it, so every probe also tests that parser. `empty` is
+the parser's reading of no files at all. Every other probe is built as a record
+graph, rendered to files with the pack, and parsed back. `mute` is a plan that
 says almost nothing, and `echo` is a plan that only restates the seed.
 `fabricate` is `reference_a` with every forbidden assertion made true, and
 each `wrong_<id>` is `reference_a` with one required assertion made false
-(`src/rubrica/probes.py`). Only `echo` is built by a function of the pack.
-The others come from the assertion kinds, not from the target: each kind has a
-method that makes it false and, except for `differ`, one that makes it true.
+(`src/rubrica/probes.py`). `echo` is built by a function of the pack. `mute`
+is `reference_a` cut down by the target's types: its `main_type`, and each
+type's `required_fields` and `list_fields`. `fabricate` and each `wrong_<id>`
+come from the assertion kinds: each kind has a method that makes it false and,
+except for `differ`, one that makes it true.
 The table of probes and their limits is under `calibration` in
 `docs/reference/artifacts.md`.
 
@@ -350,10 +353,12 @@ artifact verifier's inputs" in `docs/reference/artifacts.md`.
 
 A correct output for one artifact task, held as a **record graph** in
 `reference_a.json` or `reference_b.json` in the task's directory. Each task has
-two, and they differ in structure. The **mechanical gate** requires each to
+two, and they should differ in structure. The **mechanical gate** does not
+check that they do: it never compares the two. It requires each to
 score 1.0 after a round trip through the **target pack**: rendered to files,
-then parsed back. Both must pass, so a task whose assertions accept only one
-shape of correct answer fails the gate. The probes start from `reference_a`.
+then parsed back. Both must pass. So when the two differ, a task whose
+assertions accept only one of the two shapes fails the gate. The probes
+`mute`, `fabricate` and each `wrong_<id>` start from `reference_a`.
 No stage writes a reference plan yet.
 
 ## round

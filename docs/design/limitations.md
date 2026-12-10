@@ -2849,9 +2849,12 @@ not measured.
 It is parked, and the ruling is to record the penalty rather than refuse the
 probe. Every probe's `validity` is in the verdict, so a reader can see the
 penalty. A listed value is always offered first, and a penalty lowers the
-sentinel's score, so it is kept only when no listed value is offered or when
-every listed one costs more. Refusing such a probe would refuse a correct task
-whenever its target lists no other value for a field.
+sentinel's score. But at most two listed values are offered, as said above:
+the first one outside the set in the vocabulary, and the first one outside the
+set in the enum. So the sentinel is kept only when neither of those is offered,
+or when each one offered costs more. A listed value further down either list
+is never tried, even when it would cost less. Refusing such a probe would refuse
+a correct task whenever its target lists no other value for a field.
 
 ### A `reach` with `some` sources, `all` targets and an empty `to` cannot be made false when `from` picks the new record
 
@@ -2873,8 +2876,16 @@ This matters because such a task fails the gate, even when the assertion is
 correct.
 
 It is parked because the failure is loud: it is a finding, not a silent pass.
-No task this gate was built against has this shape. The fix is known: make the
-new record so that `from` does not pick it. It waits for a task that needs it.
+No task this gate was built against has this shape. A fix depends on the case.
+When `from` can be kept from picking the new record, one new record is enough.
+In the measured case it cannot: `from` is `{}`, which picks every record of the
+main type, and the new record is of the main type too. There, two new records
+that `to` picks would work. Under `all`, a source must reach every `to` record
+other than itself. The old records reach neither new record, and each new
+record misses the other, so no source passes and the assertion is false. This
+was measured once, with a patched copy of the method that is in neither the
+code nor the tests: `wrong_r4` was built, and the toy task had no finding. The
+shipped method still adds one record. The fix waits for a task that needs it.
 
 ### Two content-derived failures exit 2 rather than 1
 
@@ -3185,9 +3196,9 @@ on the first rewording. Measured once: with the named `root_index` guard removed
 two mutations reached the backstop and both went red. Every named fix that
 predates the net is kept; each says more than a backstop line can.
 
-### The catch-all blames the artifact, and names the wrong run for `diff-runs`
+### The catch-all blames the artifact, names the wrong run for `diff-runs`, and gives `calibrate` advice it cannot use
 
-Two facets of the same handler, both live.
+The facets below are all of one handler, and all are live.
 
 **It blames the artifact.** A genuine bug in `rubrica`'s own code is reported as
 "an artifact in this run is malformed; run `rubrica validate`". If `validate` is
@@ -3197,17 +3208,25 @@ naming the exception type and message, so the line is diagnosable by a human
 even when it is misdirected.
 
 **It names the wrong run for `diff-runs`.** The handler builds its finding
-against `args.run`, falling back to `args.a`. `diff-runs` is the only
-subcommand taking two run directories, so a defect in run **b** surfaces as a
-malformed artifact in run **a** — which an orchestrator would attempt to
-repair.
+against `args.run`, falling back to `args.task_dir` and then to `args.a`.
+`diff-runs` is the only subcommand taking two run directories, so a defect in
+run **b** surfaces as a malformed artifact in run **a** — which an orchestrator
+would attempt to repair.
 
-Parked because the finding line is present and parseable in both cases, which
+**Its advice does not fit `calibrate`.** `calibrate` has no run, so its finding
+names the task directory. The message still says that an artifact in this run
+is malformed, and it still says to run `rubrica validate --stage <stage>`. No
+run holds the task files, so there is nothing for that command to check. For
+`calibrate`, the traceback on stderr is the only useful lead.
+
+Parked because the finding line is present and parseable in every case, which
 is strictly better than the empty exit 1 it replaced, and because nothing
 downstream reads the artifact field programmatically. The fix for the second
 facet means either naming both roots or dropping the "this run" phrasing when
-the subcommand has two, and the fallback chain ends in `"."` deliberately so
-that this line can never itself be the thing that fails.
+the subcommand has two. The fix for the third is a message for `calibrate`
+that names its task directory and does not send the reader to `validate`. The
+fallback chain ends in `"."` deliberately so that this line can never itself be
+the thing that fails.
 
 ### A symlink loop in an artifact position is silently skipped
 
