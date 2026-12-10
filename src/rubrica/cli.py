@@ -81,7 +81,7 @@ from rubrica.emit import emit_run
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.intake import admit_from_triage, intake
-from rubrica.manifest import decide, record_stage, set_limit
+from rubrica.manifest import decide, is_encodable, record_stage, set_limit
 from rubrica.paths import STAGES, RunPaths
 from rubrica.recall import compare_run, render
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
@@ -1092,6 +1092,19 @@ def main(argv: list[str] | None = None) -> int:
             # directly: --check is a choice over waivers.WAIVABLE_CHECKS, so
             # hardcoding one accessor would silently run the wrong check the day a
             # second row lands.
+            # Text that is not valid UTF-8 is refused here, naming the flag, before
+            # the finding lookup: a --subject with lone surrogates matches no
+            # finding, so without this it would read as "no such finding" rather
+            # than as the encoding problem it is. `waivers.record` repeats the
+            # guard for direct callers.
+            for flag, value in (("--subject", args.subject), ("--reason", args.reason)):
+                if not is_encodable(value):
+                    print(
+                        f"error: a waiver's {flag} is not valid UTF-8; "
+                        "decisions.md is a UTF-8 file",
+                        file=sys.stderr,
+                    )
+                    return USAGE
             pairs = refs.WAIVABLE_FINDING_SOURCES[args.check](run)
             # `subject == args.subject`, never `args.subject in finding.message`.
             # Measured: `"api-json" in "...any claim from api-json2 (1 claims)"` is

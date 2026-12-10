@@ -1125,3 +1125,100 @@ def test_target_brief_rejects_a_missing_run(tmp_path, capsys):
     out, err = capsys.readouterr()
     assert out == ""
     assert str(missing) in err
+
+
+# Bytes that are not valid UTF-8 in argv reach Python as lone surrogates, and a
+# UTF-8 write of one raises UnicodeEncodeError. Measured before the guard: each
+# of these exited 1 with an `[internal]` finding blaming a sound artifact, and
+# `set-limit` had already written the new limit to manifest.json with no
+# decisions.md line beside it.
+_NOT_UTF8 = os.fsdecode(b"caf\xe9")
+
+
+def _not_utf8_argv(run, command):
+    from tests.unit.test_refs_claim_utilisation_waivers import SUBJECT, _uncited
+
+    root = str(run.root)
+    if command == "decide":
+        return ["decide", "--run", root, "--note", _NOT_UTF8], "--note"
+    if command == "set-limit":
+        argv = ["set-limit", "--run", root, "--max-scenarios", "9", "--reason", _NOT_UTF8]
+        return argv, "--reason"
+    if command == "record-stage":
+        skill = Path(rubrica.cli.__file__).parent / "skills" / "rb-extract" / "SKILL.md"
+        argv = [
+            "record-stage", "--run", root, "--stage", "extract", "--model", _NOT_UTF8,
+            "--effort", "medium", "--skill", str(skill),
+        ]  # fmt: skip
+        return argv, "--model"
+    assert command == "waive"
+    _uncited(run)
+    argv = [
+        "waive", "--run", root, "--check", "claim-utilisation", "--subject", SUBJECT,
+        "--remedy", "triage-rule", "--reason", _NOT_UTF8,
+    ]  # fmt: skip
+    return argv, "--reason"
+
+
+@pytest.mark.parametrize("command", ["decide", "set-limit", "record-stage", "waive"])
+def test_text_that_is_not_utf8_is_refused_with_exit_2_naming_the_flag(tmp_path, capsys, command):
+    run = build_toy_run(tmp_path / "runs")
+    # A decisions.md that already exists, so "byte-identical" compares content
+    # rather than two absences.
+    assert main(["decide", "--run", str(run.root), "--note", "before"]) == 0
+    argv, flag = _not_utf8_argv(run, command)
+    watched = [run.manifest, run.decisions, run.waivers]
+    before = {p: p.read_bytes() if p.exists() else None for p in watched}
+    capsys.readouterr()
+
+    assert main(argv) == 2
+    captured = capsys.readouterr()
+    assert flag in captured.err
+    assert "UTF-8" in captured.err
+    assert "[internal]" not in captured.out
+    # Nothing written: for set-limit this is the whole bug, a changed limit with
+    # no note; for the others it is the same "before anything is written" rule.
+    assert {p: p.read_bytes() if p.exists() else None for p in watched} == before
+
+
+def test_waive_refuses_a_subject_that_is_not_utf8_naming_the_flag(tmp_path, capsys):
+    """Without the CLI's own guard this read as "no such finding", since a
+    surrogate subject matches nothing."""
+    run = build_toy_run(tmp_path / "runs")
+    argv, _ = _not_utf8_argv(run, "waive")
+    argv[argv.index("--subject") + 1] = _NOT_UTF8
+    argv[argv.index("--reason") + 1] = "a reason"
+    assert main(argv) == 2
+    assert "--subject" in capsys.readouterr().err
+    assert not run.waivers.exists()
+
+
+def test_set_limit_backstop_turns_a_unicode_error_into_the_by_hand_exit_2(
+    tmp_path, capsys, monkeypatch
+):
+    """If text that cannot be encoded ever reaches the append past the guard,
+    the exit 2 still says the limit changed and gives the line to add."""
+    import rubrica.manifest
+
+    def boom(path, entry):
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+
+    monkeypatch.setattr(rubrica.manifest, "append_decision", boom)
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    argv = ["set-limit", "--run", str(run.root), "--max-scenarios", "9", "--reason", "ok"]
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert "WAS changed" in err
+    assert "add this line by hand" in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_set_limit_on_an_unreadable_manifest_still_exits_2(tmp_path, capsys):
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    run.manifest.chmod(0o000)
+    try:
+        argv = ["set-limit", "--run", str(run.root), "--max-scenarios", "9", "--reason", "ok"]
+        assert main(argv) == 2
+        assert "[internal]" not in capsys.readouterr().out
+    finally:
+        run.manifest.chmod(0o644)

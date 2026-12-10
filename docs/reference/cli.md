@@ -794,6 +794,10 @@ whole file, prose included. A recorded `skill_sha256` that no longer matches
 the file on disk means the skill was edited after that stage ran; that is the
 hook working, not a defect.
 
+A `--model` that is not valid UTF-8 (bytes a terminal or script passed that
+Python can only hold as lone surrogates) is refused at exit 2, naming the flag,
+before `manifest.json` is written.
+
 Prints the manifest path.
 
 ```bash
@@ -819,7 +823,9 @@ exit 2: a blank entry records that a decision was made and not what it was,
 and a line break would corrupt a format every reader parses one line per
 entry. "Line break" means any character Python's `str.splitlines()` breaks at
 -- `\r`, `\x85` and U+2028 as well as `\n` -- because that is how the console
-reads `decisions.md`, and it counts at the end of the note too.
+reads `decisions.md`, and it counts at the end of the note too. A note that is
+not valid UTF-8 is refused at exit 2 too, naming `--note`: it is refused rather
+than repaired, so the line written is always the one given.
 
 Prints the `decisions.md` path.
 
@@ -1216,7 +1222,8 @@ a probe run gets onto the record rather than into an argument nobody kept.
 
 `--reason` follows `decide`'s rule for a note: empty, whitespace-only, or
 containing a line break (any character `str.splitlines()` breaks at) is refused
-at exit 2, before anything is written.
+at exit 2, before anything is written. So is a `--reason` that is not valid
+UTF-8: the manifest is left untouched rather than changed with no note beside it.
 
 Prints the manifest path.
 
@@ -1249,7 +1256,8 @@ written, by the same rule `decide` applies to a note. A `--subject` that
 contains a line break is refused the same way, because it is written into the
 same `decisions.md` line; it is not stripped, since it is the key a finding is
 matched on. `--check` and `--remedy` are limited to fixed lists, so neither can
-carry one.
+carry one. A `--subject`, `--remedy` or `--reason` that is not valid UTF-8 is
+refused at exit 2, naming the flag, before either file is written.
 
 `--check` accepts only the checks that consult the waiver registry —
 `waivers.WAIVABLE_CHECKS`, one row today, `claim-utilisation`. A check absent
