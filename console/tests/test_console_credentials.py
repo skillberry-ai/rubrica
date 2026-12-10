@@ -539,3 +539,186 @@ def test_a_form_header_row_that_is_not_text_is_refused_not_stringified(store, ro
     with pytest.raises(CredentialError, match="not a string"):
         store.update({"secret": "ok", "headers": [row]})
     assert not store.path.exists()
+
+
+# The type matrix (T-202). Seven rounds on this file each found one more value that
+# was coerced, dropped or skipped, mostly through `x or default`, which reads a
+# falsy wrong type as blank. So every field meets every wrong type at every entry
+# point it can reach. Only a missing key, null or "" is blank; each value here must
+# be refused naming its field (stored file unchanged) or, in the view, marked.
+WRONG = {
+    "empty-list": [],
+    "empty-object": {},
+    "false": False,
+    "true": True,
+    "zero": 0,
+    "one": 1,
+    "list": ["s3cret-in-a-list"],
+}
+
+
+def _wrong(*skip):
+    """WRONG as pytest params, less the ones that are the field's own right type."""
+    return [pytest.param(v, id=k) for k, v in WRONG.items() if k not in skip]
+
+
+GOOD_FILE = {
+    "base_url": "https://gw.example",
+    "auth_kind": "auth_token",
+    "secret": "s3cret-token-abcd",
+    "headers": {"X-A": "header-1234"},
+}
+
+# field -> (how to put the wrong value in the stored file, what load names, the
+# view's mark). A header *name* is a JSON object key, so a stored file cannot give
+# it a wrong type; it is in the form and import matrices instead. `{}` is a valid
+# (empty) `headers` object, so it is not wrong there.
+STORED = {
+    "base_url": (lambda v: {**GOOD_FILE, "base_url": v}, "base URL", "base_url_problem"),
+    "secret": (lambda v: {**GOOD_FILE, "secret": v}, "secret", "secret_problem"),
+    "headers": (lambda v: {**GOOD_FILE, "headers": v}, "headers", "headers_problem"),
+    "header value": (lambda v: {**GOOD_FILE, "headers": {"X-A": v}}, "header 'X-A'", None),
+}
+
+
+@pytest.mark.parametrize("field", list(STORED))
+@pytest.mark.parametrize("value", _wrong())
+def test_type_matrix_stored_file_load_refuses_and_view_marks(store, field, value):
+    build, named, mark = STORED[field]
+    if field == "headers" and value == {}:
+        pytest.skip("an empty object is a valid headers map")
+    _write_raw(store, build(value))
+    before = store.path.read_text(encoding="utf-8")
+    with pytest.raises(CredentialError) as err:
+        store.load()
+    message = str(err.value)
+    assert str(store.path) in message and named in message
+    assert type(value).__name__ in message and "s3cret-in-a-list" not in message
+    view = store.view()
+    assert view["error"] == message
+    if mark:
+        assert type(value).__name__ in view[mark]
+    else:
+        assert [r.get("problem") for r in view["headers"]] == [
+            f"has a {type(value).__name__} value, not a string"
+        ]
+    # Never read as blank: a stored secret of the wrong type is still "set".
+    if field == "secret":
+        assert view["configured"] is True and view["secret_hint"] == "set"
+    assert "s3cret-in-a-list" not in json.dumps(view)
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("value", _wrong())
+def test_type_matrix_stored_auth_kind_keeps_its_documented_fallback(store, value):
+    # The one exception, on purpose: T-195 ruled that a stored auth kind which is not
+    # a known string falls back to the auth token, as unknown strings always did.
+    _write_raw(store, {**GOOD_FILE, "auth_kind": value})
+    assert store.load().auth_kind == credentials.AUTH_TOKEN
+    assert store.view()["error"] == ""
+
+
+def _row(**over):
+    return {"headers": [{"name": "X-A", "value": "header-1234", **over}]}
+
+
+# field -> (form body for a wrong value, words the refusal must carry). A `[]`
+# headers is a valid empty list and a `{}` row a valid blank row, so neither is
+# wrong for its own field.
+FORM = {
+    "base_url": (lambda v: {"base_url": v}, "base URL"),
+    "auth_kind": (lambda v: {"auth_kind": v}, "auth_kind"),
+    "secret": (lambda v: {"secret": v}, "secret"),
+    "headers": (lambda v: {"headers": v}, "headers is a"),
+    "header row": (lambda v: {"headers": [v]}, "header row 1"),
+    "header name": (lambda v: _row(name=v), "header row's name"),
+    "header value": (lambda v: _row(value=v), "header row's value"),
+}
+FORM_SKIP = {"headers": [], "header row": {}}
+
+
+@pytest.mark.parametrize("field", list(FORM))
+@pytest.mark.parametrize("value", _wrong())
+def test_type_matrix_form_body_update_refuses_and_saves_nothing(store, field, value):
+    build, named = FORM[field]
+    if field in FORM_SKIP and value == FORM_SKIP[field]:
+        pytest.skip("the right type for this field")
+    _write_raw(store, GOOD_FILE)
+    before = store.path.read_text(encoding="utf-8")
+    with pytest.raises(CredentialError) as err:
+        store.update(build(value))
+    message = str(err.value)
+    if field == "headers" and isinstance(value, list):
+        # A non-empty list is a list of rows; its first row is the wrong type.
+        named, value = "header row 1", value[0]
+    assert named in message and "s3cret-in-a-list" not in message
+    if field != "auth_kind":
+        assert type(value).__name__ in message
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+# settings.json variable -> the env it sits in. The token's case keeps a good API key
+# beside it, so a wrong-typed token cannot be passed over for the key.
+IMPORT = {
+    "ANTHROPIC_BASE_URL": {"ANTHROPIC_AUTH_TOKEN": "tok-9999"},
+    "ANTHROPIC_AUTH_TOKEN": {"ANTHROPIC_API_KEY": "key-9999"},
+    "ANTHROPIC_API_KEY": {},
+    "ANTHROPIC_CUSTOM_HEADERS": {"ANTHROPIC_AUTH_TOKEN": "tok-9999"},
+}
+
+
+@pytest.mark.parametrize("variable", list(IMPORT))
+@pytest.mark.parametrize("value", _wrong())
+def test_type_matrix_settings_import_refuses_and_leaves_the_file(store, tmp_path, variable, value):
+    _write_raw(store, GOOD_FILE)
+    before = store.path.read_text(encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"env": {**IMPORT[variable], variable: value}}))
+    with pytest.raises(CredentialError) as err:
+        store.import_claude_settings(settings)
+    message = str(err.value)
+    assert str(settings) in message and variable in message
+    assert type(value).__name__ in message and "s3cret-in-a-list" not in message
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("env", _wrong("empty-object"))
+def test_type_matrix_settings_env_of_the_wrong_type_is_refused_by_type(store, tmp_path, env):
+    # `or {}` read a `false` or `[]` env as no env, reported as a missing token.
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"env": env}))
+    with pytest.raises(CredentialError, match=f"env is a {type(env).__name__}"):
+        store.import_claude_settings(settings)
+
+
+@pytest.mark.parametrize("blank", [None, ""], ids=["null", "empty"])
+def test_null_and_empty_still_mean_blank_everywhere(store, tmp_path, blank):
+    # The other side of the matrix: these, and only these, are blank.
+    _write_raw(store, {"base_url": blank, "secret": "s3cret-token-abcd", "headers": blank})
+    assert store.load().base_url == "" and store.load().headers == {}
+    store.update({"base_url": blank, "auth_kind": blank, "secret": blank, "headers": blank})
+    assert store.load().secret == "s3cret-token-abcd"
+    settings = tmp_path / "settings.json"
+    env = {"ANTHROPIC_AUTH_TOKEN": blank, "ANTHROPIC_API_KEY": "key-9999"}
+    settings.write_text(json.dumps({"env": {**env, "ANTHROPIC_BASE_URL": blank}}))
+    creds = store.import_claude_settings(settings)
+    assert creds.auth_kind == credentials.API_KEY and creds.base_url == ""
+
+
+@pytest.mark.parametrize(
+    "headers, kind", [(["X-A: evil-value"], "list"), ("X-A: evil-value", "str")]
+)
+@pytest.mark.parametrize(
+    "rows", [[], [{"name": "", "value": ""}]], ids=["no-rows", "only-blank-rows"]
+)
+def test_save_with_no_rows_over_bad_stored_headers_is_refused(store, headers, kind, rows):
+    # The Settings page always sends `headers`, empty when there are no rows, so
+    # `{}` used to be saved over stored headers the view had only marked.
+    _write_raw(store, {"secret": "s3cret-token-abcd", "headers": headers})
+    before = store.path.read_bytes()
+    with pytest.raises(CredentialError) as err:
+        store.update({"base_url": "https://gw.example", "headers": rows})
+    message = str(err.value)
+    assert str(store.path) in message and f"headers is a {kind}, not an object" in message
+    assert "add the header rows again" in message and "evil" not in message
+    assert store.path.read_bytes() == before
