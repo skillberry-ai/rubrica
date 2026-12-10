@@ -57,6 +57,27 @@ class CredentialError(Exception):
     """A credentials request the console refuses; shown to the human."""
 
 
+def _header_problem(name: object, value: object) -> str | None:
+    """Why a header may not be sent, or None when it may.
+
+    One rule for the form and for the stored file, so a hand-edited file cannot
+    carry what the form refuses: `env()` joins headers with line breaks, so a
+    break inside a name or value would arrive as an extra header of its own.
+    The reason never quotes the value -- it may be a secret.
+    """
+    if not isinstance(name, str) or not name:
+        return "has no name"
+    if ":" in name or any(c.isspace() for c in name):
+        return "is not a header name"
+    if not isinstance(value, str):
+        return f"has a {type(value).__name__} value, not a string"
+    if not value.strip():
+        return "has no value"
+    if "\n" in value or "\r" in value:
+        return "has a line break in its value"
+    return None
+
+
 def _hint(secret: str) -> str:
     return f"…{secret[-4:]}" if len(secret) >= 8 else "set"
 
@@ -111,15 +132,27 @@ class Store:
         if not isinstance(data, dict):
             raise CredentialError(f"{self.path} is not a JSON object")
         headers = data.get("headers") or {}
+        if not isinstance(headers, dict):
+            headers = {}
+        for name, value in headers.items():
+            # Refused rather than coerced or dropped: `str()` of a list is not the
+            # header anyone meant, and silently dropping one hides why the gateway
+            # now answers 401. Named by header, never by value.
+            problem = _header_problem(name, value)
+            if problem:
+                raise CredentialError(f"{self.path}: header {name!r} {problem}")
+        kind = data.get("auth_kind")
+        # A list or object here made the membership test raise TypeError
+        # (unhashable), which no caller catches, so the whole console page
+        # answered 500. Anything not a known string falls back, as unknown
+        # strings always did.
+        if not isinstance(kind, str) or kind not in _ENV_FOR_KIND:
+            kind = AUTH_TOKEN
         return Credentials(
             base_url=str(data.get("base_url") or ""),
-            auth_kind=data.get("auth_kind")
-            if data.get("auth_kind") in _ENV_FOR_KIND
-            else AUTH_TOKEN,
+            auth_kind=kind,
             secret=str(data.get("secret") or ""),
-            headers={str(k): str(v) for k, v in headers.items()}
-            if isinstance(headers, dict)
-            else {},
+            headers=dict(headers),
         )
 
     def insecure(self) -> bool:
@@ -162,7 +195,8 @@ class Store:
         if base_url and not base_url.startswith(("https://", "http://")):
             raise CredentialError("the base URL must start with https:// or http://")
         kind = body.get("auth_kind", current.auth_kind)
-        if kind not in _ENV_FOR_KIND:
+        # The type first: `[] in dict` raises TypeError, a 500 instead of this.
+        if not isinstance(kind, str) or kind not in _ENV_FOR_KIND:
             raise CredentialError("auth_kind must be auth_token or api_key")
         secret = str(body.get("secret") or "").strip() or current.secret
         if any(c.isspace() for c in secret):
@@ -179,14 +213,11 @@ class Store:
                 name = str(row.get("name") or "").strip()
                 if not name:
                     continue
-                if ":" in name or any(c.isspace() for c in name):
-                    raise CredentialError(f"not a header name: {name!r}")
                 # A blank value keeps the stored one, so the page never needs it.
                 value = str(row.get("value") or "").strip() or current.headers.get(name, "")
-                if not value:
-                    raise CredentialError(f"header {name} has no value")
-                if "\n" in value or "\r" in value:
-                    raise CredentialError(f"header {name}'s value has a line break")
+                problem = _header_problem(name, value)
+                if problem:
+                    raise CredentialError(f"header {name!r} {problem}")
                 headers[name] = value
         creds = Credentials(base_url=base_url, auth_kind=kind, secret=secret, headers=headers)
         self.save(creds)
@@ -222,7 +253,13 @@ class Store:
         for line in str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "").splitlines():
             name, sep, value = line.partition(":")
             if sep and name.strip() and value.strip():
-                headers[name.strip()] = value.strip()
+                name, value = name.strip(), value.strip()
+                # Held to the same rule as the form, or this would save a file
+                # that `load` then refuses on every page view.
+                problem = _header_problem(name, value)
+                if problem:
+                    raise CredentialError(f"{settings}: header {name!r} {problem}")
+                headers[name] = value
         creds = Credentials(
             base_url=str(env.get("ANTHROPIC_BASE_URL") or ""),
             auth_kind=AUTH_TOKEN if token else API_KEY,

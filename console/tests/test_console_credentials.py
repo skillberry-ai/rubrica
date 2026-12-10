@@ -205,3 +205,90 @@ def test_a_connection_test_whose_reply_is_not_an_object_fails_without_raising(
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     result = credentials.test(Credentials(secret="x"), "m")
     assert result["ok"] is False and "42" in result["message"]
+
+
+def _write_raw(store, data):
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", [["x"], {}, 7, None])
+def test_a_stored_auth_kind_that_is_not_a_string_falls_back_to_the_auth_token(store, kind):
+    # A list or object here used to raise TypeError out of `load`, which no caller
+    # catches, so the whole console page answered 500.
+    _write_raw(store, {"auth_kind": kind, "secret": "s3cret-token-abcd"})
+    creds = store.load()
+    assert creds.auth_kind == credentials.AUTH_TOKEN
+    assert creds.env() == {"ANTHROPIC_AUTH_TOKEN": "s3cret-token-abcd"}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"x-gw": "a\nB: evil-secret-value"},
+        {"x-gw": "a\rB: evil-secret-value"},
+        {"x-gw": ["evil-secret-value"]},
+        {"x-gw": {"v": "evil-secret-value"}},
+        {"x-gw": 12345},
+        {"x-gw": ""},
+        {"x-gw\nB": "evil-secret-value"},
+        {"x gw": "evil-secret-value"},
+        {"x-gw:": "evil-secret-value"},
+    ],
+)
+def test_a_stored_header_the_form_would_refuse_is_refused_by_name(store, headers):
+    _write_raw(store, {"secret": "s3cret-token-abcd", "headers": headers})
+    with pytest.raises(CredentialError) as err:
+        store.load()
+    message = str(err.value)
+    assert str(store.path) in message
+    assert "x" in message and "gw" in message  # the header's name
+    assert "evil" not in message and "12345" not in message and "s3cret" not in message
+
+
+@pytest.mark.parametrize("kind", [[], {}, ["auth_token"], 1])
+def test_an_auth_kind_of_the_wrong_type_in_the_form_is_the_normal_refusal(store, kind):
+    with pytest.raises(CredentialError, match="auth_kind must be"):
+        store.update({"auth_kind": kind, "secret": "x"})
+
+
+def test_a_header_value_with_a_line_break_in_the_form_is_refused_without_its_value(store):
+    with pytest.raises(CredentialError) as err:
+        store.update({"secret": "ok", "headers": [{"name": "x-gw", "value": "a\nB: evil"}]})
+    assert "x-gw" in str(err.value) and "evil" not in str(err.value)
+
+
+def test_import_refuses_a_custom_header_the_form_would_refuse(store, tmp_path):
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "t",
+                    "ANTHROPIC_CUSTOM_HEADERS": "bad name: evil-value",
+                }
+            }
+        )
+    )
+    with pytest.raises(CredentialError) as err:
+        store.import_claude_settings(settings)
+    assert "bad name" in str(err.value) and "evil" not in str(err.value)
+    assert not store.path.exists()
+
+
+def test_env_custom_headers_have_one_line_per_header_and_nothing_else(store):
+    # Whatever reaches a dispatch went through `load`, so a break can only be a
+    # separator: exactly one fewer than there are headers.
+    store.update(
+        {
+            "secret": "ok",
+            "headers": [{"name": "a", "value": "1"}, {"name": "b", "value": "two words"}],
+        }
+    )
+    _write_raw(store, {**json.loads(store.path.read_text()), "headers": {"a": "1", "c": "x\nD: e"}})
+    with pytest.raises(CredentialError):
+        store.load()
+    _write_raw(store, {"secret": "ok", "headers": {"a": "1", "b": "two words"}})
+    value = store.load().env()["ANTHROPIC_CUSTOM_HEADERS"]
+    assert "\r" not in value
+    assert value.split("\n") == ["a: 1", "b: two words"]
