@@ -676,9 +676,16 @@ def _calibrate(args: argparse.Namespace) -> int:
     Every check that can refuse without running the gate comes first: the two
     directories, then --out, then the pack, then the four task files. So a 2
     costs no gate run, and writes nothing, and a 1 from a task file writes no
-    verdict. A verdict is
-    written only when calibrate() ran, and then its path is printed before the
-    findings, on exit 0 and on exit 1 alike.
+    verdict. A verdict is written only when calibrate() ran, and then its path
+    is printed before the findings, on exit 0 and on exit 1 alike.
+
+    An older verdict at --out is removed once --out has passed its checks,
+    before the pack or any task file is read. So a run that stops at the pack
+    or at a task file leaves no verdict to be read as this run's. This is the
+    pattern of suite/verify_artifacts.py's _verify, where a refusal after a
+    scored run was measured leaving the old score 1.0 in place. A removal that
+    fails is a 2 naming the file, since a verdict that cannot be removed must
+    not be trusted.
     """
     pack_dir = _directory(args.pack, "--pack")
     task_dir = _directory(args.task_dir, "--task-dir")
@@ -686,6 +693,11 @@ def _calibrate(args: argparse.Namespace) -> int:
     out = Path(args.out) if args.out is not None else task_dir / CALIBRATION
     _refuse_task_file(args.out, out, task_dir)
     _refuse_irregular(out)
+    try:
+        out.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"error: could not remove the older verdict {out}: {exc}", file=sys.stderr)
+        return USAGE
     pack = load_pack(pack_dir)
     docs, problems = _read_task(task_dir)
     if problems:
@@ -762,8 +774,8 @@ def _refuse_irregular(out: Path) -> None:
     the whole gate had run.
 
     An `out` that lstat cannot read at all (a parent that is a file, or one this
-    user cannot search) passes here. The write then fails on it, and that is a
-    2 as well.
+    user cannot search) passes here. The removal of an older verdict, which
+    comes next, then fails on it, and that is a 2 as well.
     """
     try:
         mode = os.lstat(out).st_mode
@@ -828,8 +840,14 @@ def _read_task_file(path: Path) -> object:
     because os.fdopen refuses a directory with its own IsADirectoryError, which
     does not say what was wrong.
 
-    The ArtifactError messages are read_json's, word for word, so a missing,
-    non-UTF-8 or malformed file reads the same here as anywhere else.
+    The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
+    malformed file reads the same here as anywhere else. The one difference is
+    where a JSON error is placed in a file that holds a CR. read_json decodes
+    with newline translation, and this decodes the bytes as they are.
+    Measured: for CRLF line ends the line and column agree, and the character
+    offset here counts each CR, so it is the true offset in the file, while
+    read_json's is lower. For lone CR line ends the offset agrees, and the line
+    and column here count only LF as a line end.
     """
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))

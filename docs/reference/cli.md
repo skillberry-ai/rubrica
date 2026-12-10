@@ -355,6 +355,7 @@ task yet.
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
+| An older verdict at `--out` that cannot be removed | 2, naming the file. The gate does not run. |
 
 The two directories, `--out`, the pack and the task files are checked before
 the gate runs. Only an `--out` that cannot be written is found after the gate,
@@ -368,9 +369,12 @@ the verdict keeps that text as it was.
 The verdict is written to a temporary file beside `--out` and then moved into
 place, so a reader finds a whole verdict or none. A symlink at `--out` is
 refused even when it points to a regular file, so neither the link nor its
-target is changed. A run that stops before the gate writes no verdict, and it
-leaves an older verdict at `--out` in place. So read the exit code, not the
-file, to learn whether this run passed.
+target is changed. Once `--out` passes its checks, an older verdict there is
+removed, before the pack or any task file is read. So a run that stops at the
+pack or at a task file leaves no verdict. A run that is refused for its flags,
+such as a `--pack` that is not a directory, stops before that, and it leaves
+an older verdict in place. So read the exit code, not the file, to learn
+whether this run passed.
 
 The pack is code. `calibrate` runs it in the `calibrate` process, with your
 rights. Name only a pack that a person has reviewed; see

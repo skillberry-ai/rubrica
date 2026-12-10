@@ -2771,8 +2771,12 @@ skill invokes the command, and `rb-orchestrate` does not run it.
 
 This matters because nothing makes the gate run. An artifact task passes the
 gate only if a person ran `calibrate` on it and read the exit code. A verdict
-on disk does not prove that the task's current files passed either: a run that
-stops before the gate writes no verdict and leaves an older one in place.
+on disk does not prove that the task's current files passed either. A run
+removes an older verdict before it reads the pack or a task file, so a run
+that stops there leaves none. But a run that is refused for its flags, such as
+a `--pack` that is not a directory, stops before that and leaves the older
+verdict in place. And the files can change after a run writes its verdict:
+nothing ties a verdict to the files it read.
 
 It is parked because no run holds an artifact task yet. No stage writes a
 `task.json`, a reference plan or a pack name, so a `calibrate` stage would have

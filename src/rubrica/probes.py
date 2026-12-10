@@ -62,8 +62,14 @@ class Context:
 
 
 def round_trip(graph: dict, ctx: Context) -> dict:
-    """-> the pack's parse of the pack's rendering of `graph`: the form a real output has."""
-    return ctx.pack.parse(ctx.pack.render(graph, ctx.seed), ctx.seed)
+    """-> the pack's parse of the pack's rendering of `graph`: the form a real output has.
+
+    The pack renders a copy. `graph` is often a reference: calibrate compares
+    it with its own round trip, and mute, fabricate and each wrong probe are
+    built from reference_a's. A render that changed its argument would change
+    the reference under both.
+    """
+    return ctx.pack.parse(ctx.pack.render(copy.deepcopy(graph), ctx.seed), ctx.seed)
 
 
 def falsify(graph: dict, assertion: dict, ctx: Context) -> dict:
@@ -137,7 +143,9 @@ def _drop(graph: dict, ids: Iterable[str]) -> dict:
     return out
 
 
-def _cut(graph: dict, ids: Iterable[str], kinds: Iterable[str], into=None) -> dict:
+def _cut(
+    graph: dict, ids: Iterable[str], kinds: Iterable[str], into: Iterable[str] | None = None
+) -> dict:
     """-> a copy of `graph` without the edges of `kinds` that leave `ids`.
 
     With `into`, only the edges that also end at one of those ids go.

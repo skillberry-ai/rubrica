@@ -150,9 +150,11 @@ If a model answered that question, it would read the task's outputs and grade
 them. That brings back the judgment the gate exists to check. A model that
 misread what the task asks could misread a probe in the same way. The gate
 would then pass a task that it should refuse. So the gate is code. The
-artifact verifier scores each output, and code builds each probe: one method
-per assertion kind, with a fixed order of candidate edits. No model is called,
-and no choice is left to one.
+artifact verifier scores each output, and code builds each probe. `fabricate`
+and each `wrong_<id>` come from one method per assertion kind, and each method
+tries its edits in a fixed order. `empty` and `mute` each follow one fixed
+rule, and `echo` comes from the pack's own code. No model is called, and no
+choice is left to one.
 
 The probes are deterministic. They use no clock, no random state and no
 network, and they iterate in graph order, never in set order. So two runs over

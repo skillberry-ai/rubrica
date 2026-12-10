@@ -199,6 +199,15 @@ def test_a_module_that_fails_to_import_is_a_pack_error(tmp_path):
     assert "RuntimeError" in str(raised.value)
 
 
+def test_a_module_that_calls_sys_exit_at_import_is_a_pack_error(tmp_path):
+    """SystemExit is not an Exception, so it is named: without the catch it ended the caller."""
+    root = copy_toy_pack(tmp_path / "pack")
+    (root / "parse_output.py").write_text("import sys\n\nsys.exit(0)\n", encoding="utf-8")
+    with pytest.raises(PackError, match=re.escape("parse_output.py")) as raised:
+        load_pack(root)
+    assert "importing it raised SystemExit: 0" in str(raised.value)
+
+
 def test_a_module_missing_its_function_is_a_pack_error(tmp_path):
     root = copy_toy_pack(tmp_path / "pack")
     path = root / "render_output.py"
@@ -212,7 +221,10 @@ def test_a_module_missing_its_function_is_a_pack_error(tmp_path):
 def test_single_valued_edges_must_be_a_list_of_strings(tmp_path):
     root = copy_toy_pack(tmp_path / "pack")
     _edit_target(root, lambda t: t.update(single_valued_edges="blocks"))
-    with pytest.raises(PackError, match="single_valued_edges"):
+    # The reason, not the key alone: tmp_path is named after this test, so the
+    # path in the message already holds "single_valued_edges".
+    reason = "target.json: single_valued_edges is not a list of edge kinds"
+    with pytest.raises(PackError, match=re.escape(reason)):
         load_pack(root)
 
 

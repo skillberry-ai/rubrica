@@ -359,6 +359,31 @@ def test_a_pack_render_that_raises_is_a_finding_not_an_exception(tmp_path):
     assert "fabricate <= mute" not in [c["check"] for c in verdict["checks"]]
 
 
+def _render_exits(code):
+    """(old, new) for _edited_pack: the toy render calls sys.exit(code) on an item with no area."""
+    return (
+        "    lines = []\n",
+        '    if "area" not in record["fields"]:\n'
+        "        import sys\n"
+        f"        sys.exit({code})\n"
+        "    lines = []\n",
+    )
+
+
+def test_a_pack_render_that_calls_sys_exit_is_a_finding(tmp_path):
+    """SystemExit is not an Exception. Measured before it was caught: it ended the command."""
+    pack = _edited_pack(tmp_path, "render_output.py", *_render_exits(0))
+    verdict, findings = _calibrate(pack, tmp_path)
+    assert findings == [
+        ("task.json", "mute: the pack's render raised SystemExit: 0"),
+        ("task.json", "echo: the pack's render raised SystemExit: 0"),
+    ]
+    for name in ("mute", "echo"):
+        probe = _probe(verdict, name)
+        assert probe["built"] is False
+        assert probe["reason"] == "the pack's render raised SystemExit: 0"
+
+
 def test_probes_from_an_unreadable_reference_a_are_not_built(tmp_path):
     """This copy's renderer raises on an item with an owner, which only reference_a has.
 

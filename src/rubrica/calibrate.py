@@ -9,9 +9,11 @@ the seed (`echo`), reference_a with every forbidden structure added
 (`wrong_<id>`). The task passes when both references score 1.0 and every probe
 stays within its limit.
 
-Every graph is scored in the form the pack reads it back: the pack renders the
-graph to files and parses the files. So each probe also tests the parser. The
-probes start from reference_a's round trip, the form a real output has.
+Every graph is scored in the form the pack reads it back, so each probe also
+tests the parser. `empty` is the parse of no files. Every other graph is first
+rendered to files by the pack, and then the files are parsed. `mute`,
+`fabricate` and each `wrong_<id>` start from reference_a's round trip, the form
+a real output has.
 
 The result is a verdict (schema/calibration-0.1.json) and a list of findings.
 A finding is (file, message), and the file is one of TASK_FILES: the file a
@@ -57,8 +59,10 @@ def calibrate(
 
     `references` maps "reference_a" and "reference_b" to record graphs. When
     the verifier refuses the task, or either reference, the verdict has no
-    probes: every probe is scored with the task and built from a reference, so
-    no score could be trusted.
+    probes. Every probe is scored with the task, the verifier cannot score a
+    reference it refuses, and mute, fabricate and each wrong probe are built
+    from reference_a. empty and echo are built from no reference, and they
+    are not scored on their own either: the task fails in any case.
     """
     verdict = {
         "schema_version": SCHEMA_VERSION,
@@ -295,13 +299,18 @@ def _guarded(pack: Pack) -> Pack:
     probe that called the function. A pack function that raises ProbeError
     itself is a pack bug too, and it is reported as one, not as a probe that
     cannot be built.
+
+    SystemExit is caught too, though it is not an Exception. Measured before
+    it was: a render that called sys.exit(0) made `rubrica calibrate` exit 0
+    with empty stdout and no verdict, and sys.exit(1) gave a 1 with empty
+    stdout. KeyboardInterrupt is not caught, so Ctrl-C still stops the run.
     """
 
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
             try:
                 return function(*args)
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
 
         return call

@@ -1246,6 +1246,13 @@ its `type` and its `fields`, with no id yet.
   would then be stale. A stale count costs a validity penalty, so the probe
   would score low for the wrong reason.
 
+The order of the records in `parse`'s output matters, because some probes
+pick a record by its place in that order. `mute` keeps the first record of the
+main type. A probe that makes a new record copies the fields of the first
+record of that type. A probe that takes records out of a selection takes the
+last selected record first. So a pack's `parse` should list the records in a
+canonical order: for example, the most typical record of the main type first.
+
 `single_valued_edges` is an optional key of `target.json`: a list of the edge
 kinds of which a record has at most one. The verifier ignores the key, since a
 target's keys are open. When a probe adds an edge of such a kind, it first
@@ -1297,8 +1304,11 @@ and it holds each score to a fixed threshold. Its keys:
 - `ok`: true exactly when the gate has no findings.
 
 When the verifier refuses the task or either reference, the verdict has no
-probes and no checks, and `ok` is false. Every probe is scored with the task
-and built from a reference, so no score could be trusted.
+probes and no checks, and `ok` is false. Every probe is scored with the task,
+and the verifier cannot score a reference it refuses. `mute`, `fabricate` and
+each `wrong_<id>` are built from `reference_a`. `empty` and `echo` are built
+from no reference, but they are not scored on their own either. The task
+fails in each case.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and in no `validate.STAGE_ARTIFACTS`
 entry,** because no stage writes it yet. So `validate_artifact(path,

@@ -205,6 +205,32 @@ def _edited_pack(tmp_path, name, old, new):
     return load_pack(root)
 
 
+def test_round_trip_leaves_its_input_unchanged_when_render_changes_it(tmp_path):
+    """Most probes are built from a reference's round trip, so a render must not edit the reference.
+
+    This copy's renderer writes its files, then deletes a key, appends to a
+    list field and removes every edge of the graph it was given.
+    """
+    old = "    return files\n"
+    new = (
+        '    for record in graph["records"]:\n'
+        '        record["fields"].pop("area", None)\n'
+        '        record["fields"].setdefault("tags", []).append("rendered")\n'
+        '    graph["edges"].clear()\n' + old
+    )
+    pack = _edited_pack(tmp_path, "render_output.py", old, new)
+    g = _graph(
+        _item("i1", area="north", tags=["a"]),
+        _item("i2", area="south"),
+        edges=[("i1", "i2", "needs")],
+    )
+    before = copy.deepcopy(g)
+    back = round_trip(g, _ctx(pack))
+    assert g == before
+    assert _fields(back, "i1")["area"] == "north"
+    assert _edges(back) == [("i1", "i2", "needs")]
+
+
 def test_a_candidate_the_verifier_cannot_read_is_skipped(tmp_path):
     """A parse with a problem whose rule the target does not price cannot be scored: it is skipped.
 

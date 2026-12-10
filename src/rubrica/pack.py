@@ -121,6 +121,12 @@ def _import(path: Path) -> ModuleType:
     That lookup is what the path's digest protects: two packs both have a
     `render_output.py`, and under one shared name the second would replace the
     first there.
+
+    SystemExit is caught with the rest, though it is not an Exception.
+    Measured before it was: a module that called sys.exit(0) as it was
+    imported made `rubrica calibrate` exit 0 with no output, and sys.exit(1)
+    gave a 1 with empty stdout. KeyboardInterrupt is not caught, so Ctrl-C
+    still stops the load.
     """
     digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
     name = f"rubrica_pack_{digest}_{path.stem}"
@@ -129,7 +135,7 @@ def _import(path: Path) -> ModuleType:
     sys.modules[name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         sys.modules.pop(name, None)
         raise PackError(f"{path}: importing it raised {type(exc).__name__}: {exc}") from exc
     return module

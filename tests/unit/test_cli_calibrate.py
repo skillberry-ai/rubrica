@@ -28,7 +28,15 @@ from rubrica.calibrate import TASK_FILES
 from rubrica.cli import main
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import TOY_PACK, copy_toy_pack, fact
-from tests.unit.test_calibrate import R1, R2, R3, _references, _render_raises, _task
+from tests.unit.test_calibrate import (
+    R1,
+    R2,
+    R3,
+    _references,
+    _render_exits,
+    _render_raises,
+    _task,
+)
 from tests.unit.test_probes_falsify import SEED, _edited_pack, _graph, _item
 
 _running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -280,6 +288,32 @@ def test_a_message_with_a_newline_is_printed_on_one_line(tmp_path, capsys):
     assert mute["reason"] == "the pack's render raised ValueError: i1 has no area\n  and no tags"
 
 
+def _exiting_pack(code):
+    """-> a case whose pack copy calls sys.exit(code) while it renders an item with no area."""
+
+    def build(tmp_path):
+        pack = _edited_pack(tmp_path, "render_output.py", *_render_exits(code))
+        return pack.root, _task_dir(tmp_path)
+
+    return build
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code):
+    """Measured before SystemExit was caught: exit 0 or 1, with empty stdout and no verdict."""
+    pack, d = _exiting_pack(code)(tmp_path)
+    exit_code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert exit_code == 1, captured
+    said = f"the pack's render raised SystemExit: {code}"
+    assert _lines(captured.out) == [
+        str(d / "calibration.json"),
+        _finding(d, "task.json", f"echo: {said}"),
+        _finding(d, "task.json", f"mute: {said}"),
+    ]
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
 def _reach_with_nothing_to_reach(tmp_path):
     """r4: some item reaches all items in area docs, and no item is in area docs.
 
@@ -341,6 +375,7 @@ _EXIT_1_CASES = {
     **{f"{name} not an object": _not_an_object(name) for name in TASK_FILES},
     "a seed failing its schema": _seed_without_version,
     "a pack message with a newline": _newline_pack,
+    "a pack render that calls sys.exit(0)": _exiting_pack(0),
     "a reach that cannot be made false": _reach_with_nothing_to_reach,
 }
 
@@ -504,8 +539,22 @@ def _renderer_raises_on_import(root):
     return "render_output.py"
 
 
+def _renderer_exits_on_import(root):
+    """sys.exit(0): before SystemExit was caught, the command exited 0 with no output at all."""
+    path = root / "render_output.py"
+    path.write_text(path.read_text(encoding="utf-8") + "\nimport sys\n\nsys.exit(0)\n", "utf-8")
+    return "render_output.py"
+
+
 @pytest.mark.parametrize(
-    "breakage", [_without_parser, _target_not_json, _target_refused, _renderer_raises_on_import]
+    "breakage",
+    [
+        _without_parser,
+        _target_not_json,
+        _target_refused,
+        _renderer_raises_on_import,
+        _renderer_exits_on_import,
+    ],
 )
 def test_a_broken_pack_is_2(tmp_path, capsys, breakage):
     root = copy_toy_pack(tmp_path / "pack")
@@ -726,3 +775,65 @@ def test_an_unknown_outcome_class_is_a_usage_error(tmp_path, capsys):
     _usage_error(captured)
     assert "--outcome-class" in captured.err
     assert not (d / "calibration.json").exists()
+
+
+# --- an older verdict at --out --------------------------------------------------
+# S1's verifier measured the defect these pin: a refusal after a scored run left
+# the old score 1.0 in place, to be read as this run's.
+
+
+def _passed_once(tmp_path, *extra):
+    """-> the task directory, after a run that passed and wrote its verdict."""
+    d = _task_dir(tmp_path)
+    assert _run(TOY_PACK, d, *extra) == 0
+    return d
+
+
+def test_an_older_verdict_is_removed_when_a_task_file_is_unusable(tmp_path, capsys):
+    d = _passed_once(tmp_path)
+    assert read_json(d / "calibration.json")["ok"] is True
+    capsys.readouterr()
+    (d / "task.json").write_text('{"contract": ', encoding="utf-8")
+    code = _run(TOY_PACK, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    (line,) = _lines(captured.out)
+    assert line.startswith(_finding(d, "task.json", "malformed JSON in "))
+    assert not (d / "calibration.json").exists()
+
+
+def test_an_older_verdict_is_removed_when_the_pack_does_not_load(tmp_path, capsys):
+    out = tmp_path / "verdict.json"
+    d = _passed_once(tmp_path, "--out", str(out))
+    assert read_json(out)["ok"] is True
+    capsys.readouterr()
+    root = copy_toy_pack(tmp_path / "pack")
+    blamed = _without_parser(root)
+    code = _run(root, d, "--out", str(out))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert blamed in captured.err
+    assert not out.exists()
+
+
+def test_an_older_verdict_that_cannot_be_removed_is_2_naming_it(tmp_path, capsys):
+    """A verdict that cannot be removed must not be trusted, so the gate does not run."""
+    if _running_as_root:
+        pytest.skip(_ROOT_SKIP)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    out = locked / "verdict.json"
+    d = _passed_once(tmp_path, "--out", str(out))
+    capsys.readouterr()
+    before = out.read_bytes()
+    locked.chmod(0o555)
+    try:
+        code = _run(TOY_PACK, d, "--out", str(out))
+    finally:
+        locked.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"could not remove the older verdict {out}" in captured.err
+    assert out.read_bytes() == before
