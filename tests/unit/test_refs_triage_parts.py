@@ -204,6 +204,79 @@ def test_a_malformed_adoptions_file_does_not_fabricate_a_second_finding(tmp_path
     assert findings[0].artifact == run.adoptions
 
 
+def _orphan_adoption_run(tmp_path):
+    """A staged run whose catalogue holds one adopted, slice-less candidate
+    and a valid 00-adoptions.json admitting it -- the fixture the shape tests
+    below then break, one shape at a time."""
+    run = _staged_run(tmp_path)
+    catalogue = read_json(run.catalogue)
+    catalogue["candidates"].append(
+        {"candidate_id": "orphan-cand", "origin": "projection", "admissible": True}
+    )
+    write_json(run.catalogue, catalogue)
+    adoption = {
+        "candidate_id": "orphan-cand",
+        "disposition": {
+            "candidate_id": "orphan-cand",
+            "disposition": "admit",
+            "reason": "structural acceptance passed",
+            "authority": "human",
+        },
+        "projection_id": "prj-1",
+        "closed_deficiency_ids": ["def-1"],
+    }
+    document = {"schema_version": "0.1", "run_id": catalogue["run_id"], "adoptions": [adoption]}
+    write_json(run.adoptions, document)
+    return run, document, adoption
+
+
+def test_the_orphan_adoption_fixture_is_clean_before_it_is_broken(tmp_path):
+    """The shape tests below are only attributable if the unbroken fixture
+    reports nothing."""
+    run, _, _ = _orphan_adoption_run(tmp_path)
+    assert refs.check_disposition_parts(run) == []
+
+
+def _assert_one_finding_naming_adoptions(run):
+    findings = refs.check_disposition_parts(run)
+    assert len(findings) == 1, findings
+    assert findings[0].artifact == run.adoptions
+    assert not any(
+        f.artifact == run.dispositions_dir or f.artifact.parent == run.dispositions_dir
+        for f in findings
+    )
+
+
+def test_a_top_level_array_adoptions_file_is_one_finding_naming_that_file(tmp_path):
+    """Parses, but is not an object: the parse failure's treatment, not
+    silence followed by a 'no disposition' finding against 00-dispositions/."""
+    run, _, adoption = _orphan_adoption_run(tmp_path)
+    write_json(run.adoptions, [adoption])
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_a_non_list_adoptions_key_is_one_finding_naming_that_file(tmp_path):
+    run, document, _ = _orphan_adoption_run(tmp_path)
+    document["adoptions"] = "x"
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_a_non_object_adoption_entry_is_one_finding_naming_that_file(tmp_path):
+    run, document, _ = _orphan_adoption_run(tmp_path)
+    document["adoptions"] = ["x"]
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_an_adoption_entry_without_a_string_candidate_id_names_that_file(tmp_path):
+    run, document, adoption = _orphan_adoption_run(tmp_path)
+    adoption["candidate_id"] = ["orphan-cand"]
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+    assert refs.check_disposition_parts(run)[0].pointer == "/adoptions/0/candidate_id"
+
+
 # ---------------------------------------------------------------------------
 # check_objective
 # ---------------------------------------------------------------------------

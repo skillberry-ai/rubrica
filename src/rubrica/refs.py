@@ -986,13 +986,61 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
             out.append(Finding(run.adoptions, "refs", "", str(exc)))
             adoptions_doc = None
             adoptions_unreadable = True
-        if isinstance(adoptions_doc, dict):
-            for adoption in _as_list(adoptions_doc.get("adoptions")):
+        # A file that parses but has the wrong shape is the same defect as one
+        # that does not parse, and gets the same treatment: a finding naming
+        # this file, and clause 4 held back. Skipping it in silence once let
+        # clause 4 report the adopted candidate as having no disposition,
+        # naming 00-dispositions/ for a defect that lives here -- while
+        # triage-seal named this file over the same bytes. Like the seal, one
+        # bad entry makes the whole file unusable: its good entries are not
+        # counted, since a file we cannot fully read is not a record we trust.
+        shape_findings: list[Finding] = []
+        if adoptions_doc is not None and not isinstance(adoptions_doc, dict):
+            shape_findings.append(
+                Finding(
+                    run.adoptions,
+                    "refs",
+                    "",
+                    f"expected a JSON object, found {adoptions_doc!r}",
+                )
+            )
+        elif isinstance(adoptions_doc, dict):
+            raw_adoptions = adoptions_doc.get("adoptions")
+            if raw_adoptions is not None and not isinstance(raw_adoptions, list):
+                shape_findings.append(
+                    Finding(
+                        run.adoptions,
+                        "refs",
+                        "/adoptions",
+                        f"adoptions is {raw_adoptions!r}, not a list",
+                    )
+                )
+            for index, adoption in enumerate(_as_list(raw_adoptions)):
                 if not isinstance(adoption, dict):
-                    continue
-                cid = _str_or_none(adoption.get("candidate_id"))
-                if cid is not None:
-                    rulings.setdefault(cid, []).append((run.adoptions, adoption))
+                    shape_findings.append(
+                        Finding(
+                            run.adoptions,
+                            "refs",
+                            f"/adoptions/{index}",
+                            f"expected a JSON object, found {adoption!r}",
+                        )
+                    )
+                elif _str_or_none(adoption.get("candidate_id")) is None:
+                    shape_findings.append(
+                        Finding(
+                            run.adoptions,
+                            "refs",
+                            f"/adoptions/{index}/candidate_id",
+                            f"candidate_id is {adoption.get('candidate_id')!r}, not a string",
+                        )
+                    )
+        if shape_findings:
+            out.extend(shape_findings)
+            adoptions_unreadable = True
+        elif isinstance(adoptions_doc, dict):
+            for adoption in _as_list(adoptions_doc.get("adoptions")):
+                cid = adoption["candidate_id"]
+                rulings.setdefault(cid, []).append((run.adoptions, adoption))
 
     # Clause 3: no candidate ruled twice across parts and adoptions.
     for cid in sorted(cid for cid, entries in rulings.items() if len(entries) > 1):
