@@ -492,6 +492,12 @@ artifacts that validate and mean nothing.
    good as you choose to make it. Keep it about your own world: a rationale
    that mentions another scenario is the fan-out leak section 1 describes.
 
+**The files at your own output paths may already be your earlier output from a
+previous dispatch; read each one before you write it, then overwrite it.**
+`seed.json`, `expected.json` and `rationale.md` under
+`04-instances/<scenario_id>/` can exist when you are re-dispatched, and the
+`Write` tool refuses to replace a file this session has not read.
+
 ## 4. Invariants
 
 1. `expected.discriminating_fact` is the scenario's, **copied verbatim** --

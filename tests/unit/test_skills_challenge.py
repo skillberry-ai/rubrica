@@ -338,3 +338,36 @@ def test_the_verdict_table_row_for_an_understated_depth_scopes_its_absolute():
             "can each warrant a genuine re-seed on the same scenario, and a cell read as "
             f"governing downgrades one of those to accept:\n{row}"
         )
+
+
+def test_method_says_to_read_an_earlier_verdict_before_overwriting_it():
+    """A re-dispatch must read its own earlier output before replacing it.
+
+    On a re-dispatch `05-verdicts/<scenario_id>.json` can already exist from the
+    previous pass, and the harness's `Write` tool refuses to replace a file the
+    session has not read, so a stage the prompt never warned spent its turns
+    recovering after the expensive work was done. Only the prompt half is here;
+    marking a re-judgment in the artifact is the fix parked in limitations.md
+    ("A re-challenge is indistinguishable from a first challenge").
+
+    Scoped to one Method paragraph, since "read", "write" and "dispatch" each
+    turn up all over the file. Measured both ways in a /tmp copy under
+    RUBRICA_SKILLS_DIR: red with the paragraph deleted, green with it reworded
+    to "A verdict from a prior pass may be sitting where you write; look at it
+    first, then replace it".
+    """
+    earlier = ("earlier", "previous", "prior", "last")
+    redispatch = ("dispatch", "run", "pass")
+    replaces = ("overwrite", "replace", "write over")
+    ruled = [
+        para
+        for para in paragraphs(_method_body())
+        if any(word in para.lower() for word in earlier)
+        and any(word in para.lower() for word in redispatch)
+        and any(word in para.lower() for word in ("read", "open", "look at"))
+        and any(word in para.lower() for word in replaces)
+    ]
+    assert ruled, (
+        "no Method paragraph says the stage's own output may already exist from an earlier "
+        "dispatch and must be read before it is overwritten"
+    )

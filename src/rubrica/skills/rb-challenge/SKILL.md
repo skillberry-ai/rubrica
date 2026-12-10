@@ -405,6 +405,13 @@ worth nothing at all unless steps 1 to 3 finished first.
    intent to tighten, specifically enough to act on, because there is no
    second round in which to clarify what you meant.
 
+**The file at your own output path may already be your earlier output from a
+previous dispatch; read it before you write, then overwrite it.**
+`05-verdicts/<scenario_id>.json` can exist when you are re-dispatched, and the
+`Write` tool refuses to replace a file this session has not read. Read it only
+once step 4 is done, so it cannot steer your judgment, and then overwrite it
+with the verdict this dispatch reached.
+
 ## 4. Invariants
 
 1. `scenario_id` matches the directory the instance lives in, and the file
