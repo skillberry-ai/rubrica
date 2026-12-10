@@ -134,6 +134,41 @@ def read_progress(log: Path) -> Progress:
     return progress
 
 
+# Every RUBRICA_* setting scripts/dispatch-stage.sh documents in its header
+# ("# Environment:") falls into exactly one of the three tuples below, and
+# tests/test_console_dispatch.py fails when the header names one that does not.
+#
+# Cleared before every dispatch, then set only when the UI asked for it: an
+# inherited value from the shell the server was started in would quietly change
+# a dispatch the UI did not ask for. Some of these do worse than change it: a
+# leftover RUBRICA_TIMEOUT kills every dispatch with exit 124, either
+# RUBRICA_PRINT_* makes every dispatch "succeed" without calling the model, and
+# RUBRICA_NO_SANDBOX turns the sandbox off with nothing in the UI saying so.
+CLEARED_SETTINGS = (
+    "RUBRICA_BUDGET",
+    "RUBRICA_FINDINGS_FILE",
+    "RUBRICA_RESEED",
+    "RUBRICA_REJECT",
+    "RUBRICA_TIMEOUT",
+    "RUBRICA_PRINT_SETTINGS",
+    "RUBRICA_PRINT_TRANSCRIPT",
+    "RUBRICA_NO_SANDBOX",
+)
+
+# Passed through from the server's shell on purpose, each for its own reason.
+INHERITED_SETTINGS = (
+    # Can only make a dispatch stricter (refuse rather than run unsandboxed).
+    "RUBRICA_REQUIRE_SANDBOX",
+    # Where the dispatched harness keeps its config; the owner's choice of machine layout.
+    "RUBRICA_CC_HOME",
+    # jobs.py pins the skills folder on purpose, so it must reach the script.
+    "RUBRICA_SKILLS_DIR",
+)
+
+# Always overwritten by env_for itself, so an inherited value never survives.
+SET_SETTINGS = ("RUBRICA_LAB", "RUBRICA_MODEL", "RUBRICA_EFFORT")
+
+
 def env_for(
     *,
     credentials: dict[str, str],
@@ -153,9 +188,8 @@ def env_for(
     env["RUBRICA_LAB"] = str(lab)
     env["RUBRICA_MODEL"] = model
     env["RUBRICA_EFFORT"] = effort
-    # Cleared, then set only when asked for: an inherited value from the shell the
-    # server was started in would quietly change a dispatch the UI did not ask for.
-    for key in ("RUBRICA_BUDGET", "RUBRICA_FINDINGS_FILE", "RUBRICA_RESEED", "RUBRICA_REJECT"):
+    # Cleared, then set only when asked for; CLEARED_SETTINGS says why.
+    for key in CLEARED_SETTINGS:
         env.pop(key, None)
     if budget:
         env["RUBRICA_BUDGET"] = budget

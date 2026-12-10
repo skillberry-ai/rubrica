@@ -5,9 +5,14 @@ monitor or turns the poll into a 500. Every malformed line must be skipped."""
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
-from rubrica_console.dispatch import read_progress
+from rubrica_console import dispatch
+from rubrica_console.dispatch import env_for, read_progress
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "dispatch-stage.sh"
 
 
 def _write(tmp_path, *lines):
@@ -80,3 +85,67 @@ def test_log_that_is_a_directory_gives_empty_progress(tmp_path):
     assert progress.turns == 0
     assert progress.cost is None
     assert progress.finished is False
+
+
+_NEWLY_CLEARED = (
+    "RUBRICA_TIMEOUT",
+    "RUBRICA_PRINT_SETTINGS",
+    "RUBRICA_PRINT_TRANSCRIPT",
+    "RUBRICA_NO_SANDBOX",
+)
+
+
+def _env(tmp_path):
+    return env_for(credentials={}, lab=tmp_path / "lab", model="sonnet", effort="medium")
+
+
+@pytest.mark.parametrize("name", _NEWLY_CLEARED)
+def test_leftover_dispatch_setting_from_the_shell_does_not_reach_the_dispatch(
+    tmp_path, monkeypatch, name
+):
+    # A leftover export in the server's shell would otherwise kill (TIMEOUT), fake
+    # (PRINT_*) or unsandbox (NO_SANDBOX) every dispatch the console starts.
+    monkeypatch.setenv(name, "1")
+    assert name not in _env(tmp_path)
+
+
+def test_deliberately_inherited_settings_still_reach_the_dispatch(tmp_path, monkeypatch):
+    for name in dispatch.INHERITED_SETTINGS:
+        monkeypatch.setenv(name, "kept")
+    env = _env(tmp_path)
+    for name in dispatch.INHERITED_SETTINGS:
+        assert env.get(name) == "kept"
+
+
+def _header_settings(text):
+    # The names documented under "# Environment:" in the script header, one per
+    # "#   RUBRICA_NAME" line; the header ends at the first non-comment line.
+    header = text.split("\nset -euo pipefail", 1)[0]
+    return set(re.findall(r"^#   (RUBRICA_[A-Z_]+)", header, flags=re.MULTILINE))
+
+
+def _unaccounted(text):
+    known = (
+        set(dispatch.CLEARED_SETTINGS)
+        | set(dispatch.INHERITED_SETTINGS)
+        | set(dispatch.SET_SETTINGS)
+    )
+    return sorted(_header_settings(text) - known)
+
+
+def test_every_setting_the_dispatch_script_documents_is_accounted_for():
+    # A setting added to dispatch-stage.sh's header must be put in one of the
+    # three tuples in dispatch.py, or a leftover export of it reaches every
+    # console dispatch unexamined.
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert len(_header_settings(text)) >= 10, "header parse found too few names"
+    assert _unaccounted(text) == []
+
+
+def test_header_parity_check_catches_a_new_setting():
+    # Measured once in the red direction: a header line naming an unknown setting
+    # must be reported, or the parity test above is vacuous.
+    text = _SCRIPT.read_text(encoding="utf-8").replace(
+        "#   RUBRICA_LAB ", "#   RUBRICA_FAKE     a setting no tuple knows\n#   RUBRICA_LAB ", 1
+    )
+    assert _unaccounted(text) == ["RUBRICA_FAKE"]

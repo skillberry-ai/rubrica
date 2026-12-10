@@ -256,6 +256,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_MODEL` | `sonnet` | the dispatch's model |
 | `RUBRICA_EFFORT` | `medium` | the dispatch's effort |
 | `RUBRICA_BUDGET` | unset — no ceiling at all | `--max-budget-usd`; see the cost part below for why it has no default |
+| `RUBRICA_TIMEOUT` | unset — no time limit | wall-clock limit for the dispatch, in whole seconds; see "A time limit" below |
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
@@ -336,6 +337,35 @@ The audit is `./scripts/audit-reads.sh <transcript>`: it prints every file tool
 call and every Bash line the dispatch made, for reading against the stage's
 Contract `reads`. §6 is why that is the only instrument there is, rather than
 housekeeping.
+
+### A time limit
+
+Without one, a hung model call blocks the run forever. Set `RUBRICA_TIMEOUT` to a
+whole number of seconds and the script stops the dispatch once it has run that
+long:
+
+```bash
+RUBRICA_TIMEOUT=1800 ./scripts/dispatch-stage.sh extract "$RUN" api-json
+```
+
+When the limit is reached, the dispatched `claude` **and every process it
+started** (a `rubrica check-refs` it was running, say) get `TERM`, then `KILL`
+after a five-second grace if anything is left. The closing summary then opens with
+a `dispatch  TIMED OUT` line, and the script exits `124`, the code GNU `timeout`
+uses. It is neither `1` nor `2` on purpose: a `1` promises findings on stdout and a
+`2` an unreadable run, and a killed dispatch is neither. Anything the stage wrote
+before it was killed may be partial, so run the gates before reading it as a
+stage defect.
+
+Leave the variable unset (or empty) for no limit, which is the default. A value
+that is not a whole number above `0` (`abc`, `0`, `1.5`), or is longer than nine
+digits, is refused with exit `2` before anything is dispatched. It does not rely
+on the `timeout` command, which macOS may not have.
+
+Cancelling still works with a limit set. Ctrl-C, or the console's Cancel, stops
+the dispatched `claude` and everything it started straight away (`TERM`, then
+`KILL` after the same five-second grace), rather than leaving it running until the
+limit is reached.
 
 ### What a dispatch cost
 

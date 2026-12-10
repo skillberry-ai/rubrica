@@ -44,7 +44,9 @@ Measured in every direction before committing:
 import json
 import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -717,6 +719,13 @@ printf '%s\\n' "${CLAUDE_CODE_MAX_OUTPUT_TOKENS-UNSET}" >> "$STUB_ENV_RECORD"
 # the retry test invokes the stub twice with only the last call under assertion.
 printf '%s\\0' "$@" > "$STUB_ARGV_RECORD"
 echo "{\\"stub_attempt\\": \\"${STUB_ATTEMPT:-1}\\"}"
+# A hung dispatch, for the RUBRICA_TIMEOUT tests: start a child that ignores TERM
+# (so only the KILL step can end it), record both pids, and wait on the child.
+if [ -n "${STUB_SLEEP:-}" ]; then
+  ( trap '' TERM; exec sleep "$STUB_SLEEP" ) &
+  printf '%s %s\\n' "$$" "$!" > "$STUB_PIDS_RECORD"
+  wait
+fi
 # The closing summary reads the cost out of the transcript, so the stub has to
 # emit the line a real `--output-format stream-json` dispatch ends with. Two ways
 # to withhold it, because they fail the summary differently: STUB_NO_RESULT=1
@@ -1140,6 +1149,141 @@ def test_a_transcript_truncated_mid_stream_does_not_take_the_exit_code_with_it(t
     proc, _ = _dispatch_with_stub_claude(tmp_path, "propose", str(run), run=run, STUB_TRUNCATED="1")
     assert proc.returncode == 0
     assert _summary_field(proc, "cost")
+
+
+# ---------------------------------------------------------------------------
+# The wall-clock limit: a hung dispatch must not block a run forever.
+#
+# Margins are wide on purpose: the stub hangs for 60s and the limit is 1s, so the
+# kill (1s, plus at most the script's 5s grace before KILL) lands far inside the
+# 30s ceiling these tests allow, and a slow machine cannot make them flaky.
+# ---------------------------------------------------------------------------
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # pid reused by someone else's process
+        return True
+    return True
+
+
+def test_a_dispatch_past_the_timeout_is_killed_with_its_children(tmp_path):
+    """The stub's child ignores TERM, so only a KILL sent to the whole process
+    group ends it: killing just the `claude` parent would leave it running."""
+    run = tmp_path / "run"
+    run.mkdir()
+    pids_record = tmp_path / "stub-pids.txt"
+    start = time.monotonic()
+    proc, _ = _dispatch_with_stub_claude(
+        tmp_path,
+        "propose",
+        str(run),
+        run=run,
+        expect_exit=124,
+        RUBRICA_TIMEOUT="1",
+        STUB_SLEEP="60",
+        STUB_PIDS_RECORD=str(pids_record),
+    )
+    elapsed = time.monotonic() - start
+    assert elapsed < 30, f"the dispatch was not cut short: {elapsed:.1f}s"
+    assert "TIMED OUT" in _summary_field(proc, "dispatch")
+    parent, child = (int(p) for p in pids_record.read_text(encoding="utf-8").split())
+    # Reaping by init can lag the kill by a moment; poll briefly rather than race.
+    deadline = time.monotonic() + 5
+    while (_alive(parent) or _alive(child)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _alive(parent), "the stub claude outlived the timeout"
+    assert not _alive(child), "a child the stub claude started outlived the timeout"
+
+
+def test_a_dispatch_that_finishes_inside_the_timeout_is_unaffected(tmp_path):
+    """A limit set and not reached changes nothing: exit 0, the cost read from the
+    transcript, no TIMED OUT line -- and the watchdog does not hold the script open
+    until its own sleep ends."""
+    run = tmp_path / "run"
+    run.mkdir()
+    start = time.monotonic()
+    proc, _ = _dispatch_with_stub_claude(
+        tmp_path, "propose", str(run), run=run, RUBRICA_TIMEOUT="60", STUB_COST="0.5"
+    )
+    assert time.monotonic() - start < 30
+    assert "0.5" in _summary_field(proc, "cost")
+    assert "TIMED OUT" not in proc.stdout
+    assert _summary_field_or_none(proc, "dispatch") is None
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_cancelling_a_dispatch_under_a_timeout_kills_it_at_once(tmp_path, signum):
+    """The console's Cancel is `killpg(SIGTERM)` on the script's session, and
+    Ctrl-C is SIGINT to the terminal's foreground group. The timeout puts `claude`
+    in a group of its own, out of reach of both, so the script has to pass the
+    signal on -- otherwise `claude` keeps running until the watchdog fires.
+
+    The limit is 60s and the stub would hang 120s, so a pass here (the stub's
+    TERM-ignoring child is dead inside 30s) cannot be the watchdog's doing."""
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "claude"
+    stub.write_text(STUB_CLAUDE, encoding="utf-8")
+    stub.chmod(0o755)
+    run = tmp_path / "run"
+    run.mkdir()
+    lab = tmp_path / "lab"
+    pids_record = tmp_path / "stub-pids.txt"
+    base = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_MAX_OUTPUT_TOKENS"}
+    proc = subprocess.Popen(
+        [str(SCRIPT), "propose", str(run)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        env={
+            **base,
+            "PATH": _path_with(bin_dir, _bwrap_dir(tmp_path, works=True)),
+            "RUBRICA_LAB": str(lab),
+            "STUB_ENV_RECORD": str(tmp_path / "stub-env.txt"),
+            "STUB_ARGV_RECORD": str(tmp_path / "stub-argv.bin"),
+            "STUB_PIDS_RECORD": str(pids_record),
+            "STUB_SLEEP": "120",
+            "RUBRICA_TIMEOUT": "60",
+        },
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not pids_record.exists() or not pids_record.read_text(encoding="utf-8").strip():
+            assert time.monotonic() < deadline, "the stub claude never started"
+            assert proc.poll() is None, "the script ended before the stub started"
+            time.sleep(0.1)
+        parent, child = (int(p) for p in pids_record.read_text(encoding="utf-8").split())
+        start = time.monotonic()
+        os.killpg(proc.pid, signum)
+        proc.wait(timeout=30)
+        deadline = time.monotonic() + 5
+        while (_alive(parent) or _alive(child)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _alive(parent), "the stub claude outlived the cancel"
+        assert not _alive(child), "a child the stub claude started outlived the cancel"
+        assert time.monotonic() - start < 30
+        assert proc.returncode != 0
+        assert not list(lab.glob("timed-out-*")), "the cancel left its marker file behind"
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-5", "1.5", "99999999999999999999"])
+def test_an_unusable_timeout_is_refused_before_dispatch(tmp_path, value):
+    run = tmp_path / "run"
+    run.mkdir()
+    proc, record = _dispatch_with_stub_claude(
+        tmp_path, "propose", str(run), run=run, expect_exit=2, RUBRICA_TIMEOUT=value
+    )
+    assert "RUBRICA_TIMEOUT" in proc.stderr
+    assert not record.exists(), "the stub claude ran although the limit was refused"
+    assert not (tmp_path / "lab").exists(), "the lab was touched before the refusal"
 
 
 # ---------------------------------------------------------------------------
