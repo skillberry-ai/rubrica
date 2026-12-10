@@ -720,3 +720,42 @@ def test_intake_run_reports_an_admitted_candidate_missing_a_field_materialise_re
     assert field in out
     assert not run.manifest.exists()
     assert not run.inputs_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "container_id,pointer,expect",
+    [
+        ("api-json", "paths", "not a JSON pointer"),
+        ("api-json", "/no/such/element", "no longer resolves"),
+        # notes.md is markdown, so parsing it as the container's JSON fails.
+        ("notes-md", "", "not valid JSON"),
+    ],
+)
+def test_intake_run_reports_a_container_element_it_cannot_resolve(
+    tmp_path, container_id, pointer, expect, capsys
+):
+    """A container edited in the corpus after survey once made materialise raise
+    ValueError, TypeError or JSONDecodeError out of main(): exit 1 with empty
+    stdout, the one failure the exit-code contract forbids.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    catalogue = json.loads(run.catalogue.read_text(encoding="utf-8"))
+    (candidate,) = [c for c in catalogue["candidates"] if c["candidate_id"] == "api-json"]
+    candidate.update(
+        origin="container_element",
+        container={"candidate_id": container_id, "json_pointer": pointer},
+    )
+    run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.strip()
+    assert run.catalogue.name in out
+    assert "'api-json'" in out
+    assert expect in out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()

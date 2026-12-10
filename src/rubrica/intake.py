@@ -31,7 +31,7 @@ from rubrica.paths import (
     segment_key,
     stored_name_collisions,
 )
-from rubrica.refs import check_triage, resolve_pointer
+from rubrica.refs import UNSET, check_triage, resolve_pointer
 
 _SOURCE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".go", ".rs", ".java", ".rb"}
 _DOC_SUFFIXES = {".md", ".rst", ".txt", ".adoc"}
@@ -486,6 +486,38 @@ def _materialise_field_problems(candidate: dict) -> list[str]:
     return problems
 
 
+def _container_element_problem(candidate: dict, run: RunPaths) -> str | None:
+    """Why `materialise` could not resolve this container element, or None.
+
+    Runs the same three steps materialise does -- read the container, parse it,
+    resolve the pointer -- so admit_from_triage can report a failure before
+    anything is created. _container_path's ArtifactError and an OSError on read
+    are left to propagate, as they did from materialise (exit 2).
+    """
+    stale = "; the catalogue may be stale against the corpus, and survey may need re-running"
+    pointer = candidate["container"]["json_pointer"]
+    container_id = candidate["container"]["candidate_id"]
+    # Checked before the file is read: a pointer that is neither "" nor
+    # "/..." is a catalogue defect whatever the container holds.
+    if pointer != "" and not pointer.startswith("/"):
+        return f"has a container json_pointer {pointer!r} that is not a JSON pointer"
+    container_file = _container_path(candidate, run)
+    try:
+        payload = json.loads(container_file.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError and UnicodeDecodeError alike.
+        return (
+            f"has a container {container_id!r} whose file {str(container_file)!r} "
+            f"is not valid JSON ({type(exc).__name__}){stale}"
+        )
+    if resolve_pointer(payload, pointer) is UNSET:
+        return (
+            f"has a container json_pointer {pointer!r} that no longer resolves in "
+            f"container {container_id!r}{stale}"
+        )
+    return None
+
+
 def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_id: str) -> dict:
     """Put one admitted candidate into 00-inputs/ and describe it for the manifest.
 
@@ -910,6 +942,27 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     ]
     if field_findings:
         return field_findings
+
+    # A container element's pointer and container file are only as current as
+    # the survey that recorded them: a container edited in the corpus while
+    # gate 0 was under review was measured to raise ValueError (a pointer
+    # without a leading "/"), TypeError (canonical_bytes of an UNSET element)
+    # or JSONDecodeError out of materialise -- exit 1, empty stdout. Resolved
+    # here, before the mkdir, for the reason the two checks above give.
+    container_findings = [
+        Finding(
+            run.catalogue,
+            "internal",
+            "/candidates",
+            f"admitted candidate {candidate.get('candidate_id')!r} {problem}",
+        )
+        for candidate in admitted
+        if candidate.get("origin") == "container_element"
+        for problem in [_container_element_problem(candidate, run)]
+        if problem is not None
+    ]
+    if container_findings:
+        return container_findings
 
     # Before the mkdir, exactly like the corpus_roots check just above and for
     # the same reason: a catalogue this function cannot mint a manifest from
