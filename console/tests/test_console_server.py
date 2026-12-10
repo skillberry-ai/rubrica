@@ -279,6 +279,126 @@ def test_a_foreign_origin_is_refused(console, run):
     assert status == 403
 
 
+@contextmanager
+def _serving_wildcard(console: Console, monkeypatch, allow_hosts=()):
+    """`make_server(console, "0.0.0.0", ...)`, with the socket itself on 127.0.0.1.
+
+    The handler sees the bound host as 0.0.0.0, which is what decides the check;
+    the real socket stays on loopback so the test opens no port to the network.
+    """
+
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "0.0.0.0", 0, token=TOKEN, allow_hosts=allow_hosts)
+    assert server.RequestHandlerClass.bound_host == "0.0.0.0"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("path", ["/", "/index.html", "/api/state"])
+def test_a_wildcard_bind_still_refuses_a_foreign_host(console, monkeypatch, path):
+    """--host 0.0.0.0 also listens on 127.0.0.1, so DNS rebinding reaches it too."""
+    with _serving_wildcard(console, monkeypatch) as port:
+        status, _, body = _req(port, "GET", path, host=f"evil.example:{port}", token=None)
+    assert status == 403
+    assert TOKEN.encode() not in body
+
+
+def test_a_wildcard_bind_serves_the_token_page_on_loopback(console, monkeypatch):
+    with _serving_wildcard(console, monkeypatch) as port:
+        status, _, body = _req(port, "GET", "/", host=f"127.0.0.1:{port}", token=None)
+    assert status == 200 and TOKEN.encode() in body
+
+
+def test_a_wildcard_bind_serves_a_listed_name_and_only_that(console, monkeypatch):
+    with _serving_wildcard(console, monkeypatch, allow_hosts=["box.tailnet.ts.net"]) as port:
+        listed = _req(port, "GET", "/", host=f"Box.tailnet.ts.net:{port}", token=None)
+        other_port = _req(port, "GET", "/", host="box.tailnet.ts.net:1", token=None)
+        unlisted = _req(port, "GET", "/", host=f"other.ts.net:{port}", token=None)
+    assert listed[0] == 200 and TOKEN.encode() in listed[2]
+    assert other_port[0] == 403 and TOKEN.encode() not in other_port[2]
+    assert unlisted[0] == 403 and TOKEN.encode() not in unlisted[2]
+
+
+def test_a_wildcard_bind_refuses_a_foreign_origin_on_an_allowed_host(console, run, monkeypatch):
+    with _serving_wildcard(console, monkeypatch, allow_hosts=["box.example"]) as port:
+        foreign = _req(
+            port,
+            "POST",
+            f"/api/runs/{run.root.name}/decide",
+            {"note": "x"},
+            host=f"box.example:{port}",
+            origin="http://evil.example",
+        )
+        own = _req(
+            port,
+            "POST",
+            f"/api/runs/{run.root.name}/decide",
+            {"note": "y"},
+            host=f"box.example:{port}",
+            origin=f"http://box.example:{port}",
+        )
+    assert foreign[0] == 403
+    # The same request from the listed name's own origin passes the Host/Origin check.
+    assert own[0] != 403
+
+
+def test_a_specific_bound_address_is_an_allowed_host(console, monkeypatch):
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "192.0.2.7", 0, token=TOKEN)
+    try:
+        names = server.RequestHandlerClass.allowed_host_names
+    finally:
+        server.server_close()
+    assert "192.0.2.7" in names and "127.0.0.1" in names
+    wildcard = console_server._allowed_host_names("0.0.0.0", ())
+    assert "0.0.0.0" not in wildcard
+
+
+def test_a_wildcard_bind_prints_a_url_the_check_lets_through(console, monkeypatch):
+    """The printed URL is what the docs say to open, so it must not answer 403."""
+    with _serving_wildcard(console, monkeypatch) as port:
+        fake = type("S", (), {"server_address": ("0.0.0.0", port)})()
+        url = console_server.url_of(fake)
+        assert url == f"http://127.0.0.1:{port}/"
+        status, _, body = _req(port, "GET", "/", host=url.split("/")[2], token=None)
+    assert status == 200 and TOKEN.encode() in body
+
+
+def test_url_of_brackets_ipv6_and_maps_the_v6_wildcard():
+    def url(host):
+        return console_server.url_of(type("S", (), {"server_address": (host, 8765, 0, 0)})())
+
+    assert url("::1") == "http://[::1]:8765/"
+    assert url("::") == "http://[::1]:8765/"
+    assert url("127.0.0.1") == "http://127.0.0.1:8765/"
+
+
+def test_allow_hosts_as_a_bare_string_is_refused(console):
+    with pytest.raises(ValueError, match="--allow-host"):
+        console_server.make_server(console, "127.0.0.1", 0, token=TOKEN, allow_hosts="box")
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "http://box", "box/path", "box:8765", "::1", "a b", "user@box", "[::1]:80"]
+)
+def test_a_malformed_allow_host_is_refused_before_binding(console, bad):
+    with pytest.raises(ValueError, match="--allow-host"):
+        console_server.make_server(console, "127.0.0.1", 0, token=TOKEN, allow_hosts=[bad])
+
+
 # -- the file picker -----------------------------------------------------------
 
 
