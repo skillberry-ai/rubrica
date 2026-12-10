@@ -485,6 +485,67 @@ def test_a_symlinked_run_is_not_deleted_through_the_link(tmp_path, fake, intake_
     assert (elsewhere / "manifest.json").exists()
 
 
+def _record(job_id: str, run: str, **member) -> dict:
+    job = Job(id=job_id, run=run, step="extract", title="Extract", kind="prompt", status="running")
+    data = job.as_dict()
+    data["members"] = [{"id": "m1", "status": "running", **member}]
+    return data
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no-member-id", "string-cost", "string-exit", "other-run", "resave-fails"],
+)
+def test_a_bad_job_record_is_skipped_at_startup(
+    tmp_path, fake, intake_run, monkeypatch, capsys, case
+):
+    # One damaged record once ended console startup with a traceback; it must be
+    # skipped with a line on stderr while the good record beside it still loads.
+    name = intake_run.root.name
+    jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
+    jobs_dir.mkdir(parents=True)
+    good = _record("good", name)
+    (jobs_dir / "good.json").write_text(json.dumps(good), encoding="utf-8")
+    bad = _record("bad", name)
+    if case == "no-member-id":
+        del bad["members"][0]["id"]
+    elif case == "string-cost":
+        bad["members"][0]["cost"] = "x"
+    elif case == "string-exit":
+        bad["members"][0]["exit"] = "1"
+    elif case == "other-run":
+        bad["run"] = "elsewhere"
+    bad_path = jobs_dir / "bad.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    if case == "resave-fails":
+        real = Console._persist
+
+        def flaky(self, job):
+            if job.id == "bad":
+                raise OSError("disk full")
+            real(self, job)
+
+        monkeypatch.setattr(Console, "_persist", flaky)
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+
+    assert console.job("good").status == INTERRUPTED
+    err = capsys.readouterr().err
+    if case == "resave-fails":
+        # The record loaded; only its save failed, so the in-memory mark stands.
+        assert console.job("bad").status == INTERRUPTED
+        assert f"could not re-save job record {bad_path}" in err
+        return
+    skipped = [line for line in err.splitlines() if line.startswith("console: skipped")]
+    assert skipped == [skipped[0]] and str(bad_path) in skipped[0], err
+    with pytest.raises(ConsoleError):
+        console.job("bad")
+    if case == "other-run":
+        # Nothing was written under the run the record named, and it was left as read.
+        assert not (tmp_path / "lab" / "console" / "elsewhere").exists()
+        assert json.loads(bad_path.read_text(encoding="utf-8")) == bad
+
+
 def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, monkeypatch):
     monkeypatch.setenv("FAKE_SLEEP", "30")
     console = _console(tmp_path, intake_run.root.parent, fake)

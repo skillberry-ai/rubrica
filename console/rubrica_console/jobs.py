@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -240,8 +241,31 @@ class Job:
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
         entries = [Entry(**e) for e in data.pop("entries", [])]
-        members = {m["id"]: Member(**m) for m in data.pop("members", [])}
+        members = {}
+        for m in data.pop("members", []):
+            member = _member(m)
+            members[member.id] = member
         return cls(**data, entries=entries, members=members)
+
+
+def _member(data: object) -> Member:
+    """One member record, or a ValueError naming what cannot become a Member.
+
+    Checked here rather than where it is used: a string `cost` once loaded fine and
+    then raised TypeError in `Job.cost`, inside the startup save, which ended the
+    console with a traceback. A member that loads must be one that saves and shows.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+        raise ValueError("a member is not an object with a string id")
+    cost = data.get("cost")
+    if cost is not None and (
+        isinstance(cost, bool) or not isinstance(cost, int | float) or not math.isfinite(cost)
+    ):
+        raise ValueError(f"member {data['id']} has a cost that is not a number: {cost!r}")
+    exit_code = data.get("exit")
+    if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
+        raise ValueError(f"member {data['id']} has an exit that is not an integer: {exit_code!r}")
+    return Member(**data)
 
 
 @dataclass
@@ -417,10 +441,22 @@ class Console:
     # -- jobs ----------------------------------------------------------------
 
     def _load_jobs(self) -> None:
+        # One damaged record must not stop the console: each one that cannot load is
+        # skipped with a line on stderr, so the owner can see it was dropped and why.
         for path in sorted((self.lab / "console").glob("*/jobs/*.json")):
             try:
-                job = Job.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError, TypeError):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("the record is not a JSON object")
+                job = Job.from_dict(data)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                print(f"console: skipped job record {path}: {exc}", file=sys.stderr)
+                continue
+            # `_persist` saves under `job.run`, so a record naming another run (or
+            # holding `/` or `..`) would be written back somewhere it was not read from.
+            if job.run != path.parent.parent.name:
+                reason = f"its run {job.run!r} is not the folder it is in"
+                print(f"console: skipped job record {path}: {reason}", file=sys.stderr)
                 continue
             if job.status in _ACTIVE:
                 # The server that ran it is gone. The disk state is what a resume
@@ -432,7 +468,13 @@ class Console:
                     if member.status in _ACTIVE:
                         member.status = INTERRUPTED
             self._jobs[job.id] = job
-            self._persist(job)
+            # Best effort: the in-memory INTERRUPTED mark is what the page and a
+            # resume read this session, so a failed save must not stop startup.
+            try:
+                self._persist(job)
+            except Exception as exc:
+                note = f"{type(exc).__name__}: {exc}"
+                print(f"console: could not re-save job record {path}: {note}", file=sys.stderr)
 
     def _persist(self, job: Job) -> None:
         # Under the lock: fan-out members finish on their own threads, and two of
