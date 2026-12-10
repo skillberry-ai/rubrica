@@ -795,6 +795,11 @@ whole file, prose included. A recorded `skill_sha256` that no longer matches
 the file on disk means the skill was edited after that stage ran; that is the
 hook working, not a defect.
 
+A code-only stage (`intake`, the seals, and the rest that have no skill) is
+refused at exit 2, and so is a `--skill` file whose `## Contract` block is
+missing or names a stage other than `--stage`, so the digest recorded is always
+that stage's own prompt; nothing is written to `manifest.json` in either case.
+
 A `--model` that is not valid UTF-8 (bytes a terminal or script passed that
 Python can only hold as lone surrogates) is refused at exit 2, naming the flag,
 before `manifest.json` is written.

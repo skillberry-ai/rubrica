@@ -21,7 +21,8 @@ from pathlib import Path
 from rubrica.artifacts import append_decision, read_json, write_json
 from rubrica.errors import UsageError
 from rubrica.paths import STAGES, RunPaths
-from rubrica.skills import skill_sha256
+from rubrica.skills import CODE_ONLY_STAGES, skill_sha256
+from rubrica.skills import load as load_skill
 from rubrica.validate import manifest_stage_efforts
 
 # The one spelling of the artifact timestamp format. intake writes
@@ -115,8 +116,37 @@ def record_stage(run: RunPaths, *, stage: str, model: str, effort: str, skill: P
         raise UsageError(
             f"unknown effort {effort!r}; expected one of {', '.join(manifest_stage_efforts())}"
         )
+    # Refused before the skill file is even looked at: a code stage has no
+    # skill, so any digest recorded for it is the digest of some other stage's
+    # prompt. artifacts.md says code stages never appear in manifest.stages, and
+    # diff-runs compares the map entry by entry, so a stray entry here would make
+    # two runs differ (or agree) over a prompt neither stage ran.
+    if stage in CODE_ONLY_STAGES:
+        raise UsageError(f"{stage} is code; it has no skill to record")
     if not Path(skill).is_file():
         raise UsageError(f"skill file does not exist: {skill}")
+    # The hash is only worth recording if it is the hash of *this* stage's
+    # prompt. Measured before this check: `--stage extract --skill
+    # rb-score/SKILL.md` and `--skill README.md` both exited 0 and `validate`
+    # stayed clean, so diff-runs would compare extract's entry against a digest
+    # of score's prompt. Read with skills.load, the parser check-skills uses, so
+    # what counts as a contract here cannot drift from what counts there; it
+    # raises UsageError naming the file for a file with no parseable contract,
+    # re-raised here with the stage asked for so the line says what was wanted.
+    # Only the declared stage is compared -- the file is still hashed as given,
+    # so a candidate copy under RUBRICA_SKILLS_DIR records its own digest.
+    try:
+        declared = load_skill(skill).contract.get("stage")
+    except UsageError as exc:
+        raise UsageError(
+            f"skill file {skill} has no usable contract, so it declares no stage, "
+            f"but --stage is {stage!r} ({exc})"
+        ) from exc
+    if declared != stage:
+        raise UsageError(
+            f"skill file {skill} declares stage {declared!r} in its contract, "
+            f"but --stage is {stage!r}; record the skill that stage was dispatched with"
+        )
     # One level up from the `stages` guard below, and the same reasoning: a
     # manifest.json that parses but is not an object (a list, a string, a
     # number) has no `.get`, so the AttributeError fell through to cli.py's
