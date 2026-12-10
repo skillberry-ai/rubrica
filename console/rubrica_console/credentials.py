@@ -172,6 +172,41 @@ class Store:
             headers=dict(headers),
         )
 
+    def view(self) -> dict:
+        """What the Settings form shows: the stored file, even one `load` refuses.
+
+        An empty view for a refused file made the form post a blank base URL and
+        auth kind with no headers, and `update` saved exactly that -- so the next
+        dispatch sent a gateway token to the default API. Shown from the lenient
+        read instead, with each refused header row carrying its `problem`, so Save
+        writes back what the form shows. The same rules as `Credentials.view`: never
+        a secret, never a header value.
+        """
+        try:
+            creds = self.load()
+            return {**creds.view(), "error": ""}
+        except CredentialError as exc:
+            error = str(exc)
+        try:
+            creds = self._load_raw()
+        except CredentialError:
+            # Unreadable or not an object: nothing to show, and `update` refuses
+            # the same file, so a save cannot wipe it either.
+            return {**Credentials().view(), "error": error}
+        rows = []
+        for name, value in creds.headers.items():
+            # A non-string value has no last four characters worth showing; a
+            # list's would be its items, which may be the secret.
+            row = {"name": name, "hint": _hint(value) if isinstance(value, str) else "set"}
+            problem = _header_problem(name, value)
+            if problem:
+                row["problem"] = problem
+            rows.append(row)
+        # The rest through `Credentials.view` without the unchecked headers, which
+        # it would hint at as if each value were a string.
+        creds.headers = {}
+        return {**creds.view(), "headers": rows, "error": error}
+
     def insecure(self) -> bool:
         """True when someone other than the owner can read the file."""
         try:
@@ -237,10 +272,14 @@ class Store:
                 if not name:
                     continue
                 # A blank value keeps the stored one, so the page never needs it.
-                value = str(row.get("value") or "").strip() or current.headers.get(name, "")
+                typed = str(row.get("value") or "").strip()
+                value = typed or current.headers.get(name, "")
                 problem = _header_problem(name, value)
                 if problem:
-                    raise CredentialError(f"header {name!r} {problem}")
+                    # A kept value is the stored file's problem, so it is named as
+                    # `load` names it; a typed one is the form's.
+                    where = "" if typed else f"{self.path}: "
+                    raise CredentialError(f"{where}header {name!r} {problem}")
                 headers[name] = value
         creds = Credentials(base_url=base_url, auth_kind=kind, secret=secret, headers=headers)
         self.save(creds)

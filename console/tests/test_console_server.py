@@ -1136,6 +1136,80 @@ def test_setting_credentials_needs_the_token(cred_console):
     assert not cred_console.credentials.path.exists()
 
 
+_REFUSED_FILE = {
+    "base_url": "https://gw.example",
+    "auth_kind": "api_key",
+    "secret": "s3cret-token-abcd",
+    "headers": {"X-Good": "good-value-1234", "X-Bad": "v\nX-B: w"},
+}
+
+
+def _write_refused(cred_console):
+    path = cred_console.credentials.path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_REFUSED_FILE), encoding="utf-8")
+
+
+def _form_post(view, typed=None):
+    """What app.js's `save()` posts from a view with nothing typed but `typed`:
+    every field it shows, a blank secret, and each header row's typed value."""
+    typed = typed or {}
+    return {
+        "base_url": view["base_url"].strip(),
+        "auth_kind": view["auth_kind"],
+        "secret": "",
+        "headers": [
+            {"name": r["name"], "value": typed.get(r["name"], "")} for r in view["headers"]
+        ],
+    }
+
+
+def test_a_refused_credentials_file_still_shows_what_is_stored(cred_console):
+    # An empty view here made Save post a blank base URL, auth_token and no
+    # headers over the stored ones (T-199).
+    _write_refused(cred_console)
+    with _serving(cred_console) as port:
+        _, _, body = _req(port, "GET", "/api/credentials", token=None)
+    view = json.loads(body)
+    assert view["base_url"] == "https://gw.example" and view["auth_kind"] == "api_key"
+    assert view["configured"] is True and view["secret_hint"].endswith("abcd")
+    rows = {r["name"]: r for r in view["headers"]}
+    assert set(rows) == {"X-Good", "X-Bad"}
+    assert rows["X-Bad"]["problem"] and "problem" not in rows["X-Good"]
+    assert "X-Bad" in view["error"] and str(cred_console.credentials.path) in view["error"]
+    # Still the view's rules: no secret, no header value beyond its last four.
+    assert b"s3cret" not in body and b"good-value" not in body
+
+
+def test_saving_the_form_over_a_refused_file_with_the_bad_header_fixed_keeps_the_rest(
+    cred_console,
+):
+    _write_refused(cred_console)
+    with _serving(cred_console) as port:
+        _, _, body = _req(port, "GET", "/api/credentials", token=None)
+        post = _form_post(json.loads(body), {"X-Bad": "fixed-value"})
+        status, _, saved = _req(port, "POST", "/api/credentials", post)
+    assert status == 200, saved
+    creds = cred_console.credentials.load()
+    assert creds.base_url == "https://gw.example" and creds.auth_kind == "api_key"
+    assert creds.secret == "s3cret-token-abcd"
+    assert creds.headers == {"X-Good": "good-value-1234", "X-Bad": "fixed-value"}
+    assert json.loads(saved)["error"] == ""
+
+
+def test_saving_the_form_over_a_refused_file_unchanged_is_refused_naming_it(cred_console):
+    _write_refused(cred_console)
+    before = cred_console.credentials.path.read_text(encoding="utf-8")
+    with _serving(cred_console) as port:
+        _, _, body = _req(port, "GET", "/api/credentials", token=None)
+        status, _, refused = _req(port, "POST", "/api/credentials", _form_post(json.loads(body)))
+    assert status != 200
+    message = refused.decode()
+    assert str(cred_console.credentials.path) in message and "X-Bad" in message
+    assert "X-B: w" not in message and "s3cret" not in message
+    assert cred_console.credentials.path.read_text(encoding="utf-8") == before
+
+
 def test_the_picker_does_not_list_the_credentials_file(cred_console, tmp_path):
     from rubrica_console import credentials
 

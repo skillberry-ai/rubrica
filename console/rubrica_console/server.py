@@ -508,12 +508,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _credentials_view(self) -> dict:
         store = self.console.credentials
-        try:
-            view = store.load().view()
-            view["error"] = ""
-        except credentials.CredentialError as exc:
-            view = credentials.Credentials().view()
-            view["error"] = str(exc)
+        # The store's view, not an empty one, when `load` refuses the file: the form
+        # posts every field it shows, so an empty view saved over the base URL,
+        # auth kind and good headers.
+        view = store.view()
         view["path"] = str(store.path)
         view["insecure"] = store.insecure()
         return view

@@ -585,14 +585,18 @@ async function settingsPage() {
     h("option", { value: "api_key", selected: view.auth_kind === "api_key" }, "API key (x-api-key) — ANTHROPIC_API_KEY"));
   const secret = h("input", { type: "password", size: 50, autocomplete: "off", placeholder: view.secret_hint ? `set (${view.secret_hint}) — leave blank to keep` : "paste the token or key" });
   const headerRows = h("div", {});
-  const addHeader = (name = "", hint = "") => {
+  // A stored header the server refuses comes with its `problem`: shown on its own
+  // row, so the human knows which one to fix or remove. Kept as-is, Save writes
+  // it back and the server refuses again, naming it.
+  const addHeader = (name = "", hint = "", problem = "") => {
     const n = h("input", { value: name, placeholder: "Header-Name", size: 24 });
     const v = h("input", { type: "password", size: 40, autocomplete: "off", placeholder: hint ? `set (${hint}) — leave blank to keep` : "value" });
-    const row = h("div", { class: "row", style: "margin:4px 0" }, n, v, h("button", { class: "ghost", onclick: () => row.remove() }, "✕"));
+    const row = h("div", { class: "row", style: "margin:4px 0" }, n, v, h("button", { class: "ghost", onclick: () => row.remove() }, "✕"),
+      problem ? h("span", { class: "msg bad" }, `refused: ${problem} — type a new value or remove it`) : null);
     row._get = () => ({ name: n.value.trim(), value: v.value });
     headerRows.append(row);
   };
-  for (const hd of view.headers) addHeader(hd.name, hd.hint);
+  for (const hd of view.headers) addHeader(hd.name, hd.hint, hd.problem || "");
   const model = h("input", { value: (RUN.settings && RUN.settings.model) || STATE.defaults.model, size: 28 });
   const result = h("div", {});
   const status = view.configured

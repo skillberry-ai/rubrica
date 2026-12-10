@@ -269,6 +269,32 @@ def test_the_form_can_save_the_edit_that_fixes_a_stored_header_load_refuses(stor
     assert loaded.base_url == "https://gw.example"
 
 
+def test_the_store_view_of_a_clean_file_is_the_credentials_view(store):
+    store.save(
+        Credentials(base_url="https://gw", secret="s3cret-token-abcd", headers={"x": "vvvv"})
+    )
+    assert store.view() == {**store.load().view(), "error": ""}
+
+
+@pytest.mark.parametrize("value", [["s3cret-in-a-list"], {"k": "s3cret-in-a-dict"}, 12345678])
+def test_the_store_view_of_a_refused_header_never_shows_its_value(store, value):
+    # `_hint` of a list would be its last items -- possibly the secret itself.
+    _write_raw(store, {"secret": "s3cret-token-abcd", "headers": {"X-A": value}})
+    view = store.view()
+    assert view["headers"] == [
+        {"name": "X-A", "hint": "set", "problem": view["headers"][0]["problem"]}
+    ]
+    assert view["headers"][0]["problem"] and "X-A" in view["error"]
+    assert "s3cret" not in json.dumps(view) and "5678" not in json.dumps(view)
+
+
+def test_the_store_view_of_an_unreadable_file_is_empty_with_the_error(store):
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text("[1, 2]", encoding="utf-8")
+    view = store.view()
+    assert view["base_url"] == "" and view["headers"] == [] and "JSON object" in view["error"]
+
+
 def test_a_form_without_headers_still_refuses_to_write_a_bad_stored_header_back(store):
     _write_raw(store, {"secret": "s3cret-token-abcd", "headers": {"X-A": "v\nX-B: evil"}})
     before = store.path.read_text(encoding="utf-8")
