@@ -311,7 +311,7 @@ def test_findings_fail_the_step_and_repair_sends_each_member_its_own_lines(
     assert job.status == FAILED
     assert "finding" in job.message
     # The page shows the findings themselves, verbatim, without a log click.
-    shown = job.as_dict()["findings"]
+    shown = console.view(job)["findings"]
     assert shown and all(bad in line for line in shown)
     assert _status(console, name)["extract"] == pipeline.FAILED
     # Run-to-gate refuses to walk past an open failure.
@@ -584,7 +584,7 @@ def test_a_bad_job_record_is_skipped_at_startup(
     # Nothing the record carries can raise later: the run page lists, shows and
     # shuts down cleanly with only the good record loaded.
     assert [j.id for j in console.jobs(name)] == ["good"]
-    assert [j.as_dict()["id"] for j in console.jobs()] == ["good"]
+    assert [console.view(j)["id"] for j in console.jobs()] == ["good"]
     console.shutdown()
     # The bad file was left exactly as it was read, and the only files written
     # anywhere under the lab are the two records in this run's jobs folder.
@@ -611,6 +611,30 @@ def test_persist_refuses_a_job_id_that_is_not_a_plain_file_name(tmp_path, fake, 
     with pytest.raises(ValueError, match="not a plain file name"):
         console._persist(job)
     assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == before
+
+
+def test_a_saved_job_record_carries_no_findings_but_the_view_still_reads_them(
+    tmp_path, fake, intake_run
+):
+    # Saving used to read the findings file under the console lock and write up to
+    # 200 of its lines into jobs/<id>.json, which the loader popped back out unread.
+    # Now only `Console.view` reads that file; the record keeps just its path.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    findings = tmp_path / "findings.txt"
+    findings.write_text("finding one\nfinding two\n", encoding="utf-8")
+    job = Job(id="j-saved", run=name, step="extract", title="Extract", kind="prompt")
+    job.findings_file = str(findings)
+    console._persist(job)
+    path = console._state(name).jobs_dir / "j-saved.json"
+    text = path.read_text(encoding="utf-8")
+    assert "finding one" not in text and "finding two" not in text
+    record = json.loads(text)
+    assert record["findings"] == [] and "findings_total" not in record
+    assert record["findings_file"] == str(findings)
+    view = console.view(job)
+    assert view["findings"] == ["finding one", "finding two"]
+    assert view["findings_total"] == 2
 
 
 def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, monkeypatch):

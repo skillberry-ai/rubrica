@@ -242,22 +242,26 @@ class Job:
     def cost(self) -> float:
         return round(sum(m.cost or 0.0 for m in self.members.values()), 4)
 
-    def as_dict(self, *, findings: bool = True) -> dict:
+    def as_dict(self) -> dict:
         # Walks `members`, which a fan-out's job thread is adding to: a caller on
         # another thread holds Console._lock (see `Console.view`), or a poll can
         # raise "dictionary changed size during iteration".
+        #
+        # Never reads the findings file: `findings` is always empty here and only
+        # `Console.view` fills it in, after letting go of the lock. `_persist` saves
+        # this dict under the lock on every job update, and the finding lines it
+        # once wrote into the record were popped back out unread by `from_dict`.
         data = asdict(self)
         data["cost"] = self.cost
         data["members"] = list(data["members"].values())
         data["findings"] = []
-        if findings:
-            _add_findings(data)
         return data
 
     @classmethod
     def from_dict(cls, data: dict) -> Job:
         data = dict(data)
         _check_job_fields(data)
+        # Records saved by older versions still carry the two findings keys.
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
         entries = [Entry(**e) for e in data.pop("entries", [])]
@@ -272,9 +276,10 @@ def _add_findings(data: dict) -> dict:
     """Fill in a job view's open findings, read from its findings file.
 
     The findings themselves, so the page shows them without a log click. Capped:
-    a check-refs run can print thousands of lines. Apart from `as_dict` so a view
-    can read this file after letting go of Console._lock: the read touches only
-    the snapshot, and a poll should not hold every job thread up on a disk read.
+    a check-refs run can print thousands of lines. Called only from `Console.view`,
+    after it lets go of Console._lock: the read touches only the snapshot, and a
+    poll should not hold every job thread up on a disk read. Saved job records
+    never carry findings; the findings file is their only home.
     """
     if data.get("findings_file"):
         try:
@@ -610,15 +615,15 @@ class Console:
             )
 
     def view(self, job: Job) -> dict:
-        """`job.as_dict()` for a caller outside the job's own thread.
+        """`job.as_dict()` plus its findings, for a caller outside the job's own thread.
 
         The snapshot is taken under the lock, because the job thread adds members
         under it during a fan-out and an unlocked walk raced it (measured:
         RuntimeError, and the run page froze on the error). The findings file is
-        read after the lock is let go.
+        read after the lock is let go; this is the only place findings are added.
         """
         with self._lock:
-            data = job.as_dict(findings=False)
+            data = job.as_dict()
         return _add_findings(data)
 
     def job_view(self, job_id: str) -> dict:
