@@ -687,6 +687,16 @@ def main(argv: list[str] | None = None) -> int:
         except (UsageError, ArtifactError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return USAGE
+        except UnicodeError as exc:
+            # Backstop only: intake() refuses a non-UTF-8 --target-name or
+            # --target-interface before minting, so this is for a surrogate
+            # reaching the manifest some other way (an input's own file name on
+            # Linux, say). intake sits outside main()'s catch-all, so without
+            # this it was a traceback with exit 1 and empty stdout. `2`, not
+            # `1`: no stage exists to repair what a person passed on the
+            # command line.
+            print(f"error: intake met text it cannot write as UTF-8: {exc}", file=sys.stderr)
+            return USAGE
         print(run.root)
         return CLEAN
 

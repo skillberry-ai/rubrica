@@ -23,7 +23,7 @@ from rubrica.artifacts import ArtifactError, canonical_bytes, read_json, sha256_
 from rubrica.digest import is_message_list
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
-from rubrica.manifest import utc_stamp
+from rubrica.manifest import is_encodable, utc_stamp
 from rubrica.paths import (
     RunPaths,
     is_safe_segment,
@@ -551,6 +551,13 @@ def intake(
     for label, value in (("--target-name", target_name), ("--target-interface", target_interface)):
         if not isinstance(value, str) or not value.strip():
             raise UsageError(f"intake needs a non-empty {label}, got {value!r}")
+        # Refused for decide's and set-limit's reason (manifest.is_encodable):
+        # bytes that are not UTF-8 arrive as lone surrogates, and write_json
+        # raised UnicodeEncodeError at the manifest *after* mint_run had copied
+        # the inputs -- exit 1 with empty stdout, and a run folder with no
+        # manifest. Checked here so a refusal mints nothing at all.
+        if not is_encodable(value):
+            raise UsageError(f"intake needs {label} to be valid UTF-8, got {value!r}")
     for label, value in (("--max-rounds", max_rounds), ("--max-scenarios", max_scenarios)):
         # isinstance-checked because intake is a library function too: argparse's
         # type=int protects the CLI, but a direct caller passing 2.5 or "2" would

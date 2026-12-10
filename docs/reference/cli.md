@@ -109,6 +109,8 @@ optional `--max-rounds MAX_ROUNDS` / `--max-scenarios MAX_SCENARIOS` (default
 2 and 128). No corpus, no catalogue, no triage record, no gate 0.
 `--target-interface` means what it means under `survey` above, and is
 free text here for the same reason.
+A `--target-name` or `--target-interface` that is not valid UTF-8 is refused
+at exit 2, naming the flag, before the run is minted, so nothing is left on disk.
 
 `--run PATH` path: mints the manifest from the catalogue and triage record at
 that run instead — the five flags above are illegal alongside it, since the

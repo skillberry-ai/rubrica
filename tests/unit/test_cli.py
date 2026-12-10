@@ -311,6 +311,63 @@ def test_intake_refuses_to_mint_a_run_the_intake_gate_would_fail(tmp_path, capsy
     assert not (tmp_path / "runs").exists(), "a refused intake must mint nothing"
 
 
+@pytest.mark.parametrize("flag", ["--target-name", "--target-interface"])
+def test_intake_refuses_a_target_string_that_is_not_utf8(tmp_path, capsys, flag):
+    """Exit 2 naming the flag, and no run folder, where it was exit 1 and half a run.
+
+    Measured before the guard: `--target-name "$(printf 'caf\\xe9')"` reached
+    write_json(manifest) as the lone surrogate 'caf\\udce9', raised
+    UnicodeEncodeError there, and left the run with 00-inputs/ copied and no
+    manifest.json -- exit 1 with empty stdout, which breaks both exit-code rules.
+    """
+    runs_dir = tmp_path / "runs"
+    arguments = {
+        "--input": str(Path("tests/fixtures/toy/api.json")),
+        "--runs-dir": str(runs_dir),
+        "--target-name": "aap2",
+        "--target-interface": "http",
+        flag: "caf\udce9",
+    }
+    argv = ["intake"]
+    for name, argument in arguments.items():
+        argv += [name, argument]
+    code = main(argv)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out.strip() == ""
+    assert flag in captured.err
+    assert not runs_dir.exists() or not any(runs_dir.iterdir()), "nothing may be minted"
+
+
+def test_intake_into_an_unwritable_runs_dir_is_still_a_usage_error(tmp_path, capsys):
+    """The unreadable-input path beside the UTF-8 guard keeps its exit 2."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    runs_dir.chmod(0o555)
+    try:
+        code = main(
+            [
+                "intake",
+                "--input",
+                str(Path("tests/fixtures/toy/api.json")),
+                "--runs-dir",
+                str(runs_dir),
+                "--target-name",
+                "aap2",
+                "--target-interface",
+                "http",
+            ]
+        )
+    finally:
+        runs_dir.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out.strip() == ""
+    assert captured.err.startswith("error: ")
+
+
 def test_intake_defaults_the_first_slice_limits(tmp_path, capsys):
     from rubrica.artifacts import read_json
 
