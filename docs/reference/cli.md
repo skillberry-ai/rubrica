@@ -324,6 +324,60 @@ these are `2` and not `1`.
 rubrica check-skills
 ```
 
+### `rubrica calibrate`
+
+The mechanical gate for one artifact task. It scores the task's two reference
+plans and a set of probes with the artifact verifier. Then it holds each score
+to a fixed threshold. The probes and the thresholds are listed under
+[`calibration`](artifacts.md#calibration) in the artifact reference.
+
+Required: `--pack DIR` and `--task-dir DIR`. `--pack` names the target pack's
+directory (see [The target pack](artifacts.md#the-target-pack)). `--task-dir`
+names the directory that holds the task's four files: `task.json`,
+`seed.json`, `reference_a.json` and `reference_b.json`.
+
+Optional: `--outcome-class`, one of `success`, `underspecified` or `exempt`
+(default `success`). The `echo` probe is not run for an `exempt` task. Another
+value is a usage error. `--out FILE` names the file the verdict is written to
+(default `<task-dir>/calibration.json`).
+
+It is not yet a pipeline stage: no stage runs it, and no run holds an artifact
+task yet.
+
+| Input | Exit |
+|---|---|
+| All checks pass | 0. stdout is the verdict path. |
+| Any finding from the gate | 1. stdout is the verdict path, then one finding per line. Each finding has the layer `calibrate` and names the file it blames in the task directory. |
+| A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. |
+| `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
+| A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
+| `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
+| An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
+
+The two directories, `--out`, the pack and the task files are checked before
+the gate runs. Only an `--out` that cannot be written is found after the gate,
+when the verdict is written. All four task files are read before any finding
+is printed, so one repair can fix every file at once. The findings are sorted
+by file and then by message. Each finding is printed on one line: every run of
+whitespace in its message, newlines included, becomes one space. A pack's
+exception text can hold a newline, and the verdict keeps that text as it was.
+
+The verdict is written to a temporary file beside `--out` and then moved into
+place, so a reader finds a whole verdict or none. A symlink at `--out` is
+refused even when it points to a regular file, so neither the link nor its
+target is changed. A run that stops before the gate writes no verdict, and it
+leaves an older verdict at `--out` in place. So read the exit code, not the
+file, to learn whether this run passed.
+
+The pack is code. `calibrate` runs it in the `calibrate` process, with your
+rights. Name only a pack that a person has reviewed; see
+[`docs/design/limitations.md`](../design/limitations.md).
+
+```bash
+rubrica calibrate --pack packs/my-target --task-dir tasks/t-1
+# tasks/t-1/calibration.json
+```
+
 ## Deriving the tool interfaces
 
 ### `rubrica synthesise-interfaces`

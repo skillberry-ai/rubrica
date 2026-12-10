@@ -256,6 +256,18 @@ longer matches the file on disk therefore means the file changed after the run â
 the hook working, not a defect. `intake`, `smoke` and `survey` are code and have
 no entry there, and their absence is not a finding.
 
+## mechanical gate
+
+The check that one artifact task can tell a correct output from a wrong one,
+run as `rubrica calibrate` (`src/rubrica/calibrate.py`). It scores the task's
+two **reference plans** and a fixed set of **probes** with the artifact
+verifier, and it holds each score to a fixed threshold. The task passes only
+when the gate has no finding: both reference plans score 1.0, and every probe
+it runs is built and stays within its limit. The verdict is the `calibration`
+artifact. The gate is code, not a prompt, and it calls no model. It is not a
+third check layer: it checks one task, not how a run's artifacts refer to each
+other. It is not yet a pipeline stage.
+
 ## objective
 
 The survey's stated aim, `breadth` or `depth`, recorded in
@@ -299,6 +311,21 @@ for it. `01-services.json` joins on a different footing: it is the seal's one
 exists and leaving the key absent when it does not, so it is the one partial whose
 absence the seal does not report.
 
+## probe
+
+An output made wrong on purpose, which a good artifact task must score low.
+The **mechanical gate** builds each probe as a record graph, renders it to
+files with the **target pack**, and parses the files back, so every probe also
+tests the pack's parser. `empty` is no files at all, `mute` is a plan that
+says almost nothing, and `echo` is a plan that only restates the seed.
+`fabricate` is `reference_a` with every forbidden assertion made true, and
+each `wrong_<id>` is `reference_a` with one required assertion made false
+(`src/rubrica/probes.py`). Only `echo` is built by a function of the pack.
+The others come from the assertion kinds, not from the target: each kind has a
+method that makes it false and, except for `differ`, one that makes it true.
+The table of probes and their limits is under `calibration` in
+`docs/reference/artifacts.md`.
+
 ## projection
 
 A manufactured artifact standing in for something the corpus lacks, admitted
@@ -318,6 +345,16 @@ as the requirement ids an epic lists), one edge per reference between two
 records, and the structural problems the parser found. The verifier never
 opens the agent's files, so the graph is all it sees. Its layout is under "The
 artifact verifier's inputs" in `docs/reference/artifacts.md`.
+
+## reference plan
+
+A correct output for one artifact task, held as a **record graph** in
+`reference_a.json` or `reference_b.json` in the task's directory. Each task has
+two, and they differ in structure. The **mechanical gate** requires each to
+score 1.0 after a round trip through the **target pack**: rendered to files,
+then parsed back. Both must pass, so a task whose assertions accept only one
+shape of correct answer fails the gate. The probes start from `reference_a`.
+No stage writes a reference plan yet.
 
 ## round
 
@@ -520,6 +557,17 @@ either: the surfaces and their weights are what let a human at gate 0 see that
 the objective they declared excludes something they wanted, and `supported` in
 the same record is triage's judgment on whether the surfaces it found can carry
 that objective at all.
+
+## target pack
+
+The directory that holds everything specific to one target: its
+`target.json`, a parser (`parse_output.py`), a renderer (`render_output.py`),
+and, optionally, `render_echo.py` for the `echo` **probe**. The parser turns
+the files of a run into a **record graph**, and the renderer turns a record
+graph into files. `pack.load_pack` loads it, and `rubrica calibrate --pack`
+names it. A pack is code that a person reviews, and it runs in-process with
+the caller's rights. Its files and their rules are under "The target pack" in
+`docs/reference/artifacts.md`.
 
 ## verdict
 

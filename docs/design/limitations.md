@@ -2761,6 +2761,121 @@ unreachable through the pipeline today, because no stage writes an artifact
 task or a target yet, so a misspelling comes from whoever wrote the file, never
 from a stage.
 
+### `calibrate` is not yet a stage, so gate 3 does not show it and `check-refs` does not require it
+
+`rubrica calibrate` works on a task directory that its caller names. It is not
+in `paths.STAGES`, and its `calibration` verdict is in no
+`validate.STAGE_ARTIFACTS` row. So `gate-brief --gate 3` shows no calibration
+result, and `check-refs` does not check that each instance has a verdict. No
+skill invokes the command, and `rb-orchestrate` does not run it.
+
+This matters because nothing makes the gate run. An artifact task passes the
+gate only if a person ran `calibrate` on it and read the exit code. A verdict
+on disk does not prove that the task's current files passed either: a run that
+stops before the gate writes no verdict and leaves an older one in place.
+
+It is parked because no run holds an artifact task yet. No stage writes a
+`task.json`, a reference plan or a pack name, so a `calibrate` stage would have
+nothing to read. The stage, its place before gate 3, its part of the gate-3
+brief and the `check-refs` check come in one change, together with the first
+stage that writes artifact tasks. It is unreachable through the pipeline today.
+
+### No method makes a `differ` assertion true
+
+The `fabricate` probe makes every forbidden assertion of a task true. Each
+assertion kind has a method for that, except `differ`, which holds when two
+selections are both non-empty and are not the same set. So a task with a
+forbidden `differ` gets one finding against `task.json`: `fabricate: <id>
+cannot be made true: no method makes a differ assertion true`. The `fabricate`
+probe is not built, and the task fails the gate. Measured on the toy task
+(`test_a_forbidden_differ_cannot_be_fabricated` in
+`tests/unit/test_calibrate.py`).
+
+This matters because such a task fails the gate even when it is correct. The
+only repair is to rewrite or drop the forbidden assertion.
+
+It is parked because the tasks this gate was built against have no forbidden
+`differ`, so no method was needed to pass them. The failure is loud: the task
+gets a finding that names the assertion, so no task passes in silence. A
+method would need a rule for which of the two selections to change, and how,
+for any two selectors. Nobody has written that rule, because no task has
+needed it. Reasoned, not measured.
+
+### The pack's code runs in-process, with the caller's rights
+
+`pack.load_pack` imports a target pack's modules into the process that runs
+`calibrate`, and `calibrate` calls their functions there. Nothing sandboxes
+them. A pack's code can read and write every file the caller can, start
+processes and open network connections. Nothing times a call out either, so a
+`parse` that never returns hangs the command. The loader keeps one pack apart
+from another (each module is imported under a name unique to its path, and
+nothing is added to `sys.path`), but it does not keep a pack apart from its
+caller.
+
+This matters because naming a pack runs its code. A pack from a source you do
+not trust can do anything you can do.
+
+It is parked because a pack is trusted the way this repository's own code is:
+a person reviews it before naming it. Its parser is the one piece of
+target-specific code in the scoring path, so a pack that cannot be trusted
+gives scores that cannot be trusted, with a sandbox or without one. A sandbox
+would also put a process boundary and a wire format in front of every render
+and every parse, and one gate run makes many of each. Reasoned, not measured.
+
+### A probe can carry a validity penalty from the sentinel value; it is recorded, not refused
+
+When a probe changes a field to a value outside a given set, it can offer up
+to three values: the first such value in the task's vocabulary for that field,
+the first in the target's enum for it, and `rubrica-probe-value`
+(`probes.PROBE_VALUE`). That last value is in no vocabulary and no enum, so a
+record that carries it in a vocabulary or enum field costs a validity penalty.
+The probe then scores low partly for a reason other than the assertion it
+tests. A method that keeps only one value takes the first one offered. A
+method that compares the candidates keeps the one that scores highest, and the
+sentinel can win there, penalty and all. Measured on the toy task: to make
+`r3` false, `wrong_r3` could write the listed area `docs`, but that would make
+the forbidden `f1` hold. So it writes the sentinel into `area`, and its
+validity is 0.9 (`test_each_probe_records_its_validity` in
+`tests/unit/test_calibrate.py`).
+
+This matters most for `fabricate`: a penalty there can help it under its
+limit, so a task can pass that check partly because of the penalty. A
+`wrong_<id>` probe must still make its assertion false after the parse. A
+false required assertion with a weight above 0 keeps the score below 1.0 on
+its own, so there the penalty decides nothing. With a weight of 0, the
+penalty alone can bring the score below 1.0. Reasoned from the score formula,
+not measured.
+
+It is parked, and the ruling is to record the penalty rather than refuse the
+probe. Every probe's `validity` is in the verdict, so a reader can see the
+penalty. A listed value is always offered first, and a penalty lowers the
+sentinel's score, so it is kept only when no listed value is offered or when
+every listed one costs more. Refusing such a probe would refuse a correct task
+whenever its target lists no other value for a field.
+
+### A `reach` with `some` sources, `all` targets and an empty `to` cannot be made false when `from` picks the new record
+
+Under `to_quantifier: all`, an empty `to` selection holds for every source, so
+no cut of edges can make it false. So the probe adds one new record that `to`
+picks, which the sources must then reach. That edit fails when `from` also
+picks the new record and `from_quantifier` is `some`. The new record is then a
+source itself. A record never has to reach itself, so it reaches all of `to`,
+and the assertion still holds. The probe has no other candidate edit, so the
+`wrong_<id>` probe is not built, and the task gets a finding against
+`task.json`: `wrong_<id>: <id> cannot be made false: none of the 1 candidate
+edits has its intended effect after the round trip through the pack`. Measured
+on the toy pack, with a `from` that picks every item and a `to` that picks the
+items of an area no item has
+(`test_a_reach_that_cannot_be_made_false_is_a_finding_not_a_pass` in
+`tests/unit/test_cli_calibrate.py`).
+
+This matters because such a task fails the gate, even when the assertion is
+correct.
+
+It is parked because the failure is loud: it is a finding, not a silent pass.
+No task this gate was built against has this shape. The fix is known: make the
+new record so that `from` does not pick it. It waits for a task that needs it.
+
 ### Two content-derived failures exit 2 rather than 1
 
 Both measured.

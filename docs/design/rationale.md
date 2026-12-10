@@ -138,6 +138,29 @@ inputs closes that off. Every other stage is judgment by design; emit is
 input-in, package-out by design, for the same reason a scorer has to be
 trustworthy rather than merely plausible.
 
+## Why the mechanical gate is code
+
+An artifact task is judgment. Its assertions say what a correct output must
+hold and what a wrong one would hold, and its two reference plans are correct
+outputs. In a run, a model will write all of them. The mechanical gate
+(`rubrica calibrate`, `src/rubrica/calibrate.py`) asks one question of that
+judgment: can this task fail a wrong output?
+
+If a model answered that question, it would read the task's outputs and grade
+them. That brings back the judgment the gate exists to check. A model that
+misread what the task asks could misread a probe in the same way. The gate
+would then pass a task that it should refuse. So the gate is code. The
+artifact verifier scores each output, and code builds each probe: one method
+per assertion kind, with a fixed order of candidate edits. No model is called,
+and no choice is left to one.
+
+The probes are deterministic. They use no clock, no random state and no
+network, and they iterate in graph order, never in set order. So two runs over
+the same task, seed, reference plans and pack give the same verdict, byte for
+byte, as long as the pack's own code is deterministic too. A verdict that
+changes then points to a changed input, which is the same promise `emit` makes
+about its suite.
+
 ## Why gate 0 cannot be triage's own gate
 
 Rubrica has four human gates. Gates 1 through 3 all share a shape: each
