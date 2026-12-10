@@ -211,14 +211,15 @@ def _artifact_kinds() -> set[str]:
     return {kind for kinds in validate.STAGE_ARTIFACTS.values() for kind in kinds}
 
 
-# The stage-produced kinds, plus `waivers` by name. The union is needed because
-# `waivers` is the one kind in validate.ARTIFACT_SCHEMAS that is in neither
-# STAGE_ARTIFACTS (no stage produces it) nor CONFIG_KINDS (it lives inside a run),
-# so deriving the parameters from STAGE_ARTIFACTS alone never sees it -- its
-# artifacts.md entry shipped unguarded. Widening to ARTIFACT_SCHEMAS instead was
-# measured and is wrong: it fails on `adoptions`, `agents` and `gold`, which
-# artifacts.md documents under their schema filenames rather than as a kind.
-_DOCUMENTED_KINDS = sorted(_artifact_kinds() | {"waivers"})
+# The stage-produced kinds, plus `waivers` and `adoptions` by name. The union is
+# needed because these are the kinds in validate.ARTIFACT_SCHEMAS that are in
+# neither STAGE_ARTIFACTS (no stage produces them) nor CONFIG_KINDS (they live
+# inside a run), so deriving the parameters from STAGE_ARTIFACTS alone never sees
+# them -- the `waivers` entry shipped unguarded, and `adoptions` had none at all.
+# Widening to ARTIFACT_SCHEMAS instead is wrong: it fails on `agents` and `gold`,
+# which artifacts.md documents under their schema filenames (`agents-0.1.json`,
+# `gold-0.1.json`) rather than as a kind.
+_DOCUMENTED_KINDS = sorted(_artifact_kinds() | {"waivers", "adoptions"})
 
 
 @pytest.mark.parametrize("kind", _DOCUMENTED_KINDS)
@@ -246,6 +247,16 @@ def _artifacts_section(heading: str) -> str:
     start = text.index(heading)
     rest = text.index("\n## ", start + len(heading))
     return text[start:rest]
+
+
+def test_adoptions_has_its_own_entry_naming_its_schema_and_path():
+    """The presence check above is satisfied by the intro paragraph's mention of
+    `adoptions`, so it alone cannot tell an entry from a passing reference.
+    Measured: with the whole entry deleted it stays green. This reads the entry's
+    own section and asks for the two names the code owns."""
+    section = _artifacts_section("## `adoptions`")
+    assert "adoptions-0.1.json" in section
+    assert paths.RunPaths(Path("r")).adoptions.name in section
 
 
 def test_the_waivers_entry_states_which_registries_it_is_in_and_out_of():

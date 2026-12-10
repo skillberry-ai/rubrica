@@ -281,10 +281,30 @@ name it declares — `reads`/`writes` against `paths.RunPaths` attributes,
 `schemas` against `validate.STAGE_ARTIFACTS`, `invokes` against real `rubrica`
 subcommands.
 
-Optional: `--skills-dir PATH` (defaults to the packaged skills directory).
+Optional: `--skills-dir PATH`. When it is not given, the folder is the one
+`RUBRICA_SKILLS_DIR` names if that variable is set, and the packaged skills
+folder otherwise.
 
 Takes no `--run`: it checks the skill files themselves, not a run's output.
-Exits 0 clean, or 1 with findings.
+
+Exit codes:
+
+- `0`: clean.
+- `1`: findings, one per line on stdout. This includes a skill whose contract
+  names something that does not exist, a skill folder this build does not
+  recognise, and a missing or out-of-order mandatory section (Inputs through
+  Refusal conditions): that one is reported as a finding that names the file and
+  the section.
+- `2`: the skills could not be read at all. Nothing is checked. The causes:
+  `--skills-dir` is given but blank; the skills folder does not exist or cannot
+  be listed; a `SKILL.md` cannot be read; a `SKILL.md` has no `## Contract`
+  heading; a `SKILL.md` does not have exactly one `toml` block in its
+  `## Contract` section; or that block is not valid TOML. The last four apply
+  only to a folder named like one of the skills this build ships. A folder with
+  any other name is reported as a finding without its file being opened.
+
+A skill file is written by a person, and no stage re-dispatch can fix it, so
+these are `2` and not `1`.
 
 ```bash
 rubrica check-skills
@@ -1584,7 +1604,25 @@ Writes a stratified human-review packet over the emitted suite.
 
 Required: `--run RUN`. Optional: `--size SIZE` (default 3).
 
-Prints the packet path.
+Writes two files under `measurement/review/`: `packet.md`, the packet a
+person reads, and `sample.json`, a machine-readable record of the same sample
+(format `rubrica-review/1`, holding the run id, the size asked for, the sampled
+tasks and the review questions). `sample.json` carries no timestamp, so two runs
+over the same suite write the same record. Prints only the `packet.md` path on
+stdout, and only when a packet was written.
+
+Exit codes:
+
+- `0`: the packet and `sample.json` were written.
+- `1`: findings, one `[review]` line each on stdout. Two causes write
+  **nothing**: there are no emitted packages in `06-suite/` (run `emit` first),
+  or `02-scenarios.json` could not be read. A third cause writes **both files
+  first**: the suite has no high-confidence accept to sample, because verdicts
+  are missing, damaged or not a schema-valid accept, so the packet may miss a
+  blind spot shared by the labeler and the adversary. Here the path is printed,
+  then the findings, so a flagged packet is still a usable one.
+- `2`: `--size` is below 1, or `--run` is not a run directory (no readable
+  `manifest.json`). Nothing is written.
 
 ```bash
 rubrica sample-for-review --run runs/run-20260806-123005
