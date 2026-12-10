@@ -4006,29 +4006,41 @@ optimistic figure.
 
 `rb-instantiate` checks each fact the answer must get right once, with the kind of
 check most reliable for it. A fact with several natural renderings (a status word,
-money, a date, a card or record referred to in words rather than by its exact id), or a trap a correct
-answer would name in order to rule it out ("it returns 401, not the 302 to /signin"),
-is checked by an `llm_judge` **in place of** the text check, and that check is not
-written: an `answer_excludes` on the trap would fail the correct answer, and a judge
-beside it could only add one point back. `rb-challenge` re-seeds a fragile text check
-left on such a fact; a clean `value_equals` on its exact decisive value may stay, as the
-floor. Each assertion is still one item in the denominator, scored on its own,
-and a judge never vetoes another assertion.
+money, a date, a payment method, card, place or record a correct answer may refer to
+in words rather than by its exact id, even where the seed holds a canonical id for
+it), or a trap a correct answer would name in order to rule it out ("it returns 401,
+not the 302 to /signin"), is checked by an `llm_judge` **in place of** the text
+check, and that check is not written: an `answer_excludes` on the trap would fail
+the correct answer, and a judge beside it could only add one point back.
+`rb-challenge` re-seeds a fragile text check left on such a fact; a clean
+`value_equals` on its exact decisive value may stay, as the floor. Each judge checks
+one fact the question asks for, so a criterion that names two asked facts is two
+judges. A failed judge caps the test's reward at its trajectory part (`completion ×
+weights.trajectory × trajectory`, the assertions part contributing nothing), because
+one fact wrong means the answer is wrong: scored as one item of n, a trap answer the
+judge failed still scored 0.60 to 0.84 on the tau2 airline evaluation (round 3,
+2026-12-10), its tool checks and trajectory passing. A failed deterministic
+assertion never caps, since a text check can be fragile on a correct answer.
 
-**Why it matters.** On a fragile fact the score is now the judge's verdict and nothing
-else. A wrong or wavering verdict on that fact goes uncorrected, because no
-deterministic check of the same fact sits beside it to disagree. What bounds this is
-the floor: every instance keeps at least one deterministic assertion (the tool call, or
-an exact value an answer writes verbatim), which `check-refs` enforces by refusing an
+**Why it matters.** On a fragile fact the score is now the judge's verdict and
+nothing else. A wrong or wavering verdict on that fact goes uncorrected, because no
+deterministic check of the same fact sits beside it to disagree, and since a failed
+judge caps the reward, one wrong verdict moves the whole test, not one item: a
+correct answer the judge wrongly fails scores no more than its trajectory part, and
+a wrong one it wrongly passes escapes the cap. What bounds this is the floor: every
+instance keeps at least one deterministic assertion (the tool call, or an exact
+value an answer writes verbatim), which `check-refs` enforces by refusing an
 instance whose assertions are all `llm_judge`. Whether that floor is a *meaningful*
 one, a `tool_called` that a do-nothing agent cannot satisfy rather than an exclusion
 a refusal collects for free, is prose for `rb-challenge` and gate 3.
 
-**Why it is parked.** Ruled *accepted by design* in the change that made the check per
-fact: a fragile text check kept beside the judge scored correct answers wrong whatever
-the judge said, which is the worse error. The remedy available today is measuring the
-judge's verdicts against labelled answers, as the entry above records, and that
-entry's limits on reproducibility apply to every judged fact.
+**Why it is parked.** Ruled *accepted by design* in the change that made the check
+per fact: a fragile text check kept beside the judge scored correct answers wrong
+whatever the judge said, which is the worse error. The cap was ruled by the
+maintainers on the same evidence (2026-12-10): a wrong answer scoring 0.84 is the
+error the judge exists to catch. The remedy available today is measuring the judge's
+verdicts against labelled answers, as the entry above records, and that entry's
+limits on reproducibility apply to every judged fact.
 
 ### `rb-challenge` checks a rule-made number's arithmetic, never its rule
 
@@ -4077,15 +4089,17 @@ it is out of scope for the change that introduced `llm_judge`.
 `rb-instantiate` is told to give each fact the most reliable kind of check, and an
 `llm_judge` only to a fragile one (several natural renderings, such as a card or
 record referred to in words rather than by its exact id, or a trap a correct answer
-would name to dismiss it), so the number of judges per instance follows the
-number of fragile facts. Under the earlier rule, which added one judge beside the text
+would name to dismiss it), so the number of judges per instance follows the number
+of fragile facts. Under the earlier rule, which added one judge beside the text
 checks, recorded dispatches added one to most instances, including some whose text
-checks were already sound; the per-fact rule has not yet been measured on a recorded
-dispatch. A judge on a cleanly checked fact costs one judge call and adds a
-non-deterministic item where none was needed. `rb-challenge` notes one in its `notes`
-and does not re-seed on it, since cost alone does not make the test wrong. Nothing
-mechanical enforces the rule. Whether a fact is fragile is a semantic judgment, and
-layer 2 does not make those.
+checks were already sound. Under the per-fact rule, one tau2 airline run (round 3,
+2026-12-10) gave every one of its 14 instances exactly one judge, and 4 of those
+judges each held two asked facts; the rule now says one judge per fact, and that has
+not yet been measured on a recorded dispatch. A judge on a cleanly checked fact
+costs one judge call and adds a non-deterministic item where none was needed.
+`rb-challenge` notes one in its `notes` and does not re-seed on it, since cost alone
+does not make the test wrong. Nothing mechanical enforces the rule. Whether a fact
+is fragile is a semantic judgment, and layer 2 does not make those.
 
 ---
 

@@ -256,9 +256,9 @@ def _suite_has_judges(run: RunPaths, sids: list[str]) -> bool:
     return any(_judge_count(run.task_dir(sid)) for sid in sids)
 
 
-# The three names verify.py writes into out_dir: reward.json and
-# reward-detail.json for a human or this module to read, reward.txt as the
-# bare float Harbor's test.sh reads. verify_package unlinks exactly these
+# The three names verify.py writes into out_dir: reward.json, which this
+# module reads and Harbor prefers when it exists; reward.txt, the bare float
+# Harbor falls back to; and reward-detail.json for a human. verify_package unlinks exactly these
 # three before running, and nothing else in out_dir -- see its docstring.
 #
 # One definition per file, not one for the clear and another at each read.
@@ -481,10 +481,10 @@ def verify_package(
     verifier exits 2 and writes no reward.txt when it refuses a contract it
     cannot read, because that is a bypassed authoring gate rather than a bad
     agent run -- and scoring it zero would invert exactly that conclusion.
-    (reward.txt is the platform's contract -- Harbor reads that bare float, not
-    reward.json. This function reads reward.json, reward.txt's richer sibling
-    that carries the same number as a JSON object; verify.py writes both
-    together, so "no reward.txt" and "no reward.json" are the same event here.)
+    (Harbor reads reward.json when it exists and falls back to reward.txt's
+    bare float. This function reads reward.json, which carries the same number
+    as reward.txt plus the components; verify.py writes both together, so "no
+    reward.txt" and "no reward.json" are the same event here.)
 
     The three files verify.py writes (reward.json, reward.txt,
     reward-detail.json) are unlinked from out_dir before the verifier runs. It

@@ -195,6 +195,124 @@ def test_a_judgement_that_is_truthy_but_not_true_fails():
     assert reward["assertions"] == round(2 / 3, 6)
 
 
+# -- a failed judge caps the reward -------------------------------------------
+#
+# Measured on the tau2 airline round 3 (2026-12-10): every trap answer the judge
+# failed still scored 0.2 + 0.8*(n-1)/n (0.60 to 0.84), because the tool checks
+# and the trajectory passed. Ruling: a failed judge caps the reward at
+# gate * weight_trajectory * trajectory.
+
+
+def _verdicts(**satisfied):
+    return {aid: {"satisfied": ok, "reason": "r"} for aid, ok in satisfied.items()}
+
+
+def test_a_trap_answer_the_judge_fails_scores_only_the_trajectory_part():
+    contract = _contract()
+    reward, detail = compute_reward(contract, _calls(), ANSWER, True, _verdicts(a1=False))
+    # The text check and the tool check pass, as they did for every round-3 trap.
+    assert reward["assertions"] == round(2 / 3, 6)
+    assert reward["trajectory"] == 1.0
+    assert reward["reward"] == round(0.2 * 1.0, 6)
+    assert reward["judge_cap"] == 1
+    assert detail["judge_cap"] == {"applied": True, "failed_judges": ["a1"]}
+
+
+def test_the_cap_scales_with_the_trajectory_score():
+    contract = _contract()
+    contract["trajectory"]["operations"].append({"tool": "query_aap2", "args": {"action": "x"}})
+    reward, _ = compute_reward(contract, _calls(), ANSWER, True, _verdicts(a1=False))
+    assert reward["trajectory"] == 0.5
+    assert reward["reward"] == round(0.2 * 0.5, 6)
+
+
+def test_a_passing_judge_leaves_the_formula_unchanged_and_adds_no_key():
+    contract = _contract()
+    reward, detail = compute_reward(contract, _calls(), "Job 9 failed.", True, _verdicts(a1=True))
+    # a0 (answer_contains 90420) fails, the judge passes: a deterministic failure
+    # never caps, since a text check can be fragile on a correct answer.
+    assert reward["assertions"] == round(2 / 3, 6)
+    assert reward["reward"] == round(0.8 * (2 / 3) + 0.2 * 1.0, 6)
+    assert "judge_cap" not in reward
+    assert "judge_cap" not in detail
+
+
+def test_one_failed_judge_of_two_caps_and_names_only_that_judge():
+    contract = _contract(_judge("a1"), _judge("a2", "the answer names prod0"))
+    reward, detail = compute_reward(contract, _calls(), ANSWER, True, _verdicts(a1=True, a2=False))
+    assert reward["assertions"] == round(3 / 4, 6)
+    assert reward["reward"] == 0.2
+    assert detail["judge_cap"]["failed_judges"] == ["a2"]
+
+
+def test_a_closed_completion_gate_still_scores_zero_under_the_cap():
+    contract = _contract()
+    reward, _ = compute_reward(contract, _calls(), ANSWER, False, _verdicts(a1=False))
+    assert reward["completion"] == 0.0
+    assert reward["reward"] == 0.0
+
+
+def test_a_closed_gate_with_no_verdicts_is_not_flagged_as_capped():
+    """main() makes no judge call at gate 0, so every judge scores failed for want
+    of a verdict. Flagging that would count every errored or empty trial in
+    Harbor's mean judge_cap, which is meant to be the share of capped trials."""
+    reward, detail = compute_reward(_contract(), _calls(), ANSWER, False)
+    assert reward["reward"] == 0.0
+    assert "judge_cap" not in reward
+    assert "judge_cap" not in detail
+    assert detail["not_judged"] == ["a1"]
+
+
+def test_an_empty_answer_at_gate_0_writes_no_cap_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify, "http_post", FakePost())
+    argv, out = _write_package(tmp_path, _contract(), answer="   ")
+    assert main(argv) == 0
+    assert "judge_cap" not in json.loads((out / "reward.json").read_text())
+
+
+def test_an_unjudged_judge_with_the_gate_open_caps_and_is_named_apart():
+    """An empty answer under nonempty_answer: false is never sent to the judge;
+    the criterion nobody graded fails closed, so it caps, listed as not_judged."""
+    contract = _contract()
+    contract["completion"] = {"status": "ok", "nonempty_answer": False}
+    reward, detail = compute_reward(contract, _calls(), "", True)
+    assert reward["completion"] == 1.0
+    assert reward["reward"] == 0.2
+    assert reward["judge_cap"] == 1
+    assert detail["judge_cap"] == {"applied": True, "failed_judges": []}
+    assert detail["not_judged"] == ["a1"]
+
+
+def test_a_capped_reward_json_stays_numeric_for_harbor(tmp_path, monkeypatch):
+    """Harbor reads reward.json before reward.txt and refuses a non-numeric value,
+    so the flag is the number 1 and the failed ids live in reward-detail.json."""
+    from rubrica.smoke import components
+
+    monkeypatch.setattr(verify, "http_post", FakePost(UNSATISFIED))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "sk-test")
+    argv, out = _write_package(tmp_path, _contract())
+    assert main(argv) == 0
+    assert (out / "reward.txt").read_text() == "0.2"
+    reward = json.loads((out / "reward.json").read_text())
+    assert reward["judge_cap"] == 1
+    assert all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in reward.values()), (
+        reward
+    )
+    assert components(reward) is not None
+    detail = json.loads((out / "reward-detail.json").read_text())
+    assert detail["judge_cap"] == {"applied": True, "failed_judges": ["a1"]}
+
+
+def test_a_contract_without_judges_writes_the_bytes_it_always_did(tmp_path):
+    """Pinned literally: the cap must not change a judge-free package's output."""
+    argv, out = _write_package(tmp_path, minimal_suite_expected())
+    assert main(argv) == 0
+    assert (out / "reward.json").read_text() == (
+        '{\n  "assertions": 1.0,\n  "completion": 1.0,\n  "reward": 1.0,\n  "trajectory": 1.0\n}'
+    )
+    assert "judge_cap" not in (out / "reward-detail.json").read_text()
+
+
 # -- the prompt ---------------------------------------------------------------
 
 

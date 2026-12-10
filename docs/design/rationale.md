@@ -146,16 +146,21 @@ It is admitted because some correct answers have no string to match — a
 paraphrase, a value ruled out in passing — and a text check then scores a right
 answer wrong. On such a fact the judge replaces the text check rather than
 overruling one, and every package keeps at least one deterministic assertion
-beside its judges.
-None of this touches emit's own argument: emit stays a pure function of its
-inputs, and two runs with identical stage-4 and stage-5 artifacts still emit
-byte-identical packages, judge criteria included. The non-determinism is in the
-*verdict* at scoring time, not in the suite. And it fails closed: every way a
-judge call can fail to produce a verdict — no key, an HTTP or network error, a
-timeout, a reply cut off or not of the one shape asked for — is a refusal with no
-`reward.txt`, never a score of 0, so a flaky judge is visible rather than averaged
-in. What remains, rerun variance and an answer written to the judge, is recorded
-in [`limitations.md`](limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
+beside its judges. Each judge checks one fact the answer must get right, so a
+failed judge caps the reward at its trajectory part: one fact wrong means the
+answer is wrong, and scored as one item among the tool checks it still left a
+trap answer at 0.60 to 0.84. A failed deterministic assertion never caps,
+because a text check can be fragile on a correct answer and the judge is there
+precisely for that case. None of this touches emit's own argument: emit stays a
+pure function of its inputs, and two runs with identical stage-4 and stage-5
+artifacts still emit byte-identical packages, judge criteria included. The
+non-determinism is in the *verdict* at scoring time, not in the suite. And it
+fails closed: every way a judge call can fail to produce a verdict — no key, an
+HTTP or network error, a timeout, a reply cut off or not of the one shape asked
+for — is a refusal with no `reward.txt`, never a score of 0, so a flaky judge is
+visible rather than averaged in. What remains, rerun variance and an answer
+written to the judge, is recorded in
+[`limitations.md`](limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
 
 ## Why gate 0 cannot be triage's own gate
 

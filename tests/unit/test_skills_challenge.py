@@ -736,3 +736,95 @@ def test_a_refusal_condition_covers_the_per_fact_check():
         and re.search(r"fact.{0,40}assertion index.{0,40}kind", p)
         for p in flat
     ), "no Refusal-conditions paragraph re-seeds a fragile text check or an unchecked asked fact"
+
+
+# -- one judge per fact; the references that look clean and are not -----------
+#
+# Measured on the tau2 airline round 3 (2026-12-10): four judges each held two
+# asked facts and nothing flagged them; correct answers lost points to a
+# `value_equals` on a payment-method id, on an id the user supplied, on airport
+# codes, and to an `answer_excludes` on a value a correct answer named to rule
+# it out. The challenger is the stage that can see each.
+
+
+def _flat_method() -> list[str]:
+    return [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+
+
+def test_a_judge_asserting_two_asked_facts_is_a_re_seed_naming_the_split():
+    assert any(
+        "each judge checks one fact" in b
+        and re.search(r"two or more facts the question asks for.{0,120}`re-seed`", b)
+        and re.search(r"each fact to split", b)
+        for b in _flat_method()
+    ), (
+        "no Method block re-seeds a criterion asserting two or more asked facts, naming the "
+        "facts to split"
+    )
+
+
+def test_the_fragile_references_are_re_seeds_the_same_way():
+    owning = [b for b in _flat_method() if "look clean and are fragile" in b]
+    assert len(owning) == 1, "no single Method block names the references that look clean"
+    (b,) = owning
+    assert re.search(r"payment method, card, place", b) and "canonical id" in b, (
+        "the block does not cover a payment method, card or place named in words despite its id"
+    )
+    assert re.search(r"id or value the user supplied.{0,80}tests nothing", b), (
+        "the block does not re-seed a check on an id the user supplied"
+    )
+    assert re.search(r"`answer_excludes` on a value a correct answer could name", b) and (
+        "exclusion clause" in b
+    ), "the block does not re-seed an answer_excludes on a value a correct answer could name"
+    assert "`re-seed`" in b
+
+
+def test_row_8_covers_a_two_fact_judge_and_a_user_supplied_id():
+    method = _method_body()
+    blocks = paragraphs(method)
+    owner = [i for i, blk in enumerate(blocks) if "read the verdict off the table" in blk]
+    following = blocks[owner[0] + 1]
+    rows = [line for line in following.splitlines() if "fragile" in line and "fact" in line]
+    assert len(rows) == 1
+    row = rows[0].lower()
+    assert "two or more asked facts" in row and "split" in row, (
+        "the fragile-fact row does not cover one judge asserting two or more asked facts"
+    )
+    assert "user supplied" in row, "the fragile-fact row does not cover a user-supplied id"
+
+
+def test_a_refusal_condition_covers_a_two_fact_judge_and_a_user_supplied_id():
+    flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), SECTIONS[4]))]
+    assert any(
+        "fragile" in p
+        and "two or more asked facts" in p
+        and "user supplied" in p
+        and "payment method" in p
+        and "re-seed" in p
+        for p in flat
+    ), (
+        "no Refusal-conditions paragraph covers a two-fact judge, a user-supplied id, "
+        "or a reference in words"
+    )
+
+
+def test_the_clean_definition_excludes_a_reference_a_correct_answer_names_in_words():
+    """Review: the clean definition said only "an exact id or number", which still
+    licensed a `value_equals` on a payment-method id beside a judge -- the round-3
+    failure. Clean now also requires that no correct answer names it in words, in
+    the definition and in the judge-on-a-clean-fact exemption; the older fragile
+    list names payment methods and places."""
+    flat = _flat_method()
+    assert any(
+        re.search(r"clean when.{0,80}one canonical rendering", b)
+        and re.search(r"no correct answer names it in words.{0,40}payment method, card or place", b)
+        for b in flat
+    ), "the clean definition does not exclude a payment method, card or place named in words"
+    assert any(
+        re.search(r"exact id that a `value_equals` holds and no correct answer names in words", b)
+        for b in flat
+    ), "the judge-on-a-clean-fact exemption still covers an id a correct answer names in words"
+    assert any(
+        "exactly once" in b and re.search(r"payment method, card, place or record referred to", b)
+        for b in flat
+    ), "the per-fact block's fragile list does not name payment methods and places"

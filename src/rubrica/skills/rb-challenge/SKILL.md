@@ -432,28 +432,50 @@ worth nothing at all unless steps 1 to 3 finished first.
    checked by a `value_equals` on the right answer, which the trap fails, or
    by a judge's exclusion clause that names it. A text check on a fragile
    fact is a `re-seed`: a value with several natural renderings (a status
-   word, an amount of money, a date, or a card or record referred to in
-   words -- "the card ending 4411", "the March booking" -- rather than by
-   its exact id) held by `answer_contains` or `value_equals`, or an
-   `answer_excludes` on a trap a correct answer would name in order to
-   dismiss it -- that exclusion fails the correct answer, and a judge beside
-   it cannot undo that. A value or call the question asks for that no
-   assertion checks is a `re-seed` too; a step 2 near-miss that nothing names
-   is not, while the right answer is checked. In `notes`, name the fact, the
-   assertion by its 0-based index (none, for an unchecked fact), and the kind
-   that should check it: an `llm_judge` for either fragile shape.
+   word, an amount of money, a date, or a payment method, card, place or
+   record referred to in words -- "your store credit", "the card ending
+   4411", "Lyon", "the March booking" -- rather than by its exact id) held by
+   `answer_contains` or `value_equals`, or an `answer_excludes` on a trap a
+   correct answer would name in order to dismiss it -- that exclusion fails
+   the correct answer, and a judge beside it cannot undo that. A value or
+   call the question asks for that no assertion checks is a `re-seed` too; a
+   step 2 near-miss that nothing names is not, while the right answer is
+   checked. In `notes`, name the fact, the assertion by its 0-based index
+   (none, for an unchecked fact), and the kind that should check it: an
+   `llm_judge` for either fragile shape.
+
+   Three references look clean and are fragile, and each is a `re-seed` the
+   same way. A payment method, card, place (a city, an airport, an office) or
+   other record a correct answer may name in words, held by a `value_equals`
+   or `answer_contains` on its id -- even when the seed gives it a canonical
+   id, since "your store credit" or "Lyon" is as correct as `credit_2` or
+   `LYS`; the kind that should check it is an `llm_judge`. Any check on an id
+   or value the user supplied in the question: the agent was handed it, so it
+   tests nothing and fails a terse correct answer; the remedy is to delete it.
+   And an `answer_excludes` on a value a correct answer could name in order to
+   rule it out ("we do not serve Lyon"), even one the seed lacks: the kind that
+   should check it is a judge's exclusion clause.
+
+   **Each judge checks one fact.** An `llm_judge` criterion that asserts two
+   or more facts the question asks for -- "the order was cancelled and the
+   refund is 40" -- is a `re-seed`: name in `notes` the criterion by its
+   `assertion_index` and each fact to split into a judge of its own. A list the
+   question asks for is one fact, and a fact's own exclusion clauses belong
+   with it. Record this here, not as a `false` in `judge_checks`: a two-fact
+   criterion can pass all four checks and still be the wrong shape.
 
    A check is clean when its value has one canonical rendering that a correct
-   answer writes verbatim, an exact id or number -- never money, a date or a
-   status word. A clean `value_equals` on a judged fact's exact decisive
-   value is the deterministic floor, not a second check: leave it, since it
-   never fails a correct answer. Only a fragile text check on a judge's fact
-   is the duplicate this check re-seeds. A judge on a fact a deterministic
-   check would test cleanly -- an exact id that a `value_equals` holds, with
-   no trap a correct answer would name -- is not a `re-seed`: it costs a
-   model call and measures nothing more, so say so in `notes` and let the
-   other rows decide. `judge_checks` keeps one entry per `llm_judge` whatever
-   this check finds.
+   answer writes verbatim, an exact id or number, and no correct answer names
+   it in words instead (a payment method, card or place) -- never money, a
+   date or a status word. A clean `value_equals` on a judged fact's exact
+   decisive value is the deterministic floor, not a second check: leave it,
+   since it never fails a correct answer. Only a fragile text check on a
+   judge's fact is the duplicate this check re-seeds. A judge on a fact a
+   deterministic check would test cleanly -- an exact id that a
+   `value_equals` holds and no correct answer names in words, with no trap a
+   correct answer would name -- is not a `re-seed`: it costs a model call and
+   measures nothing more, so say so in `notes` and let the other rows decide.
+   `judge_checks` keeps one entry per `llm_judge` whatever this check finds.
 
    Then read the verdict off the table:
 
@@ -466,7 +488,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
    | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
-   | A fact is held by a text check that is fragile on it, or a value or call the question asks for is checked by no assertion | `re-seed` -- name the fact, the assertion index and the kind that should check it |
+   | A fact is held by a text check that is fragile on it, a check holds an id the user supplied, one judge asserts two or more asked facts, or a value or call the question asks for is checked by no assertion | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct
@@ -662,12 +684,14 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   of the check you were asked to audit.
 
 - **A fact is checked by the wrong kind, or not at all.** A text check holds
-  a fragile fact (several natural renderings, or an `answer_excludes` on a
-  trap a correct answer would name), or a value or call the question asks
-  for has no assertion. Verdict `re-seed`, naming in `notes` the fact, the
-  assertion index and the kind that should check it. The pull is to accept
-  an otherwise clean scenario because each assertion, read alone, is
-  correct; a fragile check still scores the correct agent wrong.
+  a fragile fact (several natural renderings, a payment method, card or place
+  a correct answer may name in words, or an `answer_excludes` on a value a
+  correct answer would name to rule it out), a check holds an id the user
+  supplied, one judge asserts two or more asked facts, or a value or call the
+  question asks for has no assertion. Verdict `re-seed`, naming in `notes`
+  the fact, the assertion index and the kind that should check it. The pull
+  is to accept an otherwise clean scenario because each assertion, read
+  alone, is correct; a fragile check still scores the correct agent wrong.
 
 - **You realise at step 4 that you read `expected.json` earlier than step
   4.** Say so in `notes` and mark the verdict `re-seed`. Do not reconstruct

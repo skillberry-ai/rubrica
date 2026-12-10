@@ -672,3 +672,110 @@ def test_a_clean_value_equals_may_stay_beside_a_judge_as_the_floor():
             and "fragile text check" in p
             for p in flat
         ), f"{heading} never allows a clean value_equals beside a judge as the floor"
+
+
+# -- one judge per fact; the references that look clean and are not -----------
+#
+# Measured on the tau2 airline round 3 (2026-12-10): every instance got exactly
+# one judge, four of them each held two asked facts, and correct answers still
+# lost points to a `value_equals` on a payment-method id a correct answer calls
+# "your gift card", on an id the user supplied, on airport codes a correct answer
+# writes as city names, and to an `answer_excludes` on a value a correct answer
+# named to rule it out.
+
+
+def _flat_method() -> list[str]:
+    return [" ".join(p.lower().split()) for p in paragraphs(method_body())]
+
+
+def test_each_judge_checks_one_fact_and_two_asked_facts_are_two_judges():
+    assert any(
+        "each judge checks one fact" in p
+        and re.search(r"two facts the question asks for.{0,200}\btwo judges\b", p)
+        and "do not list several asked facts in one criterion" in p
+        for p in _flat_method()
+    ), (
+        "no Method paragraph says each judge checks one fact, that a criterion naming two "
+        "asked facts is two judges, and not to list several asked facts in one criterion"
+    )
+
+
+def test_a_reference_in_words_is_fragile_even_with_a_canonical_id():
+    judged = [fact.lower() for fact, check in per_fact_table() if check.startswith("`llm_judge`")]
+    assert any(
+        "payment method" in f
+        and "place" in f
+        and re.search(r"even when the seed holds a canonical id", f)
+        for f in judged
+    ), (
+        "the renderings row does not send a payment method or place a correct answer names "
+        "in words to the judge even when the seed holds a canonical id"
+    )
+    assert any(
+        re.search(r"payment method.{0,40}card.{0,40}place", p)
+        and "fragile even when the seed gives it a canonical id" in p
+        and "judge" in p
+        for p in _flat_method()
+    ), "no Method paragraph explains why a reference in words is a judge's fact despite its id"
+
+
+def test_an_id_the_user_supplied_is_never_checked():
+    rows = [(f.lower(), c) for f, c in per_fact_table()]
+    assert any(
+        "user supplied" in f and "no check" in c and "never a `value_equals`" in c for f, c in rows
+    ), "the per-fact table has no row saying an id the user supplied gets no check"
+    assert any(
+        re.search(r"id or value the user supplied.{0,40}never checked", p) for p in _flat_method()
+    ), "no Method paragraph says an id or value the user supplied is never checked"
+
+
+def test_no_answer_excludes_on_a_value_a_correct_answer_could_name_to_rule_out():
+    rows = [(f.lower(), c) for f, c in per_fact_table()]
+    assert any(
+        c.startswith("`answer_excludes`") and "not even to rule it out" in f for f, c in rows
+    ), "the fabrication row does not exclude a value a correct answer would name to rule out"
+    assert any(
+        re.search(r"never write an `answer_excludes` on a value a correct answer could name", p)
+        and "rule it out" in p
+        and "exclusion clause" in p
+        for p in _flat_method()
+    ), (
+        "no Method paragraph forbids an answer_excludes on a value a correct answer could "
+        "name to rule it out, sending it to a judge's exclusion clause"
+    )
+
+
+def test_invariant_nine_holds_each_judge_to_one_fact():
+    flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), SECTIONS[3]))]
+    assert any(
+        re.search(r"`llm_judge` checks (one|a single) (\w+ )?fact", p) and "deterministic" in p
+        for p in flat
+    ), "Invariant 9 does not hold each llm_judge to one fact"
+
+
+def test_a_re_seed_for_a_two_fact_judge_is_repaired_by_splitting_it():
+    flat = [" ".join(b.split()) for b in paragraphs(section_body(load(SKILL), SECTIONS[0]))]
+    assert any(
+        re.search(r"judge that holds several asked facts by splitting it", b)
+        and "one judge per fact" in b
+        and "`expected.json`" in b
+        for b in flat
+    ), "the re-seed notice never repairs a two-fact judge in expected.json by splitting it"
+    assert any(
+        re.search(r"id the user supplied by deleting it", b) and "`expected.json`" in b
+        for b in flat
+    ), "the re-seed notice never repairs a check on a user-supplied id by deleting it"
+
+
+def test_the_clean_row_and_definition_exclude_a_reference_named_in_words():
+    """Row 1 and the clean definition must agree with rb-challenge: an id is clean
+    only if no correct answer names it in words instead."""
+    rows = [(f.lower(), c) for f, c in per_fact_table()]
+    assert any(
+        c == "`value_equals`" and "no correct answer names in words" in f for f, c in rows
+    ), "table row 1 does not exclude an id a correct answer names in words"
+    assert any(
+        re.search(r"clean when.{0,120}no correct answer names it in words", p)
+        and "payment method, card or place" in p
+        for p in _flat_method()
+    ), "the clean definition does not exclude a payment method, card or place"

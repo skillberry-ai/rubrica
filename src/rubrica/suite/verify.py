@@ -492,6 +492,32 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     a judged 0 sees the model, the stated reason and the raw reply rather than
     only the criterion that failed. A contract with no judge assertion is never
     handed any, so its reward-detail.json keeps exactly the shape it had.
+
+    **A failed judge caps the reward at the trajectory part:** gate x
+    weight_trajectory x trajectory, the assertions part contributing nothing.
+    A judge checks one fact the answer must get right, so one failed judge
+    means the answer is wrong. Scored as one item of n it was not: measured on
+    the tau2 airline round 3 (2026-12-10), every trap answer the judge failed
+    still scored 0.2 + 0.8*(n-1)/n, 0.60 to 0.84, because the tool checks and
+    the trajectory still passed -- above a correct answer that tripped one
+    fragile text check. The components stay as scored, so a reader still sees
+    what else the answer got right; `judge_cap` and the failed ids say why the
+    total is lower than they imply. A deterministic assertion never caps: a
+    text check can be fragile on a correct answer, which is the reason the
+    judge exists.
+
+    The cap and its flag apply only while the completion gate is open. At gate
+    0, main() makes no judge call at all, so every judge scores failed for want
+    of a verdict; flagging those trials would count every errored or empty run
+    as capped and break the one meaning `judge_cap` has in Harbor's mean (the
+    share of trials a judge capped), for a reward that is 0 either way. With
+    the gate open, a judge with no verdict -- an empty answer under
+    nonempty_answer: false, which main() never sends, or a direct caller's gap
+    -- still caps, since a criterion nobody graded fails closed; its id goes in
+    `not_judged`, apart from `failed_judges`, the ids a judge actually failed.
+    A contract with every judge satisfied, or none, gets no `judge_cap` key at
+    all, so a judge-free package's reward.json and reward-detail.json keep
+    exactly the bytes they had.
     """
     gate = completion_gate(contract, answer, ok)
 
@@ -503,7 +529,17 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     weights = contract.get("weights") or {}
     weight_assertions = float(weights.get("assertions", DEFAULT_WEIGHTS["assertions"]))
     weight_trajectory = float(weights.get("trajectory", DEFAULT_WEIGHTS["trajectory"]))
-    combined = weight_assertions * assertion_score + weight_trajectory * trajectory_score
+    # Split by whether a verdict exists: a judge that said no, and a judge that
+    # was never asked (gate 0, an empty answer, or a direct caller's gap).
+    unsatisfied = [e.get("id") for e in assertion_detail["failed"] if e.get("kind") in JUDGE_KINDS]
+    given = judgements or {}
+    failed_judges = [aid for aid in unsatisfied if isinstance(given.get(aid), dict)]
+    not_judged = [aid for aid in unsatisfied if not isinstance(given.get(aid), dict)]
+    capped = bool(gate) and bool(unsatisfied)
+    if capped:
+        combined = weight_trajectory * trajectory_score
+    else:
+        combined = weight_assertions * assertion_score + weight_trajectory * trajectory_score
 
     reward = {
         "reward": round(gate * combined, 6),
@@ -518,6 +554,19 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
         "assertions": assertion_detail,
         "trajectory": trajectory_detail,
     }
+    if capped:
+        # Harbor reads reward.json *before* reward.txt when both exist
+        # (harbor/verifier/verifier.py, checked 2026-12-10) and aggregates every
+        # key, a missing one as 0, so writing 1 makes a job's mean judge_cap the
+        # share of capped trials -- a JSON true would pass too (bool is an int)
+        # and is coerced to 1.0, but the plain number says what it is averaged
+        # as. The ids stay out of reward.json because Harbor refuses a trial whose
+        # reward.json holds a non-numeric value, losing its whole reward. smoke
+        # reads only the four fractions by name (smoke._COMPONENTS).
+        reward["judge_cap"] = 1
+        detail["judge_cap"] = {"applied": True, "failed_judges": failed_judges}
+    if not_judged:
+        detail["not_judged"] = not_judged
     if judgements is not None:
         detail["judgements"] = {aid: dict(entry) for aid, entry in judgements.items()}
     return reward, detail

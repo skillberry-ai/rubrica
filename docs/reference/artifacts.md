@@ -1091,6 +1091,29 @@ judge contract without it, since the judge would be grading an answer blind.
 `emit` copies it from the scenario's `user_intent`, and only when a judge assertion
 exists, so a package without one is unchanged.
 
+The verifier scores `reward = completion × (weights.assertions × assertions +
+weights.trajectory × trajectory)`, where `completion` is the 0-or-1 completion gate,
+`assertions` the share of assertions satisfied and `trajectory` the share of
+`trajectory.operations` matched. **A failed `llm_judge` caps the reward:** when any
+judge assertion is not satisfied, the assertions part contributes nothing and
+`reward = completion × weights.trajectory × trajectory`. A judge checks one fact the
+answer must get right, so one failed judge means the answer is wrong; scored as one
+item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
+airline evaluation, because its tool checks and trajectory passed. A failed
+deterministic assertion never caps. `reward.json` keeps all three components as
+scored and adds `"judge_cap": 1`, and `reward-detail.json` adds `"judge_cap":
+{"applied": true, "failed_judges": [<ids>]}`; with no failed judge neither key is
+written, so a package without a judge writes exactly the files it did before. The
+cap and both keys apply only while the completion gate is open: at gate 0 no judge
+is called, the reward is 0 anyway, and the judge ids with no verdict are listed
+under `"not_judged"` in `reward-detail.json` instead. With the gate open, a judge
+with no verdict (an empty answer under `nonempty_answer: false`, which is never
+sent) still caps, and is listed under `"not_judged"` rather than `"failed_judges"`.
+Harbor reads `reward.json` before `reward.txt` and averages every key, a missing one
+as 0, so a job's mean `judge_cap` is the share of trials a judge capped; the failed
+ids stay in `reward-detail.json` because Harbor refuses a `reward.json` holding a
+non-numeric value.
+
 `reward-detail.json` records, for each `llm_judge` assertion, the judge's verdict,
 its reason and its raw reply. The judge is one call per assertion — at temperature 0
 on the openai format; the anthropic format sends no sampling parameters, because
