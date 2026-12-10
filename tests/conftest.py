@@ -1,4 +1,4 @@
-"""Shared pytest configuration: the live marker and its default skip.
+"""Shared pytest configuration: the live marker and its default skip, and the toy pack.
 
 A live test checks a recording of a real model run that is committed in the
 repo. Running it dispatches nothing and costs nothing. Making a new recording
@@ -12,6 +12,16 @@ from __future__ import annotations
 import os
 
 import pytest
+
+from rubrica.pack import load_pack
+from tests.artifact_graphs import TOY_PACK
+
+
+@pytest.fixture
+def toy_pack():
+    """The toy target pack (tests/artifact_graphs.TOY_PACK), loaded afresh for each test."""
+    return load_pack(TOY_PACK)
+
 
 LIVE_ENV = "RUBRICA_LIVE"
 LIVE_SKIP_REASON = (

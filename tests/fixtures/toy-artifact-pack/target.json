@@ -1,0 +1,23 @@
+{
+  "contract": "rubrica-target/v1",
+  "main_type": "item",
+  "artifact_types": {
+    "item": {
+      "required_fields": ["name", "kind"],
+      "enums": {"kind": ["build", "study"]},
+      "vocabulary_fields": ["area", "tags"],
+      "list_fields": ["tags"]
+    },
+    "summary": {}
+  },
+  "acyclic_edges": ["needs"],
+  "single_valued_edges": ["blocks"],
+  "penalties": {
+    "missing_fields": 0.1,
+    "enum": 0.1,
+    "vocabulary": 0.1,
+    "dangling": 0.1,
+    "count": 0.05
+  },
+  "caps": {"missing_fields": 0.3, "enum": 0.2, "dangling": 0.2}
+}

@@ -7,6 +7,9 @@ target's files.
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 TARGET = {
     "contract": "rubrica-target/v1",
     "main_type": "item",
@@ -28,6 +31,23 @@ TARGET = {
     },
     "caps": {"missing_fields": 0.3, "enum": 0.2, "dangling": 0.2},
 }
+
+# The toy target pack, which calibrate's tests render and parse through. Its
+# target.json is TARGET plus what TARGET's own tests never needed: a list field
+# `tags`, and `blocks`, the format's second edge kind, declared single-valued.
+# tests/unit/test_pack.py holds the file to exactly that.
+TOY_PACK = Path(__file__).parent / "fixtures" / "toy-artifact-pack"
+
+
+def copy_toy_pack(dest):
+    """-> a copy of the toy pack at `dest`, for a test that edits one of its files.
+
+    __pycache__ is left behind. Python trusts a cached module whose recorded
+    source mtime and size match the file, and copytree keeps each source's mtime,
+    so a copied cache could stand in for an edited file that matches on both.
+    """
+    shutil.copytree(TOY_PACK, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    return Path(dest)
 
 
 def rec(rid, rtype="item", **fields):
