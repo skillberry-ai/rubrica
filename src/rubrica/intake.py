@@ -734,6 +734,38 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
 
     catalogue = read_json(run.catalogue)
     triage = read_json(run.triage)
+    # check_triage lets a non-object document, or a non-list candidates /
+    # dispositions value, through, and the .get() and iteration below would
+    # then raise AttributeError/TypeError -- which cli.py's intake --run block
+    # does not catch, so it escaped as exit 1 with empty stdout, the one
+    # failure the exit-code contract forbids. Same guard as triage.py's
+    # adopt_projection: a finding against the file, before anything is written.
+    for path, doc in ((run.catalogue, catalogue), (run.triage, triage)):
+        if not isinstance(doc, dict):
+            return [
+                Finding(
+                    path,
+                    "internal",
+                    "",
+                    f"expected a JSON object, found {doc!r}; intake --run cannot read "
+                    "the admitted candidates from it",
+                )
+            ]
+    for path, doc, key in (
+        (run.catalogue, catalogue, "candidates"),
+        (run.triage, triage, "dispositions"),
+    ):
+        value = doc.get(key)
+        if value is not None and not isinstance(value, list):
+            return [
+                Finding(
+                    path,
+                    "internal",
+                    f"/{key}",
+                    f"expected a list, found {value!r}; intake --run cannot read the "
+                    "admitted candidates from it",
+                )
+            ]
     candidates = {
         c["candidate_id"]: c
         for c in catalogue.get("candidates") or []

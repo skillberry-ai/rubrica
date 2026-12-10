@@ -635,3 +635,36 @@ def _is_case_sensitive(directory):
         return not (directory / "CASE-PROBE").exists()
     finally:
         probe.unlink()
+
+
+@pytest.mark.parametrize(
+    "which,payload",
+    [
+        *[(w, p) for w in ("catalogue", "triage") for p in ("null", "[]", "7", '"hi"')],
+        ("catalogue", '{"candidates": 5}'),
+        ("triage", '{"dispositions": "x"}'),
+    ],
+)
+def test_intake_run_reports_a_non_object_catalogue_or_triage_record(
+    tmp_path, which, payload, capsys
+):
+    """check_triage lets these shapes through, and admit_from_triage once
+    crashed on them with AttributeError/TypeError: exit 1 with empty stdout,
+    the one failure the exit-code contract forbids.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    path = getattr(run, which)
+    path.write_text(payload, encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.strip()
+    assert path.name in out
+    other = run.triage if which == "catalogue" else run.catalogue
+    assert other.name not in out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
