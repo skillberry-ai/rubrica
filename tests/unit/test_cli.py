@@ -1279,3 +1279,180 @@ def test_set_limit_on_an_unreadable_manifest_still_exits_2(tmp_path, capsys):
         assert "[internal]" not in capsys.readouterr().out
     finally:
         run.manifest.chmod(0o644)
+
+
+# The last-resort net of the three blocks that run before main()'s try.
+# Each of these four calls used to let an exception nothing named escape main()
+# altogether -- exit 1, empty stdout, and main() not returning an int at all. The
+# split between the two exits is the ruling, not an accident: survey and intake
+# --input read nothing a stage wrote, so a crash there is a 2 on stderr; intake
+# --run and adopt-projection read the triage record a stage's parts assembled,
+# and a stage defect must never surface as 2, so a crash there is a 1 with one
+# `[backstop]` line on stdout.
+_BACKSTOP_CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
+
+
+def _surveyed_run(tmp_path) -> RunPaths:
+    from tests.unit.test_admit import _triage_record
+
+    run = survey.survey(
+        corpus_roots=[_BACKSTOP_CORPUS],
+        runs_dir=tmp_path / "runs",
+        target_name="ticketq",
+        target_interface="mcp",
+        objective="breadth",
+        max_rounds=2,
+        max_scenarios=128,
+    )
+    write_json(
+        run.triage,
+        _triage_record(run.root.name, drop_a_disposition=False, decline_everything=False),
+    )
+    return run
+
+
+def _backstop_argv(tmp_path, command: str) -> list[str]:
+    if command == "survey":
+        return [
+            "survey",
+            "--corpus",
+            str(_BACKSTOP_CORPUS),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--target-name",
+            "ticketq",
+            "--target-interface",
+            "mcp",
+            "--objective",
+            "breadth",
+        ]
+    if command == "intake --input":
+        source = tmp_path / "api.json"
+        source.write_text("{}", encoding="utf-8")
+        return [
+            "intake",
+            "--input",
+            str(source),
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--target-name",
+            "ticketq",
+            "--target-interface",
+            "mcp",
+        ]
+    run_root = tmp_path / "run-x"
+    run_root.mkdir(exist_ok=True)
+    if command == "intake --run":
+        return ["intake", "--run", str(run_root)]
+    source = tmp_path / "manufactured.json"
+    source.write_text("{}", encoding="utf-8")
+    return ["adopt-projection", "--run", str(run_root), "--projection", "p", "--file", str(source)]
+
+
+# (command, the attribute cli.py calls, the exit it must take)
+_BACKSTOP_CASES = [
+    ("survey", (survey, "survey"), 2),
+    ("intake --input", (rubrica.cli, "intake"), 2),
+    ("intake --run", (rubrica.cli, "admit_from_triage"), 1),
+    ("adopt-projection", (rubrica.cli.triage, "adopt_projection"), 1),
+]
+
+
+@pytest.mark.parametrize(("command", "target", "expected"), _BACKSTOP_CASES)
+def test_an_unnamed_crash_before_the_net_still_returns_an_int(
+    tmp_path, capsys, monkeypatch, command, target, expected
+):
+    def explode(*args, **kwargs):
+        raise RuntimeError("probe\nsecond line")
+
+    module, attribute = target
+    monkeypatch.setattr(module, attribute, explode)
+    code = main(_backstop_argv(tmp_path, command))
+    captured = capsys.readouterr()
+
+    assert isinstance(code, int)
+    assert code == expected
+    # The traceback, every time, for the human the line points at.
+    assert "Traceback" in captured.err
+    if expected == 2:
+        assert captured.out == ""
+        assert (
+            f"error: {command} raised RuntimeError: probe\nsecond line; "
+            "no stage wrote what this command read"
+        ) in captured.err
+    else:
+        lines = captured.out.splitlines()
+        assert len(lines) == 1, lines
+        line = lines[0]
+        assert line.startswith(f"[{rubrica.cli.BACKSTOP_LAYER}] {tmp_path / 'run-x'}: ")
+        assert f"{command} raised RuntimeError: probe second line." in line
+        assert "--stage survey" in line and "--stage triage-seal" in line
+        assert "rubrica bug" in line
+
+
+@pytest.mark.parametrize(("command", "target", "expected"), _BACKSTOP_CASES)
+def test_the_named_catches_still_win_over_the_backstop(
+    tmp_path, capsys, monkeypatch, command, target, expected
+):
+    """An OSError is a named failure in every one of the four blocks: exit 2,
+    its own message, never a backstop line. The net sits *after* the narrow
+    catches, and this is what goes red if it is ever moved in front of them."""
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("denied by the probe")
+
+    module, attribute = target
+    monkeypatch.setattr(module, attribute, refuse)
+    assert main(_backstop_argv(tmp_path, command)) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error: denied by the probe" in captured.err
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+@pytest.mark.parametrize("command", ["intake --run", "adopt-projection"])
+def test_an_unreadable_triage_record_is_still_a_2_and_not_a_backstop(tmp_path, capsys, command):
+    run = _surveyed_run(tmp_path)
+    argv = ["intake", "--run", str(run.root)]
+    if command == "adopt-projection":
+        source = tmp_path / "manufactured.json"
+        source.write_text("{}", encoding="utf-8")
+        argv = ["adopt-projection", "--run", str(run.root), "--projection", "p"]
+        argv += ["--file", str(source)]
+    run.triage.chmod(0o000)
+    try:
+        code = main(argv)
+    finally:
+        run.triage.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured
+    assert "[backstop]" not in captured.out
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_a_read_only_run_folder_on_intake_run_is_not_a_backstop(tmp_path, capsys):
+    """chmod 0555 on the run: intake cannot mint 00-inputs/, an OSError the
+    named catch owns."""
+    run = _surveyed_run(tmp_path)
+    run.root.chmod(0o555)
+    try:
+        code = main(["intake", "--run", str(run.root)])
+    finally:
+        run.root.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured
+    assert captured.out == ""
+    assert "Permission denied" in captured.err
+
+
+@pytest.mark.parametrize(("command", "target", "expected"), _BACKSTOP_CASES)
+def test_a_bad_schema_dir_is_still_a_2_before_any_backstop(
+    tmp_path, capsys, monkeypatch, command, target, expected
+):
+    monkeypatch.setenv("RUBRICA_SCHEMA_DIR", str(tmp_path / "definitely-not-here"))
+    assert main(_backstop_argv(tmp_path, command)) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot build the command-line parser" in captured.err

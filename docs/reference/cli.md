@@ -97,6 +97,11 @@ rubrica survey \
 # runs/run-20260806-123005
 ```
 
+An unexpected error — one none of the cases above names — exits 2, with the
+traceback and `error: survey raised <error>: <message>; no stage wrote what this
+command read` on stderr and nothing on stdout: no stage wrote anything `survey`
+reads, so there is no stage to send a finding back to.
+
 ### `rubrica intake`
 
 Mints a run directly from hand-picked inputs, or admits whatever a triage
@@ -159,6 +164,14 @@ rubrica intake \
 rubrica intake --run runs/run-20260806-123005
 ```
 
+An unexpected error — one none of the cases above names — exits 2 on `--input`,
+with the traceback and `error: intake --input raised …; no stage wrote what this
+command read` on stderr, and 1 on `--run`, with the traceback on stderr and one
+`[backstop]` finding against the run folder on stdout telling you to run
+`rubrica validate --stage survey` and `--stage triage-seal` (if both are clean,
+it is a rubrica bug). `--run` gets the 1 because the triage record it reads was
+assembled from what a stage wrote.
+
 ### `rubrica adopt-projection`
 
 Admits a manufactured artifact into the catalogue structurally, without
@@ -197,6 +210,10 @@ for every admitted input before it copies anything.
 rubrica adopt-projection --run runs/run-20260806-123005 \
   --projection proj-001 --file path/to/manufactured-tool-schema.json
 ```
+
+An unexpected error — one none of the cases above names — exits 1 as `intake
+--run`'s does, for its reason: the traceback on stderr, and one `[backstop]`
+finding against the run folder on stdout naming the two `validate` stages to run.
 
 ## Checking
 

@@ -213,6 +213,21 @@ def _projection_source(tmp_path) -> Path:
 LABELS = [label for label, _, _ in MUTATIONS]
 
 
+def _assert_no_backstop(label, out: str) -> None:
+    """A mutation that reaches a block's last-resort net is a crash, not a pass.
+
+    `intake --run` and `adopt-projection` end in an `except Exception` that
+    turns an unnamed exception into one `[backstop]` line at exit 1. That line
+    satisfies both assertions above -- a 1, and stdout not empty -- so without
+    this one the net would quietly hide every future crash from this file, and
+    nothing would ask for it to be named. The label, not the message text, is
+    what is matched: `[internal]` cannot be, because intake reports deliberate
+    findings under it, and wording is free to improve.
+    """
+    marker = f"[{cli.BACKSTOP_LAYER}]"
+    assert marker not in out, f"{label}: reached the backstop rather than a named finding: {out}"
+
+
 @pytest.mark.parametrize("label", LABELS)
 def test_intake_run_never_escapes_main_on_a_malformed_artifact(tmp_path, label, capsys):
     """Exit 1 with lines on stdout, or exit 2 -- never a traceback out of main().
@@ -229,6 +244,7 @@ def test_intake_run_never_escapes_main_on_a_malformed_artifact(tmp_path, label, 
     assert code in (0, 1, 2), f"{label}: main() returned {code!r}"
     if code == 1:
         assert captured.out.strip(), f"{label}: exit 1 with empty stdout"
+    _assert_no_backstop(label, captured.out)
 
 
 @pytest.mark.parametrize("label", LABELS)
@@ -263,6 +279,7 @@ def test_adopt_projection_never_escapes_main_on_a_malformed_artifact(tmp_path, l
     assert code in (0, 1, 2), f"{label}: main() returned {code!r}"
     if code == 1:
         assert captured.out.strip(), f"{label}: exit 1 with empty stdout"
+    _assert_no_backstop(label, captured.out)
 
 
 @pytest.mark.parametrize("label", LABELS)
