@@ -311,7 +311,7 @@ def test_findings_fail_the_step_and_repair_sends_each_member_its_own_lines(
     assert job.status == FAILED
     assert "finding" in job.message
     # The page shows the findings themselves, verbatim, without a log click.
-    shown = job.as_dict()["findings"]
+    shown = console.view(job)["findings"]
     assert shown and all(bad in line for line in shown)
     assert _status(console, name)["extract"] == pipeline.FAILED
     # Run-to-gate refuses to walk past an open failure.
@@ -584,7 +584,7 @@ def test_a_bad_job_record_is_skipped_at_startup(
     # Nothing the record carries can raise later: the run page lists, shows and
     # shuts down cleanly with only the good record loaded.
     assert [j.id for j in console.jobs(name)] == ["good"]
-    assert [j.as_dict()["id"] for j in console.jobs()] == ["good"]
+    assert [console.view(j)["id"] for j in console.jobs()] == ["good"]
     console.shutdown()
     # The bad file was left exactly as it was read, and the only files written
     # anywhere under the lab are the two records in this run's jobs folder.
@@ -611,6 +611,30 @@ def test_persist_refuses_a_job_id_that_is_not_a_plain_file_name(tmp_path, fake, 
     with pytest.raises(ValueError, match="not a plain file name"):
         console._persist(job)
     assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == before
+
+
+def test_a_saved_job_record_carries_no_findings_but_the_view_still_reads_them(
+    tmp_path, fake, intake_run
+):
+    # Saving used to read the findings file under the console lock and write up to
+    # 200 of its lines into jobs/<id>.json, which the loader popped back out unread.
+    # Now only `Console.view` reads that file; the record keeps just its path.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    findings = tmp_path / "findings.txt"
+    findings.write_text("finding one\nfinding two\n", encoding="utf-8")
+    job = Job(id="j-saved", run=name, step="extract", title="Extract", kind="prompt")
+    job.findings_file = str(findings)
+    console._persist(job)
+    path = console._state(name).jobs_dir / "j-saved.json"
+    text = path.read_text(encoding="utf-8")
+    assert "finding one" not in text and "finding two" not in text
+    record = json.loads(text)
+    assert record["findings"] == [] and "findings_total" not in record
+    assert record["findings_file"] == str(findings)
+    view = console.view(job)
+    assert view["findings"] == ["finding one", "finding two"]
+    assert view["findings_total"] == 2
 
 
 def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, monkeypatch):
@@ -1177,6 +1201,28 @@ def test_without_credentials_no_prompt_step_runs(tmp_path, fake, intake_run):
     assert _calls(fake) == []
 
 
+def test_a_credentials_file_load_refuses_is_named_rather_than_sent_to_set_up(
+    tmp_path, fake, intake_run
+):
+    # Settings shows a secret for this file, so "set up model access" would be
+    # the wrong advice: the step says which file and header are the problem.
+    store = credentials.Store(tmp_path / "bad" / "console-credentials.json")
+    store.path.parent.mkdir(parents=True)
+    store.path.write_text(
+        json.dumps({"secret": "console-token-1234", "headers": {"X-A": "v\nX-B: evil"}}),
+        encoding="utf-8",
+    )
+    console = _console(tmp_path, intake_run.root.parent, fake, credentials=store)
+    reason = console.prompt_unavailable_reason()
+    assert "Set up model access" not in reason
+    assert "credentials file" in reason and str(store.path) in reason and "X-A" in reason
+    assert "evil" not in reason and "console-token" not in reason
+    with pytest.raises(ConsoleError) as err:
+        console.run_step(intake_run.root.name, "extract", OPTS)
+    assert str(err.value) == reason
+    assert _calls(fake) == []
+
+
 def test_a_fan_out_whose_first_dispatches_cannot_reach_the_model_stops_early(
     tmp_path, fake, intake_run, monkeypatch
 ):
@@ -1391,6 +1437,32 @@ def test_set_limit_passes_a_whole_number_to_rubrica_as_digits(
     console.set_limit(intake_run.root.name, {"max_scenarios": value}, "raise it")
     [args] = seen
     assert args[args.index("--max-scenarios") + 1] == "4"
+
+
+def test_set_limit_with_no_limit_is_refused_before_any_command(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # The real `_human` stays in place, so a job it made would be on record; only
+    # the command runner is watched. The old `len(args) == 6` check never fired, and
+    # this call made a halted "Change a limit" job from `set-limit` exiting 2.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(console, "_gate", lambda job, args, *a, **kw: ran.append(args))
+    before = intake_run.manifest.read_bytes()
+    name = intake_run.root.name
+    with pytest.raises(ConsoleError, match="no limit given"):
+        console.set_limit(name, {}, "r")
+    assert ran == []
+    assert console.jobs(name) == []
+    assert intake_run.manifest.read_bytes() == before
+
+
+def test_set_limit_with_no_limit_and_no_reason_is_refused_for_the_reason(
+    tmp_path, fake, intake_run
+):
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    with pytest.raises(ConsoleError, match="a note is required"):
+        console.set_limit(intake_run.root.name, {}, "  ")
 
 
 def test_set_limit_with_a_string_number_changes_the_manifest(tmp_path, fake, intake_run):

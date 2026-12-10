@@ -585,14 +585,18 @@ async function settingsPage() {
     h("option", { value: "api_key", selected: view.auth_kind === "api_key" }, "API key (x-api-key) — ANTHROPIC_API_KEY"));
   const secret = h("input", { type: "password", size: 50, autocomplete: "off", placeholder: view.secret_hint ? `set (${view.secret_hint}) — leave blank to keep` : "paste the token or key" });
   const headerRows = h("div", {});
-  const addHeader = (name = "", hint = "") => {
+  // A stored header the server refuses comes with its `problem`: shown on its own
+  // row, so the human knows which one to fix or remove. Kept as-is, Save writes
+  // it back and the server refuses again, naming it.
+  const addHeader = (name = "", hint = "", problem = "") => {
     const n = h("input", { value: name, placeholder: "Header-Name", size: 24 });
     const v = h("input", { type: "password", size: 40, autocomplete: "off", placeholder: hint ? `set (${hint}) — leave blank to keep` : "value" });
-    const row = h("div", { class: "row", style: "margin:4px 0" }, n, v, h("button", { class: "ghost", onclick: () => row.remove() }, "✕"));
+    const row = h("div", { class: "row", style: "margin:4px 0" }, n, v, h("button", { class: "ghost", onclick: () => row.remove() }, "✕"),
+      problem ? h("span", { class: "msg bad" }, `refused: ${problem} — type a new value or remove it`) : null);
     row._get = () => ({ name: n.value.trim(), value: v.value });
     headerRows.append(row);
   };
-  for (const hd of view.headers) addHeader(hd.name, hd.hint);
+  for (const hd of view.headers) addHeader(hd.name, hd.hint, hd.problem || "");
   const model = h("input", { value: (RUN.settings && RUN.settings.model) || STATE.defaults.model, size: 28 });
   const result = h("div", {});
   const status = view.configured
@@ -610,10 +614,19 @@ async function settingsPage() {
     h("p", {}, "Dispatches use these credentials and nothing else — not the shell the console was started from, and not Claude Code's own settings. They stay on this machine; the page never receives a secret back, only its last four characters."),
     view.error ? h("div", { class: "banner err" }, view.error) : status,
     view.insecure ? h("div", { class: "banner err" }, `${view.path} can be read by other users. Run: chmod 600 "${view.path}"`) : null,
+    // A stored base URL or secret the server refuses is marked as a refused header
+    // row is. The secret's mark says a blank field cannot keep it: blank means
+    // "keep", and the server refuses to keep this one.
     h("label", {}, "Base URL"), baseUrl,
+    view.base_url_problem ? h("span", { class: "msg bad" }, `refused: ${view.base_url_problem} — fix it or clear it`) : null,
     h("label", {}, "Kind of secret"), kind,
     h("label", {}, "Secret"), secret,
-    h("label", {}, "Extra headers"), h("div", { class: "muted" }, "Some gateways need one, such as x-context-guru-token."), headerRows,
+    view.secret_problem ? h("span", { class: "msg bad" }, `refused: the stored secret ${view.secret_problem} — type a new one; leaving this blank cannot keep it`) : null,
+    h("label", {}, "Extra headers"), h("div", { class: "muted" }, "Some gateways need one, such as x-context-guru-token."),
+    // A stored `headers` that is not an object comes with no rows (its items may be
+    // the secret) and this mark; Save with rows replaces it, Save without is refused.
+    view.headers_problem ? h("span", { class: "msg bad" }, `refused: the stored headers ${view.headers_problem} — add the header rows again and Save to replace them`) : null,
+    headerRows,
     h("button", { class: "ghost", onclick: () => addHeader() }, "+ Add header"),
     h("div", { class: "row", style: "margin-top:14px" },
       h("button", { class: "primary", onclick: save }, "Save"),

@@ -28,7 +28,15 @@ Claude Code's own settings. Open **Settings** and give it its own: a base URL
 (blank for the default Anthropic API), an auth token or an API key, and any extra
 headers your gateway needs — `x-context-guru-token`, for instance. **Copy from
 Claude Code settings** fills them in from `~/.claude/settings.json` on the server,
-without the values passing through the page. **Test connection** makes one tiny
+without the values passing through the page. Saving, copying and reading the file
+all hold each field to the same rules (a base URL starts with `https://` or
+`http://` and, like a secret, has no spaces or line breaks; a header name has
+neither, and stored headers are a set of name and value pairs), so a
+value one of them refuses is never stored by another, and a stored one that breaks
+them is marked on the page for you to fix. Stored headers that are not such a set
+are marked above the header rows, with no rows shown; saving with header rows
+replaces them. Copying refuses an `ANTHROPIC_CUSTOM_HEADERS` that is not text, or
+a line in it that is not `Name: value`, naming the line. **Test connection** makes one tiny
 real call through the same path a dispatch takes (about $0.002).
 
 They are kept in `~/.config/rubrica/console-credentials.json` (or `--credentials`),

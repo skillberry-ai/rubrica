@@ -242,22 +242,26 @@ class Job:
     def cost(self) -> float:
         return round(sum(m.cost or 0.0 for m in self.members.values()), 4)
 
-    def as_dict(self, *, findings: bool = True) -> dict:
+    def as_dict(self) -> dict:
         # Walks `members`, which a fan-out's job thread is adding to: a caller on
         # another thread holds Console._lock (see `Console.view`), or a poll can
         # raise "dictionary changed size during iteration".
+        #
+        # Never reads the findings file: `findings` is always empty here and only
+        # `Console.view` fills it in, after letting go of the lock. `_persist` saves
+        # this dict under the lock on every job update, and the finding lines it
+        # once wrote into the record were popped back out unread by `from_dict`.
         data = asdict(self)
         data["cost"] = self.cost
         data["members"] = list(data["members"].values())
         data["findings"] = []
-        if findings:
-            _add_findings(data)
         return data
 
     @classmethod
     def from_dict(cls, data: dict) -> Job:
         data = dict(data)
         _check_job_fields(data)
+        # Records saved by older versions still carry the two findings keys.
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
         entries = [Entry(**e) for e in data.pop("entries", [])]
@@ -272,9 +276,10 @@ def _add_findings(data: dict) -> dict:
     """Fill in a job view's open findings, read from its findings file.
 
     The findings themselves, so the page shows them without a log click. Capped:
-    a check-refs run can print thousands of lines. Apart from `as_dict` so a view
-    can read this file after letting go of Console._lock: the read touches only
-    the snapshot, and a poll should not hold every job thread up on a disk read.
+    a check-refs run can print thousands of lines. Called only from `Console.view`,
+    after it lets go of Console._lock: the read touches only the snapshot, and a
+    poll should not hold every job thread up on a disk read. Saved job records
+    never carry findings; the findings file is their only home.
     """
     if data.get("findings_file"):
         try:
@@ -523,6 +528,13 @@ class Console:
             return f"Needs a repository checkout: {self.dispatch_script} does not exist"
         if self.bash is None:
             return "Needs bash 4 or newer (macOS: brew install bash)"
+        # `_creds` swaps a refused file for empty credentials, so "set up model
+        # access" would send the owner to a form that already shows a secret. The
+        # error names the file and header, never a value.
+        try:
+            self.credentials.load()
+        except credentials_mod.CredentialError as exc:
+            return f"The credentials file cannot be used: {exc}"
         return "Set up model access in Settings first: the console uses its own credentials"
 
     def ledger_view(self, name: str) -> dict:
@@ -610,15 +622,15 @@ class Console:
             )
 
     def view(self, job: Job) -> dict:
-        """`job.as_dict()` for a caller outside the job's own thread.
+        """`job.as_dict()` plus its findings, for a caller outside the job's own thread.
 
         The snapshot is taken under the lock, because the job thread adds members
         under it during a fan-out and an unlocked walk raced it (measured:
         RuntimeError, and the run page froze on the error). The findings file is
-        read after the lock is let go.
+        read after the lock is let go; this is the only place findings are added.
         """
         with self._lock:
-            data = job.as_dict(findings=False)
+            data = job.as_dict()
         return _add_findings(data)
 
     def job_view(self, job_id: str) -> dict:
@@ -1598,12 +1610,17 @@ class Console:
             "max_scenarios": "--max-scenarios",
             "max_scenario_part_bytes": "--max-scenario-part-bytes",
         }
+        given: list[str] = []
         for key, value in limits.items():
             if key not in flags:
                 raise ConsoleError(f"unknown limit {key}")
-            args += [flags[key], _whole_positive(key, value)]
-        if len(args) == 6:
+            given += [flags[key], _whole_positive(key, value)]
+        # Checked on what was given, not on len(args): that test compared against 6
+        # while args starts at 5 and grows by 2, so it never fired and an empty form
+        # became a halted "needs a human" job in the run's history instead of this.
+        if not given:
             raise ConsoleError("no limit given")
+        args += given
         return self._human(name, "Change a limit", [args])
 
     def delete_run(self, name: str, confirm: str) -> None:
