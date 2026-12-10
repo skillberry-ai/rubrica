@@ -264,20 +264,87 @@ def judge_paragraphs() -> list[str]:
     return [para for para in paragraphs(method_body()) if "criterion" in para.lower()]
 
 
-def test_it_says_when_to_add_a_judge_assertion():
-    """When, and in what relation to the text checks. A judge assertion added
-    *instead of* a text check removes the deterministic floor from the scenario;
-    one added where text matching is not fragile is a paid model call that
-    measures nothing the matcher did not already.
+def per_fact_table() -> list[list[str]]:
+    """The fact-to-check table under "Check each fact once", one list of cells per data row.
+
+    Scoped to the block right after that sentence's paragraph, so another table
+    added elsewhere in Method cannot satisfy or break the checks below.
+    """
+    blocks = paragraphs(method_body())
+    owner = [i for i, b in enumerate(blocks) if "check each fact once" in b.lower()]
+    assert len(owner) == 1, "Method must carry exactly one 'Check each fact once' paragraph"
+    following = blocks[owner[0] + 1] if owner[0] + 1 < len(blocks) else ""
+    rows = [line.strip() for line in following.splitlines() if line.lstrip().startswith("|")]
+    return [[cell.strip() for cell in row.strip("|").split("|")] for row in rows[2:]]
+
+
+def test_each_fact_is_checked_by_the_kind_the_table_assigns():
+    """Round 3: each fact the answer must get right gets one check, the most
+    reliable kind for it. The table is the rule an author applies fact by fact,
+    so it must map every kind it uses -- and both fragile shapes (several
+    renderings, a trap a correct answer names) to the judge.
+    """
+    table = per_fact_table()
+    assert table, "Method step 5 carries no table mapping each fact to its kind of check"
+    kinds = {kind for _, check in table for kind in re.findall(r"`(\w+)`", check)}
+    assert {"value_equals", "answer_contains", "answer_excludes", "llm_judge", "tool_called"} <= (
+        kinds
+    ), f"the per-fact table names only {sorted(kinds)}"
+    judged = [fact.lower() for fact, check in table if check.startswith("`llm_judge`")]
+    assert any("rendering" in fact for fact in judged), (
+        "no table row sends a fact with several natural renderings to the judge"
+    )
+    assert any("trap" in fact and "dismiss" in fact for fact in judged), (
+        "no table row sends a trap a correct answer would name to dismiss it to the judge"
+    )
+    trap = [check for fact, check in table if "trap" in fact.lower() and "dismiss" in fact.lower()]
+    assert any("never" in check and "`answer_excludes`" in check for check in trap), (
+        "the trap row does not forbid an `answer_excludes` on the trap's value"
+    )
+
+
+def test_a_judge_replaces_the_fragile_text_check_on_its_fact():
+    """A judge added *beside* a fragile text check leaves the check failing the
+    correct answer it was meant to rescue (round 3, measured). The rule pinned:
+    one paragraph says the judge replaces the text check on that fact, and that
+    no fact is checked twice.
     """
     owning = [
-        para
+        " ".join(para.lower().split())
         for para in paragraphs(method_body())
-        if "llm_judge" in para and "beside" in para.lower() and "fragile" in para.lower()
+        if "judge" in para.lower()
     ]
-    assert owning, (
-        "no Method paragraph says an llm_judge goes *beside* the text checks, and only where "
-        "text matching is fragile"
+    assert any(
+        "fragile" in p
+        and re.search(r"\breplaces?\b.{0,80}text check", p)
+        and re.search(r"no fact is checked (twice|more than once)", p)
+        for p in owning
+    ), (
+        "no Method paragraph says a judge replaces the fragile text check on its fact and "
+        "that no fact is checked twice"
+    )
+    assert not any("never instead of" in p for p in owning), (
+        "Method still carries the round-1 'beside, never instead of' rule"
+    )
+
+
+def test_the_number_of_judges_follows_the_fragile_facts():
+    """One judge per fragile fact: none for a clean id answer, several when
+    several facts are fragile. Measured before round 3: 0 or 1 judge per test,
+    because the prose said to add *one*."""
+    owning = [
+        " ".join(para.lower().split())
+        for para in paragraphs(method_body())
+        if "fragile" in para.lower()
+    ]
+    assert any(
+        re.search(r"number of judges.{0,40}number of fragile facts", p)
+        and re.search(r"\b(none|zero)\b", p)
+        and "several" in p
+        for p in owning
+    ), (
+        "no Method paragraph says the number of judges is the number of fragile facts -- "
+        "none for a clean answer, several when several facts are fragile"
     )
 
 
@@ -351,13 +418,21 @@ def test_it_states_the_judge_grounding_rule():
 
 def test_it_forbids_a_scenario_of_judge_assertions_alone():
     """The checkable form, in Invariants, so the author verifies it before
-    reporting done."""
+    reporting done: never judge-only, and the floor is a deterministic
+    assertion -- the tool call or an exact value -- now that a judge may replace
+    a text check rather than sit beside one."""
     owning = [
-        para
+        " ".join(para.split())
         for para in paragraphs(section_body(load(SKILL), SECTIONS[3]))
         if "llm_judge" in para and "alone" in para.lower()
     ]
     assert owning, "the Invariants section never says a scenario is not llm_judge assertions alone"
+    assert any(
+        "deterministic" in p and "`tool_called`" in p and "`value_equals`" in p for p in owning
+    ), (
+        "that Invariant does not name the deterministic floor (the `tool_called`, or an "
+        "exact value) a scenario keeps beside its judges"
+    )
 
 
 def test_it_requires_a_target_on_a_judge_assertion():
@@ -511,6 +586,38 @@ def test_a_re_seed_for_a_judge_check_or_a_missing_derivation_is_repaired_in_expe
     )
 
 
+def test_a_re_seed_for_an_unchecked_fact_is_repaired_in_expected():
+    """rb-challenge also re-seeds a value or call the question asks for that no
+    assertion checks. Without this in the notice, that re-seed falls through to
+    "act by changing the world", the wrong repair."""
+    inputs = section_body(load(SKILL), SECTIONS[0])
+    flat = [" ".join(block.split()) for block in paragraphs(inputs)]
+    assert any("by no assertion" in b for b in flat), (
+        "the re-seed notice does not list a fact no assertion checks among rb-challenge's causes"
+    )
+    assert any(
+        re.search(r"unchecked fact by adding (the|an?) (check|assertion)", b)
+        and "`expected.json`" in b
+        and "not in the world" in b
+        for b in flat
+    ), "the re-seed notice never repairs an unchecked fact in expected.json by adding the check"
+
+
+def test_a_re_seed_for_a_fragile_text_check_is_repaired_in_expected():
+    """rb-challenge re-seeds a text check on a fragile fact, naming the fact and
+    the kind that should check it. That is an expected.json defect too: the
+    repair swaps the check, and changing the world to fit it is wrong."""
+    inputs = section_body(load(SKILL), SECTIONS[0])
+    flat = [" ".join(block.split()) for block in paragraphs(inputs)]
+    assert any(
+        "fragile" in b and "`expected.json`" in b and "not in the world" in b and "kind" in b
+        for b in flat
+    ), (
+        "the re-seed notice never says a text check on a fragile fact is repaired in "
+        "expected.json by checking that fact with the kind the notes name"
+    )
+
+
 def test_the_shortest_answer_is_made_by_stripping_and_the_criterion_cut_to_it():
     """The rationale's shortest answer is only a check if it is actually minimal.
     Round 2 shipped a criterion requiring a reason the question did not ask for and
@@ -534,3 +641,34 @@ def test_the_shortest_answer_is_made_by_stripping_and_the_criterion_cut_to_it():
         "no Method paragraph strips the shortest answer (reasons unless asked why, unneeded "
         "identifiers, restated inputs) and drops or loosens each clause it fails"
     )
+
+
+def test_the_clean_floor_is_defined_and_a_record_in_words_is_the_fragile_one():
+    """Review: "clean" and "a card or record" were undefined, so an exact record id
+    could read as fragile. The table row limits it to a reference in words, and the
+    Method defines clean as one canonical rendering, never money/date/status."""
+    judged = [fact.lower() for fact, check in per_fact_table() if check.startswith("`llm_judge`")]
+    assert any(
+        re.search(r"referred to in words.{0,120}rather than by its exact id", f) for f in judged
+    ), "the renderings row does not limit a card or record to one referred to in words"
+    flat = [" ".join(p.lower().split()) for p in paragraphs(method_body())]
+    assert any(
+        re.search(r"clean when.{0,80}one canonical rendering.{0,80}verbatim", p)
+        and re.search(r"never money, a date or a status word", p)
+        for p in flat
+    ), "Method never defines a clean check (one canonical rendering; never money/date/status)"
+
+
+def test_a_clean_value_equals_may_stay_beside_a_judge_as_the_floor():
+    """The one allowed overlap: a clean `value_equals` on the judged fact's exact
+    decisive value never fails a correct answer, so it may stay as the
+    deterministic floor; a fragile text check on the judge's fact may not.
+    Stated in Method and in Invariant 9, the two places an author reads it."""
+    for heading in (SECTIONS[2], SECTIONS[3]):
+        flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), heading))]
+        assert any(
+            re.search(r"clean `value_equals`.{0,80}decisive value.{0,80}may stay", p)
+            and "floor" in p
+            and "fragile text check" in p
+            for p in flat
+        ), f"{heading} never allows a clean value_equals beside a judge as the floor"

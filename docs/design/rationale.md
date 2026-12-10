@@ -144,7 +144,9 @@ assertion is scored in part by one model call per such assertion, so for those
 packages, and only those, a non-deterministic grader sits in the scoring path.
 It is admitted because some correct answers have no string to match — a
 paraphrase, a value ruled out in passing — and a text check then scores a right
-answer wrong; the judge sits beside the text checks and never overrules one.
+answer wrong. On such a fact the judge replaces the text check rather than
+overruling one, and every package keeps at least one deterministic assertion
+beside its judges.
 None of this touches emit's own argument: emit stays a pure function of its
 inputs, and two runs with identical stage-4 and stage-5 artifacts still emit
 byte-identical packages, judge criteria included. The non-determinism is in the

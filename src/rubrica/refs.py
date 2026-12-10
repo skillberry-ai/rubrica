@@ -4456,12 +4456,13 @@ def _check_not_judge_only(report, expected: dict) -> None:
 
     An instance graded by llm_judge alone has a model call as its whole answer
     oracle, so one wrong or wavering verdict is the whole data score, and nothing
-    deterministic beside it would notice. The invariant asks more -- every judge
-    beside a text check -- and whether a tool_called companion is enough is
-    prose for rb-challenge and gate 3 to read; an all-judge list is the shape
-    that needs no reading. Filed against expected.json, which rb-instantiate
-    writes, so the one repair attempt goes to the stage that can add the check.
-    Read defensively, because nothing orders validate before check-refs.
+    deterministic beside it would notice. The invariant asks for at least one
+    deterministic assertion -- the tool call, or an exact value -- and whether
+    the one present is a meaningful floor is prose for rb-challenge and gate 3
+    to read; an all-judge list is the shape that needs no reading. Filed against
+    expected.json, which rb-instantiate writes, so the one repair attempt goes to
+    the stage that can add the check. Read defensively, because nothing orders
+    validate before check-refs.
     """
     assertions = expected.get("assertions")
     if not isinstance(assertions, list) or not assertions:
@@ -4470,8 +4471,9 @@ def _check_not_judge_only(report, expected: dict) -> None:
         report(
             "/assertions",
             "every assertion is llm_judge, so a model call alone grades the answer; "
-            "rb-instantiate Invariant 9 puts each llm_judge beside at least one text check "
-            "(answer_contains, answer_excludes or value_equals)",
+            "rb-instantiate Invariant 9 requires at least one deterministic assertion "
+            "(the tool_called that reaches the answer, or a value_equals or answer_contains "
+            "on an exact value)",
         )
 
 

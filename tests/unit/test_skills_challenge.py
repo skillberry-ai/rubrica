@@ -588,3 +588,151 @@ def test_the_blind_answer_is_stripped_by_rule_before_the_criterion_is_judged():
     assert re.search(r"(stripped|minimal) answer.{0,300}`false`", block), (
         "the criterion is not evaluated against the stripped answer, with a failing clause false"
     )
+
+
+# --- the right check per fact (round 3) --------------------------------------
+#
+# rb-instantiate now gives each fact one check, of the kind most reliable for it,
+# and a judge replaces a fragile text check instead of sitting beside it. The
+# adversary is the stage that reads the oracle against the seed, so it is the one
+# that can see a fragile text check left on a fact.
+
+
+def test_the_method_re_seeds_a_text_check_on_a_fragile_fact():
+    """Every fact is checked exactly once, and a text check on a fragile fact --
+    several renderings, or an exclusion of a trap a correct answer would name --
+    is a re-seed naming the fact and the kind that should check it. Co-occurrence
+    in one Method block, since `re-seed` and `fragile` alone are not the rule."""
+    flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    assert any(
+        "exactly once" in b
+        and "fragile" in b
+        and "re-seed" in b
+        and "rendering" in b
+        and "`answer_excludes`" in b
+        and "dismiss" in b
+        and re.search(r"\bname.{0,80}\bfact\b.{0,80}\bkind\b", b)
+        for b in flat
+    ), (
+        "no Method block checks each fact exactly once and re-seeds a text check on a fragile "
+        "fact (several renderings, or a trap a correct answer names), naming the fact and kind"
+    )
+
+
+def test_a_judge_on_a_cleanly_checked_fact_is_noted_not_re_seeded():
+    """The mirror case costs one model call and changes no verdict, so it is a
+    note, not a re-seed: a re-seed there spends the scenario's one repair on cost."""
+    flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    assert any(
+        "judge" in b
+        and "cleanly" in b
+        and re.search(r"\bnot a `?re-seed`?", b)
+        and "cost" in b
+        and "`notes`" in b
+        for b in flat
+    ), (
+        "no Method block says a judge on a fact a deterministic check tests cleanly is noted "
+        "in `notes` as a cost, not re-seeded"
+    )
+
+
+def test_the_per_fact_row_is_one_of_the_rows_that_decide_the_verdict():
+    """The per-fact row is a re-seed row, so both sentences that enumerate the
+    verdict-deciding rows -- "decide the verdict" and "Reserve `re-seed`" -- must
+    count it, as for the judge row: a re-seed row outside them reads as a flag."""
+    method = _method_body()
+    blocks = paragraphs(method)
+    owner = [i for i, b in enumerate(blocks) if "read the verdict off the table" in b]
+    assert len(owner) == 1, "Method must introduce exactly one verdict table"
+    following = blocks[owner[0] + 1] if owner[0] + 1 < len(blocks) else ""
+    table = [line.strip() for line in following.splitlines() if line.lstrip().startswith("|")]
+    data_rows = table[2:]
+    fact = [i for i, row in enumerate(data_rows, 1) if "fragile" in row and "fact" in row]
+    assert len(fact) == 1, "the verdict table must carry exactly one row for a fragile fact"
+    (number,) = fact
+    row = data_rows[number - 1]
+    assert "re-seed" in row, "the fragile-fact row must be a re-seed row"
+    assert "no assertion" in row and "question asks" in row, (
+        "the row does not cover a value or call the question asks for that no assertion checks"
+    )
+
+    flat = " ".join(method.split())
+    for pattern in (r"([^:.;]*)\bdecide the verdict\b", r"Reserve `re-seed`([^.;]*)"):
+        spans = re.findall(pattern, flat)
+        assert spans, f"the Method has no sentence matching {pattern!r}"
+        covered = set().union(*(_row_numbers(span) for span in spans))
+        assert number in covered, (
+            f"the fragile-fact row is row {number}, but the sentence matching {pattern!r} "
+            f"covers only {sorted(covered)}"
+        )
+
+
+def test_a_clean_value_equals_beside_a_judge_is_the_floor_not_a_duplicate():
+    """rb-instantiate allows a clean `value_equals` on a judged fact's exact
+    decisive value as the floor; the challenger must not re-seed it as a second
+    check. Only a fragile text check on the judge's fact is the duplicate."""
+    flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    assert any(
+        re.search(r"clean `value_equals`.{0,80}decisive value.{0,80}floor", b)
+        and re.search(r"only a fragile text check", b)
+        for b in flat
+    ), "the per-fact check never says a clean value_equals beside a judge is the floor"
+
+
+def test_an_unchecked_asked_fact_is_a_re_seed_but_an_unnamed_near_miss_is_not():
+    """Ruling (round 3 review): the no-assertion re-seed covers only what the
+    question asks for -- a value or a call -- not every step 2 near-miss, and a
+    trap counts as checked by a `value_equals` on the right answer or by a
+    judge's exclusion clause. Without the scoping the challenger re-seeds sound
+    scenarios for traps nothing needs to name."""
+    flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    owning = [b for b in flat if "exactly once" in b and "fragile" in b]
+    assert owning, "no Method block owns the per-fact check"
+    b = owning[0]
+    assert re.search(r"question asks for.{0,40}no assertion.{0,40}`re-seed`", b), (
+        "the per-fact check does not re-seed a value or call the question asks for that no "
+        "assertion checks"
+    )
+    assert re.search(r"near-miss that nothing names is not", b), (
+        "the per-fact check does not exempt a step 2 near-miss nothing names"
+    )
+    assert re.search(r"trap counts as checked by a `value_equals`.{0,120}exclusion clause", b), (
+        "the per-fact check does not say a trap is checked by a value_equals on the right "
+        "answer or by a judge's exclusion clause"
+    )
+
+
+def test_the_clean_floor_is_defined_and_excludes_fragile_renderings():
+    """ "Clean" decides whether a value_equals beside a judge is a floor or a
+    re-seed, so it must be defined where it is used: one canonical rendering a
+    correct answer writes verbatim, never money, a date or a status word."""
+    flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    assert any(
+        re.search(r"clean when.{0,80}one canonical rendering.{0,80}verbatim", b)
+        and re.search(r"never money, a date or a status word", b)
+        for b in flat
+    ), "the Method never defines a clean check (one canonical rendering; never money/date/status)"
+
+
+def test_a_record_referred_to_by_its_exact_id_is_not_a_fragile_fact():
+    """A record id has one canonical rendering; only a card or record referred to
+    in words is fragile. Without the distinction the challenger re-seeds a sound
+    value_equals on an id."""
+    flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    assert any(
+        "fragile" in b and re.search(r"referred to in words.{0,120}rather than by its exact id", b)
+        for b in flat
+    ), "the per-fact check does not limit the card-or-record rendering to references in words"
+
+
+def test_a_refusal_condition_covers_the_per_fact_check():
+    """The pull is to accept an otherwise clean scenario; Section 5 must name the
+    trigger (a fragile text check, or an asked fact nothing checks) and the action."""
+    flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), SECTIONS[4]))]
+    assert any(
+        "fragile" in p
+        and "no assertion" in p
+        and "re-seed" in p
+        and re.search(r"fact.{0,40}assertion index.{0,40}kind", p)
+        for p in flat
+    ), "no Refusal-conditions paragraph re-seeds a fragile text check or an unchecked asked fact"

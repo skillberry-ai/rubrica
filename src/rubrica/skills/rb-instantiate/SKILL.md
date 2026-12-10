@@ -94,15 +94,18 @@ failure of the uniqueness requirement stated below. It arrives *empty* for the
 other cases `rb-challenge` re-seeds on, where the defect is not ambiguity at
 all: a call it needed that your scenario never declared, an oracle it believes is
 wrong, its own self-reported anchoring, an `llm_judge` criterion that failed one
-of its `judge_checks`, or a rule-made number whose carrying assertion states no
-derivation. In those the `notes` carry the entire reason, and the reason is what
-you act on.
+of its `judge_checks`, a fact checked by the wrong kind of assertion or by no
+assertion, or a rule-made number whose carrying assertion states no derivation. In those the
+`notes` carry the entire reason, and the reason is what you act on.
 
-Two of those are defects in `expected.json` and are repaired there, not in the
+Four of those are defects in `expected.json` and are repaired there, not in the
 world: a failed `judge_checks` entry is fixed by rewording the criterion the
-`notes` name, and a missing derivation by writing it into that assertion's
-`rationale` -- the rule as you read it, the seed values, the arithmetic. Leave the
-seed alone for both; changing the world to fit a criterion is the wrong repair.
+`notes` name; a text check on a fragile fact by replacing it with the kind the
+`notes` name for that fact (Method step 5); an unchecked fact by adding the
+check the `notes` name; and a missing derivation by writing
+it into that assertion's `rationale` -- the rule as you read it, the seed values,
+the arithmetic. Leave the seed alone for all four; changing the world to fit a
+check is the wrong repair.
 
 Otherwise, act by changing the *world*, not the question. Given an alternative
 answer, find what in the seed makes it answerable and remove that -- then check
@@ -444,16 +447,39 @@ artifacts that validate and mean nothing.
    `rationale` which near-miss you meant to rule out, since the pointer alone
    cannot show a reader whether an absence was deliberate or a broken pointer.
 
-   **Add an `llm_judge` only where text matching is fragile, and always
-   beside the text checks, never instead of them.** A string search cannot
-   tell an answer that names a trap to rule it out ("it is not the 302
-   redirect") from one that claims it, and it fails a correct value written another way.
-   So add one where that bites: an exclusion a correct answer would naturally
-   name in order to dismiss it, a value with several natural renderings, or
-   an answer longer than a token or two. Leave the text checks in place: they
-   are deterministic and free, the judge is a model call that can be wrong,
-   and a scenario scored by the judge alone has no deterministic floor. An id
-   answer that `value_equals` already checks cleanly needs no judge.
+   **Check each fact once, with the kind of check most reliable for it.**
+   List the facts the answer must get right -- each value it must state,
+   each trap it must not fall for, the call it must make -- and give each
+   one the check this table assigns:
+
+   | Fact | Check |
+   |---|---|
+   | an exact id or number with one canonical rendering, which a correct answer writes verbatim | `value_equals` |
+   | a distinctive string a correct answer must contain verbatim and no trap contains | `answer_contains` |
+   | a fabrication a correct answer has no reason to mention (a value the seed lacks) | `answer_excludes` |
+   | a fact with several natural renderings: a status word, an amount of money, a date, a card or record referred to in words ("the card ending 4411", "the March booking") rather than by its exact id | `llm_judge` |
+   | a trap a correct answer would naturally name in order to dismiss it | `llm_judge` -- never an `answer_excludes` on the trap's value |
+   | whether the agent called the right tool | `tool_called` / `tool_not_called` |
+
+   The two judge rows are where a string search is fragile: it fails a
+   correct value written another way, and it cannot tell an answer that names
+   a trap to rule it out ("it is not the 302 redirect") from one that claims
+   it. On such a fact the judge replaces the text check; it does not sit
+   beside it, because a fragile `answer_excludes` left in place still fails
+   the correct answer, and the judge can only add one point back. No fact is
+   checked twice, by a judge and again by the text check it replaced. One
+   overlap is allowed. A check is clean when its value is the first row's: one
+   canonical rendering that a correct answer writes verbatim -- never money,
+   a date or a status word. A clean `value_equals` on the fact's exact decisive
+   value may stay beside its judge as the deterministic floor, since it never
+   fails a correct answer. What never stays is a fragile text check on the
+   judge's fact. So the
+   number of judges is the number of fragile facts: none for a clean id
+   answer that `value_equals` checks, several when several facts are fragile,
+   each judge about one of them. Every fact a deterministic check tests
+   cleanly keeps that check: it is free and cannot waver, the judge is a model
+   call that can be wrong, and a scenario scored by judges alone has no
+   deterministic floor (Invariant 9).
 
    Write the criterion as one self-contained statement, decidable from the
    answer text alone. At run time the judge sees only the question, the
@@ -468,9 +494,12 @@ artifacts that validate and mean nothing.
    is a `value_equals` and needs no judge; the judge earns its place on the
    second clause, because a correct answer here naturally writes "it returns
    401, not the 302 to /signin", and an `answer_excludes` on "302" marks that
-   answer wrong. Write that last clause out, since it is the case the text
-   checks get wrong. The verdict is binary and counts as one item in the
-   denominator, so check one claim, not the whole oracle.
+   answer wrong. So that exclusion is not written at all: the judge checks the
+   fact, claim and trap together, and the `value_equals` on 401 may stay as the
+   deterministic floor, since it never fails a correct answer. Write the
+   ruling-out clause out, since it is the case the text checks get wrong. The
+   verdict is binary and counts as one item in the denominator, so check one
+   fact, not the whole oracle.
 
    **Derive every rule-made number in the open.** A fee, an allowance, a
    refund, a price difference or a compensation amount is in no record: it is
@@ -509,7 +538,11 @@ artifacts that validate and mean nothing.
    correct agent the same way, and `rb-challenge` will send it back for a
    re-seed. Reword the criterion, never the reference answer -- the reference
    was read out of the seed and the criterion was not. If no wording works,
-   drop the judge assertion; the text checks beside it still stand.
+   drop the judge and check that fact as well as a deterministic kind can
+   without failing a correct answer -- a `value_equals` on its exact part, the
+   `tool_called` that reaches it -- never with the fragile text check the
+   judge replaced, and say in that assertion's `rationale` that the judge was
+   dropped and why.
 
    `answer_reference` passing is necessary and not enough: a reference
    restates everything, so it satisfies an over-asking criterion as easily as
@@ -627,9 +660,13 @@ artifacts that validate and mean nothing.
    specific enough to be wrong. "The correct ticket is identified" is not
    checkable; a sentence naming the record and the value is.
 
-9. No scenario's assertions are `llm_judge` alone: every `llm_judge` sits
-   beside at least one text check (`answer_contains`, `answer_excludes` or
-   `value_equals`), and `answer_reference` satisfies each criterion.
+9. No scenario's assertions are `llm_judge` alone: at least one is
+   deterministic -- the `tool_called` that reaches the answer, or a
+   `value_equals` or `answer_contains` on an exact value -- and
+   `answer_reference` satisfies each criterion. No fact a judge checks is
+   also checked by a fragile text check: a trap a correct answer would name
+   carries no `answer_excludes`. A clean `value_equals` on that fact's exact
+   decisive value may stay beside the judge, as the floor.
 
 10. Every number made by applying a world-model rule carries its derivation
     -- the rule, the seed values, the arithmetic -- in the `rationale` of

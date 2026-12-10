@@ -4002,29 +4002,33 @@ since. The answers were written knowing the criteria, so the traps are clean and
 the hedged answers blatant; real agent answers are messier, and 62 of 66 is an
 optimistic figure.
 
-### A judge sits beside a fragile text check; it does not overrule it
+### A judge replaces a fragile text check, so that fact rests on a model call
 
-In v1 an `llm_judge` assertion is **added beside** the text checks and never replaces
-or vetoes one. Each assertion is one item in the denominator, scored on its own. So in
-the dismissal case the judge was built for, where a correct answer names a trap in
-order to rule it out ("it returns 401, not the 302 to /signin"), an `answer_excludes`
-on the trap still fails that correct answer. The judge, if satisfied, adds one point.
-It does not cancel the excluded point, and the agent is still marked partly wrong for
-the better answer.
+`rb-instantiate` checks each fact the answer must get right once, with the kind of
+check most reliable for it. A fact with several natural renderings (a status word,
+money, a date, a card or record referred to in words rather than by its exact id), or a trap a correct
+answer would name in order to rule it out ("it returns 401, not the 302 to /signin"),
+is checked by an `llm_judge` **in place of** the text check, and that check is not
+written: an `answer_excludes` on the trap would fail the correct answer, and a judge
+beside it could only add one point back. `rb-challenge` re-seeds a fragile text check
+left on such a fact; a clean `value_equals` on its exact decisive value may stay, as the
+floor. Each assertion is still one item in the denominator, scored on its own,
+and a judge never vetoes another assertion.
 
-**Why it matters.** The judge narrows the cost of a fragile exclusion; it does not
-remove it. A suite that keeps an `answer_excludes` on a trap a correct answer would
-naturally name is scored lower for correct agents than for terse ones whatever the
-judge says, and the spread smoke measures carries that bias.
+**Why it matters.** On a fragile fact the score is now the judge's verdict and nothing
+else. A wrong or wavering verdict on that fact goes uncorrected, because no
+deterministic check of the same fact sits beside it to disagree. What bounds this is
+the floor: every instance keeps at least one deterministic assertion (the tool call, or
+an exact value an answer writes verbatim), which `check-refs` enforces by refusing an
+instance whose assertions are all `llm_judge`. Whether that floor is a *meaningful*
+one, a `tool_called` that a do-nothing agent cannot satisfy rather than an exclusion
+a refusal collects for free, is prose for `rb-challenge` and gate 3.
 
-**Why it is parked.** Ruled a *non-goal for v1* in the design: letting a judge verdict
-override a deterministic check would make the deterministic floor depend on a model
-call, which is the property `rb-instantiate`'s "beside, never instead of" rule exists
-to keep. The remedy available today is authorial and already in `rb-instantiate`'s
-Method: exclude the fabrication the absence invites, not the neighbour the seed holds,
-and use `value_equals` on the right answer to rule out a near-miss that exists. Nothing
-mechanical catches an exclusion that breaks this rule, because `check-refs` resolves
-the pointer and not the string.
+**Why it is parked.** Ruled *accepted by design* in the change that made the check per
+fact: a fragile text check kept beside the judge scored correct answers wrong whatever
+the judge said, which is the worse error. The remedy available today is measuring the
+judge's verdicts against labelled answers, as the entry above records, and that
+entry's limits on reproducibility apply to every judged fact.
 
 ### `rb-challenge` checks a rule-made number's arithmetic, never its rule
 
@@ -4068,16 +4072,20 @@ declare the lookups a rule needs (see the `rb-propose` entry above on the declar
 entity set). Holding it to both is a change to that stage's prompt and contract, and
 it is out of scope for the change that introduced `llm_judge`.
 
-### `rb-instantiate` adds a judge more often than "only where fragile" asks
+### `rb-instantiate` may judge a fact a deterministic check would test cleanly
 
-`rb-instantiate` is told to add an `llm_judge` only where text matching is fragile
-(an exclusion a correct answer would name to dismiss it, a value with several natural
-renderings, an answer longer than a token or two). In recorded dispatches it added
-one to most instances, including some whose text checks were already sound. That
-costs one judge call per such test and adds a non-deterministic item where none was
-needed, but it was not observed to change a correct verdict. Nothing mechanical
-enforces the rule. Whether a check is fragile is a semantic judgment, and layer 2
-does not make those.
+`rb-instantiate` is told to give each fact the most reliable kind of check, and an
+`llm_judge` only to a fragile one (several natural renderings, such as a card or
+record referred to in words rather than by its exact id, or a trap a correct answer
+would name to dismiss it), so the number of judges per instance follows the
+number of fragile facts. Under the earlier rule, which added one judge beside the text
+checks, recorded dispatches added one to most instances, including some whose text
+checks were already sound; the per-fact rule has not yet been measured on a recorded
+dispatch. A judge on a cleanly checked fact costs one judge call and adds a
+non-deterministic item where none was needed. `rb-challenge` notes one in its `notes`
+and does not re-seed on it, since cost alone does not make the test wrong. Nothing
+mechanical enforces the rule. Whether a fact is fragile is a semantic judgment, and
+layer 2 does not make those.
 
 ---
 

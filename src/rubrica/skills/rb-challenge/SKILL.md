@@ -425,6 +425,36 @@ worth nothing at all unless steps 1 to 3 finished first.
    You judge the criterion; you never rewrite it. A scenario with no
    `llm_judge` carries no `judge_checks`.
 
+   **Then check that each fact is checked exactly once, by the right kind.**
+   List the facts the answer must get right -- each value the question asks
+   it to state, and the call it must make -- and the step 2 traps an agent
+   could fall for, and find the assertion that checks each. A trap counts as
+   checked by a `value_equals` on the right answer, which the trap fails, or
+   by a judge's exclusion clause that names it. A text check on a fragile
+   fact is a `re-seed`: a value with several natural renderings (a status
+   word, an amount of money, a date, or a card or record referred to in
+   words -- "the card ending 4411", "the March booking" -- rather than by
+   its exact id) held by `answer_contains` or `value_equals`, or an
+   `answer_excludes` on a trap a correct answer would name in order to
+   dismiss it -- that exclusion fails the correct answer, and a judge beside
+   it cannot undo that. A value or call the question asks for that no
+   assertion checks is a `re-seed` too; a step 2 near-miss that nothing names
+   is not, while the right answer is checked. In `notes`, name the fact, the
+   assertion by its 0-based index (none, for an unchecked fact), and the kind
+   that should check it: an `llm_judge` for either fragile shape.
+
+   A check is clean when its value has one canonical rendering that a correct
+   answer writes verbatim, an exact id or number -- never money, a date or a
+   status word. A clean `value_equals` on a judged fact's exact decisive
+   value is the deterministic floor, not a second check: leave it, since it
+   never fails a correct answer. Only a fragile text check on a judge's fact
+   is the duplicate this check re-seeds. A judge on a fact a deterministic
+   check would test cleanly -- an exact id that a `value_equals` holds, with
+   no trap a correct answer would name -- is not a `re-seed`: it costs a
+   model call and measures nothing more, so say so in `notes` and let the
+   other rows decide. `judge_checks` keeps one entry per `llm_judge` whatever
+   this check finds.
+
    Then read the verdict off the table:
 
    | Adversary result | Verdict |
@@ -436,6 +466,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
    | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
+   | A fact is held by a text check that is fragile on it, or a value or call the question asks for is checked by no assertion | `re-seed` -- name the fact, the assertion index and the kind that should check it |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct
@@ -454,7 +485,7 @@ worth nothing at all unless steps 1 to 3 finished first.
 
    **Rows 5 and 6 are how the hop-depth distribution gets audited by
    something other than the stage that claimed it.** They contribute a
-   *flag*, not a verdict: rows 1 to 4 and 7 decide the verdict, and rows 5
+   *flag*, not a verdict: rows 1 to 4, 7 and 8 decide the verdict, and rows 5
    and 6 add `difficulty_overstated` or `difficulty_understated` on top of
    whatever that verdict turns out to be. `refs.check_verdicts` recomputes
    the comparison from your own `minimum_tool_calls_found` against your
@@ -478,7 +509,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    `rb-propose` owns and the orchestrator does not reopen. A `re-seed`
    demanding a `hop_depth` change is a request no stage downstream of
    propose can satisfy, so it would stall the scenario instead of repairing
-   it. Reserve `re-seed` and `reject` for what rows 1 to 4 and 7 describe, and
+   it. Reserve `re-seed` and `reject` for what rows 1 to 4, 7 and 8 describe, and
    where an understated depth comes with one of those -- an undeclared
    capability the extra call needs, say -- it is that row that carries the
    verdict, with this flag beside it.
@@ -629,6 +660,14 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   reader positioned to notice. Do not reword the criterion so it passes --
   it belongs to `rb-instantiate`, and fixing it would make you the author
   of the check you were asked to audit.
+
+- **A fact is checked by the wrong kind, or not at all.** A text check holds
+  a fragile fact (several natural renderings, or an `answer_excludes` on a
+  trap a correct answer would name), or a value or call the question asks
+  for has no assertion. Verdict `re-seed`, naming in `notes` the fact, the
+  assertion index and the kind that should check it. The pull is to accept
+  an otherwise clean scenario because each assertion, read alone, is
+  correct; a fragile check still scores the correct agent wrong.
 
 - **You realise at step 4 that you read `expected.json` earlier than step
   4.** Say so in `notes` and mark the verdict `re-seed`. Do not reconstruct

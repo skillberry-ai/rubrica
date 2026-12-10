@@ -843,7 +843,7 @@ def test_a_verdict_with_malformed_checks_does_not_raise(tmp_path):
 # -- rb-instantiate Invariant 9: no judge-only instance --------------------------
 def test_an_instance_whose_every_assertion_is_a_judge_is_one_finding_on_expected(tmp_path):
     """A model call alone must never be the whole oracle: rb-instantiate's Invariant 9
-    puts every llm_judge beside a deterministic check. The case a gate can decide
+    requires at least one deterministic assertion. The case a gate can decide
     without reading prose is the instance whose assertions are all llm_judge."""
     run = _run(
         tmp_path,
@@ -852,6 +852,7 @@ def test_an_instance_whose_every_assertion_is_a_judge_is_one_finding_on_expected
     findings = check_instances(run)
     assert [(f.artifact, f.pointer) for f in findings] == [(run.expected("scn-001"), "/assertions")]
     assert "llm_judge" in findings[0].message and "Invariant 9" in findings[0].message
+    assert "deterministic assertion" in findings[0].message
 
 
 def test_a_judge_only_instance_exits_1_with_its_line_on_stdout(tmp_path, capsys):
