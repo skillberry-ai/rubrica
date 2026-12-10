@@ -247,3 +247,35 @@ def test_it_requires_the_discriminating_fact_to_be_copied_verbatim():
     body = load(SKILL).body
     assert "discriminating_fact" in body
     assert "verbatim" in body.lower()
+
+
+def test_it_keeps_answer_contains_to_literals_a_correct_answer_cannot_reword():
+    """Exact-substring answer checks fail correct paraphrases (prompt half;
+    an LLM-judged kind is a separate design question). `answer_contains` is a case-insensitive
+    substring check (`suite/verify.py`), so an assertion on a descriptive
+    phrase fails a correct answer that words the same fact differently -- the
+    test then marks a right answer wrong. The rule has to say both halves in
+    one place: what the kind is for (a literal the answer must carry verbatim)
+    and what it is not for (a phrase that could be reworded).
+
+    Scoped to one Method paragraph that names the kind, because the kind is
+    named across the section and the words "verbatim" and "phrase" each turn
+    up elsewhere in the file. Measured both ways in a /tmp copy under
+    RUBRICA_SKILLS_DIR: red with the rule's paragraph deleted, green with it
+    reworded to "answer_contains is for exact tokens only ... a description a
+    right answer might put in other words".
+    """
+    literal = ("verbatim", "literal", "exact")
+    reworded = ("phrase", "description", "descriptive", "other words", "reword", "paraphrase")
+    ruled = [
+        para
+        for para in paragraphs(method_body())
+        if "`answer_contains`" in para
+        and any(word in para.lower() for word in literal)
+        and any(word in para.lower() for word in reworded)
+        and ("never" in para.lower() or "only" in para.lower())
+    ]
+    assert ruled, (
+        "no Method paragraph limits `answer_contains` to a literal a correct answer must carry "
+        "verbatim and rules out a descriptive phrase a correct answer could reword"
+    )
