@@ -32,4 +32,7 @@ skip = ./.git,./docs/superpowers,docs/superpowers,./docs/assets,docs/assets,./do
 #   not justify.
 # sting: the word meant, in docs/design/limitations.md ("The sting is the
 #   pairing"), not a misspelling of "string".
-ignore-words-list = unparseable,pre-emptive,pre-emptively,re-uses,sting
+# neeeds: quoted on purpose in docs/design/limitations.md as the misspelt
+#   edge kind the artifact verifier accepted (`neeeds` for `needs`). The
+#   example is the point of that entry, so it stays as written.
+ignore-words-list = unparseable,pre-emptive,pre-emptively,re-uses,sting,neeeds
