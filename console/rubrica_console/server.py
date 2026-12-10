@@ -25,6 +25,7 @@ runs the `rubrica` CLI or `scripts/dispatch-stage.sh` as a subprocess.
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import math
 import mimetypes
@@ -1004,15 +1005,30 @@ class _Server6(_Server):
         super().server_bind()
 
 
+def _is_ip_literal(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def url_of(server: ThreadingHTTPServer) -> str:
     """The address to open. Always one the Host check lets through.
 
     A wildcard bind is printed as its loopback name, not as `0.0.0.0`: the check
     leaves wildcards off the allow-list on purpose, so printing one would hand the
     operator a URL that answers 403. An IPv6 address is bracketed, or the port
-    would read as part of it.
+    would read as part of it. A host name (`--host mybox.lan`) is printed as typed:
+    the socket only knows the address it resolved to, and the check allows the name,
+    not that address.
     """
     host, port = server.server_address[:2]
+    # The --host text as typed, which is what the allow-list holds. A fake server
+    # with no handler class (as some tests pass) has none, and keeps the old path.
+    typed = getattr(getattr(server, "RequestHandlerClass", None), "bound_host", "")
+    if typed and typed not in _WILDCARD_BINDS and not _is_ip_literal(typed):
+        return f"http://{typed}:{port}/"
     if host in _WILDCARD_BINDS:
         host = "[::1]" if ":" in host else "127.0.0.1"
     elif ":" in host:

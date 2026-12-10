@@ -386,6 +386,48 @@ def test_url_of_brackets_ipv6_and_maps_the_v6_wildcard():
     assert url("127.0.0.1") == "http://127.0.0.1:8765/"
 
 
+def test_a_host_name_bind_prints_that_name_and_the_check_lets_it_through(console, monkeypatch):
+    """`--host mybox.lan` used to print the address it resolved to, which got 403.
+
+    No DNS lookup happens: the server class is swapped for one that binds the real
+    socket to 127.0.0.1 whatever name it is given, so `mybox.lan` stands for a name
+    that resolved to 127.0.0.1, and `server_address` holds that address as it would.
+    """
+
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "mybox.lan", 0, token=TOKEN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        assert server.server_address[0] == "127.0.0.1"
+        url = console_server.url_of(server)
+        assert url == f"http://mybox.lan:{port}/"
+        status, _, body = _req(port, "GET", "/", host=url.split("/")[2], token=None)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 200 and TOKEN.encode() in body
+
+
+def test_an_ip_literal_bind_prints_the_bound_address(console, monkeypatch):
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "127.0.0.1", 0, token=TOKEN)
+    try:
+        port = server.server_address[1]
+        assert console_server.url_of(server) == f"http://127.0.0.1:{port}/"
+    finally:
+        server.server_close()
+
+
 def _ipv6_loopback_missing() -> str | None:
     """Why the IPv6 tests cannot run here, or None when they can."""
     if not socket.has_ipv6:

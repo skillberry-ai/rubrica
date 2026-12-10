@@ -212,7 +212,9 @@ protection on its own: any page open in your browser can send requests to
   console prints `http://127.0.0.1:<port>/`, since `0.0.0.0` is not an address
   it accepts in a request. An IPv6 address works too: `--host ::1`, or
   `--host ::` for every interface, which prints `http://[::1]:<port>/` and also
-  answers on IPv4 where your system allows it.
+  answers on IPv4 where your system allows it. With a host name, such as
+  `--host mybox.lan`, the console prints that name (`http://mybox.lan:<port>/`)
+  rather than the address it resolved to, since the name is what it accepts.
 - Every action needs a secret token that only the console's own page knows.
 - Requests whose `Host` or `Origin` names some other site are refused, on every
   `--host`, which stops a hostile domain from pointing itself at your machine. The
