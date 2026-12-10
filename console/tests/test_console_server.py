@@ -386,6 +386,62 @@ def test_url_of_brackets_ipv6_and_maps_the_v6_wildcard():
     assert url("127.0.0.1") == "http://127.0.0.1:8765/"
 
 
+def _ipv6_loopback_missing() -> str | None:
+    """Why the IPv6 tests cannot run here, or None when they can."""
+    if not socket.has_ipv6:
+        return "this Python was built without IPv6"
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError as exc:
+        return f"no IPv6 loopback on this machine ({exc})"
+    return None
+
+
+_needs_ipv6 = pytest.mark.skipif(
+    _ipv6_loopback_missing() is not None, reason=_ipv6_loopback_missing() or ""
+)
+
+
+@contextmanager
+def _serving_on(console: Console, host: str):
+    server = console_server.make_server(console, host, 0, token=TOKEN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _req6(port, host_header):
+    conn = http.client.HTTPConnection("::1", port, timeout=20)
+    try:
+        conn.request("GET", "/api/state", headers={"Host": host_header})
+        res = conn.getresponse()
+        res.read()
+        return res.status
+    finally:
+        conn.close()
+
+
+@_needs_ipv6
+def test_an_ipv6_host_binds_and_keeps_the_host_check(console):
+    """`--host ::1` used to fail with a name-lookup error from an IPv4-only socket."""
+    with _serving_on(console, "::1") as (server, port):
+        assert console_server.url_of(server) == f"http://[::1]:{port}/"
+        assert _req6(port, f"[::1]:{port}") == 200
+        assert _req6(port, f"evil.example:{port}") == 403
+
+
+@_needs_ipv6
+def test_the_ipv6_wildcard_serves_the_printed_loopback_url(console):
+    with _serving_on(console, "::") as (server, port):
+        assert console_server.url_of(server) == f"http://[::1]:{port}/"
+        assert _req6(port, f"[::1]:{port}") == 200
+
+
 def test_allow_hosts_as_a_bare_string_is_refused(console):
     with pytest.raises(ValueError, match="--allow-host"):
         console_server.make_server(console, "127.0.0.1", 0, token=TOKEN, allow_hosts="box")

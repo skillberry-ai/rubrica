@@ -24,12 +24,14 @@ runs the `rubrica` CLI or `scripts/dispatch-stage.sh` as a subprocess.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import mimetypes
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 import traceback
@@ -967,7 +969,12 @@ def make_server(
             "allowed_host_names": allowed,
         },
     )
-    server = _Server((host, port), handler)
+    # ThreadingHTTPServer is AF_INET only, so `--host ::1` used to fail with a
+    # name-lookup error that never mentioned IPv6, and the bracketed allow-list and
+    # URL code above could not run. An address with a colon is IPv6 and gets an
+    # AF_INET6 socket; every other value keeps the IPv4 class it always had.
+    server_class = _Server6 if ":" in host else _Server
+    server = server_class((host, port), handler)
     server.daemon_threads = True
     return server
 
@@ -981,6 +988,20 @@ class _Server(ThreadingHTTPServer):
         if isinstance(exc, _GONE):
             return
         super().handle_error(request, client_address)
+
+
+class _Server6(_Server):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        # `::` is printed as `http://[::1]:<port>/`, and an operator who used
+        # `0.0.0.0` before expects 127.0.0.1 to answer too, so a v6 wildcard also
+        # takes IPv4 where the OS lets it. Where it does not, IPv6 alone still
+        # serves the printed URL, so a refusal here is not worth failing over.
+        if self.server_address[0] == "::":
+            with contextlib.suppress(AttributeError, OSError):
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
 
 def url_of(server: ThreadingHTTPServer) -> str:

@@ -210,7 +210,9 @@ protection on its own: any page open in your browser can send requests to
 - It listens on `127.0.0.1` only, unless you pass `--host` (for example
   `--host 0.0.0.0` to listen on every network interface). With `0.0.0.0` the
   console prints `http://127.0.0.1:<port>/`, since `0.0.0.0` is not an address
-  it accepts in a request.
+  it accepts in a request. An IPv6 address works too: `--host ::1`, or
+  `--host ::` for every interface, which prints `http://[::1]:<port>/` and also
+  answers on IPv4 where your system allows it.
 - Every action needs a secret token that only the console's own page knows.
 - Requests whose `Host` or `Origin` names some other site are refused, on every
   `--host`, which stops a hostile domain from pointing itself at your machine. The
