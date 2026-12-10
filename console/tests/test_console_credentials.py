@@ -442,3 +442,100 @@ def test_a_stored_base_url_the_form_would_refuse_is_refused_and_marked(store, ba
     assert view["base_url_problem"] and view["secret_hint"] == "…abcd"
     store.update({"base_url": "https://gw.example", "secret": ""})
     assert store.load().base_url == "https://gw.example"
+
+
+def _import_over_kept(store, tmp_path, env):
+    """Import `env` over a stored file; return (error message, whether the file kept)."""
+    store.save(Credentials(base_url="https://kept", secret="kept-secret-1111"))
+    before = store.path.read_text(encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "tok-9999", **env}}))
+    with pytest.raises(CredentialError) as err:
+        store.import_claude_settings(settings)
+    return str(err.value), settings, store.path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    "raw, kind",
+    [({"X-Team": "evil-abc"}, "dict"), (["X-Team: evil-abc"], "list")],
+    ids=["dict", "list"],
+)
+def test_import_refuses_custom_headers_that_are_not_a_string(store, tmp_path, raw, kind):
+    # `str()` of these used to be saved as the header "{'X-Team" or "['X-Team".
+    message, settings, kept = _import_over_kept(store, tmp_path, {"ANTHROPIC_CUSTOM_HEADERS": raw})
+    assert "ANTHROPIC_CUSTOM_HEADERS" in message and kind in message
+    assert str(settings) in message and "evil" not in message
+    assert kept
+
+
+@pytest.mark.parametrize(
+    "text, number",
+    [("X-Team: abc\nno-colon-evil", 2), (": evil-value", 1), ("X-A: 1\n\nX-B:   ", 3)],
+    ids=["no-colon", "no-name", "no-value"],
+)
+def test_import_refuses_a_custom_header_line_that_is_not_a_header_by_number(
+    store, tmp_path, text, number
+):
+    message, _, kept = _import_over_kept(store, tmp_path, {"ANTHROPIC_CUSTOM_HEADERS": text})
+    assert "ANTHROPIC_CUSTOM_HEADERS" in message and f"line {number}" in message
+    assert "evil" not in message
+    assert kept
+
+
+@pytest.mark.parametrize(
+    "base_url", ["https://gw.example.com\n", "https://gw .example.com", "https://gw\t.example"]
+)
+def test_import_refuses_a_base_url_with_whitespace_anywhere(store, tmp_path, base_url):
+    message, _, kept = _import_over_kept(store, tmp_path, {"ANTHROPIC_BASE_URL": base_url})
+    assert "ANTHROPIC_BASE_URL" in message and "space or line break" in message
+    assert kept
+
+
+def test_a_stored_base_url_with_a_trailing_newline_is_refused_and_marked(store):
+    _write_raw(store, {"base_url": "https://gw.example.com\n", "secret": "s3cret-token-abcd"})
+    with pytest.raises(CredentialError) as err:
+        store.load()
+    assert str(store.path) in str(err.value) and "base URL" in str(err.value)
+    assert store.view()["base_url_problem"] == "has a space or line break in it"
+
+
+def test_the_form_strips_spaces_around_a_typed_base_url_but_refuses_one_inside(store):
+    store.update({"base_url": "  https://gw.example.com \n", "secret": "s3cret-token-abcd"})
+    assert store.load().base_url == "https://gw.example.com"
+    with pytest.raises(CredentialError, match="space or line break"):
+        store.update({"base_url": "https://gw .example.com"})
+    assert store.load().base_url == "https://gw.example.com"
+
+
+@pytest.mark.parametrize(
+    "headers, kind",
+    [(["X-A: evil-value"], "list"), ("X-A: evil-value", "str")],
+    ids=["list", "string"],
+)
+def test_stored_headers_that_are_not_an_object_are_refused_kept_and_replaceable(
+    store, headers, kind
+):
+    _write_raw(store, {"secret": "s3cret-token-abcd", "headers": headers})
+    before = store.path.read_text(encoding="utf-8")
+    with pytest.raises(CredentialError) as err:
+        store.load()
+    message = str(err.value)
+    assert str(store.path) in message and "headers" in message and kind in message
+    assert "evil" not in message
+    view = store.view()
+    assert view["headers"] == [] and kind in view["headers_problem"]
+    assert "evil" not in json.dumps(view)
+    # A save that leaves headers out would write them back: refused, file kept.
+    with pytest.raises(CredentialError, match="headers"):
+        store.update({"base_url": "https://gw.example"})
+    assert store.path.read_text(encoding="utf-8") == before
+    # Rows from the form replace them.
+    store.update({"headers": [{"name": "X-A", "value": "fixed-1234"}]})
+    assert store.load().headers == {"X-A": "fixed-1234"}
+
+
+@pytest.mark.parametrize("row", [{"name": ["X-A"], "value": "v"}, {"name": "X-A", "value": [1]}])
+def test_a_form_header_row_that_is_not_text_is_refused_not_stringified(store, row):
+    with pytest.raises(CredentialError, match="not a string"):
+        store.update({"secret": "ok", "headers": [row]})
+    assert not store.path.exists()

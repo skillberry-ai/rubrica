@@ -622,7 +622,11 @@ async function settingsPage() {
     h("label", {}, "Kind of secret"), kind,
     h("label", {}, "Secret"), secret,
     view.secret_problem ? h("span", { class: "msg bad" }, `refused: the stored secret ${view.secret_problem} — type a new one; leaving this blank cannot keep it`) : null,
-    h("label", {}, "Extra headers"), h("div", { class: "muted" }, "Some gateways need one, such as x-context-guru-token."), headerRows,
+    h("label", {}, "Extra headers"), h("div", { class: "muted" }, "Some gateways need one, such as x-context-guru-token."),
+    // A stored `headers` that is not an object comes with no rows (its items may be
+    // the secret) and this mark; Save with rows replaces it, Save without is refused.
+    view.headers_problem ? h("span", { class: "msg bad" }, `refused: the stored headers ${view.headers_problem} — add the header rows again and Save to replace them`) : null,
+    headerRows,
     h("button", { class: "ghost", onclick: () => addHeader() }, "+ Add header"),
     h("div", { class: "row", style: "margin-top:14px" },
       h("button", { class: "primary", onclick: save }, "Save"),

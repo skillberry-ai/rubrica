@@ -88,6 +88,11 @@ def _base_url_problem(value: object) -> str | None:
         return None
     if not isinstance(value, str):
         return f"is a {type(value).__name__}, not a string"
+    # Anywhere, not only at the start: import passed "https://gw.example.com\n"
+    # through unstripped, the scheme check passed it, and every dispatch sent the
+    # newline as part of ANTHROPIC_BASE_URL.
+    if any(c.isspace() for c in value):
+        return "has a space or line break in it"
     if not value.startswith(("https://", "http://")):
         return "must start with https:// or http://"
     return None
@@ -109,10 +114,22 @@ def _secret_problem(value: object) -> str | None:
     return None
 
 
+def _headers_problem(headers: object) -> str | None:
+    """Why a stored `headers` is not a header map, or None when it is.
+
+    A list or a "Name: value" string here used to read as no headers at all, so
+    load and the view showed nothing wrong and the first Save wrote `{}` over it.
+    Only the type is named: the value may hold a secret.
+    """
+    if headers is None or isinstance(headers, dict):
+        return None
+    return f"is a {type(headers).__name__}, not an object"
+
+
 def _check_fields(
     base_url: object,
     secret: object,
-    headers: dict,
+    headers: object,
     *,
     where: str,
     base_url_label: str = "the base URL",
@@ -132,6 +149,11 @@ def _check_fields(
     problem = _secret_problem(secret)
     if problem:
         raise CredentialError(f"{prefix}{secret_label} {problem}")
+    if headers is None:
+        return
+    problem = _headers_problem(headers)
+    if problem:
+        raise CredentialError(f"{prefix}headers {problem}")
     for name, value in headers.items():
         # Refused rather than coerced or dropped: `str()` of a list is not the
         # header anyone meant, and silently dropping one hides why the gateway
@@ -207,8 +229,11 @@ class Store:
             raise CredentialError(f"cannot read {self.path}: {exc}") from exc
         if not isinstance(data, dict):
             raise CredentialError(f"{self.path} is not a JSON object")
-        headers = data.get("headers") or {}
-        if not isinstance(headers, dict):
+        # Kept as stored when it is not an object, so `_check_fields` refuses it
+        # instead of it quietly reading as "no headers". Only missing or null is
+        # "no headers".
+        headers = data.get("headers")
+        if headers is None:
             headers = {}
         kind = data.get("auth_kind")
         # A list or object here made the membership test raise TypeError
@@ -221,7 +246,7 @@ class Store:
             base_url=data.get("base_url") or "",
             auth_kind=kind,
             secret=data.get("secret") or "",
-            headers=dict(headers),
+            headers=dict(headers) if isinstance(headers, dict) else headers,
         )
 
     def view(self) -> dict:
@@ -246,7 +271,10 @@ class Store:
             # the same file, so a save cannot wipe it either.
             return {**Credentials().view(), "error": error}
         rows = []
-        for name, value in creds.headers.items():
+        # A `headers` that is not an object gets no rows -- its items could be the
+        # secret -- and a mark of its own, which app.js shows beside the rows.
+        headers_problem = _headers_problem(creds.headers)
+        for name, value in creds.headers.items() if not headers_problem else ():
             # A non-string value has no last four characters worth showing; a
             # list's would be its items, which may be the secret.
             row = {"name": name, "hint": _hint(value) if isinstance(value, str) else "set"}
@@ -274,6 +302,8 @@ class Store:
         problem = _secret_problem(secret)
         if problem:
             out["secret_problem"] = problem
+        if headers_problem:
+            out["headers_problem"] = headers_problem
         return out
 
     def insecure(self) -> bool:
@@ -355,11 +385,19 @@ class Store:
             for row in rows if isinstance(rows, list) else []:
                 if not isinstance(row, dict):
                     continue
-                name = str(row.get("name") or "").strip()
+                name, typed = row.get("name") or "", row.get("value") or ""
+                # Refused rather than `str()`-ed: a list name became the header
+                # "['X-Team']". Named by type only, as the stored checks are.
+                for part, got in (("name", name), ("value", typed)):
+                    if not isinstance(got, str):
+                        raise CredentialError(
+                            f"a header row's {part} is a {type(got).__name__}, not a string"
+                        )
+                name = name.strip()
                 if not name:
                     continue
                 # A blank value keeps the stored one, so the page never needs it.
-                typed = str(row.get("value") or "").strip()
+                typed = typed.strip()
                 value = typed or self._kept_header(current.headers, name)
                 _check_fields("", "", {name: value}, where="" if typed else str(self.path))
                 headers[name] = value
@@ -376,6 +414,10 @@ class Store:
         value, naming a header that is not in the file. Two stored names trimming
         to the same one are ambiguous, so neither is guessed at.
         """
+        if not isinstance(stored, dict):
+            # A stored `headers` that is not an object has nothing to keep (and
+            # `name in "..."` would be a substring test). The rows replace it.
+            return ""
         if name in stored:
             return stored[name]
         matches = [k for k in stored if isinstance(k, str) and k.strip() == name]
@@ -413,11 +455,7 @@ class Store:
         token, key = env.get("ANTHROPIC_AUTH_TOKEN"), env.get("ANTHROPIC_API_KEY")
         if not token and not key:
             raise CredentialError(f"{settings} has no ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY")
-        headers = {}
-        for line in str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "").splitlines():
-            name, sep, value = line.partition(":")
-            if sep and name.strip() and value.strip():
-                headers[name.strip()] = value.strip()
+        headers = _import_headers(env.get("ANTHROPIC_CUSTOM_HEADERS"), settings)
         base_url = env.get("ANTHROPIC_BASE_URL") or ""
         secret = token or key
         # Held to the same checks as the form and `load`, or this would save a file
@@ -440,6 +478,36 @@ class Store:
         )
         self.save(creds)
         return creds
+
+
+def _import_headers(raw: object, settings: Path) -> dict[str, str]:
+    """ANTHROPIC_CUSTOM_HEADERS as a header map, or CredentialError naming why not.
+
+    Not `str()`-ed: an object `{"X-Team": "abc"}` was saved as the header
+    `{'X-Team` with value `'abc'}`, which load, the view and env all accepted, so
+    every dispatch lacked the real header and answered 401. Claude Code reads only
+    newline-separated "Name: value" text, so an object is refused, not guessed at.
+    A line that is not a header is refused by number rather than skipped, since a
+    skipped line is a header the gateway silently never gets. Never quotes a value.
+    """
+    if raw is None or raw == "":
+        return {}
+    label = f"{settings}: ANTHROPIC_CUSTOM_HEADERS"
+    if not isinstance(raw, str):
+        raise CredentialError(f"{label} is a {type(raw).__name__}, not a string")
+    headers: dict[str, str] = {}
+    for number, line in enumerate(raw.splitlines(), start=1):
+        if not line.strip():
+            continue
+        name, sep, value = line.partition(":")
+        if not sep:
+            raise CredentialError(f"{label} line {number} has no colon (Name: value)")
+        if not name.strip():
+            raise CredentialError(f"{label} line {number} has no header name")
+        if not value.strip():
+            raise CredentialError(f"{label} line {number} has no value")
+        headers[name.strip()] = value.strip()
+    return headers
 
 
 def test(creds: Credentials, model: str, *, timeout: float = 120.0) -> dict:
