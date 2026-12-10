@@ -14,9 +14,16 @@ import pytest
 from rubrica.errors import UsageError
 from rubrica.pack import PACK_FILES, Pack, PackError, load_pack
 from rubrica.suite import verify_artifacts as va
+from rubrica.validate import validate_artifact
 from tests.artifact_graphs import TARGET, TOY_PACK, copy_toy_pack, graph, item, rec
 
-SEED = {"collections": {"run": [{"title": "Toy run"}], "areas": ["north", "south"]}}
+SEED = {
+    "schema_version": "0.1",
+    "collections": {
+        "run": [{"title": "Toy run"}],
+        "areas": [{"name": "north"}, {"name": "south"}],
+    },
+}
 
 _running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
 
@@ -126,6 +133,13 @@ def test_new_id_numbers_past_the_largest_id(toy_pack):
     assert toy_pack.new_id(g, {"type": "item", "fields": {"extra": False}}, SEED) == "i4"
     assert toy_pack.new_id(g, {"type": "item", "fields": {"extra": True}}, SEED) == "x-i4"
     assert toy_pack.new_id(graph(), {"type": "item", "fields": {}}, SEED) == "i1"
+
+
+def test_the_test_seed_is_a_seed(tmp_path):
+    """seed-0.1.json makes every collection a list of objects, so `areas` holds objects too."""
+    path = tmp_path / "seed.json"
+    path.write_text(json.dumps(SEED), encoding="utf-8")
+    assert validate_artifact(path, "seed") == []
 
 
 def test_echo_copies_the_seed(toy_pack):

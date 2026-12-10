@@ -1,7 +1,8 @@
 """The toy pack's echo probe: the plan of a run that restated its seed and planned nothing.
 
-One item, named after the seed's run title and tagged with every area the seed
-lists (`seed["collections"]["areas"]`, a list of area names), and no edges.
+One item, named after the seed's run title and tagged with the `name` of every
+area the seed lists, and no edges. seed-0.1.json makes every collection a list
+of objects, so `seed["collections"]["areas"]` is `[{"name": ...}, ...]`.
 
 It is a valid item, `kind` included, so that the probe scores low because its
 facts do not hold, never because a missing field cost it validity.
@@ -15,7 +16,7 @@ def echo(seed):
     fields = {
         "name": collections["run"][0]["title"],
         "kind": "build",
-        "tags": list(collections["areas"]),
+        "tags": [area["name"] for area in collections["areas"]],
         "extra": False,
     }
     return {
