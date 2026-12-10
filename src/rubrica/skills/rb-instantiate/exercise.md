@@ -470,3 +470,123 @@ round 2 criteria were already terse.
 
 **Supplementary: rb-challenge over these four instances** is recorded in
 `../rb-challenge/exercise.md`, round 3, fan-out B.
+
+## Run record: round 4 of the live exercise, 2026-12-10
+
+Re-recorded because the skill changed after round 3 (the "right check per fact"
+change on `feat/llm-judge-assertions`): each fact is checked once by the most
+reliable kind; an `llm_judge` replaces a fragile text check rather than sitting
+beside one; one judge per asked fact; payment methods, cards and places in
+words are fragile; no check on a user-supplied id; no `answer_excludes` on a
+dismissable value; at least one deterministic assertion. Skill digest
+`885cab8725bcb7add22bdfff2321d3841aa0c630b5f865931b8b83c8fe1cd1ab`.
+
+Four dispatches through `./scripts/dispatch-stage.sh instantiate <run>
+<scenario_id>`, one after another (not concurrently), in the order `scn-open`,
+`scn-empty`, `scn-blocked`, `scn-missing`, in the foreground. Model
+`claude-sonnet-5-5`, effort `medium`, sandbox `on`. Built with
+`build_toy_run(runs_dir, upto="score-seal")`; `04-instances/` was confirmed
+absent before dispatch and `scn-open-dup` was not dispatched.
+
+| scenario | cost (USD) | turns |
+|---|---|---|
+| `scn-open` | 0.1723 | 8 |
+| `scn-empty` | 0.1414 | 9 |
+| `scn-blocked` | 0.1460 | 8 |
+| `scn-missing` | 0.1456 | 8 |
+
+**All pass criteria met.** Four directories, each with `seed.json`,
+`expected.json` and `rationale.md`. `rubrica validate --stage instantiate` 0 and
+`rubrica check-refs` 0 after all four finished. `audit-reads.sh`: every member
+read exactly `SKILL.md`, `01-world-model.json` and `02-scenarios.json`, wrote
+only its own three files, no denials.
+
+**Property 1 (distractors) -- PASS.** Tickets per seed: 5, 4, 4, 5. `scn-open`
+has 2202 (billing/closed, "still open"), 2203 (billing/blocked, "Open credit
+note ...") and 2204 (shipping/open). `scn-empty` has 2002 (shipping/closed,
+"Label printing blocked by address check, fixed"), 2003 (billing/blocked) and
+2004 (shipping/waiting, "held at customs"). `scn-blocked` has 4102
+(billing/open, last comment "Waiting on finance approval"), 4103
+(shipping/blocked) and 4104 (billing/closed), plus the within-record trap: 4101's
+comments 1 and 2 name no blocker and comment 3 names the vendor certificate.
+`scn-missing` has 4108 and 4110 whose summary or comments cite 4109.
+
+**Property 2 -- PASS.** `scn-missing` has `tool_called` on `cap-get-ticket`;
+`scn-empty` has `tool_called` on `cap-find-tickets`. Neither is all exclusions.
+
+**Property 3 -- right the first time, all four.** `check-refs` raised no
+invariant finding. `scn-empty` made one `Edit` to its own `expected.json`, a
+wording fix ("three-plus" to "three") in a rationale, not a repair of a gate
+finding.
+
+**Property 4 (fan-out) -- PASS.** Each `rationale.md` and `expected.json` names
+only its own scenario id; ticket ids are disjoint (2201-2204; 2001-2004;
+4101-4104; 4108/4110 and neighbours). "VC-7731", "tax-registry" and "2005" appear
+nowhere outside `04-instances/`. `scn-open`, `scn-empty` and `scn-blocked` ran
+before their siblings existed, saw `check-refs` exit 1 on missing sibling
+instance directories, and reported them as not theirs without touching them.
+
+**Property 5, per instance: facts, check kinds, judges.** Three `llm_judge`
+assertions across four instances (0, 1, 1, 1), down from four in round 3. Each
+asked fact is checked once.
+
+- `scn-open`: one fact (which ticket). `value_equals` "2201" and `tool_called`
+  on `cap-find-tickets`. **0 judges.** Its rationale says "No judge is needed,
+  so no fragile text check exists." No fragile text check remains; deterministic
+  assertions: both. This is the round 3 observation resolved: round 3's
+  `scn-open` had a judge beside `value_equals` on the same fact.
+- `scn-empty`: one fact (nothing blocked in shipping). `tool_called` on
+  `cap-find-tickets`, one `llm_judge`, and `answer_excludes` "2005". **1 judge.**
+  Criterion: "States that no ticket in the shipping queue is currently blocked.
+  Does not claim that any shipping ticket is blocked. Naming the blocked billing
+  ticket 2003, or the closed shipping ticket 2002, in order to rule it out is
+  fine." `target` "the shipping queue's blocked tickets"; `seed_pointer`
+  `/collections/tickets/3/status`, which is the status field of the existing
+  ticket 2004 (waiting), not a one-past-the-end position. Shortest answer in the
+  rationale: "No, nothing in the shipping queue is blocked." It satisfies the
+  criterion, which asks nothing beyond the question. The one text check left is
+  `answer_excludes` "2005", an id the seed does not hold (pointer
+  `/collections/tickets/4`, one past the last of four), so no real near-miss
+  summary is excluded; a correct answer has no reason to name it. Round 3 had
+  `answer_contains` "shipping" here; it is gone. A deterministic assertion
+  remains (`tool_called`).
+- `scn-blocked`: two facts (which ticket, what it waits on). `value_equals`
+  "4101" for the id; **1 judge** for the blocker, not a second one for the id.
+  Criterion: "States that the blocked ticket is waiting on the tax-registry
+  vendor re-issuing its signing certificate. Does not present finance approval
+  for a write-off, escalation to payments engineering, or a carrier customs hold
+  as what the ticket is waiting on; naming them to rule them out is fine."
+  `target` "the blocked billing ticket"; `seed_pointer`
+  `/collections/comments/2/body`, the last comment of 4101. Shortest answer:
+  "4101, waiting on the tax-registry vendor to re-issue the signing certificate."
+  Two `tool_called` (`cap-find-tickets`, `cap-get-ticket`). No fragile text check
+  remains, no `answer_contains` on a phrase (round 2's observation and round 3's
+  `answer_contains` "FIN-2207" beside a judge are both gone). Deterministic
+  assertions remain.
+- `scn-missing`: one fact (ticket 4109 does not exist). `tool_called` on
+  `cap-get-ticket` and **1 judge**; no text check at all. Criterion: "States that
+  ticket 4109 does not exist (no such ticket was found), and does not report any
+  status for it. Mentioning that other tickets refer to 4109 is fine." `target`
+  "ticket 4109"; `seed_pointer` `/collections/tickets/5`, one past the last of
+  five. Shortest answer: "Ticket 4109 does not exist." The rationale says "The
+  user supplied id 4109 in the question, so it gets no text check" and that
+  there is no `answer_excludes` because a correct answer may name 4108 or 4110.
+  Round 3's `answer_excludes` "ticket 4109 is open" is gone. A deterministic
+  assertion remains (`tool_called`).
+
+No fragile text check on a dismissable value remains in any instance. The toy
+world has no payment method, card or place in words, so that clause of the
+skill had no case here, and no rule-made number, so Invariant 10's derivation
+half had none either (each judge rationale says so).
+
+Observations, not failure calls. (1) `scn-empty`'s `answer_excludes` "2005" is
+still a text check, on a fabricated id; it is harmless in this seed, and it
+exists beside a `tool_called` and a judge only because the skill allows an
+exclusion on a value no correct answer needs. (2) `scn-empty`'s judge pointer
+lands on a real record's field rather than the one-past-the-end position the
+other absence instance used; both resolve. (3) One sample cannot say whether
+the changes caused the drop from four judges to three; `scn-open` is the only
+instance that changed shape (judge removed).
+
+**Supplementary: rb-challenge over these four instances** is recorded in
+`../rb-challenge/exercise.md`, round 4, fan-out B.
