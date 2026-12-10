@@ -47,6 +47,7 @@ from rubrica.interfaces import (
 )
 from rubrica.invariants import InvariantForm
 from rubrica.invariants import evaluate as evaluate_invariant
+from rubrica.parts import read_checked
 from rubrica.paths import (
     RunPaths,
     duplicate_id_pairs,
@@ -55,6 +56,7 @@ from rubrica.paths import (
     scenario_case_collision_message,
     stored_name_collisions,
 )
+from rubrica.seal import _NESTED_READS as _SEAL_READS
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
 from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.utilisation import claim_utilisation
@@ -980,19 +982,46 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
     # present-and-broken file is, same self-guard as every other part above.
     adoptions_unreadable = False
     if run.adoptions.is_file():
-        try:
-            adoptions_doc = read_json(run.adoptions)
-        except ArtifactError as exc:
-            out.append(Finding(run.adoptions, "refs", "", str(exc)))
-            adoptions_doc = None
+        # Read through the door triage-seal reads this file through -- the same
+        # parts.read_checked, the same payload key and the same nested spec,
+        # seal._NESTED_READS["adoptions"] -- so the two gates cannot disagree
+        # about which file a broken document is the defect of. They did twice:
+        # first a document that parsed but had the wrong shape, then (left by
+        # the fix for that) one with no `adoptions` key or `"adoptions": null`,
+        # which this check read as "no adoptions" and so reported the adopted
+        # candidate as having no disposition, naming 00-dispositions/ while
+        # triage-seal named this file over the same bytes. Any finding the door
+        # records makes the whole file unusable, as it does for the seal: its
+        # good entries are not counted, since a file we cannot fully read is not
+        # a record we trust, and clause 4 is held back.
+        shape_findings: list[Finding] = []
+        adoptions_doc = read_checked(
+            run.adoptions,
+            ("adoptions",),
+            shape_findings,
+            check="refs",
+            nested=_SEAL_READS["adoptions"],
+        )
+        # One check past the seal's: the door asserts candidate_id's presence,
+        # never its type, and a non-string id cannot key the rulings map.
+        if adoptions_doc is not None:
+            for index, adoption in enumerate(adoptions_doc["adoptions"]):
+                if _str_or_none(adoption.get("candidate_id")) is None:
+                    shape_findings.append(
+                        Finding(
+                            run.adoptions,
+                            "refs",
+                            f"/adoptions/{index}/candidate_id",
+                            f"candidate_id is {adoption.get('candidate_id')!r}, not a string",
+                        )
+                    )
+        if shape_findings:
+            out.extend(shape_findings)
             adoptions_unreadable = True
-        if isinstance(adoptions_doc, dict):
-            for adoption in _as_list(adoptions_doc.get("adoptions")):
-                if not isinstance(adoption, dict):
-                    continue
-                cid = _str_or_none(adoption.get("candidate_id"))
-                if cid is not None:
-                    rulings.setdefault(cid, []).append((run.adoptions, adoption))
+        elif adoptions_doc is not None:
+            for adoption in adoptions_doc["adoptions"]:
+                cid = adoption["candidate_id"]
+                rulings.setdefault(cid, []).append((run.adoptions, adoption))
 
     # Clause 3: no candidate ruled twice across parts and adoptions.
     for cid in sorted(cid for cid, entries in rulings.items() if len(entries) > 1):

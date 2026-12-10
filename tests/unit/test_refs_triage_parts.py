@@ -10,8 +10,11 @@ test_refs_slices.py and test_seal.py use.
 
 from __future__ import annotations
 
+import pytest
+
 from rubrica import refs
 from rubrica.artifacts import read_json, write_json
+from rubrica.seal import seal
 from rubrica.slices import write_slices
 from tests.toy import build_toy_run
 from tests.unit.test_seal import _staged_run
@@ -202,6 +205,136 @@ def test_a_malformed_adoptions_file_does_not_fabricate_a_second_finding(tmp_path
     findings = refs.check_disposition_parts(run)
     assert len(findings) == 1
     assert findings[0].artifact == run.adoptions
+
+
+def _orphan_adoption_run(tmp_path):
+    """A staged run whose catalogue holds one adopted, slice-less candidate
+    and a valid 00-adoptions.json admitting it -- the fixture the shape tests
+    below then break, one shape at a time."""
+    run = _staged_run(tmp_path)
+    catalogue = read_json(run.catalogue)
+    catalogue["candidates"].append(
+        {"candidate_id": "orphan-cand", "origin": "projection", "admissible": True}
+    )
+    write_json(run.catalogue, catalogue)
+    adoption = {
+        "candidate_id": "orphan-cand",
+        "disposition": {
+            "candidate_id": "orphan-cand",
+            "disposition": "admit",
+            "reason": "structural acceptance passed",
+            "authority": "human",
+        },
+        "projection_id": "prj-1",
+        "closed_deficiency_ids": ["def-1"],
+    }
+    document = {"schema_version": "0.1", "run_id": catalogue["run_id"], "adoptions": [adoption]}
+    write_json(run.adoptions, document)
+    return run, document, adoption
+
+
+def test_the_orphan_adoption_fixture_is_clean_before_it_is_broken(tmp_path):
+    """The shape tests below are only attributable if the unbroken fixture
+    reports nothing."""
+    run, _, _ = _orphan_adoption_run(tmp_path)
+    assert refs.check_disposition_parts(run) == []
+
+
+def _assert_one_finding_naming_adoptions(run):
+    findings = refs.check_disposition_parts(run)
+    assert len(findings) == 1, findings
+    assert findings[0].artifact == run.adoptions
+    assert not any(
+        f.artifact == run.dispositions_dir or f.artifact.parent == run.dispositions_dir
+        for f in findings
+    )
+
+
+def test_a_top_level_array_adoptions_file_is_one_finding_naming_that_file(tmp_path):
+    """Parses, but is not an object: the parse failure's treatment, not
+    silence followed by a 'no disposition' finding against 00-dispositions/."""
+    run, _, adoption = _orphan_adoption_run(tmp_path)
+    write_json(run.adoptions, [adoption])
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_a_non_list_adoptions_key_is_one_finding_naming_that_file(tmp_path):
+    run, document, _ = _orphan_adoption_run(tmp_path)
+    document["adoptions"] = "x"
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_a_non_object_adoption_entry_is_one_finding_naming_that_file(tmp_path):
+    run, document, _ = _orphan_adoption_run(tmp_path)
+    document["adoptions"] = ["x"]
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_an_adoption_entry_without_a_string_candidate_id_names_that_file(tmp_path):
+    run, document, adoption = _orphan_adoption_run(tmp_path)
+    adoption["candidate_id"] = ["orphan-cand"]
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+    assert refs.check_disposition_parts(run)[0].pointer == "/adoptions/0/candidate_id"
+
+
+def test_an_adoptions_file_with_no_adoptions_key_names_that_file(tmp_path):
+    """Read as "no adoptions" before T-209, so clause 4 blamed 00-dispositions/
+    for the adopted candidate while triage-seal named this file."""
+    run, document, _ = _orphan_adoption_run(tmp_path)
+    del document["adoptions"]
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+
+
+def test_a_null_adoptions_key_names_that_file(tmp_path):
+    run, document, _ = _orphan_adoption_run(tmp_path)
+    document["adoptions"] = None
+    write_json(run.adoptions, document)
+    _assert_one_finding_naming_adoptions(run)
+    assert refs.check_disposition_parts(run)[0].pointer == "/adoptions"
+
+
+def test_an_absent_adoptions_file_reports_nothing_about_adoptions(tmp_path):
+    run = _staged_run(tmp_path)
+    if run.adoptions.exists():
+        run.adoptions.unlink()
+    assert not any(f.artifact == run.adoptions for f in refs.check_disposition_parts(run))
+
+
+# Every broken shape T-207 and T-209 cover, except a non-string candidate_id:
+# the seal's door asserts that key's presence, never its type (parts.py's own
+# docstring), so that shape is check-refs' alone.
+_BROKEN_ADOPTIONS_SHAPES = {
+    "unparseable": None,
+    "top-level array": lambda doc, adoption: [adoption],
+    "non-list adoptions": lambda doc, adoption: {**doc, "adoptions": "x"},
+    "non-object entry": lambda doc, adoption: {**doc, "adoptions": ["x"]},
+    "no adoptions key": lambda doc, adoption: {k: v for k, v in doc.items() if k != "adoptions"},
+    "null adoptions": lambda doc, adoption: {**doc, "adoptions": None},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_BROKEN_ADOPTIONS_SHAPES))
+def test_check_refs_and_triage_seal_name_the_same_file_for_the_same_bytes(tmp_path, shape):
+    """The two gates drifted twice over this file; one door now serves both,
+    and this holds them to naming the same artifact for every broken shape."""
+    run, document, adoption = _orphan_adoption_run(tmp_path)
+    mutate = _BROKEN_ADOPTIONS_SHAPES[shape]
+    if mutate is None:
+        run.adoptions.write_text("{not json", encoding="utf-8")
+    else:
+        write_json(run.adoptions, mutate(document, adoption))
+    path, seal_findings = seal(run)
+    assert path is None
+    refs_findings = refs.check_disposition_parts(run)
+    assert {f.artifact for f in seal_findings} == {run.adoptions}
+    assert {f.artifact for f in refs_findings} == {run.adoptions}
+    assert [(f.pointer, f.message) for f in refs_findings] == [
+        (f.pointer, f.message) for f in seal_findings
+    ]
 
 
 # ---------------------------------------------------------------------------
