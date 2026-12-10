@@ -490,13 +490,15 @@ def _materialise_field_problems(candidate: dict) -> list[str]:
     return problems
 
 
-def _check_container_element(candidate: dict, run: RunPaths) -> tuple[bytes, str]:
+def _check_container_element(candidate: dict, run: RunPaths) -> tuple[bytes, str, str]:
     """Raise ArtifactError if `materialise` could not resolve this container element.
 
-    Returns what it checked: the element's canonical bytes and the sha256 of
-    the container bytes they were parsed from. admit_from_triage hands both to
-    materialise, which writes them rather than reading the container again --
-    a re-read would admit whatever the file held by then, not what was checked.
+    Returns what it checked: the element's canonical bytes, the sha256 of those
+    bytes it compared with the catalogue, and the sha256 of the container bytes
+    they were parsed from. admit_from_triage hands all three to materialise,
+    which writes and records them rather than reading the container again -- a
+    re-read would admit whatever the file held by then, not what was checked.
+    This is the one place a container element's digest is compared.
 
     Runs the same three steps materialise does -- read the container, parse it,
     resolve the pointer -- so admit_from_triage can refuse before anything is
@@ -538,12 +540,13 @@ def _check_container_element(candidate: dict, run: RunPaths) -> tuple[bytes, str
     # materialise will write it, so the comparison is against the bytes the
     # run would actually admit.
     body = canonical_bytes(element)
+    digest = hashlib.sha256(body).hexdigest()
     _refuse_changed_digest(
         candidate,
-        hashlib.sha256(body).hexdigest(),
+        digest,
         f"element {pointer!r} of container file {container_file}",
     )
-    return body, hashlib.sha256(raw).hexdigest()
+    return body, digest, hashlib.sha256(raw).hexdigest()
 
 
 def _source_path(candidate: dict, source_root: Path) -> Path:
@@ -581,7 +584,7 @@ def materialise(
     candidate: dict,
     source_root: Path,
     artifact_id: str,
-    checked: tuple[bytes, str] | None = None,
+    checked: tuple[bytes, str, str] | None = None,
 ) -> dict:
     """Put one admitted candidate into 00-inputs/ and describe it for the manifest.
 
@@ -599,16 +602,19 @@ def materialise(
 
     What is recorded comes from what was written. A copied file's `sha256` and
     `bytes` are taken from one read of the *stored* copy in 00-inputs/, never
-    from the source; a container element is written from `checked` -- the
-    bytes _check_container_element already parsed and verified -- when given,
-    and hashed from those same bytes. Either digest is then compared with the
-    catalogue's sha256, and a mismatch raises ArtifactError (exit 2, as
-    _refuse_changed_digest words it); admit_from_triage removes 00-inputs/.
-    admit_from_triage also checks every candidate before anything is created,
-    which refuses the common case early; this second check closes the window
-    between that check and the copy. refs.check_inputs later re-hashes
-    00-inputs/ against this manifest, which proves the copy is intact, not
-    that it is what gate 0 approved -- so the comparison has to happen here.
+    from the source, and that digest is compared with the catalogue's sha256;
+    a mismatch raises ArtifactError (exit 2, as _refuse_changed_digest words
+    it) and admit_from_triage removes 00-inputs/. admit_from_triage also checks
+    every copied candidate before anything is created, which refuses the
+    common case early; this second check closes the window between that check
+    and the copy. refs.check_inputs later re-hashes 00-inputs/ against this
+    manifest, which proves the copy is intact, not that it is what gate 0
+    approved -- so the comparison has to happen here.
+
+    A container element is compared once, in _check_container_element, and
+    materialise writes exactly the bytes that check approved (`checked`, or a
+    fresh check when not given) and records the digest it compared. There is
+    no window to close: nothing is re-read between the check and the write.
     """
     origin = candidate.get("origin")
     if origin == "container_element":
@@ -617,7 +623,7 @@ def materialise(
             checked = _check_container_element(candidate, run)
         # Written from the checked bytes rather than a re-read: a container
         # edited after the check was otherwise admitted as the edited element.
-        body, container_sha256 = checked
+        body, digest, container_sha256 = checked
         # Same rule as the corpus/projection branch below: one definition of how
         # an input's on-disk filename is derived, not two. stored_name needs only
         # a suffix from its `source` argument, and a container element is always
@@ -625,13 +631,6 @@ def materialise(
         # no real source file to point at.
         stored_as = planned_stored_name(candidate, artifact_id)
         (run.inputs_dir / stored_as).write_bytes(body)
-        digest = hashlib.sha256(body).hexdigest()
-        _refuse_changed_digest(
-            candidate,
-            digest,
-            f"element {candidate['container']['json_pointer']!r} of container file "
-            f"{container_file}",
-        )
         return {
             "artifact_id": artifact_id,
             "source_path": f"{container_file}#{candidate['container']['json_pointer']}",
@@ -1101,7 +1100,7 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     # reported as one rather than masked by an exit 2 about the corpus.
     # The checked element bytes are kept and handed to materialise, which
     # writes them rather than re-reading the container (see materialise).
-    checked: dict[int, tuple[bytes, str]] = {}
+    checked: dict[int, tuple[bytes, str, str]] = {}
     for index, candidate in enumerate(admitted):
         if candidate.get("origin") == "container_element":
             checked[index] = _check_container_element(candidate, run)

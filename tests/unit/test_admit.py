@@ -627,3 +627,30 @@ def test_a_container_edited_after_its_check_admits_the_checked_element(
     entry = by_id["capture-json-0"]
     stored = (run.inputs_dir / entry["stored_as"]).read_bytes()
     assert hashlib.sha256(stored).hexdigest() == entry["sha256"] == recorded["capture-json-0"]
+
+
+def test_a_container_element_is_compared_with_the_catalogue_exactly_once(
+    tmp_path, capsys, monkeypatch
+):
+    """materialise once re-hashed the bytes _check_container_element had
+    already compared and called _refuse_changed_digest a second time on the
+    same digest, a check that could only pass. The element is compared once
+    now, and the manifest still records the digest of the bytes it stored.
+    """
+    run, _ = _surveyed_copy_and_triaged(tmp_path)
+    real_refuse = intake._refuse_changed_digest
+    calls: dict[str, int] = {}
+
+    def counting_refuse(candidate, current, described):
+        key = candidate["candidate_id"]
+        calls[key] = calls.get(key, 0) + 1
+        return real_refuse(candidate, current, described)
+
+    monkeypatch.setattr(intake, "_refuse_changed_digest", counting_refuse)
+    code, _captured = _admit_via_cli(run, capsys)
+    assert code == 0
+    assert calls["capture-json-0"] == 1
+    by_id = {e["artifact_id"]: e for e in read_json(run.manifest)["inputs"]}
+    entry = by_id["capture-json-0"]
+    stored = (run.inputs_dir / entry["stored_as"]).read_bytes()
+    assert entry["sha256"] == hashlib.sha256(stored).hexdigest()
