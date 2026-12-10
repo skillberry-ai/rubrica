@@ -528,6 +528,13 @@ class Console:
             return f"Needs a repository checkout: {self.dispatch_script} does not exist"
         if self.bash is None:
             return "Needs bash 4 or newer (macOS: brew install bash)"
+        # `_creds` swaps a refused file for empty credentials, so "set up model
+        # access" would send the owner to a form that already shows a secret. The
+        # error names the file and header, never a value.
+        try:
+            self.credentials.load()
+        except credentials_mod.CredentialError as exc:
+            return f"The credentials file cannot be used: {exc}"
         return "Set up model access in Settings first: the console uses its own credentials"
 
     def ledger_view(self, name: str) -> dict:

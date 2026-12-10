@@ -123,6 +123,30 @@ class Store:
         self.path = (path or default_path()).expanduser()
 
     def load(self) -> Credentials:
+        creds = self._load_raw()
+        problem = self._stored_header_problem(creds.headers)
+        if problem:
+            raise CredentialError(problem)
+        return creds
+
+    def _stored_header_problem(self, headers: dict) -> str | None:
+        for name, value in headers.items():
+            # Refused rather than coerced or dropped: `str()` of a list is not the
+            # header anyone meant, and silently dropping one hides why the gateway
+            # now answers 401. Named by header, never by value.
+            problem = _header_problem(name, value)
+            if problem:
+                return f"{self.path}: header {name!r} {problem}"
+        return None
+
+    def _load_raw(self) -> Credentials:
+        """The stored file with its headers unchecked -- for `update` alone.
+
+        `update` must be able to read a file whose headers `load` refuses, or the
+        Settings form could not save the very edit that drops or replaces the bad
+        header, and only "clear" or a hand edit would get out. Everything else
+        goes through `load`, which stays strict.
+        """
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -134,13 +158,6 @@ class Store:
         headers = data.get("headers") or {}
         if not isinstance(headers, dict):
             headers = {}
-        for name, value in headers.items():
-            # Refused rather than coerced or dropped: `str()` of a list is not the
-            # header anyone meant, and silently dropping one hides why the gateway
-            # now answers 401. Named by header, never by value.
-            problem = _header_problem(name, value)
-            if problem:
-                raise CredentialError(f"{self.path}: header {name!r} {problem}")
         kind = data.get("auth_kind")
         # A list or object here made the membership test raise TypeError
         # (unhashable), which no caller catches, so the whole console page
@@ -190,7 +207,9 @@ class Store:
 
     def update(self, body: dict) -> Credentials:
         """Apply a form: blank secret or header value means "keep what is stored"."""
-        current = self.load()
+        # Lenient on the stored headers: only the ones this save writes are checked,
+        # so a form that drops or replaces a bad stored header can be saved.
+        current = self._load_raw()
         base_url = str(body.get("base_url", current.base_url) or "").strip()
         if base_url and not base_url.startswith(("https://", "http://")):
             raise CredentialError("the base URL must start with https:// or http://")
@@ -203,7 +222,11 @@ class Store:
             raise CredentialError("a secret has no spaces or line breaks")
         rows = body.get("headers")
         if rows is None:
-            # Not in the form at all: keep the stored headers as they are.
+            # Not in the form at all: keep the stored headers as they are -- but a
+            # bad one would be written straight back, so refuse as `load` does.
+            problem = self._stored_header_problem(current.headers)
+            if problem:
+                raise CredentialError(problem)
             headers = dict(current.headers)
         else:
             headers = {}

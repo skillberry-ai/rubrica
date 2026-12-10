@@ -246,6 +246,40 @@ def test_a_stored_header_the_form_would_refuse_is_refused_by_name(store, headers
     assert "evil" not in message and "12345" not in message and "s3cret" not in message
 
 
+@pytest.mark.parametrize(
+    "rows", [[], [{"name": "X-A", "value": "fixed"}]], ids=["dropped", "replaced"]
+)
+def test_the_form_can_save_the_edit_that_fixes_a_stored_header_load_refuses(store, rows):
+    # Since `load` refuses such a file, `update` reading through it refused every
+    # save -- including this one, which is the only way out short of "clear".
+    _write_raw(
+        store,
+        {
+            "base_url": "https://gw.example",
+            "secret": "s3cret-token-abcd",
+            "headers": {"X-A": "v\nX-B: w"},
+        },
+    )
+    creds = store.update({"headers": rows})
+    assert creds.headers == {r["name"]: r["value"] for r in rows}
+    loaded = store.load()
+    assert loaded.headers == creds.headers
+    # The rest of the stored file survives the lenient read.
+    assert loaded.secret == "s3cret-token-abcd"
+    assert loaded.base_url == "https://gw.example"
+
+
+def test_a_form_without_headers_still_refuses_to_write_a_bad_stored_header_back(store):
+    _write_raw(store, {"secret": "s3cret-token-abcd", "headers": {"X-A": "v\nX-B: evil"}})
+    before = store.path.read_text(encoding="utf-8")
+    with pytest.raises(CredentialError) as err:
+        store.update({"base_url": "https://gw.example"})
+    message = str(err.value)
+    assert str(store.path) in message and "X-A" in message
+    assert "evil" not in message and "s3cret" not in message
+    assert store.path.read_text(encoding="utf-8") == before
+
+
 @pytest.mark.parametrize("kind", [[], {}, ["auth_token"], 1])
 def test_an_auth_kind_of_the_wrong_type_in_the_form_is_the_normal_refusal(store, kind):
     with pytest.raises(CredentialError, match="auth_kind must be"):

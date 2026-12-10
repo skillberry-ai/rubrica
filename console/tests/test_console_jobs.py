@@ -1201,6 +1201,28 @@ def test_without_credentials_no_prompt_step_runs(tmp_path, fake, intake_run):
     assert _calls(fake) == []
 
 
+def test_a_credentials_file_load_refuses_is_named_rather_than_sent_to_set_up(
+    tmp_path, fake, intake_run
+):
+    # Settings shows a secret for this file, so "set up model access" would be
+    # the wrong advice: the step says which file and header are the problem.
+    store = credentials.Store(tmp_path / "bad" / "console-credentials.json")
+    store.path.parent.mkdir(parents=True)
+    store.path.write_text(
+        json.dumps({"secret": "console-token-1234", "headers": {"X-A": "v\nX-B: evil"}}),
+        encoding="utf-8",
+    )
+    console = _console(tmp_path, intake_run.root.parent, fake, credentials=store)
+    reason = console.prompt_unavailable_reason()
+    assert "Set up model access" not in reason
+    assert "credentials file" in reason and str(store.path) in reason and "X-A" in reason
+    assert "evil" not in reason and "console-token" not in reason
+    with pytest.raises(ConsoleError) as err:
+        console.run_step(intake_run.root.name, "extract", OPTS)
+    assert str(err.value) == reason
+    assert _calls(fake) == []
+
+
 def test_a_fan_out_whose_first_dispatches_cannot_reach_the_model_stops_early(
     tmp_path, fake, intake_run, monkeypatch
 ):
