@@ -368,7 +368,8 @@ rather than from any partial, and computes the coverage `denominator`.
 Required: `--run RUN`. Optional: `--denominator-version N` (default `1`), passed
 rather than inferred so an amendment to the frozen goal list costs an explicit
 orchestrator decision recorded in `decisions.md` instead of a number the command
-quietly incremented.
+quietly incremented. A value below `1` is a usage error (exit `2`), refused before
+anything is written, because the world-model schema numbers versions from `1`.
 
 Reads `manifest.json`, the five singleton partials — `01-capabilities.json`,
 `01-outcomes.json`, `01-entities.json`, `01-goals.json`, `01-gaps.json` — every
@@ -794,6 +795,15 @@ whole file, prose included. A recorded `skill_sha256` that no longer matches
 the file on disk means the skill was edited after that stage ran; that is the
 hook working, not a defect.
 
+A code-only stage (`intake`, the seals, and the rest that have no skill) is
+refused at exit 2, and so is a `--skill` file whose `## Contract` block is
+missing or names a stage other than `--stage`, so the digest recorded is always
+that stage's own prompt; nothing is written to `manifest.json` in either case.
+
+A `--model` that is not valid UTF-8 (bytes a terminal or script passed that
+Python can only hold as lone surrogates) is refused at exit 2, naming the flag,
+before `manifest.json` is written.
+
 Prints the manifest path.
 
 ```bash
@@ -819,7 +829,9 @@ exit 2: a blank entry records that a decision was made and not what it was,
 and a line break would corrupt a format every reader parses one line per
 entry. "Line break" means any character Python's `str.splitlines()` breaks at
 -- `\r`, `\x85` and U+2028 as well as `\n` -- because that is how the console
-reads `decisions.md`, and it counts at the end of the note too.
+reads `decisions.md`, and it counts at the end of the note too. A note that is
+not valid UTF-8 is refused at exit 2 too, naming `--note`: it is refused rather
+than repaired, so the line written is always the one given.
 
 Prints the `decisions.md` path.
 
@@ -1216,7 +1228,8 @@ a probe run gets onto the record rather than into an argument nobody kept.
 
 `--reason` follows `decide`'s rule for a note: empty, whitespace-only, or
 containing a line break (any character `str.splitlines()` breaks at) is refused
-at exit 2, before anything is written.
+at exit 2, before anything is written. So is a `--reason` that is not valid
+UTF-8: the manifest is left untouched rather than changed with no note beside it.
 
 Prints the manifest path.
 
@@ -1249,7 +1262,8 @@ written, by the same rule `decide` applies to a note. A `--subject` that
 contains a line break is refused the same way, because it is written into the
 same `decisions.md` line; it is not stripped, since it is the key a finding is
 matched on. `--check` and `--remedy` are limited to fixed lists, so neither can
-carry one.
+carry one. A `--subject`, `--remedy` or `--reason` that is not valid UTF-8 is
+refused at exit 2, naming the flag, before either file is written.
 
 `--check` accepts only the checks that consult the waiver registry —
 `waivers.WAIVABLE_CHECKS`, one row today, `claim-utilisation`. A check absent

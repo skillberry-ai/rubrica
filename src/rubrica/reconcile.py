@@ -53,6 +53,7 @@ from pathlib import Path
 
 from rubrica import phase
 from rubrica.artifacts import ArtifactError, read_json, sha256_of, write_json
+from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.parts import read_checked
 from rubrica.paths import RunPaths, list_json
@@ -87,7 +88,21 @@ def seal(run: RunPaths, *, denominator_version: int = 1) -> tuple[Path | None, l
     `denominator_version` is passed in rather than inferred: an amendment costs an
     explicit orchestrator decision recorded in decisions.md, and a seal that
     incremented a version it found on disk would let the number move without one.
+
+    A version that is not an integer of at least 1 is a `UsageError`, raised before
+    anything is read or written: the schema's `minimum: 1` would reject the world
+    model at the next `validate` as an exit-1 stage defect, when the mistake was
+    the caller's. `bool` is refused too, since `True` is an `int` no caller means
+    as a version. The CLI checks the same rule at argparse.
     """
+    if (
+        isinstance(denominator_version, bool)
+        or not isinstance(denominator_version, int)
+        or denominator_version < 1
+    ):
+        raise UsageError(
+            f"--denominator-version must be an integer of at least 1, got {denominator_version!r}"
+        )
     findings: list[Finding] = []
 
     # The manifest, not a partial, is where `target` comes from. The single-turn

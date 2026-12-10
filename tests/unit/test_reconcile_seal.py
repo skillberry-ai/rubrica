@@ -13,6 +13,7 @@ import pytest
 
 from rubrica import cli, reconcile, refs, validate
 from rubrica.artifacts import read_json, sha256_of, write_json
+from rubrica.errors import UsageError
 from tests.toy import build_toy_run, split_world_model, toy_world_model
 from tests.unit.test_phase_pipeline import phase_run_through_seal
 
@@ -944,3 +945,58 @@ def test_two_seals_of_the_same_phase_partials_are_byte_identical(tmp_path):
     assert findings == []
     assert path == run.world_model
     assert run.world_model.read_bytes() == first
+
+
+# --denominator-version below 1. The world-model schema says `minimum: 1`, so a
+# seal that took 0 exited 0 and wrote a world model the next `validate` rejected
+# with exit 1 -- a usage slip that spent the orchestrator's one repair attempt.
+
+
+@pytest.mark.parametrize("bad", ["0", "-1"])
+def test_a_denominator_version_below_one_is_a_usage_error_and_writes_nothing(tmp_path, capsys, bad):
+    run = build_toy_run(tmp_path, upto="reconcile-services")
+    assert not run.world_model.exists()
+
+    code = cli.main(["reconcile-seal", "--run", str(run.root), "--denominator-version", bad])
+    captured = capsys.readouterr()
+
+    assert code == 2, captured.out + captured.err
+    assert "--denominator-version" in captured.err
+    assert captured.out == ""
+    assert not run.world_model.exists()
+
+
+@pytest.mark.parametrize("bad", ["0", "-1"])
+def test_a_denominator_version_below_one_leaves_a_sealed_world_model_untouched(
+    tmp_path, capsys, bad
+):
+    run = build_toy_run(tmp_path, upto="reconcile-services")
+    assert cli.main(["reconcile-seal", "--run", str(run.root)]) == 0
+    capsys.readouterr()
+    before = run.world_model.read_bytes()
+
+    code = cli.main(["reconcile-seal", "--run", str(run.root), "--denominator-version", bad])
+    captured = capsys.readouterr()
+
+    assert code == 2, captured.out + captured.err
+    assert "--denominator-version" in captured.err
+    assert captured.out == ""
+    assert run.world_model.read_bytes() == before
+
+
+@pytest.mark.parametrize("bad", [0, -3, True, "2", 1.0])
+def test_the_library_seal_refuses_a_version_that_is_not_an_integer_of_at_least_one(tmp_path, bad):
+    """The inner layer, for callers that are not the CLI. `True` is an `int` in
+    Python, and `1.0` compares equal to 1, so both are named here on purpose."""
+    run = build_toy_run(tmp_path, upto="reconcile-services")
+    with pytest.raises(UsageError, match="--denominator-version"):
+        reconcile.seal(run, denominator_version=bad)
+    assert not run.world_model.exists()
+
+
+def test_a_denominator_version_of_two_still_seals_through_the_cli(tmp_path, capsys):
+    run = build_toy_run(tmp_path, upto="reconcile-services")
+    code = cli.main(["reconcile-seal", "--run", str(run.root), "--denominator-version", "2"])
+    captured = capsys.readouterr()
+    assert code == 0, captured.out + captured.err
+    assert read_json(run.world_model)["denominator"]["version"] == 2

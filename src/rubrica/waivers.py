@@ -211,8 +211,16 @@ def record(
     # differ from what the caller matched.
     # The same guard `decide` carries, deferred-imported for the reason given at
     # the `utc_stamp` import below.
-    from rubrica.manifest import has_line_break
+    from rubrica.manifest import has_line_break, is_encodable
 
+    # Text that cannot be written as UTF-8 (lone surrogates from non-UTF-8 argv
+    # bytes, see `is_encodable`) is refused before either write, not left to
+    # raise UnicodeEncodeError mid-way -- after waivers.json, that would be a
+    # live waiver with no decisions.md line. `remedy` is held to a fixed list
+    # below, but is checked here too so the guard does not depend on that list.
+    for flag, value in (("--subject", subject), ("--remedy", remedy), ("--reason", reason)):
+        if not is_encodable(value):
+            raise UsageError(f"a waiver's {flag} is not valid UTF-8; decisions.md is a UTF-8 file")
     if not subject.strip():
         raise UsageError("a waiver subject cannot be empty")
     # `subject` is written into the decisions.md line below as well as into

@@ -17,7 +17,7 @@ from rubrica.cli import main
 from rubrica.errors import UsageError
 from rubrica.manifest import record_stage
 from rubrica.paths import STAGES, RunPaths
-from rubrica.skills import skill_sha256
+from rubrica.skills import CODE_ONLY_STAGES, SKILL_PREFIX, skill_sha256, skills_dir
 from rubrica.stability import comparability, stage_config
 from rubrica.validate import manifest_stage_efforts, schema_dir, validate_artifact
 from tests.builders import minimal_manifest
@@ -31,8 +31,18 @@ def _run(tmp_path, stages=None):
     return run
 
 
-def _skill(tmp_path, text="# rb-extract\n"):
+def _skill(tmp_path, stage="extract", prose=""):
+    """A minimal SKILL.md whose contract names `stage`.
+
+    record_stage refuses a skill file whose contract names another stage (or
+    none), so the dummy every test here used to pass -- a bare heading with no
+    contract -- would now be refused. Only `## Contract` and its one toml fence
+    are needed: that is all skills.load requires, and record_stage reads only
+    the `stage` key. `prose` lets a test change the file's bytes without
+    touching its contract.
+    """
     path = tmp_path / "SKILL.md"
+    text = f'# {SKILL_PREFIX}{stage}\n\n## Contract\n\n```toml\nstage = "{stage}"\n```\n{prose}'
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -89,7 +99,7 @@ def test_the_recorded_digest_is_of_the_file_that_was_passed(tmp_path):
     ]
     assert main(argv) == 0
     before = read_json(run.manifest)["stages"]["extract"]["skill_sha256"]
-    skill.write_text("# rb-extract\n\nA changed Method section.\n", encoding="utf-8")
+    _skill(tmp_path, prose="\nA changed Method section.\n")
     assert main(argv) == 0
     assert read_json(run.manifest)["stages"]["extract"]["skill_sha256"] != before
 
@@ -132,7 +142,7 @@ def test_recording_the_same_stage_twice_overwrites_only_that_entry(tmp_path):
             }
         },
     )
-    skill = _skill(tmp_path)
+    skill = _skill(tmp_path, stage="reconcile-subjects")
     for effort in ("low", "max"):
         assert (
             main(
@@ -179,7 +189,7 @@ def test_the_manifest_still_validates_after_recording(tmp_path):
                 "--effort",
                 "medium",
                 "--skill",
-                str(_skill(tmp_path)),
+                str(_skill(tmp_path, stage="emit")),
             ]
         )
         == 0
@@ -223,9 +233,8 @@ def test_two_runs_recording_different_skills_are_not_comparable(tmp_path):
     had `stages: {}`, so comparability found nothing to disagree about.
     """
     a, b = _run(tmp_path / "a"), _run(tmp_path / "b")
-    for run, text in ((a, "# v1\n"), (b, "# v2\n")):
-        skill = run.root / "SKILL.md"
-        skill.write_text(text, encoding="utf-8")
+    for run, prose in ((a, "\nv1\n"), (b, "\nv2\n")):
+        skill = _skill(run.root, prose=prose)
         assert (
             main(
                 [
@@ -596,20 +605,85 @@ def test_the_manifest_stages_enum_is_exactly_paths_STAGES():
     assert tuple(enum) == STAGES
 
 
-@pytest.mark.parametrize("stage", sorted(STAGES))
+_SKILL_STAGES = sorted(set(STAGES) - CODE_ONLY_STAGES)
+
+
+@pytest.mark.parametrize("stage", _SKILL_STAGES)
 def test_record_stage_writes_a_manifest_layer_one_accepts_for_every_stage(tmp_path, stage):
     """The property behind the test above, exercised end to end.
 
-    Every stage `record-stage` accepts on argv must produce a manifest
-    `validate` accepts -- so a stage joining STAGES cannot pass the CLI's
-    `choices` check and then fail the schema. `survey` and `triage` are the two
-    that did; the other nine are here because parametrizing over STAGES is what
-    makes the tenth free.
+    Every stage `record-stage` accepts must produce a manifest `validate`
+    accepts -- so a stage joining STAGES cannot pass the CLI's `choices` check
+    and then fail the schema. `survey` and `triage` are the two that did.
+
+    Parametrised over the stages that have a skill, each with a skill file whose
+    contract names that stage: this test once passed every stage in STAGES with
+    one contract-less dummy file, which pinned the bug where a code stage, or a
+    stage handed another stage's skill, recorded at exit 0. Those are refused now
+    (the tests below), so they cannot be in this list.
     """
     run = _run(tmp_path)
-    skill = _skill(tmp_path)
+    skill = _skill(tmp_path, stage=stage)
     record_stage(run, stage=stage, model="claude-opus-4", effort="high", skill=skill)
     assert validate_artifact(run.manifest, "manifest") == []
+
+
+@pytest.mark.parametrize("stage", _SKILL_STAGES)
+def test_the_shipped_skill_for_each_stage_records(tmp_path, stage):
+    """The real files, not the dummy: every shipped rb-<stage>/SKILL.md declares
+    its own stage, so the contract check refuses none of them."""
+    run = _run(tmp_path)
+    skill = skills_dir() / f"{SKILL_PREFIX}{stage}" / "SKILL.md"
+    record_stage(run, stage=stage, model="m", effort="high", skill=skill)
+    assert read_json(run.manifest)["stages"][stage]["skill_sha256"] == skill_sha256(skill)
+
+
+def _record_argv(run, stage, skill):
+    return [
+        "record-stage", "--run", str(run.root), "--stage", stage, "--model", "m",
+        "--effort", "high", "--skill", str(skill),
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("stage", sorted(CODE_ONLY_STAGES))
+def test_a_code_only_stage_is_refused_with_exit_2(tmp_path, capsys, stage):
+    """A code stage has no skill, so whatever file is passed is some other
+    stage's prompt -- measured: `--stage intake --skill rb-extract/SKILL.md`
+    exited 0 and wrote an entry artifacts.md says never exists."""
+    run = _run(tmp_path)
+    before = run.manifest.read_bytes()
+    skill = skills_dir() / f"{SKILL_PREFIX}extract" / "SKILL.md"
+    assert main(_record_argv(run, stage, skill)) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert f"{stage} is code" in err
+    assert run.manifest.read_bytes() == before
+
+
+def test_a_skill_whose_contract_names_another_stage_is_refused(tmp_path, capsys):
+    """`--stage extract --skill rb-score/SKILL.md` once recorded score's digest
+    as extract's, and diff-runs trusted it."""
+    run = _run(tmp_path)
+    before = run.manifest.read_bytes()
+    skill = skills_dir() / f"{SKILL_PREFIX}score" / "SKILL.md"
+    assert main(_record_argv(run, "extract", skill)) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert str(skill) in err and "'score'" in err and "'extract'" in err
+    assert run.manifest.read_bytes() == before
+
+
+def test_a_file_with_no_contract_is_refused(tmp_path, capsys):
+    """README.md is a file, so the is_file check passed it; it has no contract."""
+    run = _run(tmp_path)
+    before = run.manifest.read_bytes()
+    readme = tmp_path / "README.md"
+    readme.write_text("# A readme\n\nNo contract here.\n", encoding="utf-8")
+    assert main(_record_argv(run, "emit", readme)) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert str(readme) in err and "'emit'" in err
+    assert run.manifest.read_bytes() == before
 
 
 @pytest.mark.parametrize("document", [[1, 2], "not a manifest"])

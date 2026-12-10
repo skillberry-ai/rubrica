@@ -836,14 +836,19 @@ until you run the command.
 `survey` is *not* the other half of this. It is code, not a prompt: there is no
 `rb-survey/SKILL.md` for `record-stage --skill` to hash, so `survey` never gets
 a `manifest.stages` entry at all — the same as `intake` and `smoke`, and its
-absence there is not a finding.
+absence there is not a finding. `record-stage --stage survey` (or any other code
+stage: `intake`, `smoke`, a seal) is refused by name with exit 2, saying
+`<stage> is code; it has no skill to record`.
 
 `record-stage --skill` needs a real file to hash and hard-fails
 (`UsageError: skill file does not exist`) if it is not there. Every
 `src/rubrica/skills/rb-<stage>/SKILL.md` above exists in this repository, so
-each path resolves as written. `record-stage` hashes whatever file it is
-given, so the recorded digest is only meaningful when it names the file that
-was actually used.
+each path resolves as written. `record-stage` hashes the file it is given only
+after checking that the file's `## Contract` block declares the `--stage` you
+asked for. It refuses with exit 2, and writes nothing to `manifest.json`, in
+three cases: a code-only stage, a `--skill` file with no usable contract, and a
+`--skill` file whose contract names a different stage. The recorded digest is
+still only meaningful when the file is the one that was actually used.
 
 ### Reading a failure
 

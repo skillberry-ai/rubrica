@@ -21,7 +21,8 @@ from pathlib import Path
 from rubrica.artifacts import append_decision, read_json, write_json
 from rubrica.errors import UsageError
 from rubrica.paths import STAGES, RunPaths
-from rubrica.skills import skill_sha256
+from rubrica.skills import CODE_ONLY_STAGES, skill_sha256
+from rubrica.skills import load as load_skill
 from rubrica.validate import manifest_stage_efforts
 
 # The one spelling of the artifact timestamp format. intake writes
@@ -102,6 +103,10 @@ def record_stage(run: RunPaths, *, stage: str, model: str, effort: str, skill: P
     # name, so it is refused the same way decide refuses a whitespace-only note.
     if not model.strip():
         raise UsageError("a stage's model cannot be empty")
+    # Refused here so the failure is an exit 2 naming the flag, rather than a
+    # UnicodeEncodeError out of write_json's serialisation (see `is_encodable`).
+    if not is_encodable(model):
+        raise UsageError("a stage's model (--model) is not valid UTF-8; manifest.json is UTF-8")
     # Same shape, for the same reason: effort's argparse `choices` protects the
     # CLI, but record_stage is a library function a caller can invoke directly
     # (this module's own tests do), and nothing before this line stopped an
@@ -111,8 +116,37 @@ def record_stage(run: RunPaths, *, stage: str, model: str, effort: str, skill: P
         raise UsageError(
             f"unknown effort {effort!r}; expected one of {', '.join(manifest_stage_efforts())}"
         )
+    # Refused before the skill file is even looked at: a code stage has no
+    # skill, so any digest recorded for it is the digest of some other stage's
+    # prompt. artifacts.md says code stages never appear in manifest.stages, and
+    # diff-runs compares the map entry by entry, so a stray entry here would make
+    # two runs differ (or agree) over a prompt neither stage ran.
+    if stage in CODE_ONLY_STAGES:
+        raise UsageError(f"{stage} is code; it has no skill to record")
     if not Path(skill).is_file():
         raise UsageError(f"skill file does not exist: {skill}")
+    # The hash is only worth recording if it is the hash of *this* stage's
+    # prompt. Measured before this check: `--stage extract --skill
+    # rb-score/SKILL.md` and `--skill README.md` both exited 0 and `validate`
+    # stayed clean, so diff-runs would compare extract's entry against a digest
+    # of score's prompt. Read with skills.load, the parser check-skills uses, so
+    # what counts as a contract here cannot drift from what counts there; it
+    # raises UsageError naming the file for a file with no parseable contract,
+    # re-raised here with the stage asked for so the line says what was wanted.
+    # Only the declared stage is compared -- the file is still hashed as given,
+    # so a candidate copy under RUBRICA_SKILLS_DIR records its own digest.
+    try:
+        declared = load_skill(skill).contract.get("stage")
+    except UsageError as exc:
+        raise UsageError(
+            f"skill file {skill} has no usable contract, so it declares no stage, "
+            f"but --stage is {stage!r} ({exc})"
+        ) from exc
+    if declared != stage:
+        raise UsageError(
+            f"skill file {skill} declares stage {declared!r} in its contract, "
+            f"but --stage is {stage!r}; record the skill that stage was dispatched with"
+        )
     # One level up from the `stages` guard below, and the same reasoning: a
     # manifest.json that parses but is not an object (a list, a string, a
     # number) has no `.get`, so the AttributeError fell through to cli.py's
@@ -161,6 +195,27 @@ def has_line_break(text: str) -> bool:
     trailing `\\r` into a silent pass rather than a refusal.
     """
     return "".join(text.splitlines()) != text
+
+
+def is_encodable(text: str) -> bool:
+    """True if `text` can be written to a UTF-8 file, i.e. holds no lone surrogate.
+
+    Python decodes command-line bytes that are not valid UTF-8 as lone surrogates
+    (`os.fsdecode(b"caf\\xe9")` is `'caf\\udce9'`), and `str.encode("utf-8")`
+    refuses those. Measured before this guard: `decide --note`, `set-limit
+    --reason` and `record-stage --model` with such bytes each raised
+    UnicodeEncodeError at the write, which cli.py's catch-all turned into an
+    exit-1 `[internal]` finding against a sound artifact -- and `set-limit` had
+    already written the new limit to manifest.json, leaving it with no
+    decisions.md line. Callers refuse such text rather than replace the bad
+    characters, the same ruling `decide` makes for line breaks: a note silently
+    rewritten is not the note the person gave.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def set_limit(
@@ -244,6 +299,12 @@ def set_limit(
         raise UsageError(
             "set_limit's reason cannot contain a line break; decisions.md is one line per entry"
         )
+    # Before the manifest write below, not only in the except around the append:
+    # the backstop there still leaves a changed limit with no note.
+    if not is_encodable(reason):
+        raise UsageError(
+            "set_limit's reason (--reason) is not valid UTF-8; decisions.md is a UTF-8 file"
+        )
 
     # The whole-document form of the `limits` guard below, as in `record_stage`:
     # a manifest.json that is a list, string or number has no `.get`, and the
@@ -298,7 +359,13 @@ def set_limit(
     note = f"- {utc_stamp(now)} set-limit: {'; '.join(changes)} -- {text}"
     try:
         append_decision(run.decisions, note)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
+        # UnicodeError too, as a backstop: the `is_encodable` guard above already
+        # refuses a reason that cannot be written, but should any text that cannot
+        # be encoded reach `note` in future, the manifest has been written by now
+        # and the failure must still say so, with the line to add by hand, rather
+        # than become an exit-1 `[internal]` against a sound artifact.
+        #
         # The order above is kept; what was wrong here was the silence, as in
         # `waivers.record`. A read-only decisions.md once surfaced as a bare
         # `[Errno 13] Permission denied`, exit 2, while the manifest already held
@@ -333,5 +400,9 @@ def decide(run: RunPaths, note: str, *, now: datetime | None = None) -> None:
     if has_line_break(note):
         raise UsageError(
             "a decision note cannot contain a line break; decisions.md is one line per entry"
+        )
+    if not is_encodable(note):
+        raise UsageError(
+            "a decision note (--note) is not valid UTF-8; decisions.md is a UTF-8 file"
         )
     append_decision(run.decisions, f"- {utc_stamp(now)} {text}")

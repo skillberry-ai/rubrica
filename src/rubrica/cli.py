@@ -81,7 +81,7 @@ from rubrica.emit import emit_run
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.intake import admit_from_triage, intake
-from rubrica.manifest import decide, record_stage, set_limit
+from rubrica.manifest import decide, is_encodable, record_stage, set_limit
 from rubrica.paths import STAGES, RunPaths
 from rubrica.recall import compare_run, render
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
@@ -168,6 +168,29 @@ def _round_number(raw: str) -> int:
         ) from None
     if value < 1:
         raise argparse.ArgumentTypeError(f"rounds are numbered from 1, got {value}")
+    return value
+
+
+def _denominator_version(raw: str) -> int:
+    """`--denominator-version`'s argparse type: versions are numbered from 1.
+
+    The world-model schema says `denominator.version` has `minimum: 1`, and the
+    seal writes the number straight in. Left as a bare `int`, a 0 or a -3 sealed,
+    exited 0, and wrote a world model the next `validate` rejected with exit 1 --
+    a usage slip dressed as a stage defect, which costs the orchestrator its one
+    repair attempt on a stage whose output was never the problem. A bad number
+    arrives from argv, so it is a *usage* error: exit 2, before anything is
+    written. `reconcile.seal` repeats the check for callers that are not the CLI,
+    on `_round_number`'s two-layer argument.
+    """
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"--denominator-version must be an integer, got {raw!r}"
+        ) from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"--denominator-version is numbered from 1, got {value}")
     return value
 
 
@@ -315,7 +338,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # Passed rather than inferred: an amendment to the frozen goal list costs an
     # explicit orchestrator decision, and a seal that incremented a version it
     # found on disk would let the denominator move without one on the record.
-    p_reconcile_seal.add_argument("--denominator-version", type=int, default=1)
+    p_reconcile_seal.add_argument("--denominator-version", type=_denominator_version, default=1)
 
     # No argument but --run: the documents are a pure function of 01-services.json
     # and the claims it cites, so there is nothing for a caller to choose. Nothing
@@ -1092,6 +1115,19 @@ def main(argv: list[str] | None = None) -> int:
             # directly: --check is a choice over waivers.WAIVABLE_CHECKS, so
             # hardcoding one accessor would silently run the wrong check the day a
             # second row lands.
+            # Text that is not valid UTF-8 is refused here, naming the flag, before
+            # the finding lookup: a --subject with lone surrogates matches no
+            # finding, so without this it would read as "no such finding" rather
+            # than as the encoding problem it is. `waivers.record` repeats the
+            # guard for direct callers.
+            for flag, value in (("--subject", args.subject), ("--reason", args.reason)):
+                if not is_encodable(value):
+                    print(
+                        f"error: a waiver's {flag} is not valid UTF-8; "
+                        "decisions.md is a UTF-8 file",
+                        file=sys.stderr,
+                    )
+                    return USAGE
             pairs = refs.WAIVABLE_FINDING_SOURCES[args.check](run)
             # `subject == args.subject`, never `args.subject in finding.message`.
             # Measured: `"api-json" in "...any claim from api-json2 (1 claims)"` is
