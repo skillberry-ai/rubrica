@@ -11,11 +11,12 @@ not enough on its own -- any page open in the same browser can send requests to
 - **A per-process token on every POST**, in the `X-Rubrica-Token` header. The
   token is written into the UI page this server serves; another site's script can
   send a request here but cannot read that page, so it cannot learn the token.
-- **The `Host` header must name this server** (`127.0.0.1:<port>`,
-  `localhost:<port>`) when bound to loopback, on every request. That closes DNS
-  rebinding, where a hostile domain re-points itself at 127.0.0.1 so the browser
-  treats this server as same-origin with it. An `Origin` header, when present,
-  must match too.
+- **The `Host` header must name this server**, on every request and on every
+  bind: a loopback name (`127.0.0.1`, `localhost`, `[::1]`), the bound address
+  when it is a specific one, or a name the operator listed with `--allow-host`,
+  each with the bound port. That closes DNS rebinding, where a hostile domain
+  re-points itself at this machine so the browser treats this server as
+  same-origin with it. An `Origin` header, when present, must match too.
 
 Nothing here writes a run artifact: every action is a `jobs.Console` call, which
 runs the `rubrica` CLI or `scripts/dispatch-stage.sh` as a subprocess.
@@ -23,11 +24,15 @@ runs the `rubrica` CLI or `scripts/dispatch-stage.sh` as a subprocess.
 
 from __future__ import annotations
 
+import contextlib
+import ipaddress
 import json
 import math
 import mimetypes
 import os
+import re
 import secrets
+import socket
 import sys
 import time
 import traceback
@@ -49,7 +54,46 @@ DEFAULT_PORT = 8765
 # the header the per-launch token travels in, and the token itself is minted at start.
 TOKEN_HEADER = "X-Rubrica-Token"  # nosec B105
 _MAX_BODY = 1 << 20
-_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+# The names a Host header may carry on every bind, as they appear in that header
+# (an IPv6 literal in brackets), without the port.
+_LOOPBACK_HOST_NAMES = ("127.0.0.1", "localhost", "[::1]")
+# Binds that mean "every interface": not a name any client could put in Host.
+_WILDCARD_BINDS = {"", "0.0.0.0", "::"}  # nosec B104 -- matched against, never bound here
+# What an --allow-host name may be made of: a DNS name or IPv4 address, or an
+# IPv6 literal in brackets. No scheme, path, port, user or whitespace.
+_HOST_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]")
+
+
+def check_allow_host(name: str) -> str:
+    """One `--allow-host` value, lowercased, or ValueError naming what is wrong.
+
+    Refused rather than tidied: `http://box` or `box:8765` would otherwise become a
+    name no Host header ever carries, and the operator would see a 403 with no hint.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError("--allow-host needs a host name, got an empty value")
+    if "://" in name or "/" in name:
+        raise ValueError(f"--allow-host takes a bare host name, not a URL or path: {name!r}")
+    if _HOST_NAME.fullmatch(name) is None:
+        # A ":" outside brackets is a port (or an unbracketed IPv6 address).
+        raise ValueError(
+            f"--allow-host takes a bare host name with no port "
+            f"(an IPv6 address in brackets): {name!r}"
+        )
+    return name.lower()
+
+
+def _allowed_host_names(bound: str, allow_hosts) -> frozenset[str]:
+    if isinstance(allow_hosts, str):
+        # A bare string would iterate as its letters, allowing "b", "o", "x" for "box".
+        raise ValueError(f"--allow-host names must be a list, got the string {allow_hosts!r}")
+    names = set(_LOOPBACK_HOST_NAMES)
+    if bound not in _WILDCARD_BINDS:
+        names.add(f"[{bound}]" if ":" in bound else bound)
+    names.update(check_allow_host(h) for h in allow_hosts)
+    return frozenset(n.lower() for n in names)
+
+
 # A client that went away mid-request. Not ConnectionError as a whole: a refused
 # outbound connection is a different thing and should still be reported.
 _GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
@@ -255,6 +299,8 @@ class Handler(BaseHTTPRequestHandler):
     token: str
     root: Path  # the file picker's root
     bound_host: str
+    # Host names (no port) a request's Host header may carry: see _host_ok.
+    allowed_host_names: frozenset[str]
 
     server_version = "rubrica-console"
     # StreamRequestHandler.setup applies this to the connection's socket. A timed
@@ -308,13 +354,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, page.encode("utf-8"), "text/html; charset=utf-8", head)
 
     def _host_ok(self) -> bool:
-        if self.bound_host not in _LOOPBACK:
-            # Bound to a real interface on purpose (--host): the operator chose to
-            # be reachable by name, so the token is the check that remains.
-            return True
+        # Checked on every bind, not only on loopback. `--host 0.0.0.0` also
+        # listens on 127.0.0.1, so a DNS-rebinding page in the operator's own
+        # browser reaches it exactly as it would a loopback bind -- and `GET /`
+        # hands whoever it serves the token, so skipping the check there let any
+        # Host read the token and start paid dispatches. Being reachable from
+        # another machine by name is what `--allow-host` is for: a name nobody
+        # listed is refused, the token page included.
         port = self.server.server_address[1]
-        allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
-        host = self.headers.get("Host", "")
+        allowed = {f"{name}:{port}" for name in self.allowed_host_names}
+        # Host names are case-insensitive; the allow-list is stored lowercased.
+        host = self.headers.get("Host", "").lower()
         if host not in allowed:
             return False
         origin = self.headers.get("Origin")
@@ -448,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
                 "history": c.gate_history(seg[1], gate),
             }
         if len(seg) == 2 and seg[0] == "jobs":
-            return c.job(seg[1]).as_dict()
+            return c.job_view(seg[1])
         if len(seg) == 3 and seg[0] == "jobs" and seg[2] == "log":
             return self._log(seg[1])
         if seg == ["fs"]:
@@ -505,8 +555,9 @@ class Handler(BaseHTTPRequestHandler):
         c = self.console
         steps = c.steps(name)
         active = c.active_job(name)
-        jobs = c.jobs(name)
         row = self._run_row(name)
+        # Every job view goes through the console's locked `view`: a fan-out's job
+        # thread adds members while this poll reads them.
         return {
             "name": name,
             "target": row.get("target", ""),
@@ -516,8 +567,8 @@ class Handler(BaseHTTPRequestHandler):
             "root": str(c.run_paths(name).root),
             "steps": [s.as_dict() for s in steps],
             "next": (pipeline.next_step(steps) or pipeline.Step("", "", "")).id or None,
-            "active": active.as_dict() if active else None,
-            "jobs": [j.as_dict() for j in jobs[:40]],
+            "active": c.view(active) if active else None,
+            "jobs": c.job_views(name, 40),
             "cost": c.run_cost(name),
             "ledger": c.ledger_view(name),
         }
@@ -854,7 +905,7 @@ class Handler(BaseHTTPRequestHandler):
             name, _, output = c.create_run(body)
             return self._json(HTTPStatus.OK, {"name": name, "output": output})
         if len(seg) == 4 and seg[:2] == ["api", "jobs"] and seg[3] == "cancel":
-            return self._json(HTTPStatus.OK, c.cancel(seg[2]).as_dict())
+            return self._json(HTTPStatus.OK, c.view(c.cancel(seg[2])))
         if len(seg) < 4 or seg[:2] != ["api", "runs"]:
             raise ConsoleError("no such API path")
         name, action = seg[2], seg[3:]
@@ -891,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
             job = c.set_limit(name, limits, body.get("reason", ""))
         else:
             raise ConsoleError("no such API path")
-        return self._json(HTTPStatus.OK, job.as_dict())
+        return self._json(HTTPStatus.OK, c.view(job))
 
 
 def make_server(
@@ -901,8 +952,14 @@ def make_server(
     *,
     root: Path | None = None,
     token: str | None = None,
+    allow_hosts: tuple[str, ...] | list[str] = (),
 ) -> ThreadingHTTPServer:
-    """A server bound and ready, not yet serving. Port 0 lets the OS pick one."""
+    """A server bound and ready, not yet serving. Port 0 lets the OS pick one.
+
+    `allow_hosts` are the extra names (`--allow-host`) a Host header may carry; a
+    malformed one is a ValueError, raised before anything is bound.
+    """
+    allowed = _allowed_host_names(host, allow_hosts)
     handler = type(
         "ConsoleHandler",
         (Handler,),
@@ -911,9 +968,15 @@ def make_server(
             "token": token or secrets.token_urlsafe(24),
             "root": (root or Path.home()).resolve(),
             "bound_host": host,
+            "allowed_host_names": allowed,
         },
     )
-    server = _Server((host, port), handler)
+    # ThreadingHTTPServer is AF_INET only, so `--host ::1` used to fail with a
+    # name-lookup error that never mentioned IPv6, and the bracketed allow-list and
+    # URL code above could not run. An address with a colon is IPv6 and gets an
+    # AF_INET6 socket; every other value keeps the IPv4 class it always had.
+    server_class = _Server6 if ":" in host else _Server
+    server = server_class((host, port), handler)
     server.daemon_threads = True
     return server
 
@@ -929,6 +992,46 @@ class _Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+class _Server6(_Server):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        # `::` is printed as `http://[::1]:<port>/`, and an operator who used
+        # `0.0.0.0` before expects 127.0.0.1 to answer too, so a v6 wildcard also
+        # takes IPv4 where the OS lets it. Where it does not, IPv6 alone still
+        # serves the printed URL, so a refusal here is not worth failing over.
+        if self.server_address[0] == "::":
+            with contextlib.suppress(AttributeError, OSError):
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def _is_ip_literal(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def url_of(server: ThreadingHTTPServer) -> str:
+    """The address to open. Always one the Host check lets through.
+
+    A wildcard bind is printed as its loopback name, not as `0.0.0.0`: the check
+    leaves wildcards off the allow-list on purpose, so printing one would hand the
+    operator a URL that answers 403. An IPv6 address is bracketed, or the port
+    would read as part of it. A host name (`--host mybox.lan`) is printed as typed:
+    the socket only knows the address it resolved to, and the check allows the name,
+    not that address.
+    """
     host, port = server.server_address[:2]
+    # The --host text as typed, which is what the allow-list holds. A fake server
+    # with no handler class (as some tests pass) has none, and keeps the old path.
+    typed = getattr(getattr(server, "RequestHandlerClass", None), "bound_host", "")
+    if typed and typed not in _WILDCARD_BINDS and not _is_ip_literal(typed):
+        return f"http://{typed}:{port}/"
+    if host in _WILDCARD_BINDS:
+        host = "[::1]" if ":" in host else "127.0.0.1"
+    elif ":" in host:
+        host = f"[{host}]"
     return f"http://{host}:{port}/"

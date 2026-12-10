@@ -686,6 +686,9 @@ async function refreshRun(first = false) {
     RUN.data = await api(`/api/runs/${encodeURIComponent(RUN.name)}`);
   } catch (err) {
     put($("#app"), h("div", { class: "banner err" }, err.message), h("a", { href: "#/" }, "← Runs"));
+    // Keep polling: one failed poll used to freeze the page on this banner until a
+    // reload. The next poll that succeeds rebuilds the shell, which clears it.
+    poller = setTimeout(refreshRun, 4000);
     return;
   }
   if (first || !$("#run-layout")) buildRunShell();

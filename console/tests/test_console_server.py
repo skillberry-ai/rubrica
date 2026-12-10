@@ -279,6 +279,224 @@ def test_a_foreign_origin_is_refused(console, run):
     assert status == 403
 
 
+@contextmanager
+def _serving_wildcard(console: Console, monkeypatch, allow_hosts=()):
+    """`make_server(console, "0.0.0.0", ...)`, with the socket itself on 127.0.0.1.
+
+    The handler sees the bound host as 0.0.0.0, which is what decides the check;
+    the real socket stays on loopback so the test opens no port to the network.
+    """
+
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "0.0.0.0", 0, token=TOKEN, allow_hosts=allow_hosts)
+    assert server.RequestHandlerClass.bound_host == "0.0.0.0"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("path", ["/", "/index.html", "/api/state"])
+def test_a_wildcard_bind_still_refuses_a_foreign_host(console, monkeypatch, path):
+    """--host 0.0.0.0 also listens on 127.0.0.1, so DNS rebinding reaches it too."""
+    with _serving_wildcard(console, monkeypatch) as port:
+        status, _, body = _req(port, "GET", path, host=f"evil.example:{port}", token=None)
+    assert status == 403
+    assert TOKEN.encode() not in body
+
+
+def test_a_wildcard_bind_serves_the_token_page_on_loopback(console, monkeypatch):
+    with _serving_wildcard(console, monkeypatch) as port:
+        status, _, body = _req(port, "GET", "/", host=f"127.0.0.1:{port}", token=None)
+    assert status == 200 and TOKEN.encode() in body
+
+
+def test_a_wildcard_bind_serves_a_listed_name_and_only_that(console, monkeypatch):
+    with _serving_wildcard(console, monkeypatch, allow_hosts=["box.tailnet.ts.net"]) as port:
+        listed = _req(port, "GET", "/", host=f"Box.tailnet.ts.net:{port}", token=None)
+        other_port = _req(port, "GET", "/", host="box.tailnet.ts.net:1", token=None)
+        unlisted = _req(port, "GET", "/", host=f"other.ts.net:{port}", token=None)
+    assert listed[0] == 200 and TOKEN.encode() in listed[2]
+    assert other_port[0] == 403 and TOKEN.encode() not in other_port[2]
+    assert unlisted[0] == 403 and TOKEN.encode() not in unlisted[2]
+
+
+def test_a_wildcard_bind_refuses_a_foreign_origin_on_an_allowed_host(console, run, monkeypatch):
+    with _serving_wildcard(console, monkeypatch, allow_hosts=["box.example"]) as port:
+        foreign = _req(
+            port,
+            "POST",
+            f"/api/runs/{run.root.name}/decide",
+            {"note": "x"},
+            host=f"box.example:{port}",
+            origin="http://evil.example",
+        )
+        own = _req(
+            port,
+            "POST",
+            f"/api/runs/{run.root.name}/decide",
+            {"note": "y"},
+            host=f"box.example:{port}",
+            origin=f"http://box.example:{port}",
+        )
+    assert foreign[0] == 403
+    # The same request from the listed name's own origin passes the Host/Origin check.
+    assert own[0] != 403
+
+
+def test_a_specific_bound_address_is_an_allowed_host(console, monkeypatch):
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "192.0.2.7", 0, token=TOKEN)
+    try:
+        names = server.RequestHandlerClass.allowed_host_names
+    finally:
+        server.server_close()
+    assert "192.0.2.7" in names and "127.0.0.1" in names
+    wildcard = console_server._allowed_host_names("0.0.0.0", ())
+    assert "0.0.0.0" not in wildcard
+
+
+def test_a_wildcard_bind_prints_a_url_the_check_lets_through(console, monkeypatch):
+    """The printed URL is what the docs say to open, so it must not answer 403."""
+    with _serving_wildcard(console, monkeypatch) as port:
+        fake = type("S", (), {"server_address": ("0.0.0.0", port)})()
+        url = console_server.url_of(fake)
+        assert url == f"http://127.0.0.1:{port}/"
+        status, _, body = _req(port, "GET", "/", host=url.split("/")[2], token=None)
+    assert status == 200 and TOKEN.encode() in body
+
+
+def test_url_of_brackets_ipv6_and_maps_the_v6_wildcard():
+    def url(host):
+        return console_server.url_of(type("S", (), {"server_address": (host, 8765, 0, 0)})())
+
+    assert url("::1") == "http://[::1]:8765/"
+    assert url("::") == "http://[::1]:8765/"
+    assert url("127.0.0.1") == "http://127.0.0.1:8765/"
+
+
+def test_a_host_name_bind_prints_that_name_and_the_check_lets_it_through(console, monkeypatch):
+    """`--host mybox.lan` used to print the address it resolved to, which got 403.
+
+    No DNS lookup happens: the server class is swapped for one that binds the real
+    socket to 127.0.0.1 whatever name it is given, so `mybox.lan` stands for a name
+    that resolved to 127.0.0.1, and `server_address` holds that address as it would.
+    """
+
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "mybox.lan", 0, token=TOKEN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        assert server.server_address[0] == "127.0.0.1"
+        url = console_server.url_of(server)
+        assert url == f"http://mybox.lan:{port}/"
+        status, _, body = _req(port, "GET", "/", host=url.split("/")[2], token=None)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 200 and TOKEN.encode() in body
+
+
+def test_an_ip_literal_bind_prints_the_bound_address(console, monkeypatch):
+    class _LoopbackServer(console_server._Server):
+        def __init__(self, address, handler):
+            super().__init__(("127.0.0.1", address[1]), handler)
+
+    monkeypatch.setattr(console_server, "_Server", _LoopbackServer)
+    server = console_server.make_server(console, "127.0.0.1", 0, token=TOKEN)
+    try:
+        port = server.server_address[1]
+        assert console_server.url_of(server) == f"http://127.0.0.1:{port}/"
+    finally:
+        server.server_close()
+
+
+def _ipv6_loopback_missing() -> str | None:
+    """Why the IPv6 tests cannot run here, or None when they can."""
+    if not socket.has_ipv6:
+        return "this Python was built without IPv6"
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError as exc:
+        return f"no IPv6 loopback on this machine ({exc})"
+    return None
+
+
+_needs_ipv6 = pytest.mark.skipif(
+    _ipv6_loopback_missing() is not None, reason=_ipv6_loopback_missing() or ""
+)
+
+
+@contextmanager
+def _serving_on(console: Console, host: str):
+    server = console_server.make_server(console, host, 0, token=TOKEN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _req6(port, host_header):
+    conn = http.client.HTTPConnection("::1", port, timeout=20)
+    try:
+        conn.request("GET", "/api/state", headers={"Host": host_header})
+        res = conn.getresponse()
+        res.read()
+        return res.status
+    finally:
+        conn.close()
+
+
+@_needs_ipv6
+def test_an_ipv6_host_binds_and_keeps_the_host_check(console):
+    """`--host ::1` used to fail with a name-lookup error from an IPv4-only socket."""
+    with _serving_on(console, "::1") as (server, port):
+        assert console_server.url_of(server) == f"http://[::1]:{port}/"
+        assert _req6(port, f"[::1]:{port}") == 200
+        assert _req6(port, f"evil.example:{port}") == 403
+
+
+@_needs_ipv6
+def test_the_ipv6_wildcard_serves_the_printed_loopback_url(console):
+    with _serving_on(console, "::") as (server, port):
+        assert console_server.url_of(server) == f"http://[::1]:{port}/"
+        assert _req6(port, f"[::1]:{port}") == 200
+
+
+def test_allow_hosts_as_a_bare_string_is_refused(console):
+    with pytest.raises(ValueError, match="--allow-host"):
+        console_server.make_server(console, "127.0.0.1", 0, token=TOKEN, allow_hosts="box")
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "http://box", "box/path", "box:8765", "::1", "a b", "user@box", "[::1]:80"]
+)
+def test_a_malformed_allow_host_is_refused_before_binding(console, bad):
+    with pytest.raises(ValueError, match="--allow-host"):
+        console_server.make_server(console, "127.0.0.1", 0, token=TOKEN, allow_hosts=[bad])
+
+
 # -- the file picker -----------------------------------------------------------
 
 
@@ -1182,3 +1400,30 @@ def test_set_limit_over_http_reaches_rubrica_as_digits(console, run, monkeypatch
     [args] = seen
     assert args[0] == "set-limit"
     assert args[args.index("--max-scenarios") + 1] == "4"
+
+
+def test_the_run_and_job_endpoints_read_jobs_through_the_locked_view(console, run, monkeypatch):
+    # An unlocked `as_dict` raced a fan-out adding members; every read the run page
+    # polls must go through `Console.view`, which takes the snapshot under the lock.
+    job = Job(id="job-view-1", run=run.root.name, step="extract", title="extract", kind="stage")
+    job.status = "running"  # so the poll views it twice: as the active job and in the list
+    job.members["extract:a"] = Member(id="extract:a", cost=0.5)
+    console._jobs[job.id] = job
+    seen: list[str] = []
+    real = Console.view
+
+    def spy(self, j):
+        seen.append(j.id)
+        return real(self, j)
+
+    monkeypatch.setattr(Console, "view", spy)
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}", token=None)
+        assert status == 200
+        assert seen == ["job-view-1", "job-view-1"]
+        data = json.loads(body)
+        assert [j["id"] for j in data["jobs"]] == ["job-view-1"]
+        seen.clear()
+        status, _, body = _req(port, "GET", "/api/jobs/job-view-1", token=None)
+    assert status == 200 and seen == ["job-view-1"]
+    assert json.loads(body)["cost"] == 0.5

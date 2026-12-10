@@ -207,10 +207,28 @@ The console starts model dispatches, so being on your own machine is not enough
 protection on its own: any page open in your browser can send requests to
 `127.0.0.1`. So:
 
-- It listens on `127.0.0.1` only, unless you pass `--host`.
+- It listens on `127.0.0.1` only, unless you pass `--host` (for example
+  `--host 0.0.0.0` to listen on every network interface). With `0.0.0.0` the
+  console prints `http://127.0.0.1:<port>/`, since `0.0.0.0` is not an address
+  it accepts in a request. An IPv6 address works too: `--host ::1`, or
+  `--host ::` for every interface, which prints `http://[::1]:<port>/` and also
+  answers on IPv4 where your system allows it. With a host name, such as
+  `--host mybox.lan`, the console prints that name (`http://mybox.lan:<port>/`)
+  rather than the address it resolved to, since the name is what it accepts.
 - Every action needs a secret token that only the console's own page knows.
-- Requests whose `Host` or `Origin` names some other site are refused, which stops
-  a hostile domain from pointing itself at your machine.
+- Requests whose `Host` or `Origin` names some other site are refused, on every
+  `--host`, which stops a hostile domain from pointing itself at your machine. The
+  names it accepts are `127.0.0.1`, `localhost` and `[::1]`, the address given to
+  `--host` when it is one specific address (not `0.0.0.0`), and each name given
+  with `--allow-host NAME`, always with the console's port. Anything else gets
+  `403 Forbidden`, the main page included, so the token is never sent to it.
+- To reach the console from another machine by name, pass that name with
+  `--allow-host` (repeat the flag for more than one), for example
+  `--host 0.0.0.0 --allow-host mybox.tailnet.ts.net`. Give only the bare name: a
+  value with `http://`, a path or a port is refused at start-up.
+- Anyone who can reach the port and uses an allowed name can still load the page
+  that holds the token, and with it start paid dispatches and read run files. So
+  use `--host` and `--allow-host` only on a network you trust, such as Tailscale.
 - The file picker stays under `--root` (default: your home directory), and run
   files are served only from inside the run.
 - Run files are sent as inert data. Only plain text, JSON, and PNG, JPEG, GIF and
@@ -223,7 +241,9 @@ protection on its own: any page open in your browser can send requests to
 ## Options and exit codes
 
 `--runs-dir DIR` or `--run RUN` (one is required; `--run` opens that run and uses its
-parent as the runs folder). Optional: `--host` (default `127.0.0.1`), `--port`
+parent as the runs folder). Optional: `--host` (default `127.0.0.1`; the address to listen on), `--allow-host NAME`
+(repeatable; another host name the browser may use to reach the console, see
+[Safety](#safety)), `--port`
 (default `8765`; `0` lets the system pick), `--root` (where the file picker may
 browse; default your home directory), `--lab` (the console's own records; default
 `$RUBRICA_LAB`, else `$TMPDIR/rubrica-lab`), `--max-parallel` (default `3`),

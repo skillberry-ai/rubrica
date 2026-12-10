@@ -67,6 +67,16 @@ def _parser() -> argparse.ArgumentParser:
     # money, and every run holds the target's corpus copies in 00-inputs/.
     # --host 0.0.0.0 is a choice an operator should have to type.
     parser.add_argument("--host", default=server.DEFAULT_HOST)
+    # The Host/Origin check holds on every bind (see server.Handler._host_ok), so
+    # reaching the console from another machine by name means listing that name.
+    # Repeatable; a bare host name, no scheme, path or port.
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a host name the browser may use to reach the console (repeatable)",
+    )
     parser.add_argument("--port", type=int, default=server.DEFAULT_PORT)
     parser.add_argument(
         "--root", default=None, help="where the file picker may browse (default: home)"
@@ -133,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise FileNotFoundError(f"runs directory does not exist: {runs_dir}")
         if args.max_parallel < 1:
             raise ValueError("--max-parallel must be at least 1")
+        # Checked here, before the console's lab is touched; make_server checks again
+        # for any other caller.
+        allow_hosts = [server.check_allow_host(name) for name in args.allow_host]
         lab = Path(args.lab) if args.lab else default_lab()
         console = jobs.Console(
             runs_dir,
@@ -148,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             args.host,
             args.port,
             root=Path(args.root).expanduser() if args.root else None,
+            allow_hosts=allow_hosts,
         )
     except (OSError, ValueError) as exc:
         # A folder that is not there, a port already taken, a bad number: the

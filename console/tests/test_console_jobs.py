@@ -485,6 +485,134 @@ def test_a_symlinked_run_is_not_deleted_through_the_link(tmp_path, fake, intake_
     assert (elsewhere / "manifest.json").exists()
 
 
+def _record(job_id: str, run: str, **member) -> dict:
+    job = Job(id=job_id, run=run, step="extract", title="Extract", kind="prompt", status="running")
+    data = job.as_dict()
+    data["members"] = [{"id": "m1", "status": "running", **member}]
+    return data
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no-member-id",
+        "string-cost",
+        "string-exit",
+        "other-run",
+        "resave-fails",
+        "list-id",
+        "dotdot-id",
+        "other-id",
+        "int-status",
+        "string-started",
+        "string-created",
+        "string-ended",
+        "int-findings-file",
+        "huge-created",
+        "huge-started",
+        "huge-cost",
+    ],
+)
+def test_a_bad_job_record_is_skipped_at_startup(
+    tmp_path, fake, intake_run, monkeypatch, capsys, case
+):
+    # One damaged record once ended console startup with a traceback; it must be
+    # skipped with a line on stderr while the good record beside it still loads.
+    name = intake_run.root.name
+    jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
+    jobs_dir.mkdir(parents=True)
+    good = _record("good", name)
+    (jobs_dir / "good.json").write_text(json.dumps(good), encoding="utf-8")
+    bad = _record("bad", name)
+    if case == "no-member-id":
+        del bad["members"][0]["id"]
+    elif case == "string-cost":
+        bad["members"][0]["cost"] = "x"
+    elif case == "huge-cost":
+        # JSON integers have no size limit, and one too big for a float made the
+        # finite check raise OverflowError, which the loader does not catch.
+        bad["members"][0]["cost"] = 10**400
+    elif case == "string-exit":
+        bad["members"][0]["exit"] = "1"
+    elif case == "other-run":
+        bad["run"] = "elsewhere"
+    else:
+        # A wrong top-level field, each once loaded and then crashed startup, the run
+        # page or shutdown, or (the `../` id) made the re-save write outside the folder.
+        field, value = {
+            "list-id": ("id", ["x"]),
+            "dotdot-id": ("id", "../../x"),
+            "other-id": ("id", "other"),
+            "int-status": ("status", 5),
+            "string-started": ("started", "soon"),
+            "string-created": ("created", "yesterday"),
+            "string-ended": ("ended", "later"),
+            "int-findings-file": ("findings_file", 5),
+            "huge-created": ("created", 10**400),
+            "huge-started": ("started", 10**400),
+        }.get(case, (None, None))
+        if field:
+            bad[field] = value
+    bad_path = jobs_dir / "bad.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    if case == "resave-fails":
+        real = Console._persist
+
+        def flaky(self, job):
+            if job.id == "bad":
+                raise OSError("disk full")
+            real(self, job)
+
+        monkeypatch.setattr(Console, "_persist", flaky)
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+
+    assert console.job("good").status == INTERRUPTED
+    err = capsys.readouterr().err
+    if case == "resave-fails":
+        # The record loaded; only its save failed, so the in-memory mark stands.
+        assert console.job("bad").status == INTERRUPTED
+        assert f"could not re-save job record {bad_path}" in err
+        return
+    skipped = [line for line in err.splitlines() if line.startswith("console: skipped")]
+    assert skipped == [skipped[0]] and str(bad_path) in skipped[0], err
+    with pytest.raises(ConsoleError):
+        console.job("bad")
+    for wrong_id in ("x", "other"):
+        with pytest.raises(ConsoleError):
+            console.job(wrong_id)
+    # Nothing the record carries can raise later: the run page lists, shows and
+    # shuts down cleanly with only the good record loaded.
+    assert [j.id for j in console.jobs(name)] == ["good"]
+    assert [j.as_dict()["id"] for j in console.jobs()] == ["good"]
+    console.shutdown()
+    # The bad file was left exactly as it was read, and the only files written
+    # anywhere under the lab are the two records in this run's jobs folder.
+    assert json.loads(bad_path.read_text(encoding="utf-8")) == bad
+    lab = tmp_path / "lab"
+    written = sorted(p.relative_to(lab).as_posix() for p in lab.rglob("*") if p.is_file())
+    jobs_rel = jobs_dir.relative_to(lab).as_posix()
+    assert [p for p in written if not p.startswith(jobs_rel + "/")] == [], written
+    assert sorted(p.name for p in jobs_dir.iterdir()) == ["bad.json", "good.json"]
+    if case == "other-run":
+        # Nothing was written under the run the record named, and it was left as read.
+        assert not (tmp_path / "lab" / "console" / "elsewhere").exists()
+        assert json.loads(bad_path.read_text(encoding="utf-8")) == bad
+
+
+@pytest.mark.parametrize("job_id", ["a/b", "../x", "..", ".", "", "a\\b"])
+def test_persist_refuses_a_job_id_that_is_not_a_plain_file_name(tmp_path, fake, intake_run, job_id):
+    # Defence in depth beside the loader's check: no caller can turn an id into a
+    # path outside the run's jobs folder.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    job = Job(id=job_id, run=name, step="extract", title="Extract", kind="prompt")
+    before = sorted(p for p in tmp_path.rglob("*") if p.is_file())
+    with pytest.raises(ValueError, match="not a plain file name"):
+        console._persist(job)
+    assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == before
+
+
 def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, monkeypatch):
     monkeypatch.setenv("FAKE_SLEEP", "30")
     console = _console(tmp_path, intake_run.root.parent, fake)
@@ -559,6 +687,288 @@ def test_gate_0_approval_admits_the_inputs_and_records_the_triage_passes(tmp_pat
     manifest = json.loads(run.manifest.read_text())
     assert manifest["stages"]["triage-objective"]["model"] == "m1"
     assert "human gate 0 (console)" in run.decisions.read_text()
+
+
+@pytest.mark.parametrize("action", ["decide", "approve_gate"])
+def test_a_human_action_that_hits_an_unexpected_error_ends_halted_and_unlocks_the_run(
+    tmp_path, fake, action
+):
+    # `_human` once caught only `_Stop`: an OSError from Popen escaped with the job
+    # still "running", and every later action on the run was refused until restart.
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    console.rubrica_argv = [str(tmp_path / "no-such-interpreter")]
+    if action == "decide":
+        job = console.decide(name, "a note")
+    else:
+        job = console.approve_gate(name, 1, "world model reads right")
+    assert job.status == HALTED
+    assert f"{jobs_mod._CONSOLE_ERROR}FileNotFoundError" in job.message
+    assert job.ended is not None
+    assert console.active_job(name) is None
+    # The run is unlocked: a second action is accepted and, with a working CLI, succeeds.
+    console.rubrica_argv = Console(run.root.parent, tmp_path / "lab2").rubrica_argv
+    again = console.decide(name, "second try")
+    assert again.status == SUCCEEDED, again.message
+
+
+def test_a_human_action_whose_record_will_not_save_still_ends_and_unlocks(
+    tmp_path, fake, monkeypatch
+):
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    real = console._persist
+    calls = {"n": 0}
+
+    def flaky(job):
+        # The first save is `_new_job`'s; the second is `_cli`'s, mid-action.
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk full")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+    job = console.decide(name, "a note")
+    assert job.status == HALTED
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: disk full" in job.message
+    assert console.active_job(name) is None
+
+    # And when the closing save is the one that fails: the job still ends in memory.
+    def fail_on_finish(job):
+        if job.ended is not None:
+            raise OSError("read-only lab")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", fail_on_finish)
+    console.rubrica_argv = [str(tmp_path / "no-such-interpreter")]
+    job = console.decide(name, "another note")
+    assert job.status == HALTED
+    assert job.ended is not None
+    assert f"{jobs_mod._CONSOLE_ERROR}FileNotFoundError" in job.message
+    assert "could not save this job's record: OSError: read-only lab" in job.message
+    assert console.active_job(name) is None
+    monkeypatch.setattr(console, "_persist", real)
+    console.rubrica_argv = Console(run.root.parent, tmp_path / "lab2").rubrica_argv
+    assert console.decide(name, "third try").status == SUCCEEDED
+
+
+def _fail_first_save(console, monkeypatch):
+    real = console._persist
+    calls = {"n": 0}
+
+    def flaky(job):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk full")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+
+
+def test_a_job_whose_first_save_fails_does_not_lock_the_run(tmp_path, fake, monkeypatch):
+    # `_new_job` once saved the record unguarded: a failure left the job QUEUED in
+    # memory with no worker, and every later action on the run was refused.
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    _fail_first_save(console, monkeypatch)
+    with pytest.raises(ConsoleError, match="could not save this job's record: OSError: disk full"):
+        console.decide(name, "a note")
+    assert console.active_job(name) is None
+    assert all(j.run != name for j in console.jobs())
+    assert console.decide(name, "second try").status == SUCCEEDED
+
+
+def test_a_step_whose_first_save_fails_does_not_lock_the_run(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _fail_first_save(console, monkeypatch)
+    with pytest.raises(ConsoleError, match="could not save this job's record: OSError: disk full"):
+        console.run_step(name, "extract", OPTS)
+    assert console.active_job(name) is None
+    job = console.run_step(name, "extract", OPTS)
+    assert console.wait(job.id, timeout=60).status == SUCCEEDED
+
+
+def _thread_errors(monkeypatch) -> list:
+    """Collect exceptions that escape any thread, so a test can fail on one."""
+    seen: list = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: seen.append(args.exc_value))
+    return seen
+
+
+def _settle(console, job_id) -> Job:
+    # `wait` returns once the status leaves the active set, which `except` sets before
+    # `finally` runs; joining the worker makes `ended` and the closing save settled.
+    job = console.wait(job_id, timeout=60)
+    for t in threading.enumerate():
+        if t.name.endswith(job_id):
+            t.join(timeout=60)
+    return job
+
+
+def _fail_save(console, monkeypatch, *, nth: int | None = None, final: bool = False):
+    real = console._persist
+    calls = {"n": 0}
+
+    def flaky(job):
+        calls["n"] += 1
+        if calls["n"] == nth:
+            raise OSError("disk full")
+        if final and job.ended is not None:
+            raise OSError("read-only lab")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+    return real
+
+
+@pytest.mark.parametrize("chain", [False, True], ids=["step", "chain"])
+def test_a_job_whose_running_save_fails_ends_halted_and_unlocks_the_run(
+    tmp_path, fake, intake_run, monkeypatch, chain
+):
+    # `_execute` and `_execute_chain` once saved "now running" before their `try`: a
+    # failure killed the worker thread with the job RUNNING, locking the run.
+    errors = _thread_errors(monkeypatch)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    # The first save is `_new_job`'s; the second is the worker's "now running".
+    real = _fail_save(console, monkeypatch, nth=2)
+    started = console.run_to_gate(name, OPTS) if chain else console.run_step(name, "extract", OPTS)
+    job = _settle(console, started.id)
+    assert errors == []
+    assert job.status == HALTED
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: disk full" in job.message
+    assert job.ended is not None
+    assert console.active_job(name) is None
+    assert _calls(fake) == []
+    monkeypatch.setattr(console, "_persist", real)
+    again = console.run_step(name, "extract", OPTS)
+    assert _settle(console, again.id).status == SUCCEEDED
+
+
+def test_a_step_whose_closing_save_fails_keeps_its_status_and_unlocks_the_run(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    errors = _thread_errors(monkeypatch)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _fail_save(console, monkeypatch, final=True)
+    job = _settle(console, console.run_step(name, "extract", OPTS).id)
+    assert errors == []
+    assert job.status == SUCCEEDED
+    assert job.ended is not None
+    assert "could not save this job's record: OSError: read-only lab" in job.message
+    assert console.active_job(name) is None
+
+
+def test_a_chain_whose_running_and_closing_saves_fail_says_both_and_unlocks(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    errors = _thread_errors(monkeypatch)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _fail_save(console, monkeypatch, nth=2, final=True)
+    job = _settle(console, console.run_to_gate(name, OPTS).id)
+    assert errors == []
+    assert job.status == HALTED
+    assert job.ended is not None
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: disk full" in job.message
+    assert "could not save this job's record: OSError: read-only lab" in job.message
+    assert console.active_job(name) is None
+
+
+def _on_a_member_thread() -> bool:
+    # `_dispatch_members` starts each member as `Thread(target=self._member)`, which
+    # Python names "Thread-N (_member)"; the job's own thread and the test's are not.
+    return threading.current_thread().name.endswith("(_member)")
+
+
+def _assert_members_halted_by_the_console(job, name: str, console) -> None:
+    extract = {k: m for k, m in job.members.items() if k.startswith("extract")}
+    assert extract
+    assert all(m.status != jobs_mod.RUNNING for m in extract.values())
+    halted = [m for m in extract.values() if m.status == HALTED]
+    assert halted
+    for m in halted:
+        assert m.error.startswith(f"{jobs_mod._CONSOLE_ERROR}OSError: "), m.error
+    assert job.status == HALTED
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: " in job.message
+    assert "no gate was run" in job.message
+    assert console.active_job(name) is None
+
+
+def test_console_error_carries_the_prefix_dispatch_members_matches():
+    # `_dispatch_members` halts before any gate on `error.startswith(_CONSOLE_ERROR)`,
+    # which keeps the run's one repair; every site builds the message through
+    # `_console_error`, so a reword of the constant cannot half-apply.
+    message = jobs_mod._console_error(OSError("x"))
+    assert message.startswith(jobs_mod._CONSOLE_ERROR)
+    assert message == f"{jobs_mod._CONSOLE_ERROR}OSError: x"
+
+
+# `pytest`'s own thread-exception warning is made an error rather than patching
+# `threading.excepthook`, so a member thread that dies fails this test the way it
+# would be reported in any other.
+_NO_THREAD_ERRORS = pytest.mark.filterwarnings(
+    "error::pytest.PytestUnhandledThreadExceptionWarning"
+)
+
+
+@_NO_THREAD_ERRORS
+def test_a_member_whose_saves_fail_ends_halted_with_the_reason(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # `_member` ran on its own thread with no `try`: a failed save killed the thread,
+    # left the member RUNNING, and the job went on to its gates to blame the stage.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    real = console._persist
+    lock = threading.Lock()
+    seen = {"n": 0}
+
+    def flaky(job):
+        if _on_a_member_thread():
+            with lock:
+                seen["n"] += 1
+            raise OSError("disk full")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+    job = _settle(console, console.run_step(name, "extract", OPTS).id)
+    assert seen["n"] > 0
+    _assert_members_halted_by_the_console(job, name, console)
+    assert "disk full" in job.message
+    # The first save failed, so no dispatch was started.
+    assert _calls(fake) == []
+    monkeypatch.setattr(console, "_persist", real)
+    assert _settle(console, console.run_step(name, "extract", OPTS).id).status == SUCCEEDED
+
+
+@_NO_THREAD_ERRORS
+def test_a_member_whose_process_will_not_start_ends_halted_with_the_reason(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    real = jobs_mod.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        # Only the member's own start fails; the gates' `rubrica` calls still run.
+        if _on_a_member_thread():
+            raise OSError("no such interpreter")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    job = _settle(console, console.run_step(name, "extract", OPTS).id)
+    _assert_members_halted_by_the_console(job, name, console)
+    assert "no such interpreter" in job.message
+    assert _calls(fake) == []
+    assert not any(console._procs.get(job.id, set()))
 
 
 def test_smoke_never_runs_without_a_roster(tmp_path, fake):
@@ -1105,3 +1515,56 @@ def test_findings_naming_no_member_still_stop_the_repair(tmp_path):
         _split(tmp_path, root, ["api", "notes", "trace"], lines)
     assert stop.value.status == FAILED
     assert "name no member" in stop.value.message
+
+
+def test_job_views_and_run_cost_survive_members_added_mid_poll(tmp_path, fake, intake_run):
+    # A run-page poll during a fan-out walked job.members while the job thread
+    # added to it, and raised "dictionary changed size during iteration" (the page
+    # then froze on the error). The writer adds members under the console's lock,
+    # as the fan-out does; the reader takes every view the server serves.
+    import sys
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    findings = tmp_path / "findings.txt"
+    findings.write_text("one\ntwo\n", encoding="utf-8")
+    job = Job(id="j-race", run=name, step="extract", title="Extract", kind="prompt")
+    job.findings_file = str(findings)
+    with console._lock:
+        console._jobs[job.id] = job
+    errors: list[BaseException] = []
+    done = threading.Event()
+
+    def writer():
+        for i in range(20000):
+            with console._lock:
+                job.members[f"extract:m{i}"] = jobs_mod.Member(id=f"extract:m{i}", cost=0.01)
+        done.set()
+
+    def reader():
+        try:
+            for _ in range(300):
+                console.job_view(job.id)
+                console.job_views(name, 40)
+                console.view(job)
+                console.run_cost(name)
+        except Exception as exc:  # the assertion reads it
+            errors.append(exc)
+
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads often, so a race shows if there is one
+    try:
+        threads = [threading.Thread(target=writer), threading.Thread(target=reader)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=120)
+    finally:
+        sys.setswitchinterval(old)
+    assert done.is_set()
+    assert errors == []
+    view = console.job_view(job.id)
+    assert len(view["members"]) == 20000
+    # The findings file is still read, after the lock is let go.
+    assert view["findings"] == ["one", "two"] and view["findings_total"] == 2
+    assert console.run_cost(name) == round(20000 * 0.01, 4)

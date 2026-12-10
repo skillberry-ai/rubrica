@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -47,6 +48,31 @@ CLEAN, FINDINGS, USAGE = 0, 1, 2
 # How many dispatches of one fan-out must all fail, spending nothing, before the
 # rest are cancelled. Three is the dispatch cap: one full wave.
 _FAIL_FAST_AFTER = 3
+# How a member's `error` starts when the console, not the dispatch, failed it.
+_CONSOLE_ERROR = "console error: "
+
+
+def _console_error(exc: BaseException) -> str:
+    """The message for a job or member the console, not the stage, failed.
+
+    Built on `_CONSOLE_ERROR` everywhere, because `_dispatch_members` matches that
+    prefix to keep the run's one repair attempt: a hand-typed copy could drift from it.
+    """
+    return f"{_CONSOLE_ERROR}{type(exc).__name__}: {exc}"
+
+
+def _could_not_save(what: str, exc: BaseException) -> str:
+    """The note said when the console could not save `what` (a record)."""
+    return f"the console could not save {what}: {type(exc).__name__}: {exc}"
+
+
+def _with_note(text: str, note: str | None) -> str:
+    """`text` with `note` appended in brackets, or `note` alone when `text` is empty."""
+    if not note:
+        return text
+    return f"{text} ({note})" if text else note
+
+
 # The `skill` line of dispatch-stage.sh's closing summary: the SKILL.md the prompt
 # named. Read back so `record-stage --skill` hashes that file rather than one the
 # console resolved on its own: the two once disagreed under
@@ -216,30 +242,122 @@ class Job:
     def cost(self) -> float:
         return round(sum(m.cost or 0.0 for m in self.members.values()), 4)
 
-    def as_dict(self) -> dict:
+    def as_dict(self, *, findings: bool = True) -> dict:
+        # Walks `members`, which a fan-out's job thread is adding to: a caller on
+        # another thread holds Console._lock (see `Console.view`), or a poll can
+        # raise "dictionary changed size during iteration".
         data = asdict(self)
         data["cost"] = self.cost
-        # The open findings themselves, so the page shows them without a log
-        # click. Capped: a check-refs run can print thousands of lines.
-        data["findings"] = []
-        if self.findings_file:
-            try:
-                lines = Path(self.findings_file).read_text(encoding="utf-8").splitlines()
-            except OSError:
-                lines = []
-            data["findings"] = lines[:200]
-            data["findings_total"] = len(lines)
         data["members"] = list(data["members"].values())
+        data["findings"] = []
+        if findings:
+            _add_findings(data)
         return data
 
     @classmethod
     def from_dict(cls, data: dict) -> Job:
         data = dict(data)
+        _check_job_fields(data)
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
         entries = [Entry(**e) for e in data.pop("entries", [])]
-        members = {m["id"]: Member(**m) for m in data.pop("members", [])}
+        members = {}
+        for m in data.pop("members", []):
+            member = _member(m)
+            members[member.id] = member
         return cls(**data, entries=entries, members=members)
+
+
+def _add_findings(data: dict) -> dict:
+    """Fill in a job view's open findings, read from its findings file.
+
+    The findings themselves, so the page shows them without a log click. Capped:
+    a check-refs run can print thousands of lines. Apart from `as_dict` so a view
+    can read this file after letting go of Console._lock: the read touches only
+    the snapshot, and a poll should not hold every job thread up on a disk read.
+    """
+    if data.get("findings_file"):
+        try:
+            lines = Path(data["findings_file"]).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        data["findings"] = lines[:200]
+        data["findings_total"] = len(lines)
+    return data
+
+
+_JOB_STATUSES = (QUEUED, RUNNING, SUCCEEDED, FAILED, HALTED, CANCELLED, INTERRUPTED)
+_JOB_STRINGS = ("id", "run", "step", "title", "kind")
+_JOB_OPTIONAL_STRINGS = ("model", "effort", "message", "findings_file")
+_JOB_TIMES = ("started", "ended")
+_JOB_FLAGS = ("repair", "chain")
+# What `_persist` accepts as a file name. The ids it mints are `uuid4().hex[:12]`,
+# so a separator, a dot-only name or any other odd character is never a real one.
+_JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _is_number(value: object) -> bool:
+    # bool is an int to Python, but `true` is never a timestamp.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # JSON integers have no size limit; one too big for a float (10**400) is
+        # not a timestamp or a cost, and the loader does not catch OverflowError.
+        return False
+
+
+def _check_job_fields(data: dict) -> None:
+    """A ValueError naming the first top-level field of the wrong type.
+
+    Checked here, inside the loader's try, rather than where each field is used: a
+    list id once raised TypeError (unhashable) where the record was filed, and a
+    string `created` or a number `findings_file` loaded fine and then raised in
+    `Console.jobs()` or `Job.as_dict()`, so the run page was a 500 and shutdown
+    failed before it cancelled anything. A record that loads must file, save and show.
+    A field an older record lacks keeps its default.
+    """
+    for key in _JOB_STRINGS:
+        if not isinstance(data.get(key), str):
+            raise ValueError(f"its {key} is not a string: {data.get(key)!r}")
+    status = data.get("status", QUEUED)
+    if not isinstance(status, str) or status not in _JOB_STATUSES:
+        raise ValueError(f"its status is not a known status: {status!r}")
+    for key in _JOB_OPTIONAL_STRINGS:
+        if key in data and not isinstance(data[key], str):
+            raise ValueError(f"its {key} is not a string: {data[key]!r}")
+    if "created" in data and not _is_number(data["created"]):
+        raise ValueError(f"its created is not a number: {data['created']!r}")
+    for key in _JOB_TIMES:
+        if data.get(key) is not None and not _is_number(data[key]):
+            raise ValueError(f"its {key} is not a number: {data[key]!r}")
+    for key in _JOB_FLAGS:
+        if key in data and not isinstance(data[key], bool):
+            raise ValueError(f"its {key} is not true or false: {data[key]!r}")
+    for key in ("entries", "members"):
+        if key in data and not isinstance(data[key], list):
+            raise ValueError(f"its {key} is not a list")
+    if any(not isinstance(e, dict) for e in data.get("entries", [])):
+        raise ValueError("an entry is not an object")
+
+
+def _member(data: object) -> Member:
+    """One member record, or a ValueError naming what cannot become a Member.
+
+    Checked here rather than where it is used: a string `cost` once loaded fine and
+    then raised TypeError in `Job.cost`, inside the startup save, which ended the
+    console with a traceback. A member that loads must be one that saves and shows.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+        raise ValueError("a member is not an object with a string id")
+    cost = data.get("cost")
+    if cost is not None and not _is_number(cost):
+        raise ValueError(f"member {data['id']} has a cost that is not a number: {cost!r}")
+    exit_code = data.get("exit")
+    if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
+        raise ValueError(f"member {data['id']} has an exit that is not an integer: {exit_code!r}")
+    return Member(**data)
 
 
 @dataclass
@@ -415,10 +533,29 @@ class Console:
     # -- jobs ----------------------------------------------------------------
 
     def _load_jobs(self) -> None:
+        # One damaged record must not stop the console: each one that cannot load is
+        # skipped with a line on stderr, so the owner can see it was dropped and why.
         for path in sorted((self.lab / "console").glob("*/jobs/*.json")):
             try:
-                job = Job.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError, TypeError):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("the record is not a JSON object")
+                job = Job.from_dict(data)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                print(f"console: skipped job record {path}: {exc}", file=sys.stderr)
+                continue
+            # `_persist` saves under `job.run`, so a record naming another run (or
+            # holding `/` or `..`) would be written back somewhere it was not read from.
+            if job.run != path.parent.parent.name:
+                reason = f"its run {job.run!r} is not the folder it is in"
+                print(f"console: skipped job record {path}: {reason}", file=sys.stderr)
+                continue
+            # The same for the id: `_persist` saves to `<id>.json`, so an id such as
+            # `../../x` would be written outside the jobs folder, and one that is not
+            # the file name (a file renamed by hand) would be saved beside it as a copy.
+            if job.id != path.stem:
+                reason = f"its id {job.id!r} is not its file name"
+                print(f"console: skipped job record {path}: {reason}", file=sys.stderr)
                 continue
             if job.status in _ACTIVE:
                 # The server that ran it is gone. The disk state is what a resume
@@ -430,13 +567,23 @@ class Console:
                     if member.status in _ACTIVE:
                         member.status = INTERRUPTED
             self._jobs[job.id] = job
-            self._persist(job)
+            # Best effort: the in-memory INTERRUPTED mark is what the page and a
+            # resume read this session, so a failed save must not stop startup.
+            try:
+                self._persist(job)
+            except Exception as exc:
+                note = f"{type(exc).__name__}: {exc}"
+                print(f"console: could not re-save job record {path}: {note}", file=sys.stderr)
 
     def _persist(self, job: Job) -> None:
         # Under the lock: fan-out members finish on their own threads, and two of
         # them saving one record at once raced on the shared temp file (measured:
         # FileNotFoundError on the second replace), besides serialising a members
         # dict another thread was still adding to.
+        # Defence in depth: the loader already skips such records, but no caller may
+        # turn a job id into a path outside the jobs folder.
+        if not isinstance(job.id, str) or not _JOB_ID.fullmatch(job.id):
+            raise ValueError(f"job id {job.id!r} is not a plain file name")
         state = self._state(job.run)
         path = state.jobs_dir / f"{job.id}.json"
         with self._lock:
@@ -462,8 +609,28 @@ class Console:
                 None,
             )
 
+    def view(self, job: Job) -> dict:
+        """`job.as_dict()` for a caller outside the job's own thread.
+
+        The snapshot is taken under the lock, because the job thread adds members
+        under it during a fan-out and an unlocked walk raced it (measured:
+        RuntimeError, and the run page froze on the error). The findings file is
+        read after the lock is let go.
+        """
+        with self._lock:
+            data = job.as_dict(findings=False)
+        return _add_findings(data)
+
+    def job_view(self, job_id: str) -> dict:
+        return self.view(self.job(job_id))
+
+    def job_views(self, name: str, limit: int | None = None) -> list[dict]:
+        return [self.view(j) for j in self.jobs(name)[:limit]]
+
     def run_cost(self, name: str) -> float:
-        return round(sum(j.cost for j in self.jobs(name)), 4)
+        # Locked for `view`'s reason: Job.cost walks members too.
+        with self._lock:
+            return round(sum(j.cost for j in self.jobs(name)), 4)
 
     def cancel(self, job_id: str) -> Job:
         job = self.job(job_id)
@@ -508,7 +675,15 @@ class Console:
             if self.active_job(name) is not None:
                 raise ConsoleError("this run already has a job running; wait or cancel it")
             self._jobs[job.id] = job
-        self._persist(job)
+        try:
+            self._persist(job)
+        except Exception as exc:
+            # A failed first save once left the job QUEUED in memory with no worker to
+            # end it, so it locked its run until restart. It never ran and nothing of it
+            # is on disk, so it is taken off the run rather than marked HALTED.
+            with self._lock:
+                self._jobs.pop(job.id, None)
+            raise ConsoleError(_could_not_save("this job's record", exc)) from exc
         return job
 
     def run_step(self, name: str, step_id: str, opts: Options, *, repair: bool = False) -> Job:
@@ -590,8 +765,10 @@ class Console:
 
     def _execute_chain(self, job: Job, opts: Options) -> None:
         job.status, job.started = RUNNING, time.time()
-        self._persist(job)
         try:
+            # Inside the try: a failed "now running" save once killed this thread with
+            # the job still RUNNING, so the run refused all work until a restart.
+            self._persist(job)
             ran = 0
             while True:
                 if job.id in self._cancel:
@@ -625,25 +802,26 @@ class Console:
         except _Stop as stop:
             job.status, job.message = stop.status, stop.message
         except Exception as exc:  # a console bug must not leave a job "running"
-            job.status, job.message = HALTED, f"console error: {type(exc).__name__}: {exc}"
+            job.status, job.message = HALTED, _console_error(exc)
         finally:
             job.ended = time.time()
             with self._lock:
                 self._cancel.discard(job.id)
-            self._persist(job)
+            self._save_final(job)
 
     def _execute(self, job: Job, step: pipeline.Step, opts: Options) -> None:
         job.status, job.started = RUNNING, time.time()
-        self._persist(job)
         try:
+            # Inside the try, for `_execute_chain`'s reason.
+            self._persist(job)
             job.status = self._run_recipe(job, step, opts, repair=job.repair)
         except Exception as exc:
-            job.status, job.message = HALTED, f"console error: {type(exc).__name__}: {exc}"
+            job.status, job.message = HALTED, _console_error(exc)
         finally:
             job.ended = time.time()
             with self._lock:
                 self._cancel.discard(job.id)
-            self._persist(job)
+            self._save_final(job)
 
     def _run_recipe(
         self, job: Job, step: pipeline.Step, opts: Options, *, repair: bool = False
@@ -969,6 +1147,22 @@ class Console:
             t.start()
         for t in threads:
             t.join()
+        # Before fail-fast and the gates: a member the console itself failed has no
+        # output for a gate to judge, and the gates would blame the stage for it --
+        # spending the run's one repair on a stage that was never at fault. The job
+        # halts here, before any gate runs, and its message names the console error.
+        broken = [
+            job.members[k]
+            for k in keys
+            if job.members[k].status == HALTED and job.members[k].error.startswith(_CONSOLE_ERROR)
+        ]
+        if broken:
+            self._failfast.pop(job.id, None)
+            raise _Stop(
+                HALTED,
+                f"{len(broken)} {stage} dispatch(es) did not finish because the console "
+                f"failed, not the stage; no gate was run: {broken[0].error}",
+            )
         if job.id in self._failfast:
             raise _Stop(HALTED, self._failfast.pop(job.id))
         if job.id in self._cancel:
@@ -1052,8 +1246,27 @@ class Console:
             if job.id in self._cancel:
                 member.status = CANCELLED
                 return
-            member.status = RUNNING
-            self._persist(job)
+            # This runs on the member's own thread, so nothing above it catches a raise.
+            # Unguarded, a failed save, log open or process start killed the thread with
+            # the member RUNNING, skipped fail-fast, and `_dispatch_members` -- counting
+            # only HALTED members -- let the gates blame the stage's missing output,
+            # which could spend the run's one repair on a stage that was never at fault.
+            try:
+                self._run_member(job, member, argv, env)
+            except Exception as exc:
+                member.status = HALTED
+                member.error = _console_error(exc)
+            # Said on the member rather than the job's message, which the job's own
+            # thread owns. The status is already set in memory, and the job's next
+            # save writes it.
+            member.error = _with_note(member.error, self._save(job, "its record"))
+            self._maybe_fail_fast(job, keys)
+
+    def _run_member(self, job: Job, member: Member, argv: list[str], env: dict) -> None:
+        member.status = RUNNING
+        self._persist(job)
+        proc: subprocess.Popen | None = None
+        try:
             with open(member.log, "w", encoding="utf-8") as fh:
                 # bandit B603 -- argv is a list, never a shell string: bash, the
                 # dispatch script, and a stage name, run root and slice id, each one
@@ -1068,20 +1281,25 @@ class Console:
                     start_new_session=True,
                 )
                 self._track(job, proc)
-                try:
-                    while proc.poll() is None:
-                        self._refresh(member)
-                        time.sleep(0.5)
-                finally:
-                    self._untrack(job, proc)
-            member.exit = proc.returncode
-            self._refresh(member)
-            if job.id in self._cancel:
-                member.status = CANCELLED
-            else:
-                member.status = SUCCEEDED if proc.returncode == 0 else HALTED
-            self._persist(job)
-            self._maybe_fail_fast(job, keys)
+                while proc.poll() is None:
+                    self._refresh(member)
+                    time.sleep(0.5)
+        except BaseException:
+            # A raise while the dispatch is still going (a log read, say) would leave
+            # it running with nobody watching or able to cancel it, so it is stopped.
+            if proc is not None and proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+            raise
+        finally:
+            if proc is not None:
+                self._untrack(job, proc)
+        member.exit = proc.returncode
+        self._refresh(member)
+        if job.id in self._cancel:
+            member.status = CANCELLED
+        else:
+            member.status = SUCCEEDED if proc.returncode == 0 else HALTED
 
     def _maybe_fail_fast(self, job: Job, keys: list[str]) -> None:
         """Stop a fan-out whose first dispatches all failed without spending anything.
@@ -1147,9 +1365,36 @@ class Console:
         return job
 
     def _finish(self, job: Job, status: str, message: str = "") -> Job:
+        # The in-memory status is what unlocks the run (`active_job` reads it), so it
+        # is set before the save: a save that raised here once left the job "running"
+        # and every later action on the run refused until a console restart. A failed
+        # save is said in the message instead; the stale record on disk reads as
+        # interrupted after a restart, which is what it then is.
         job.status, job.message, job.ended = status, message, time.time()
-        self._persist(job)
+        self._save_final(job)
         return job
+
+    def _save(self, job: Job, what: str) -> str | None:
+        """Save `job`'s record; return the could-not-save note on a failure, never raise.
+
+        Used where a job or member has already ended: its status is set in memory,
+        which is what unlocks the run, and a raise here would kill a worker thread for
+        nothing. The caller says the note on the field its own thread owns.
+        """
+        try:
+            self._persist(job)
+        except Exception as exc:
+            return _could_not_save(what, exc)
+        return None
+
+    def _save_final(self, job: Job) -> None:
+        """Save an ended job's record; a failure is said in its message, never raised.
+
+        The one closing save for `_finish`, `_execute` and `_execute_chain`. The caller
+        has already set the final status and `ended` in memory, which is what unlocks
+        the run; a raise here would kill a worker thread for nothing.
+        """
+        job.message = _with_note(job.message, self._save(job, "this job's record"))
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:
         """Run a human's action synchronously: a few quick CLI calls, no model."""
@@ -1159,6 +1404,10 @@ class Console:
                 self._gate(job, args, args[0], repairable=False)
         except _Stop as stop:
             return self._finish(job, stop.status, stop.message)
+        except Exception as exc:  # a console bug must not leave a job "running"
+            # Returned, not re-raised, as `_execute` does: the UI then shows the
+            # message on the job instead of a bare 500.
+            return self._finish(job, HALTED, _console_error(exc))
         return self._finish(job, SUCCEEDED, title)
 
     @staticmethod
