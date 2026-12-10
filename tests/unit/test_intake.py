@@ -723,20 +723,24 @@ def test_intake_run_reports_an_admitted_candidate_missing_a_field_materialise_re
 
 
 @pytest.mark.parametrize(
-    "container_id,pointer,expect",
+    "container_id,pointer,expect,names",
     [
-        ("api-json", "paths", "not a JSON pointer"),
-        ("api-json", "/no/such/element", "no longer resolves"),
+        # A malformed pointer is survey's defect: named by catalogue and candidate.
+        ("api-json", "paths", "not a JSON pointer", ["00-catalogue.json", "'api-json'"]),
+        # The corpus changed since survey: named by the container file.
+        ("api-json", "/no/such/element", "no longer resolves", ["api.json", "re-run survey"]),
         # notes.md is markdown, so parsing it as the container's JSON fails.
-        ("notes-md", "", "not valid JSON"),
+        ("notes-md", "", "not valid JSON", ["notes.md", "re-run survey"]),
     ],
 )
-def test_intake_run_reports_a_container_element_it_cannot_resolve(
-    tmp_path, container_id, pointer, expect, capsys
+def test_intake_run_refuses_a_container_element_it_cannot_resolve(
+    tmp_path, container_id, pointer, expect, names, capsys
 ):
     """A container edited in the corpus after survey once made materialise raise
     ValueError, TypeError or JSONDecodeError out of main(): exit 1 with empty
-    stdout, the one failure the exit-code contract forbids.
+    stdout, the one failure the exit-code contract forbids. The owner ruled
+    each is exit 2, naming the file: no stage re-dispatch can repair a corpus
+    that changed after survey, so a human re-runs survey.
     """
     from rubrica import cli
     from tests.toy import build_toy_run
@@ -751,11 +755,13 @@ def test_intake_run_reports_a_container_element_it_cannot_resolve(
     run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
 
     code = cli.main(["intake", "--run", str(run.root)])
-    out = capsys.readouterr().out
-    assert code == 1
-    assert out.strip()
-    assert run.catalogue.name in out
-    assert "'api-json'" in out
-    assert expect in out
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert "Traceback" not in captured.err
+    assert expect in captured.err
+    for name in names:
+        assert name in captured.err
     assert not run.manifest.exists()
     assert not run.inputs_dir.exists()

@@ -120,6 +120,14 @@ Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
 exit 1 instead.
 
+On `--run`, an admitted container element whose container file is no longer
+valid JSON, whose pointer no longer resolves in that file, or whose pointer is
+not a JSON pointer at all is exit 2, checked before anything is written: the
+error names the container file (or, for a malformed pointer, the catalogue and
+the candidate). The corpus changed after `survey`, or `survey` recorded it
+wrong, so no stage re-dispatch can fix it; re-run `survey`. A source file
+deleted after `survey` is exit 2 for the same reason.
+
 Before copying anything, intake works out the name each input will be stored
 under in `00-inputs/` and refuses the whole intake if two of those names are
 one file ignoring case — copying both would let the second replace the first.

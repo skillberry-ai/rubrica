@@ -486,36 +486,40 @@ def _materialise_field_problems(candidate: dict) -> list[str]:
     return problems
 
 
-def _container_element_problem(candidate: dict, run: RunPaths) -> str | None:
-    """Why `materialise` could not resolve this container element, or None.
+def _check_container_element(candidate: dict, run: RunPaths) -> None:
+    """Raise ArtifactError if `materialise` could not resolve this container element.
 
     Runs the same three steps materialise does -- read the container, parse it,
-    resolve the pointer -- so admit_from_triage can report a failure before
-    anything is created. _container_path's ArtifactError and an OSError on read
-    are left to propagate, as they did from materialise (exit 2).
+    resolve the pointer -- so admit_from_triage can refuse before anything is
+    created. Each failure is an ArtifactError (exit 2), not a finding, for
+    _container_path's reason: the corpus changed after survey recorded it, or
+    survey recorded it wrong, and no stage re-dispatch can repair either -- a
+    human re-runs survey. A source file deleted after survey is exit 2 for the
+    same reason. _container_path's own ArtifactError and an OSError on read
+    propagate unchanged.
     """
-    stale = "; the catalogue may be stale against the corpus, and survey may need re-running"
     pointer = candidate["container"]["json_pointer"]
-    container_id = candidate["container"]["candidate_id"]
     # Checked before the file is read: a pointer that is neither "" nor
     # "/..." is a catalogue defect whatever the container holds.
     if pointer != "" and not pointer.startswith("/"):
-        return f"has a container json_pointer {pointer!r} that is not a JSON pointer"
+        raise ArtifactError(
+            f"candidate {candidate.get('candidate_id')!r} in {run.catalogue} has a "
+            f"container json_pointer {pointer!r} that is not a JSON pointer"
+        )
     container_file = _container_path(candidate, run)
     try:
         payload = json.loads(container_file.read_text(encoding="utf-8"))
     except (ValueError, RecursionError) as exc:
         # ValueError covers JSONDecodeError and UnicodeDecodeError alike.
-        return (
-            f"has a container {container_id!r} whose file {str(container_file)!r} "
-            f"is not valid JSON ({type(exc).__name__}){stale}"
-        )
+        raise ArtifactError(
+            f"container file {container_file} is not valid JSON ({type(exc).__name__}); "
+            "the corpus changed since survey, so re-run survey"
+        ) from exc
     if resolve_pointer(payload, pointer) is UNSET:
-        return (
-            f"has a container json_pointer {pointer!r} that no longer resolves in "
-            f"container {container_id!r}{stale}"
+        raise ArtifactError(
+            f"json_pointer {pointer!r} no longer resolves in container file "
+            f"{container_file}; the corpus changed since survey, so re-run survey"
         )
-    return None
 
 
 def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_id: str) -> dict:
@@ -947,22 +951,12 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     # the survey that recorded them: a container edited in the corpus while
     # gate 0 was under review was measured to raise ValueError (a pointer
     # without a leading "/"), TypeError (canonical_bytes of an UNSET element)
-    # or JSONDecodeError out of materialise -- exit 1, empty stdout. Resolved
-    # here, before the mkdir, for the reason the two checks above give.
-    container_findings = [
-        Finding(
-            run.catalogue,
-            "internal",
-            "/candidates",
-            f"admitted candidate {candidate.get('candidate_id')!r} {problem}",
-        )
-        for candidate in admitted
-        if candidate.get("origin") == "container_element"
-        for problem in [_container_element_problem(candidate, run)]
-        if problem is not None
-    ]
-    if container_findings:
-        return container_findings
+    # or JSONDecodeError out of materialise -- exit 1, empty stdout. Checked
+    # here, before the mkdir, so nothing is left behind; each is exit 2 rather
+    # than a finding, because the remedy is re-running survey, not a stage.
+    for candidate in admitted:
+        if candidate.get("origin") == "container_element":
+            _check_container_element(candidate, run)
 
     # Before the mkdir, exactly like the corpus_roots check just above and for
     # the same reason: a catalogue this function cannot mint a manifest from
