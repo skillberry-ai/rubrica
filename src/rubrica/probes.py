@@ -456,7 +456,11 @@ def _satisfy_every(base: dict, a: dict, ctx: Context) -> dict:
     ids = _selected(grown, a["select"], ctx)
     if a.get("quantifier", "every") == "some":
         ids = ids[:1]
-    value = va.literal(a["any_of"][0])
+    # The first value that is not null: a null in a required field costs validity,
+    # so fabricate could pass its threshold for the wrong reason. Null only when
+    # any_of holds nothing else.
+    values = (va.literal(v) for v in a["any_of"])
+    value = next((v for v in values if v is not None), None)
     return _changed(grown, ids, partial(_put, field=a["field"], value=value))
 
 
@@ -484,12 +488,23 @@ def _satisfy_reach(base: dict, a: dict, ctx: Context) -> dict:
         for source in sources:
             grown = _reach_from(grown, source, targets, a, ctx)
         return grown
+    # A source whose links are refused, or lost in the round trip, adds nothing to
+    # the message. A source whose round trip the verifier cannot read is named,
+    # with the problems, since that cause is not a cycle.
+    unread = []
     for source in sources:
         try:
-            return _checked(_reach_from(grown, source, targets, a, ctx), a, ctx)
+            linked = _reach_from(grown, source, targets, a, ctx)
         except ProbeError:
             continue
-    raise ProbeError("every edge that would satisfy it makes a cycle")
+        try:
+            parsed = _parsed(linked, ctx)
+        except ProbeError as exc:
+            unread.append(f"{source}: {exc}")
+            continue
+        if _holds(parsed, a, ctx):
+            return parsed
+    raise ProbeError("; ".join(["every edge that would satisfy it makes a cycle", *unread]))
 
 
 def _reach_from(graph: dict, source: str, targets: list[str], a: dict, ctx: Context) -> dict:

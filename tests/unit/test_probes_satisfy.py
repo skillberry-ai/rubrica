@@ -106,6 +106,21 @@ def test_every_sets_every_record_or_only_the_first(toy_pack):
     assert [_fields(out, rid)["area"] for rid in _ids(out)] == ["docs", "north"]
 
 
+def test_every_sets_the_first_value_that_is_not_null(toy_pack):
+    """A null in a required field costs validity, so fabricate could pass for the wrong reason."""
+    g = _graph(_item("i1", area="north"))
+    a = fact("f1", kind="every", select={}, field="area", any_of=[None, "docs"])
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _fields(out, "i1")["area"] == "docs"
+
+
+def test_every_sets_null_when_any_of_is_only_null(toy_pack):
+    g = _graph(_item("i1", area="north"))
+    a = fact("f1", kind="every", select={}, field="area", any_of=[None])
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert "area" not in _fields(out, "i1")
+
+
 # --- reach --------------------------------------------------------------------
 
 
@@ -227,6 +242,29 @@ def test_reach_where_every_edge_makes_a_cycle_is_a_probe_error(toy_pack):
     # Under `every`, the first source that cannot get its targets is named.
     every = _reach(BUILD, STUDY, aid="f1")
     _refused(g, every, _ctx(toy_pack, every), "^i1 reaches 0 of the 1 records of `to` it needs")
+
+
+def test_reach_some_names_a_source_whose_round_trip_the_verifier_cannot_read(tmp_path):
+    """i1's link comes back with a problem the target sets no penalty for; i2's makes a cycle.
+
+    Only i1 failed for a reason other than a cycle, so only i1 is named, with its problems.
+    """
+    line = '            fields["extra"] = rid.startswith("x-")\n'
+    unpriced = (
+        '            if rid == "i1" and lines.get("needs"):\n'
+        '                problems.append(_problem("unpriced", rid, "i1 needs an item"))\n'
+    )
+    pack = _edited_pack(tmp_path, "parse_output.py", line, line + unpriced)
+    g = _graph(_item("i1"), _item("i2"), _item("i3", "study"), edges=[("i3", "i2", "needs")])
+    a = _reach(BUILD, STUDY, fq="some", aid="f1")
+    before = copy.deepcopy(g)
+    with pytest.raises(ProbeError) as raised:
+        satisfy(g, a, _ctx(pack, a))
+    assert g == before
+    message = str(raised.value)
+    assert message.startswith("every edge that would satisfy it makes a cycle; i1: ")
+    assert "the target sets no penalty for the 'unpriced' rule" in message
+    assert "i2" not in message
 
 
 def test_reach_through_a_single_valued_kind_replaces_the_edge(toy_pack):
