@@ -494,7 +494,24 @@ def _record(job_id: str, run: str, **member) -> dict:
 
 @pytest.mark.parametrize(
     "case",
-    ["no-member-id", "string-cost", "string-exit", "other-run", "resave-fails"],
+    [
+        "no-member-id",
+        "string-cost",
+        "string-exit",
+        "other-run",
+        "resave-fails",
+        "list-id",
+        "dotdot-id",
+        "other-id",
+        "int-status",
+        "string-started",
+        "string-created",
+        "string-ended",
+        "int-findings-file",
+        "huge-created",
+        "huge-started",
+        "huge-cost",
+    ],
 )
 def test_a_bad_job_record_is_skipped_at_startup(
     tmp_path, fake, intake_run, monkeypatch, capsys, case
@@ -511,10 +528,31 @@ def test_a_bad_job_record_is_skipped_at_startup(
         del bad["members"][0]["id"]
     elif case == "string-cost":
         bad["members"][0]["cost"] = "x"
+    elif case == "huge-cost":
+        # JSON integers have no size limit, and one too big for a float made the
+        # finite check raise OverflowError, which the loader does not catch.
+        bad["members"][0]["cost"] = 10**400
     elif case == "string-exit":
         bad["members"][0]["exit"] = "1"
     elif case == "other-run":
         bad["run"] = "elsewhere"
+    else:
+        # A wrong top-level field, each once loaded and then crashed startup, the run
+        # page or shutdown, or (the `../` id) made the re-save write outside the folder.
+        field, value = {
+            "list-id": ("id", ["x"]),
+            "dotdot-id": ("id", "../../x"),
+            "other-id": ("id", "other"),
+            "int-status": ("status", 5),
+            "string-started": ("started", "soon"),
+            "string-created": ("created", "yesterday"),
+            "string-ended": ("ended", "later"),
+            "int-findings-file": ("findings_file", 5),
+            "huge-created": ("created", 10**400),
+            "huge-started": ("started", 10**400),
+        }.get(case, (None, None))
+        if field:
+            bad[field] = value
     bad_path = jobs_dir / "bad.json"
     bad_path.write_text(json.dumps(bad), encoding="utf-8")
     if case == "resave-fails":
@@ -540,10 +578,39 @@ def test_a_bad_job_record_is_skipped_at_startup(
     assert skipped == [skipped[0]] and str(bad_path) in skipped[0], err
     with pytest.raises(ConsoleError):
         console.job("bad")
+    for wrong_id in ("x", "other"):
+        with pytest.raises(ConsoleError):
+            console.job(wrong_id)
+    # Nothing the record carries can raise later: the run page lists, shows and
+    # shuts down cleanly with only the good record loaded.
+    assert [j.id for j in console.jobs(name)] == ["good"]
+    assert [j.as_dict()["id"] for j in console.jobs()] == ["good"]
+    console.shutdown()
+    # The bad file was left exactly as it was read, and the only files written
+    # anywhere under the lab are the two records in this run's jobs folder.
+    assert json.loads(bad_path.read_text(encoding="utf-8")) == bad
+    lab = tmp_path / "lab"
+    written = sorted(p.relative_to(lab).as_posix() for p in lab.rglob("*") if p.is_file())
+    jobs_rel = jobs_dir.relative_to(lab).as_posix()
+    assert [p for p in written if not p.startswith(jobs_rel + "/")] == [], written
+    assert sorted(p.name for p in jobs_dir.iterdir()) == ["bad.json", "good.json"]
     if case == "other-run":
         # Nothing was written under the run the record named, and it was left as read.
         assert not (tmp_path / "lab" / "console" / "elsewhere").exists()
         assert json.loads(bad_path.read_text(encoding="utf-8")) == bad
+
+
+@pytest.mark.parametrize("job_id", ["a/b", "../x", "..", ".", "", "a\\b"])
+def test_persist_refuses_a_job_id_that_is_not_a_plain_file_name(tmp_path, fake, intake_run, job_id):
+    # Defence in depth beside the loader's check: no caller can turn an id into a
+    # path outside the run's jobs folder.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    job = Job(id=job_id, run=name, step="extract", title="Extract", kind="prompt")
+    before = sorted(p for p in tmp_path.rglob("*") if p.is_file())
+    with pytest.raises(ValueError, match="not a plain file name"):
+        console._persist(job)
+    assert sorted(p for p in tmp_path.rglob("*") if p.is_file()) == before
 
 
 def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, monkeypatch):

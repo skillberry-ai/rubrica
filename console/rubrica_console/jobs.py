@@ -261,6 +261,7 @@ class Job:
     @classmethod
     def from_dict(cls, data: dict) -> Job:
         data = dict(data)
+        _check_job_fields(data)
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
         entries = [Entry(**e) for e in data.pop("entries", [])]
@@ -269,6 +270,62 @@ class Job:
             member = _member(m)
             members[member.id] = member
         return cls(**data, entries=entries, members=members)
+
+
+_JOB_STATUSES = (QUEUED, RUNNING, SUCCEEDED, FAILED, HALTED, CANCELLED, INTERRUPTED)
+_JOB_STRINGS = ("id", "run", "step", "title", "kind")
+_JOB_OPTIONAL_STRINGS = ("model", "effort", "message", "findings_file")
+_JOB_TIMES = ("started", "ended")
+_JOB_FLAGS = ("repair", "chain")
+# What `_persist` accepts as a file name. The ids it mints are `uuid4().hex[:12]`,
+# so a separator, a dot-only name or any other odd character is never a real one.
+_JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _is_number(value: object) -> bool:
+    # bool is an int to Python, but `true` is never a timestamp.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # JSON integers have no size limit; one too big for a float (10**400) is
+        # not a timestamp or a cost, and the loader does not catch OverflowError.
+        return False
+
+
+def _check_job_fields(data: dict) -> None:
+    """A ValueError naming the first top-level field of the wrong type.
+
+    Checked here, inside the loader's try, rather than where each field is used: a
+    list id once raised TypeError (unhashable) where the record was filed, and a
+    string `created` or a number `findings_file` loaded fine and then raised in
+    `Console.jobs()` or `Job.as_dict()`, so the run page was a 500 and shutdown
+    failed before it cancelled anything. A record that loads must file, save and show.
+    A field an older record lacks keeps its default.
+    """
+    for key in _JOB_STRINGS:
+        if not isinstance(data.get(key), str):
+            raise ValueError(f"its {key} is not a string: {data.get(key)!r}")
+    status = data.get("status", QUEUED)
+    if not isinstance(status, str) or status not in _JOB_STATUSES:
+        raise ValueError(f"its status is not a known status: {status!r}")
+    for key in _JOB_OPTIONAL_STRINGS:
+        if key in data and not isinstance(data[key], str):
+            raise ValueError(f"its {key} is not a string: {data[key]!r}")
+    if "created" in data and not _is_number(data["created"]):
+        raise ValueError(f"its created is not a number: {data['created']!r}")
+    for key in _JOB_TIMES:
+        if data.get(key) is not None and not _is_number(data[key]):
+            raise ValueError(f"its {key} is not a number: {data[key]!r}")
+    for key in _JOB_FLAGS:
+        if key in data and not isinstance(data[key], bool):
+            raise ValueError(f"its {key} is not true or false: {data[key]!r}")
+    for key in ("entries", "members"):
+        if key in data and not isinstance(data[key], list):
+            raise ValueError(f"its {key} is not a list")
+    if any(not isinstance(e, dict) for e in data.get("entries", [])):
+        raise ValueError("an entry is not an object")
 
 
 def _member(data: object) -> Member:
@@ -281,9 +338,7 @@ def _member(data: object) -> Member:
     if not isinstance(data, dict) or not isinstance(data.get("id"), str):
         raise ValueError("a member is not an object with a string id")
     cost = data.get("cost")
-    if cost is not None and (
-        isinstance(cost, bool) or not isinstance(cost, int | float) or not math.isfinite(cost)
-    ):
+    if cost is not None and not _is_number(cost):
         raise ValueError(f"member {data['id']} has a cost that is not a number: {cost!r}")
     exit_code = data.get("exit")
     if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
@@ -481,6 +536,13 @@ class Console:
                 reason = f"its run {job.run!r} is not the folder it is in"
                 print(f"console: skipped job record {path}: {reason}", file=sys.stderr)
                 continue
+            # The same for the id: `_persist` saves to `<id>.json`, so an id such as
+            # `../../x` would be written outside the jobs folder, and one that is not
+            # the file name (a file renamed by hand) would be saved beside it as a copy.
+            if job.id != path.stem:
+                reason = f"its id {job.id!r} is not its file name"
+                print(f"console: skipped job record {path}: {reason}", file=sys.stderr)
+                continue
             if job.status in _ACTIVE:
                 # The server that ran it is gone. The disk state is what a resume
                 # reads, so marking it is all that is needed.
@@ -504,6 +566,10 @@ class Console:
         # them saving one record at once raced on the shared temp file (measured:
         # FileNotFoundError on the second replace), besides serialising a members
         # dict another thread was still adding to.
+        # Defence in depth: the loader already skips such records, but no caller may
+        # turn a job id into a path outside the jobs folder.
+        if not isinstance(job.id, str) or not _JOB_ID.fullmatch(job.id):
+            raise ValueError(f"job id {job.id!r} is not a plain file name")
         state = self._state(job.run)
         path = state.jobs_dir / f"{job.id}.json"
         with self._lock:
