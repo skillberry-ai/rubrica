@@ -8,7 +8,13 @@ an inflated score.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
+import pytest
+
+import rubrica.suite.verify as verify_module
 from rubrica.suite.verify import _contract_problems, main, parse_transcript, read_contract
 from tests.builders import minimal_suite_expected
 
@@ -237,3 +243,78 @@ def test_the_notes_reach_reward_detail(tmp_path):
     detail = json.loads((out / "reward-detail.json").read_text())
     assert any("rather than a string" in note for note in detail["transcript_notes"])
     assert json.loads((out / "reward.txt").read_text()) == 0.0
+
+
+# -- an input that is not a regular file ---------------------------------------
+#
+# Run in a subprocess with a timeout: before the guard, a FIFO blocked open()
+# forever, so an in-process test would hang the suite rather than fail.
+
+_FIFO_TIMEOUT = 20  # seconds; a normal run takes well under one
+
+
+def _run_verifier(tmp_path, expected, logs):
+    out = tmp_path / "verifier"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            verify_module.__file__,
+            "--expected",
+            str(expected),
+            "--agent-logs",
+            str(logs),
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=_FIFO_TIMEOUT,
+    )
+    return proc.returncode, json.loads((out / "reward-detail.json").read_text())
+
+
+def _needs_mkfifo():
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("os.mkfifo is not available on this platform")
+    return os.mkfifo
+
+
+def test_a_contract_that_is_a_fifo_is_refused_rather_than_hanging(tmp_path):
+    mkfifo = _needs_mkfifo()
+    expected = tmp_path / "expected.json"
+    mkfifo(expected)
+    logs = tmp_path / "agent"
+    logs.mkdir()
+    (logs / "t.jsonl").write_text("", encoding="utf-8")
+    code, detail = _run_verifier(tmp_path, expected, logs)
+    assert code == 2
+    assert str(expected) in detail["error"]
+    assert "not a regular file" in detail["error"]
+    assert not (tmp_path / "verifier" / "reward.txt").exists()
+
+
+def test_a_transcript_that_is_a_fifo_is_refused_rather_than_hanging(tmp_path):
+    mkfifo = _needs_mkfifo()
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps(minimal_suite_expected()), encoding="utf-8")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    mkfifo(logs / "agent.jsonl")
+    code, detail = _run_verifier(tmp_path, expected, logs)
+    assert code == 2
+    assert str(logs / "agent.jsonl") in detail["error"]
+    assert "not a regular file" in detail["error"]
+    assert not (tmp_path / "verifier" / "reward.txt").exists()
+
+
+def test_a_directory_named_like_a_transcript_is_refused_rather_than_crashing(tmp_path):
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps(minimal_suite_expected()), encoding="utf-8")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "x.jsonl").mkdir()
+    code, detail = _run_verifier(tmp_path, expected, logs)
+    assert code == 2
+    assert str(logs / "x.jsonl") in detail["error"]
+    assert "not a regular file" in detail["error"]

@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import traceback
 from decimal import Decimal
@@ -698,6 +699,26 @@ def _contract_problems(contract):
     return problems
 
 
+def _not_regular(path):
+    """Whether an input exists and is not a regular file, links followed. Checked before it is read.
+
+    A read of a FIFO that nobody writes to never returns, so the verifier neither
+    scored nor refused: it wrote no reward-detail.json and the platform saw a
+    timeout instead of a stated refusal. Anything in the agent's container can
+    leave such a pipe in the log folder. This is verify_artifacts._irregular_input's
+    rule, copied rather than imported, because each file of an emitted suite stands
+    alone.
+
+    os.stat, not lstat: a link to a regular file is read as that file. A path stat
+    cannot read (a missing file, a parent this user cannot search) is not caught
+    here; the read that follows fails on it and refuses it by name.
+    """
+    try:
+        return not stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def read_contract(path):
     """-> (contract, problems). A file that could not be read is itself a problem.
 
@@ -712,6 +733,8 @@ def read_contract(path):
     UnicodeDecodeError past the OSError handler, so the verifier crashed with a
     traceback and wrote no reward-detail.json at all.
     """
+    if _not_regular(path):
+        return None, [f"contract at {path} could not be read: it is not a regular file"]
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as exc:
@@ -764,6 +787,11 @@ def _read_logs(agent_logs):
         return "", [f"agent log directory {logs} holds no *.jsonl or *.txt transcript"]
     parts, problems = [], []
     for path in paths:
+        # A FIFO named *.jsonl would block the read below forever (_not_regular);
+        # a directory named so is refused here too, before the read fails on it.
+        if _not_regular(path):
+            problems.append(f"agent transcript {path} could not be read: it is not a regular file")
+            continue
         try:
             # UTF-8 explicitly, as the contract is read: under a non-UTF-8 locale
             # the default decoding read UTF-8 "café" as "cafÃ©", so a correct
