@@ -508,7 +508,17 @@ class Console:
             if self.active_job(name) is not None:
                 raise ConsoleError("this run already has a job running; wait or cancel it")
             self._jobs[job.id] = job
-        self._persist(job)
+        try:
+            self._persist(job)
+        except Exception as exc:
+            # A failed first save once left the job QUEUED in memory with no worker to
+            # end it, so it locked its run until restart. It never ran and nothing of it
+            # is on disk, so it is taken off the run rather than marked HALTED.
+            with self._lock:
+                self._jobs.pop(job.id, None)
+            raise ConsoleError(
+                f"the console could not save this job's record: {type(exc).__name__}: {exc}"
+            ) from exc
         return job
 
     def run_step(self, name: str, step_id: str, opts: Options, *, repair: bool = False) -> Job:

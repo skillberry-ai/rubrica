@@ -626,6 +626,46 @@ def test_a_human_action_whose_record_will_not_save_still_ends_and_unlocks(
     assert console.decide(name, "third try").status == SUCCEEDED
 
 
+def _fail_first_save(console, monkeypatch):
+    real = console._persist
+    calls = {"n": 0}
+
+    def flaky(job):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk full")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+
+
+def test_a_job_whose_first_save_fails_does_not_lock_the_run(tmp_path, fake, monkeypatch):
+    # `_new_job` once saved the record unguarded: a failure left the job QUEUED in
+    # memory with no worker, and every later action on the run was refused.
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    _fail_first_save(console, monkeypatch)
+    with pytest.raises(ConsoleError, match="could not save this job's record: OSError: disk full"):
+        console.decide(name, "a note")
+    assert console.active_job(name) is None
+    assert all(j.run != name for j in console.jobs())
+    assert console.decide(name, "second try").status == SUCCEEDED
+
+
+def test_a_step_whose_first_save_fails_does_not_lock_the_run(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _fail_first_save(console, monkeypatch)
+    with pytest.raises(ConsoleError, match="could not save this job's record: OSError: disk full"):
+        console.run_step(name, "extract", OPTS)
+    assert console.active_job(name) is None
+    job = console.run_step(name, "extract", OPTS)
+    assert console.wait(job.id, timeout=60).status == SUCCEEDED
+
+
 def test_smoke_never_runs_without_a_roster(tmp_path, fake):
     run = build_toy_run(tmp_path / "runs")
     console = _console(tmp_path, run.root.parent, fake)
