@@ -10,6 +10,7 @@ check_triage requires one disposition per candidate.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from datetime import UTC, datetime
@@ -559,3 +560,70 @@ def test_an_unchanged_copied_corpus_still_admits_cleanly(tmp_path, capsys):
     manifest = read_json(run.manifest)
     assert {e["artifact_id"] for e in manifest["inputs"]} == set(_ADMITTED)
     assert refs.check_all(run) == []
+
+
+def test_a_file_edited_between_the_check_and_the_copy_is_refused_at_exit_two(
+    tmp_path, capsys, monkeypatch
+):
+    """The early digest check passes on the bytes survey hashed; the edit lands
+    after it, just before the copy. materialise once re-read the source for its
+    hash, so this was admitted with exit 0 and a clean check-refs. The digest
+    of the stored copy is what is compared now.
+    """
+    run, corpus = _surveyed_copy_and_triaged(tmp_path)
+    readme = corpus / "README.md"
+    real_copy2 = intake.shutil.copy2
+
+    def edit_then_copy(src, dst, *args, **kwargs):
+        if Path(src) == readme:
+            readme.write_bytes(readme.read_bytes() + b"\nedited mid-intake\n")
+        return real_copy2(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(intake.shutil, "copy2", edit_then_copy)
+    code, captured = _admit_via_cli(run, capsys)
+    assert code == 2
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert "README.md" in captured.err
+    assert "changed since it was catalogued" in captured.err
+    assert "re-run survey" in captured.err
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+def test_a_clean_admit_records_the_stored_copys_digest_and_size(tmp_path, capsys):
+    run, _ = _surveyed_copy_and_triaged(tmp_path)
+    code, _captured = _admit_via_cli(run, capsys)
+    assert code == 0
+    for entry in read_json(run.manifest)["inputs"]:
+        stored = (run.inputs_dir / entry["stored_as"]).read_bytes()
+        assert entry["sha256"] == hashlib.sha256(stored).hexdigest()
+        assert entry["bytes"] == len(stored)
+
+
+def test_a_container_edited_after_its_check_admits_the_checked_element(
+    tmp_path, capsys, monkeypatch
+):
+    """materialise writes the element bytes _check_container_element verified
+    rather than re-reading the container, so an edit landing between the two
+    cannot reach 00-inputs/.
+    """
+    run, corpus = _surveyed_copy_and_triaged(tmp_path)
+    capture = corpus / "capture.json"
+    real_check = intake._check_container_element
+
+    def check_then_edit(candidate, run_paths):
+        result = real_check(candidate, run_paths)
+        traces = json.loads(capture.read_text(encoding="utf-8"))
+        traces[0]["status"] = "ERROR"
+        capture.write_text(json.dumps(traces), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(intake, "_check_container_element", check_then_edit)
+    code, _captured = _admit_via_cli(run, capsys)
+    assert code == 0
+    recorded = {c["candidate_id"]: c["sha256"] for c in read_json(run.catalogue)["candidates"]}
+    by_id = {e["artifact_id"]: e for e in read_json(run.manifest)["inputs"]}
+    entry = by_id["capture-json-0"]
+    stored = (run.inputs_dir / entry["stored_as"]).read_bytes()
+    assert hashlib.sha256(stored).hexdigest() == entry["sha256"] == recorded["capture-json-0"]

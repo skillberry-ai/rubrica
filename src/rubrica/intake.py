@@ -490,8 +490,13 @@ def _materialise_field_problems(candidate: dict) -> list[str]:
     return problems
 
 
-def _check_container_element(candidate: dict, run: RunPaths) -> None:
+def _check_container_element(candidate: dict, run: RunPaths) -> tuple[bytes, str]:
     """Raise ArtifactError if `materialise` could not resolve this container element.
+
+    Returns what it checked: the element's canonical bytes and the sha256 of
+    the container bytes they were parsed from. admit_from_triage hands both to
+    materialise, which writes them rather than reading the container again --
+    a re-read would admit whatever the file held by then, not what was checked.
 
     Runs the same three steps materialise does -- read the container, parse it,
     resolve the pointer -- so admit_from_triage can refuse before anything is
@@ -511,8 +516,11 @@ def _check_container_element(candidate: dict, run: RunPaths) -> None:
             f"container json_pointer {pointer!r} that is not a JSON pointer"
         )
     container_file = _container_path(candidate, run)
+    # Read once, as bytes, so the provenance hash and the parsed element come
+    # from the same read.
+    raw = container_file.read_bytes()
     try:
-        payload = json.loads(container_file.read_text(encoding="utf-8"))
+        payload = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
         # ValueError covers JSONDecodeError and UnicodeDecodeError alike.
         raise ArtifactError(
@@ -529,11 +537,13 @@ def _check_container_element(candidate: dict, run: RunPaths) -> None:
     # an element edited in place keeps its pointer. Hashed exactly as
     # materialise will write it, so the comparison is against the bytes the
     # run would actually admit.
+    body = canonical_bytes(element)
     _refuse_changed_digest(
         candidate,
-        hashlib.sha256(canonical_bytes(element)).hexdigest(),
+        hashlib.sha256(body).hexdigest(),
         f"element {pointer!r} of container file {container_file}",
     )
+    return body, hashlib.sha256(raw).hexdigest()
 
 
 def _source_path(candidate: dict, source_root: Path) -> Path:
@@ -565,7 +575,14 @@ def _refuse_changed_digest(candidate: dict, current: str, described: str) -> Non
     )
 
 
-def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_id: str) -> dict:
+def materialise(
+    run: RunPaths,
+    *,
+    candidate: dict,
+    source_root: Path,
+    artifact_id: str,
+    checked: tuple[bytes, str] | None = None,
+) -> dict:
     """Put one admitted candidate into 00-inputs/ and describe it for the manifest.
 
     A corpus or projection candidate is copied byte for byte, from
@@ -580,19 +597,27 @@ def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_i
     spellings of "the canonical form" would make every exploded input report a
     mismatch.
 
-    The sha256 recorded here is computed from the bytes copied now. That it
-    equals the catalogue's sha256 is not checked here: admit_from_triage checks
-    it for every admitted candidate before anything is created, and refuses a
-    mismatch (exit 2). refs.check_inputs later re-hashes 00-inputs/ against
-    this manifest, which proves the copy is intact, not that it is what gate 0
-    approved.
+    What is recorded comes from what was written. A copied file's `sha256` and
+    `bytes` are taken from one read of the *stored* copy in 00-inputs/, never
+    from the source; a container element is written from `checked` -- the
+    bytes _check_container_element already parsed and verified -- when given,
+    and hashed from those same bytes. Either digest is then compared with the
+    catalogue's sha256, and a mismatch raises ArtifactError (exit 2, as
+    _refuse_changed_digest words it); admit_from_triage removes 00-inputs/.
+    admit_from_triage also checks every candidate before anything is created,
+    which refuses the common case early; this second check closes the window
+    between that check and the copy. refs.check_inputs later re-hashes
+    00-inputs/ against this manifest, which proves the copy is intact, not
+    that it is what gate 0 approved -- so the comparison has to happen here.
     """
     origin = candidate.get("origin")
     if origin == "container_element":
         container_file = _container_path(candidate, run)
-        payload = json.loads(container_file.read_text(encoding="utf-8"))
-        element = resolve_pointer(payload, candidate["container"]["json_pointer"])
-        body = canonical_bytes(element)
+        if checked is None:
+            checked = _check_container_element(candidate, run)
+        # Written from the checked bytes rather than a re-read: a container
+        # edited after the check was otherwise admitted as the edited element.
+        body, container_sha256 = checked
         # Same rule as the corpus/projection branch below: one definition of how
         # an input's on-disk filename is derived, not two. stored_name needs only
         # a suffix from its `source` argument, and a container element is always
@@ -600,29 +625,44 @@ def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_i
         # no real source file to point at.
         stored_as = planned_stored_name(candidate, artifact_id)
         (run.inputs_dir / stored_as).write_bytes(body)
+        digest = hashlib.sha256(body).hexdigest()
+        _refuse_changed_digest(
+            candidate,
+            digest,
+            f"element {candidate['container']['json_pointer']!r} of container file "
+            f"{container_file}",
+        )
         return {
             "artifact_id": artifact_id,
             "source_path": f"{container_file}#{candidate['container']['json_pointer']}",
             "stored_as": stored_as,
-            "sha256": hashlib.sha256(body).hexdigest(),
+            "sha256": digest,
             "kind": candidate["kind"],
             "bytes": len(body),
             "provenance": {
-                "container_sha256": sha256_of(container_file),
+                "container_sha256": container_sha256,
                 "json_pointer": candidate["container"]["json_pointer"],
             },
         }
 
     source = _source_path(candidate, source_root)
     stored_as = planned_stored_name(candidate, artifact_id)
-    shutil.copy2(source, run.inputs_dir / stored_as)
+    stored = run.inputs_dir / stored_as
+    shutil.copy2(source, stored)
+    # One read of the stored copy supplies both the hash and the size. Reading
+    # the source again instead admitted an edit landing after the early check
+    # with exit 0, and one landing between the copy and the hash recorded a
+    # digest the stored copy did not have, so check-refs blamed 00-inputs/.
+    written = stored.read_bytes()
+    digest = hashlib.sha256(written).hexdigest()
+    _refuse_changed_digest(candidate, digest, f"file {source}")
     entry = {
         "artifact_id": artifact_id,
         "source_path": str(source),
         "stored_as": stored_as,
-        "sha256": sha256_of(source),
+        "sha256": digest,
         "kind": candidate["kind"],
-        "bytes": source.stat().st_size,
+        "bytes": len(written),
     }
     if origin == "projection":
         entry["provenance"] = dict(candidate["provenance"])
@@ -1059,9 +1099,12 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     # A source deleted since survey raises OSError here, also before the mkdir.
     # Last of the checks, so a catalogue defect that is a finding (exit 1) is
     # reported as one rather than masked by an exit 2 about the corpus.
-    for candidate in admitted:
+    # The checked element bytes are kept and handed to materialise, which
+    # writes them rather than re-reading the container (see materialise).
+    checked: dict[int, tuple[bytes, str]] = {}
+    for index, candidate in enumerate(admitted):
         if candidate.get("origin") == "container_element":
-            _check_container_element(candidate, run)
+            checked[index] = _check_container_element(candidate, run)
         else:
             source = _source_path(candidate, Path(roots[candidate.get("root_index", 0)]))
             _refuse_changed_digest(candidate, sha256_of(source), f"file {source}")
@@ -1069,7 +1112,7 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     run.inputs_dir.mkdir(parents=True)
     try:
         entries = []
-        for candidate, artifact_id in zip(admitted, artifact_ids, strict=True):
+        for index, (candidate, artifact_id) in enumerate(zip(admitted, artifact_ids, strict=True)):
             # A multi-root survey assigns root_index per corpus root (survey.py's
             # own per-root walk_corpus loop), so each admitted candidate resolves
             # against *its own* root rather than corpus_roots[0] -- defaulting to
@@ -1078,7 +1121,11 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
             source_root = Path(roots[candidate.get("root_index", 0)])
             entries.append(
                 materialise(
-                    run, candidate=candidate, source_root=source_root, artifact_id=artifact_id
+                    run,
+                    candidate=candidate,
+                    source_root=source_root,
+                    artifact_id=artifact_id,
+                    checked=checked.get(index),
                 )
             )
         # Inside the try, not after it. The five arguments are already read and
