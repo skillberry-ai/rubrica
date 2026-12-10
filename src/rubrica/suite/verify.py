@@ -764,9 +764,13 @@ def _read_logs(agent_logs):
     Three log conditions are problems rather than an empty transcript, and
     main() refuses on them exactly as it does on a contract problem: a log
     directory that does not exist or cannot be listed, one holding no transcript
-    file at all, and a transcript that cannot be read (a permissions failure, or a directory named
-    `*.jsonl`). Each used to be scored -- the first two as 0.0 with no note, the
-    third as a traceback with no reward-detail.json -- so a mis-mounted
+    file at all, and a transcript that cannot be read (a permissions failure) or
+    is not a regular file (a FIFO, a device, or a directory named `*.jsonl`);
+    such a transcript is refused without being read, because a read of a FIFO
+    nobody writes to never returns, while a link to a regular file is read as
+    that file. The same refusal covers the --expected contract. Each used to
+    be scored -- the first two as 0.0 with no note, the third as a traceback
+    with no reward-detail.json -- so a mis-mounted
     --agent-logs (its default is a container path) read as an agent that failed
     every task. A transcript *file* that exists and is empty is not a problem:
     an agent that ran and printed nothing still scores, honestly, as nothing.

@@ -1084,8 +1084,11 @@ unreadable, not valid UTF-8, or unparseable `expected.json`, a `contract` other 
 `rubrica/v1`, or any field its scoring reads being absent or mistyped — and on
 an agent log it cannot read: an `--agent-logs` directory that does not exist,
 one holding no `*.jsonl` or `*.txt` transcript file, or a transcript file that
-cannot be read (a permissions failure, or a directory named `*.jsonl`). A
-contract problem is named in preference to a log problem. A transcript file
+cannot be read (a permissions failure). An `expected.json` or a transcript
+that is not a regular file, such as a FIFO, a device or a directory (a
+directory named `*.jsonl`, say), is refused too, without being read, since a
+read of a FIFO nobody writes to would never return; a link to a regular file
+is read as that file. A contract problem is named in preference to a log problem. A transcript file
 that exists and is empty is **not** a refusal: an agent that ran and printed
 nothing scores normally. Transcripts are read as UTF-8 whatever the machine's
 locale, with a bad byte replaced rather than fatal, so a non-ASCII answer
