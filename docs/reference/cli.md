@@ -368,7 +368,8 @@ rather than from any partial, and computes the coverage `denominator`.
 Required: `--run RUN`. Optional: `--denominator-version N` (default `1`), passed
 rather than inferred so an amendment to the frozen goal list costs an explicit
 orchestrator decision recorded in `decisions.md` instead of a number the command
-quietly incremented.
+quietly incremented. A value below `1` is a usage error (exit `2`), refused before
+anything is written, because the world-model schema numbers versions from `1`.
 
 Reads `manifest.json`, the five singleton partials — `01-capabilities.json`,
 `01-outcomes.json`, `01-entities.json`, `01-goals.json`, `01-gaps.json` — every
