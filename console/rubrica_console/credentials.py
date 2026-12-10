@@ -386,7 +386,7 @@ class Store:
             raise CredentialError("auth_kind must be auth_token or api_key")
         typed_secret = body.get("secret")
         if _blank(typed_secret):
-            typed_secret = ""
+            typed_secret = ""  # nosec B105 -- "keep the stored secret", not a password
         elif isinstance(typed_secret, str):
             # Only a string is stripped; whitespace alone still means "keep".
             typed_secret = typed_secret.strip()
