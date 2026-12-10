@@ -55,8 +55,8 @@ with exactly three things — the run directory, the stage name, and its skill f
 path. No conversational context is threaded through. If a stage needs a fact it
 reads it from an artifact, or it does not have it.
 
-Fan-out members get a fourth thing: the id of their own slice (`artifact_id`,
-`subject_id`, `batch_id`, `scenario_id`). Never a sibling's, and never the
+Fan-out members get a fourth thing: the id of their own slice (`slice_id`,
+`artifact_id`, `subject_id`, `batch_id`, `scenario_id`). Never a sibling's, and never the
 slice's *contents* — `rb-reconcile-contradict` gets a `subject_id` and reads that
 subject's claim list out of `01-subjects.json` itself, and `rb-propose` gets a
 `batch_id` and reads that batch's `hole_refs` out of `02-batches/round-N.json`.

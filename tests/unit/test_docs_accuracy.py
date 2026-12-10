@@ -18,6 +18,7 @@ commit by commit, was still wrong by 299.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import re
 import subprocess
 from functools import cache
@@ -984,3 +985,139 @@ def test_the_validate_stage_list_offers_exactly_the_contract_stages():
         f"missing {sorted(set(paths.STAGES) - stage_shaped)}, "
         f"offers non-stages {sorted(stage_shaped - set(paths.STAGES))}"
     )
+
+
+ARTIFACT_CONTRACT = DOCS / "concepts" / "artifact-contract.md"
+DISPATCHER = REPO_ROOT / "scripts" / "dispatch-stage.sh"
+
+
+def _dispatcher_slice_ids() -> dict[str, str]:
+    """Stage -> slice id name, read out of dispatch-stage.sh's slice `case`.
+
+    The script is the one place this table lives, and it stays there rather than
+    being lifted into Python: the dispatcher is the thing that actually refuses a
+    slice id for a stage outside the table, so it is the list a document must
+    match. Reading it here, instead of keeping a second copy in paths.py, is what
+    leaves a single list that cannot drift from itself.
+    """
+    text = _read(DISPATCHER)
+    block = text[text.index('case "$STAGE" in', text.index('SLICE_LINE=""')) :]
+    block = block[: block.index("esac")]
+    table: dict[str, str] = {}
+    for stages, id_name in re.findall(r"^\s*([a-z|-]+)\)\s+SLICE_LINE=\"Your (\w+):", block, re.M):
+        for stage in stages.split("|"):
+            table[stage] = id_name
+    assert table, "found no slice entries in dispatch-stage.sh's case; has its shape changed?"
+    return table
+
+
+def test_every_dispatcher_slice_stage_is_a_contract_stage():
+    """A slice entry for a stage that is not in paths.STAGES is a stale row, and
+    the doc test below would then demand the document repeat it."""
+    unknown = set(_dispatcher_slice_ids()) - set(paths.STAGES)
+    assert not unknown, f"dispatch-stage.sh takes a slice id for non-stages {sorted(unknown)}"
+
+
+def test_the_artifact_contract_lists_exactly_the_dispatchers_fan_out_stages():
+    """artifact-contract.md's fan-out list must be the set of stages the dispatcher
+    gives a slice id to, each with the same id name.
+
+    It drifted once: the list named four stages while the dispatcher took slices
+    for six, missing `propose` (`batch_id`) and `triage-rule` (`slice_id`). Parsed
+    from the bullets of the one-architectural-rule section, pairing the first
+    backticked stage name with the backticked `*_id` beside it, so a reworded
+    bullet stays green and a dropped one goes red. Measured both ways: deleting
+    the `propose` bullet fails, rewriting every bullet's trailing prose passes.
+    """
+    text = _read(ARTIFACT_CONTRACT)
+    section = text[text.index("## The one architectural rule") :]
+    section = section[: section.index("\n## ")]
+    documented: dict[str, str] = {}
+    for line in section.splitlines():
+        if not line.startswith("- "):
+            continue
+        names = re.findall(r"`([a-z][a-z_-]*)`", line)
+        stages = [n for n in names if n in set(paths.STAGES)]
+        ids = [n for n in names if n.endswith("_id")]
+        if stages and ids:
+            documented[stages[0]] = ids[0]
+    assert documented == _dispatcher_slice_ids(), (
+        "artifact-contract.md's fan-out list disagrees with dispatch-stage.sh: "
+        f"doc {sorted(documented.items())}, dispatcher {sorted(_dispatcher_slice_ids().items())}"
+    )
+
+
+def test_claude_md_names_every_fan_out_slice_id():
+    """CLAUDE.md's sentence on the fourth thing a fan-out member gets names the
+    id kinds; it omitted `slice_id` until this test, so it is pinned to the same
+    dispatcher table."""
+    text = _read(REPO_ROOT / "CLAUDE.md")
+    start = text.index("Fan-out members get a fourth thing")
+    sentence = text[start : text.index(")", start)]
+    named = set(re.findall(r"`(\w+_id)`", sentence))
+    assert named == set(_dispatcher_slice_ids().values()), (
+        f"CLAUDE.md names slice ids {sorted(named)}, the dispatcher takes "
+        f"{sorted(set(_dispatcher_slice_ids().values()))}"
+    )
+
+
+# Sentinels no real segment contains. A plain 7 was tried first and dropped
+# 07-report.json from the check, so the round sentinel is a number no stage
+# directory's prefix can carry.
+_ID_SENTINEL = "sentinel-id"
+_ROUND_SENTINEL = 98765
+
+
+def _run_paths_segments() -> set[str]:
+    """Every fixed path segment a RunPaths accessor can produce.
+
+    Properties give their whole path. Methods that take an id or a round are
+    called with sentinels, and the segments that carry a sentinel are dropped,
+    since the tree writes those as placeholders (`<scenario-id>`, `round-N`).
+    """
+    root = Path("/run-root")
+    run = paths.RunPaths(root)
+    produced: list[Path] = []
+    for name, member in inspect.getmembers(paths.RunPaths):
+        if name.startswith("_"):
+            continue
+        if isinstance(member, property):
+            produced.append(getattr(run, name))
+            continue
+        if not inspect.isfunction(member):
+            continue
+        sig = inspect.signature(member)
+        if sig.return_annotation not in ("Path", Path):
+            continue
+        params = list(sig.parameters.values())[1:]
+        args = [_ROUND_SENTINEL if p.annotation in ("int", int) else _ID_SENTINEL for p in params]
+        produced.append(getattr(run, name)(*args))
+    segments: set[str] = set()
+    for path in produced:
+        for part in path.relative_to(root).parts:
+            if _ID_SENTINEL not in part and str(_ROUND_SENTINEL) not in part:
+                segments.add(part)
+    return segments
+
+
+def test_the_artifact_contract_tree_names_every_run_paths_artifact():
+    """The run-directory tree in artifact-contract.md lists every file and
+    directory RunPaths defines.
+
+    Chosen over replacing the tree with a pointer to artifacts.md because the
+    tree is the one picture of a whole run on a single screen; it had drifted to a
+    stale sketch missing seven directories and twelve files, which is exactly
+    what this pins.
+    """
+    text = _read(ARTIFACT_CONTRACT)
+    section = text[text.index("## A run on disk") :]
+    tree = section[section.index("```\n") + 4 :]
+    tree = tree[: tree.index("```")]
+    in_tree: set[str] = set()
+    for line in tree.splitlines():
+        entry = line.lstrip("│├└─  ")
+        if not entry or entry.startswith("#"):
+            continue
+        in_tree.update(part for part in entry.split()[0].split("/") if part)
+    missing = _run_paths_segments() - in_tree
+    assert not missing, f"artifact-contract.md's run tree omits RunPaths entries {sorted(missing)}"
