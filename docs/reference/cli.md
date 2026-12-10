@@ -245,10 +245,24 @@ name it declares — `reads`/`writes` against `paths.RunPaths` attributes,
 `schemas` against `validate.STAGE_ARTIFACTS`, `invokes` against real `rubrica`
 subcommands.
 
-Optional: `--skills-dir PATH` (defaults to the packaged skills directory).
+Optional: `--skills-dir PATH`. When it is not given, the folder is the one
+`RUBRICA_SKILLS_DIR` names if that variable is set, and the packaged skills
+folder otherwise.
 
 Takes no `--run`: it checks the skill files themselves, not a run's output.
-Exits 0 clean, or 1 with findings.
+
+Exit codes:
+
+- `0`: clean.
+- `1`: findings, one per line on stdout.
+- `2`: the skills could not be read at all. Nothing is checked. The causes:
+  `--skills-dir` is given but blank; the skills folder does not exist or cannot
+  be listed; a `SKILL.md` cannot be read; a `SKILL.md` has no heading for one of
+  the mandatory sections; a `SKILL.md` does not have exactly one `toml` block in
+  its `## Contract` section; or that block is not valid TOML.
+
+A skill file is written by a person, and no stage re-dispatch can fix it, so
+these are `2` and not `1`.
 
 ```bash
 rubrica check-skills
