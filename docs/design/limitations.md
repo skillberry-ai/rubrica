@@ -4036,11 +4036,31 @@ a refusal collects for free, is prose for `rb-challenge` and gate 3.
 
 **Why it is parked.** Ruled *accepted by design* in the change that made the check
 per fact: a fragile text check kept beside the judge scored correct answers wrong
-whatever the judge said, which is the worse error. The cap was ruled by the
-maintainers on the same evidence (2026-12-10): a wrong answer scoring 0.84 is the
-error the judge exists to catch. The remedy available today is measuring the judge's
-verdicts against labelled answers, as the entry above records, and that entry's
-limits on reproducibility apply to every judged fact.
+whatever the judge said, which is the worse error. The cap was chosen by the change's
+author on the same evidence (2026-12-10) and is proposed for the maintainers' review:
+a wrong answer scoring 0.84 is the error the judge exists to catch. Measured after the
+cap, on the same tau2 airline scenarios (round 4, 2026-12-10): correct answers scored
+1.0 in all 108 graded runs and wrong ones 0.2 in all 85, with no wrong judge verdict in
+165 runs. The remedy available today is measuring the judge's verdicts against
+labelled answers, as the entry above records, and that entry's limits on
+reproducibility apply to every judged fact.
+
+### Under the cap, a wrong criterion costs a correct answer most of its reward
+
+The cap makes a judge's verdict decide the test, so the criterion has to be right.
+On the round-4 airline run the cap fired on a correct answer 6 times, and every time
+the judge applied a criterion that was itself wrong: two criteria required a fact the
+user never asked for (a price, a refund destination), one of them in a shipped test,
+and one carried a wrong policy fee. Each of those correct answers scored 0.2 instead
+of 1.0. Before the cap, the same mistake cost one item of n. In the same run, 5 of
+218 judge replies were malformed and the test was refused rather than scored.
+
+**Why it is parked.** The defect is in the criterion, not in scoring, and the remedies
+are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
+the criterion against a stripped minimal answer, and `rb-challenge`'s per-fact check
+and blind-answer check, which caught most over-asking criteria (they were re-seeded,
+then rejected) but missed one. Nothing mechanical can compare a criterion with the
+question, since whether a clause was asked for is a semantic judgment.
 
 ### `rb-challenge` checks a rule-made number's arithmetic, never its rule
 
@@ -4094,9 +4114,10 @@ of fragile facts. Under the earlier rule, which added one judge beside the text
 checks, recorded dispatches added one to most instances, including some whose text
 checks were already sound. Under the per-fact rule, one tau2 airline run (round 3,
 2026-12-10) gave every one of its 14 instances exactly one judge, and 4 of those
-judges each held two asked facts; the rule now says one judge per fact, and that has
-not yet been measured on a recorded dispatch. A judge on a cleanly checked fact
-costs one judge call and adds a non-deterministic item where none was needed.
+judges each held two asked facts. After the rule said one judge per asked fact (round
+4, 2026-12-10), 12 instances got one judge, one got two and one got three, and two
+judges still held two facts (both re-seeded twice, then rejected). A judge on a
+cleanly checked fact costs one judge call and adds a non-deterministic item where none was needed.
 `rb-challenge` notes one in its `notes` and does not re-seed on it, since cost alone
 does not make the test wrong. Nothing mechanical enforces the rule. Whether a fact
 is fragile is a semantic judgment, and layer 2 does not make those.
