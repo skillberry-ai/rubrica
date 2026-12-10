@@ -467,6 +467,10 @@ def _materialise_field_problems(candidate: dict) -> list[str]:
     problems = []
     if not isinstance(candidate.get("kind"), str):
         problems.append(f"has a missing or non-string kind {candidate.get('kind')!r}")
+    # Not a subscript materialise performs, but the digest admit_from_triage
+    # compares the current bytes against before anything is created.
+    if not isinstance(candidate.get("sha256"), str):
+        problems.append(f"has a missing or non-string sha256 {candidate.get('sha256')!r}")
     origin = candidate.get("origin")
     if origin == "container_element":
         container = candidate.get("container")
@@ -515,11 +519,50 @@ def _check_container_element(candidate: dict, run: RunPaths) -> None:
             f"container file {container_file} is not valid JSON ({type(exc).__name__}); "
             "the corpus changed since survey, so re-run survey"
         ) from exc
-    if resolve_pointer(payload, pointer) is UNSET:
+    element = resolve_pointer(payload, pointer)
+    if element is UNSET:
         raise ArtifactError(
             f"json_pointer {pointer!r} no longer resolves in container file "
             f"{container_file}; the corpus changed since survey, so re-run survey"
         )
+    # A pointer that still resolves says nothing about what it resolves *to*:
+    # an element edited in place keeps its pointer. Hashed exactly as
+    # materialise will write it, so the comparison is against the bytes the
+    # run would actually admit.
+    _refuse_changed_digest(
+        candidate,
+        hashlib.sha256(canonical_bytes(element)).hexdigest(),
+        f"element {pointer!r} of container file {container_file}",
+    )
+
+
+def _source_path(candidate: dict, source_root: Path) -> Path:
+    """Where a corpus or projection candidate's bytes live; see materialise."""
+    raw_path = candidate["path"]
+    return Path(raw_path) if Path(raw_path).is_absolute() else Path(source_root) / raw_path
+
+
+def _refuse_changed_digest(candidate: dict, current: str, described: str) -> None:
+    """Raise ArtifactError if `current` is not the digest the catalogue recorded.
+
+    Gate 0 approved the bytes survey (or adopt-projection) hashed, and nothing
+    downstream reads the corpus again, so admitting different bytes would build
+    the run on an input nobody reviewed. refs.check_inputs cannot catch it: it
+    compares against the manifest intake writes from these same bytes. Exit 2
+    for _check_container_element's reason -- the remedy is a human re-running
+    survey, not a stage.
+    """
+    recorded = candidate["sha256"]
+    if current == recorded:
+        return
+    if candidate.get("origin") == "projection":
+        remedy = "re-adopt the projection with adopt-projection"
+    else:
+        remedy = "re-run survey"
+    raise ArtifactError(
+        f"{described} (candidate {candidate.get('candidate_id')!r}) changed since it was "
+        f"catalogued (catalogue sha256 {recorded}, now {current}); {remedy}"
+    )
 
 
 def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_id: str) -> dict:
@@ -533,10 +576,16 @@ def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_i
     explicit rather than relying on.
 
     A container element is *written* from the container's parsed contents
-    through canonical_bytes -- the same function survey hashed it with, so the
-    sha256 recorded at survey time equals the digest refs.check_inputs will
-    re-hash. Two spellings of "the canonical form" would make every exploded
-    input report a mismatch.
+    through canonical_bytes -- the same function survey hashed it with. Two
+    spellings of "the canonical form" would make every exploded input report a
+    mismatch.
+
+    The sha256 recorded here is computed from the bytes copied now. That it
+    equals the catalogue's sha256 is not checked here: admit_from_triage checks
+    it for every admitted candidate before anything is created, and refuses a
+    mismatch (exit 2). refs.check_inputs later re-hashes 00-inputs/ against
+    this manifest, which proves the copy is intact, not that it is what gate 0
+    approved.
     """
     origin = candidate.get("origin")
     if origin == "container_element":
@@ -564,8 +613,7 @@ def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_i
             },
         }
 
-    raw_path = candidate["path"]
-    source = Path(raw_path) if Path(raw_path).is_absolute() else Path(source_root) / raw_path
+    source = _source_path(candidate, source_root)
     stored_as = planned_stored_name(candidate, artifact_id)
     shutil.copy2(source, run.inputs_dir / stored_as)
     entry = {
@@ -947,17 +995,6 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     if field_findings:
         return field_findings
 
-    # A container element's pointer and container file are only as current as
-    # the survey that recorded them: a container edited in the corpus while
-    # gate 0 was under review was measured to raise ValueError (a pointer
-    # without a leading "/"), TypeError (canonical_bytes of an UNSET element)
-    # or JSONDecodeError out of materialise -- exit 1, empty stdout. Checked
-    # here, before the mkdir, so nothing is left behind; each is exit 2 rather
-    # than a finding, because the remedy is re-running survey, not a stage.
-    for candidate in admitted:
-        if candidate.get("origin") == "container_element":
-            _check_container_element(candidate, run)
-
     # Before the mkdir, exactly like the corpus_roots check just above and for
     # the same reason: a catalogue this function cannot mint a manifest from
     # must leave no half-created run behind. Reading these five values here
@@ -988,6 +1025,27 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
             Finding(run.catalogue, "refs", "/candidates", _collision_message(*c))
             for c in collisions
         ]
+
+    # A container element's pointer and container file are only as current as
+    # the survey that recorded them: a container edited in the corpus while
+    # gate 0 was under review was measured to raise ValueError (a pointer
+    # without a leading "/"), TypeError (canonical_bytes of an UNSET element)
+    # or JSONDecodeError out of materialise -- exit 1, empty stdout. Checked
+    # here, before the mkdir, so nothing is left behind; each is exit 2 rather
+    # than a finding, because the remedy is re-running survey, not a stage.
+    # The same loop compares every admitted candidate's current bytes with the
+    # sha256 the catalogue recorded: a file edited after gate 0 approved it was
+    # measured to be admitted silently -- exit 0, check-refs clean -- because
+    # check_inputs compares against the manifest written from the edited bytes.
+    # A source deleted since survey raises OSError here, also before the mkdir.
+    # Last of the checks, so a catalogue defect that is a finding (exit 1) is
+    # reported as one rather than masked by an exit 2 about the corpus.
+    for candidate in admitted:
+        if candidate.get("origin") == "container_element":
+            _check_container_element(candidate, run)
+        else:
+            source = _source_path(candidate, Path(roots[candidate.get("root_index", 0)]))
+            _refuse_changed_digest(candidate, sha256_of(source), f"file {source}")
 
     run.inputs_dir.mkdir(parents=True)
     try:

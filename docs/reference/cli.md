@@ -128,6 +128,15 @@ the candidate). The corpus changed after `survey`, or `survey` recorded it
 wrong, so no stage re-dispatch can fix it; re-run `survey`. A source file
 deleted after `survey` is exit 2 for the same reason.
 
+On `--run`, every admitted candidate's bytes are also compared with the
+`sha256` the catalogue recorded for it, before anything is written: a file
+edited since `survey` — or a container element edited in place, whose pointer
+still resolves — is exit 2, naming the file and both digests. Gate 0 approved
+the bytes the catalogue hashed, and `check-refs` cannot catch the difference
+later, because it compares `00-inputs/` against the manifest intake wrote from
+the edited bytes. Re-run `survey`; for a projection, adopt it again with
+`adopt-projection`.
+
 Before copying anything, intake works out the name each input will be stored
 under in `00-inputs/` and refuses the whole intake if two of those names are
 one file ignoring case — copying both would let the second replace the first.

@@ -10,6 +10,7 @@ check_triage requires one disposition per candidate.
 
 from __future__ import annotations
 
+import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -474,3 +475,87 @@ def test_admission_is_retryable_once_a_disappeared_source_file_returns(tmp_path)
     assert intake.admit_from_triage(run) == []
     manifest = read_json(run.manifest)
     assert {e["artifact_id"] for e in manifest["inputs"]} == set(_ADMITTED)
+
+
+def _surveyed_copy_and_triaged(tmp_path) -> tuple[RunPaths, Path]:
+    """Survey a copy of corpus-toy, so a test can edit the corpus after survey."""
+    corpus = tmp_path / "corpus-copy"
+    shutil.copytree(FIXTURE, corpus)
+    run = survey.survey(
+        corpus_roots=[corpus],
+        runs_dir=tmp_path / "runs",
+        target_name="ticketq",
+        target_interface="mcp",
+        objective="breadth",
+        max_rounds=2,
+        max_scenarios=128,
+        now=NOW,
+    )
+    write_json(
+        run.triage,
+        _triage_record(run.root.name, drop_a_disposition=False, decline_everything=False),
+    )
+    return run, corpus
+
+
+def _admit_via_cli(run, capsys):
+    code = cli.main(["intake", "--run", str(run.root)])
+    return code, capsys.readouterr()
+
+
+def test_an_admitted_file_edited_since_survey_is_refused_at_exit_two(tmp_path, capsys):
+    """A file edited between survey and intake --run was admitted silently --
+    exit 0, check-refs clean -- because check_inputs compares against the
+    manifest intake writes from the edited bytes. Gate 0 approved the bytes the
+    catalogue hashed, so the owner ruled a changed corpus is exit 2: re-run survey.
+    """
+    run, corpus = _surveyed_copy_and_triaged(tmp_path)
+    (recorded,) = [
+        c["sha256"]
+        for c in read_json(run.catalogue)["candidates"]
+        if c["candidate_id"] == "readme-md"
+    ]
+    readme = corpus / "README.md"
+    readme.write_bytes(readme.read_bytes() + b"\nedited after gate 0\n")
+
+    code, captured = _admit_via_cli(run, capsys)
+    assert code == 2
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert "README.md" in captured.err
+    assert "changed since it was catalogued" in captured.err
+    assert recorded in captured.err
+    assert "re-run survey" in captured.err
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+def test_an_admitted_container_element_edited_in_place_is_refused_at_exit_two(tmp_path, capsys):
+    """The pointer still resolves, so the container check T-164 added passes;
+    only the element's digest shows it is not what gate 0 approved.
+    """
+    run, corpus = _surveyed_copy_and_triaged(tmp_path)
+    capture = corpus / "capture.json"
+    traces = json.loads(capture.read_text(encoding="utf-8"))
+    traces[0]["status"] = "ERROR"  # capture-json-0, an admitted element, at "/0"
+    capture.write_text(json.dumps(traces), encoding="utf-8")
+
+    code, captured = _admit_via_cli(run, capsys)
+    assert code == 2
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert "capture.json" in captured.err
+    assert "'capture-json-0'" in captured.err
+    assert "changed since it was catalogued" in captured.err
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+def test_an_unchanged_copied_corpus_still_admits_cleanly(tmp_path, capsys):
+    run, _ = _surveyed_copy_and_triaged(tmp_path)
+    code, captured = _admit_via_cli(run, capsys)
+    assert code == 0
+    assert captured.out.strip() == str(run.root)
+    manifest = read_json(run.manifest)
+    assert {e["artifact_id"] for e in manifest["inputs"]} == set(_ADMITTED)
+    assert refs.check_all(run) == []
