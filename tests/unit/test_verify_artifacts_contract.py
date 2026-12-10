@@ -622,11 +622,71 @@ def test_a_nan_rationale_is_refused_and_never_reaches_the_verdict(tmp_path, caps
     # json.loads accepts NaN, and score_graph copies the rationale into the verdict as
     # it is. Measured before the check: exit 0, and the verdict on stdout carried
     # `"rationale": NaN`, which a strict JSON reader rejects.
+    # The file now stops at read_json, which refuses the bare NaN itself; check()
+    # still refuses the same rationale from a caller that passes the dict directly.
     bad = task([fact("r1", kind="count", select={}, rationale=float("nan"))])
     code = va.main(_write(tmp_path, GOOD_GRAPH, TARGET, bad))
     captured = capsys.readouterr()
     assert "NaN" not in captured.out
-    assert code == 2 and "required[0]: rationale must be a string" in captured.err
+    assert code == 2 and "non-finite number" in captured.err
+    assert "required[0]: rationale must be a string" in va.check(GOOD_GRAPH, TARGET, bad)
+
+
+@pytest.mark.parametrize(
+    "graph_doc, task_doc, what",
+    [
+        (
+            GOOD_GRAPH,
+            '{"contract": "rubrica-artifact/v1", "task_id": "t-1", "required": [], "forbidden": '
+            '[{"id": "f1", "weight": 1, "kind": "count", "select": {"where": {"area": NaN}}}]}',
+            "task",
+        ),
+        (
+            '{"contract": "rubrica-graph/v1", "complete": true, "edges": [], "problems": [], '
+            '"records": [{"type": "item", "id": "A", "file": "a.md", '
+            '"fields": {"name": "A", "kind": "build", "score": NaN}}]}',
+            GOOD_TASK,
+            "graph",
+        ),
+    ],
+    ids=["nan-where", "nan-field"],
+)
+def test_a_bare_nan_in_an_input_file_is_refused_by_name(
+    tmp_path, capsys, graph_doc, task_doc, what
+):
+    # Written as raw text: json.dumps would need allow_nan to write it, as a
+    # target's Python parser does by default. Before the fix json.loads read NaN
+    # as a float that equals nothing, so this forbidden fact could never hold.
+    out = tmp_path / "verdict.json"
+    assert va.main([*_write(tmp_path, graph_doc, TARGET, task_doc), "--out", str(out)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and not out.exists()
+    assert f"{what} at {tmp_path / (what + '.json')} is not parseable JSON" in captured.err
+    assert "NaN is a non-finite number" in captured.err
+
+
+def test_check_refuses_a_non_finite_field_or_selector_value():
+    # A library caller passes dicts, so read_json's refusal never runs for it.
+    # Measured before: two NaN fields passed distinct_values min 2.
+    two_nans = graph(item("A", score=float("nan")), item("B", score=float("nan")))
+    distinct = task([fact("r1", kind="distinct_values", select={}, field="score", min=2)])
+    problems = va.check(two_nans, TARGET, distinct)
+    assert any("records[0] (A): fields.score is nan, a non-finite" in p for p in problems)
+    inf_where = task([], [fact("f1", kind="count", select={"where": {"area": float("inf")}})])
+    problems = va.check(GOOD_GRAPH, TARGET, inf_where)
+    assert any("forbidden[0].select.where.area is inf, a non-finite" in p for p in problems)
+    inf_any_of = task([fact("r1", kind="every", select={}, field="kind", any_of=[float("-inf")])])
+    assert any(
+        "required[0].any_of[0] is -inf" in p for p in va.check(GOOD_GRAPH, TARGET, inf_any_of)
+    )
+    nan_vocab = task([], vocabulary={"item": {"area": [float("nan")]}})
+    assert any(
+        "task vocabulary for item.area[0] is nan" in p
+        for p in va.check(GOOD_GRAPH, TARGET, nan_vocab)
+    )
+    nan_enum = copy.deepcopy(TARGET)
+    nan_enum["artifact_types"]["item"]["enums"]["kind"].append(float("nan"))
+    assert any("enums.kind[2] is nan" in p for p in va.check(GOOD_GRAPH, nan_enum, GOOD_TASK))
 
 
 def test_a_rationale_may_be_absent_or_empty():
