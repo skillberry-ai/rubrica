@@ -1515,3 +1515,56 @@ def test_findings_naming_no_member_still_stop_the_repair(tmp_path):
         _split(tmp_path, root, ["api", "notes", "trace"], lines)
     assert stop.value.status == FAILED
     assert "name no member" in stop.value.message
+
+
+def test_job_views_and_run_cost_survive_members_added_mid_poll(tmp_path, fake, intake_run):
+    # A run-page poll during a fan-out walked job.members while the job thread
+    # added to it, and raised "dictionary changed size during iteration" (the page
+    # then froze on the error). The writer adds members under the console's lock,
+    # as the fan-out does; the reader takes every view the server serves.
+    import sys
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    findings = tmp_path / "findings.txt"
+    findings.write_text("one\ntwo\n", encoding="utf-8")
+    job = Job(id="j-race", run=name, step="extract", title="Extract", kind="prompt")
+    job.findings_file = str(findings)
+    with console._lock:
+        console._jobs[job.id] = job
+    errors: list[BaseException] = []
+    done = threading.Event()
+
+    def writer():
+        for i in range(20000):
+            with console._lock:
+                job.members[f"extract:m{i}"] = jobs_mod.Member(id=f"extract:m{i}", cost=0.01)
+        done.set()
+
+    def reader():
+        try:
+            for _ in range(300):
+                console.job_view(job.id)
+                console.job_views(name, 40)
+                console.view(job)
+                console.run_cost(name)
+        except Exception as exc:  # the assertion reads it
+            errors.append(exc)
+
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads often, so a race shows if there is one
+    try:
+        threads = [threading.Thread(target=writer), threading.Thread(target=reader)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=120)
+    finally:
+        sys.setswitchinterval(old)
+    assert done.is_set()
+    assert errors == []
+    view = console.job_view(job.id)
+    assert len(view["members"]) == 20000
+    # The findings file is still read, after the lock is let go.
+    assert view["findings"] == ["one", "two"] and view["findings_total"] == 2
+    assert console.run_cost(name) == round(20000 * 0.01, 4)

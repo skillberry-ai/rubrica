@@ -242,20 +242,16 @@ class Job:
     def cost(self) -> float:
         return round(sum(m.cost or 0.0 for m in self.members.values()), 4)
 
-    def as_dict(self) -> dict:
+    def as_dict(self, *, findings: bool = True) -> dict:
+        # Walks `members`, which a fan-out's job thread is adding to: a caller on
+        # another thread holds Console._lock (see `Console.view`), or a poll can
+        # raise "dictionary changed size during iteration".
         data = asdict(self)
         data["cost"] = self.cost
-        # The open findings themselves, so the page shows them without a log
-        # click. Capped: a check-refs run can print thousands of lines.
-        data["findings"] = []
-        if self.findings_file:
-            try:
-                lines = Path(self.findings_file).read_text(encoding="utf-8").splitlines()
-            except OSError:
-                lines = []
-            data["findings"] = lines[:200]
-            data["findings_total"] = len(lines)
         data["members"] = list(data["members"].values())
+        data["findings"] = []
+        if findings:
+            _add_findings(data)
         return data
 
     @classmethod
@@ -270,6 +266,24 @@ class Job:
             member = _member(m)
             members[member.id] = member
         return cls(**data, entries=entries, members=members)
+
+
+def _add_findings(data: dict) -> dict:
+    """Fill in a job view's open findings, read from its findings file.
+
+    The findings themselves, so the page shows them without a log click. Capped:
+    a check-refs run can print thousands of lines. Apart from `as_dict` so a view
+    can read this file after letting go of Console._lock: the read touches only
+    the snapshot, and a poll should not hold every job thread up on a disk read.
+    """
+    if data.get("findings_file"):
+        try:
+            lines = Path(data["findings_file"]).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        data["findings"] = lines[:200]
+        data["findings_total"] = len(lines)
+    return data
 
 
 _JOB_STATUSES = (QUEUED, RUNNING, SUCCEEDED, FAILED, HALTED, CANCELLED, INTERRUPTED)
@@ -595,8 +609,28 @@ class Console:
                 None,
             )
 
+    def view(self, job: Job) -> dict:
+        """`job.as_dict()` for a caller outside the job's own thread.
+
+        The snapshot is taken under the lock, because the job thread adds members
+        under it during a fan-out and an unlocked walk raced it (measured:
+        RuntimeError, and the run page froze on the error). The findings file is
+        read after the lock is let go.
+        """
+        with self._lock:
+            data = job.as_dict(findings=False)
+        return _add_findings(data)
+
+    def job_view(self, job_id: str) -> dict:
+        return self.view(self.job(job_id))
+
+    def job_views(self, name: str, limit: int | None = None) -> list[dict]:
+        return [self.view(j) for j in self.jobs(name)[:limit]]
+
     def run_cost(self, name: str) -> float:
-        return round(sum(j.cost for j in self.jobs(name)), 4)
+        # Locked for `view`'s reason: Job.cost walks members too.
+        with self._lock:
+            return round(sum(j.cost for j in self.jobs(name)), 4)
 
     def cancel(self, job_id: str) -> Job:
         job = self.job(job_id)

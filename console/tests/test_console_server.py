@@ -1400,3 +1400,30 @@ def test_set_limit_over_http_reaches_rubrica_as_digits(console, run, monkeypatch
     [args] = seen
     assert args[0] == "set-limit"
     assert args[args.index("--max-scenarios") + 1] == "4"
+
+
+def test_the_run_and_job_endpoints_read_jobs_through_the_locked_view(console, run, monkeypatch):
+    # An unlocked `as_dict` raced a fan-out adding members; every read the run page
+    # polls must go through `Console.view`, which takes the snapshot under the lock.
+    job = Job(id="job-view-1", run=run.root.name, step="extract", title="extract", kind="stage")
+    job.status = "running"  # so the poll views it twice: as the active job and in the list
+    job.members["extract:a"] = Member(id="extract:a", cost=0.5)
+    console._jobs[job.id] = job
+    seen: list[str] = []
+    real = Console.view
+
+    def spy(self, j):
+        seen.append(j.id)
+        return real(self, j)
+
+    monkeypatch.setattr(Console, "view", spy)
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}", token=None)
+        assert status == 200
+        assert seen == ["job-view-1", "job-view-1"]
+        data = json.loads(body)
+        assert [j["id"] for j in data["jobs"]] == ["job-view-1"]
+        seen.clear()
+        status, _, body = _req(port, "GET", "/api/jobs/job-view-1", token=None)
+    assert status == 200 and seen == ["job-view-1"]
+    assert json.loads(body)["cost"] == 0.5

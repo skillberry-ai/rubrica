@@ -498,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
                 "history": c.gate_history(seg[1], gate),
             }
         if len(seg) == 2 and seg[0] == "jobs":
-            return c.job(seg[1]).as_dict()
+            return c.job_view(seg[1])
         if len(seg) == 3 and seg[0] == "jobs" and seg[2] == "log":
             return self._log(seg[1])
         if seg == ["fs"]:
@@ -555,8 +555,9 @@ class Handler(BaseHTTPRequestHandler):
         c = self.console
         steps = c.steps(name)
         active = c.active_job(name)
-        jobs = c.jobs(name)
         row = self._run_row(name)
+        # Every job view goes through the console's locked `view`: a fan-out's job
+        # thread adds members while this poll reads them.
         return {
             "name": name,
             "target": row.get("target", ""),
@@ -566,8 +567,8 @@ class Handler(BaseHTTPRequestHandler):
             "root": str(c.run_paths(name).root),
             "steps": [s.as_dict() for s in steps],
             "next": (pipeline.next_step(steps) or pipeline.Step("", "", "")).id or None,
-            "active": active.as_dict() if active else None,
-            "jobs": [j.as_dict() for j in jobs[:40]],
+            "active": c.view(active) if active else None,
+            "jobs": c.job_views(name, 40),
             "cost": c.run_cost(name),
             "ledger": c.ledger_view(name),
         }
@@ -904,7 +905,7 @@ class Handler(BaseHTTPRequestHandler):
             name, _, output = c.create_run(body)
             return self._json(HTTPStatus.OK, {"name": name, "output": output})
         if len(seg) == 4 and seg[:2] == ["api", "jobs"] and seg[3] == "cancel":
-            return self._json(HTTPStatus.OK, c.cancel(seg[2]).as_dict())
+            return self._json(HTTPStatus.OK, c.view(c.cancel(seg[2])))
         if len(seg) < 4 or seg[:2] != ["api", "runs"]:
             raise ConsoleError("no such API path")
         name, action = seg[2], seg[3:]
@@ -941,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
             job = c.set_limit(name, limits, body.get("reason", ""))
         else:
             raise ConsoleError("no such API path")
-        return self._json(HTTPStatus.OK, job.as_dict())
+        return self._json(HTTPStatus.OK, c.view(job))
 
 
 def make_server(
