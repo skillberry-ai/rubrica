@@ -1,0 +1,356 @@
+"""satisfy makes one assertion true, and mute keeps one stripped main record.
+
+Every test runs through the toy pack (tests/fixtures/toy-artifact-pack/), so
+each result is the parse of rendered files. Each satisfy test checks that the
+assertion was false before, that it holds on the result, that the input graph
+is unchanged, and the shape of the edit. The helpers come from the falsify
+tests, so both files build graphs and tasks the same way.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+
+import pytest
+
+from rubrica.probes import Context, ProbeError, mute, round_trip, satisfy
+from rubrica.suite import verify_artifacts as va
+from tests.artifact_graphs import fact, rec
+from tests.unit.test_probes_falsify import (
+    BUILD,
+    SEED,
+    STUDY,
+    _ctx,
+    _edges,
+    _edited_pack,
+    _fields,
+    _graph,
+    _ids,
+    _item,
+    _reach,
+    held,
+)
+
+DOCS = {"where": {"area": "docs"}}
+
+
+def _satisfy(g, assertion, ctx):
+    """satisfy, with the checks every test makes of it."""
+    assert not held(g, assertion)
+    before = copy.deepcopy(g)
+    out = satisfy(g, assertion, ctx)
+    assert g == before
+    assert held(out, assertion)
+    assert va.check(out, ctx.target, ctx.task) == []
+    return out
+
+
+def _refused(g, assertion, ctx, match):
+    """satisfy raises a ProbeError that matches `match`, and leaves `g` unchanged."""
+    before = copy.deepcopy(g)
+    with pytest.raises(ProbeError, match=match):
+        satisfy(g, assertion, ctx)
+    assert g == before
+
+
+def test_an_assertion_that_holds_comes_back_as_its_round_trip(toy_pack):
+    """i2 holds it. The every method would also set i1's area, so nothing is edited here."""
+    g = _graph(_item("i1", area="north"), _item("i2", area="south"))
+    a = fact("f1", kind="every", select={}, field="area", any_of=["south"], quantifier="some")
+    ctx = _ctx(toy_pack, a)
+    assert held(g, a)
+    assert satisfy(g, a, ctx) == round_trip(g, ctx)
+
+
+# --- count --------------------------------------------------------------------
+
+
+def test_count_conjures_up_to_min(toy_pack):
+    g = _graph(_item("i1", area="north"))
+    a = fact("f1", kind="count", select=STUDY, min=2)
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3"]
+    # A new record copies the first item's fields and takes the selector's values.
+    assert _fields(out, "i3") == {"name": "i1", "kind": "study", "area": "north", "extra": False}
+    assert _fields(out, "i1") == _fields(g, "i1")
+
+
+def test_count_deselects_down_to_max(toy_pack):
+    """Greedy, from the end: i3 and then i2 become studies, since that ties with the drop."""
+    g = _graph(_item("i1"), _item("i2"), _item("i3"))
+    a = fact("f1", kind="count", select=BUILD, max=1)
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert [_fields(out, rid)["kind"] for rid in _ids(out)] == ["build", "study", "study"]
+
+
+# --- every --------------------------------------------------------------------
+
+
+def test_every_conjures_when_empty_then_sets_the_first_allowed_value(toy_pack):
+    g = _graph(_item("i1", area="north"))
+    a = fact("f1", kind="every", select=STUDY, field="area", any_of=["south", "docs"])
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2"]
+    assert _fields(out, "i2") == {"name": "i1", "kind": "study", "area": "south", "extra": False}
+    assert _fields(out, "i1") == _fields(g, "i1")
+
+
+def test_every_sets_every_record_or_only_the_first(toy_pack):
+    g = _graph(_item("i1", area="north"), _item("i2", area="north"))
+    every = fact("f1", kind="every", select={}, field="area", any_of=["docs"])
+    some = fact("f2", kind="every", select={}, field="area", any_of=["docs"], quantifier="some")
+    out = _satisfy(g, every, _ctx(toy_pack, every))
+    assert [_fields(out, rid)["area"] for rid in _ids(out)] == ["docs", "docs"]
+    out = _satisfy(g, some, _ctx(toy_pack, some))
+    assert [_fields(out, rid)["area"] for rid in _ids(out)] == ["docs", "north"]
+
+
+# --- reach --------------------------------------------------------------------
+
+
+def test_reach_at_least_conjures_missing_targets(toy_pack):
+    """Every source needs two studies and there is one, so i4 is made and both link to both."""
+    g = _graph(_item("i1"), _item("i2"), _item("i3", "study"))
+    a = _reach(BUILD, STUDY, tq={"at_least": 2}, aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3", "i4"]
+    assert _fields(out, "i4")["kind"] == "study"
+    assert _edges(out) == [
+        ("i1", "i3", "needs"),
+        ("i1", "i4", "needs"),
+        ("i2", "i3", "needs"),
+        ("i2", "i4", "needs"),
+    ]
+
+
+def test_reach_conjures_from_and_to_when_they_are_empty(toy_pack):
+    g = _graph(_item("i1"))
+    a = _reach(DOCS, STUDY, aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3"]
+    assert _fields(out, "i2")["area"] == "docs"
+    assert _fields(out, "i3")["kind"] == "study"
+    assert _edges(out) == [("i2", "i3", "needs")]
+
+
+def test_reach_all_links_every_target(toy_pack):
+    """`to` is every item, i1 included. A record never reaches itself, so i1 needs two."""
+    g = _graph(_item("i1", area="docs"), _item("i2"), _item("i3"))
+    a = _reach(DOCS, {}, tq="all", aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _edges(out) == [("i1", "i2", "needs"), ("i1", "i3", "needs")]
+
+
+def test_reach_all_links_no_target_it_already_reaches(toy_pack):
+    """i1 reaches i2 through i4 already, so only i3 is linked."""
+    g = _graph(
+        _item("i1", area="docs"),
+        _item("i2", "study"),
+        _item("i3", "study"),
+        _item("i4"),
+        edges=[("i1", "i4", "needs"), ("i4", "i2", "needs")],
+    )
+    a = _reach(DOCS, STUDY, path="transitive", tq="all", aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _edges(out) == [("i1", "i3", "needs"), ("i1", "i4", "needs"), ("i4", "i2", "needs")]
+
+
+def test_reach_skips_a_target_that_would_make_a_cycle(toy_pack):
+    g = _graph(
+        _item("i1"), _item("i2", "study"), _item("i3", "study"), edges=[("i2", "i1", "needs")]
+    )
+    a = _reach(BUILD, STUDY, aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _edges(out) == [("i1", "i3", "needs"), ("i2", "i1", "needs")]
+
+
+def test_reach_adds_no_edge_to_a_target_it_skips(toy_pack):
+    """i1 -> i2 blocks is accepted, but i1 -> i2 needs makes a cycle, so i2 gets neither.
+
+    blocks is made a kind with many edges here. Else i1 -> i3 blocks would
+    replace a left-over i1 -> i2 blocks, and the test could not see it.
+    """
+    pack = dataclasses.replace(toy_pack, single_valued_edges=frozenset())
+    g = _graph(
+        _item("i1"), _item("i2", "study"), _item("i3", "study"), edges=[("i2", "i1", "needs")]
+    )
+    a = _reach(BUILD, STUDY, via=("blocks", "needs"), aid="f1")
+    out = _satisfy(g, a, _ctx(pack, a))
+    assert _edges(out) == [("i1", "i3", "blocks"), ("i1", "i3", "needs"), ("i2", "i1", "needs")]
+
+
+def test_reach_through_two_kinds_adds_only_the_missing_edge(toy_pack):
+    """i1 -> i2 needs exists already, so only the blocks edge is added."""
+    g = _graph(_item("i1"), _item("i2", "study"), edges=[("i1", "i2", "needs")])
+    a = _reach(BUILD, STUDY, via=("needs", "blocks"), aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _edges(out) == [("i1", "i2", "blocks"), ("i1", "i2", "needs")]
+
+
+def test_reach_some_tries_the_next_source(toy_pack):
+    """The eb-014 shape: both extra items need i1, so every link from i1 makes a cycle."""
+    g = _graph(
+        _item("i1"),
+        _item("i2"),
+        _item("x-i5"),
+        _item("x-i6"),
+        edges=[("x-i5", "i1", "needs"), ("x-i6", "i1", "needs")],
+    )
+    a = _reach({"where": {"extra": False}}, {"where": {"extra": True}}, fq="some", aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, forbidden=[a]))
+    assert _edges(out) == [
+        ("i2", "x-i5", "needs"),
+        ("x-i5", "i1", "needs"),
+        ("x-i6", "i1", "needs"),
+    ]
+
+
+def test_reach_some_tries_the_next_source_when_the_round_trip_loses_the_edge(tmp_path):
+    """This copy's renderer writes no edge of i1's, so i1's link is accepted but lost."""
+    line = (
+        "    lines += [f\"{kind}: {', '.join(linked[kind])}\" for kind in EDGES if linked[kind]]\n"
+    )
+    pack = _edited_pack(
+        tmp_path, "render_output.py", line, '    if record["id"] != "i1":\n    ' + line
+    )
+    g = _graph(_item("i1"), _item("i2"), _item("i3", "study"))
+    a = _reach(BUILD, STUDY, fq="some", aid="f1")
+    out = _satisfy(g, a, _ctx(pack, a))
+    assert _edges(out) == [("i2", "i3", "needs")]
+
+
+def test_reach_where_every_edge_makes_a_cycle_is_a_probe_error(toy_pack):
+    g = _graph(_item("i1"), _item("i2", "study"), edges=[("i2", "i1", "needs")])
+    some = _reach(BUILD, STUDY, fq="some", aid="f1")
+    _refused(g, some, _ctx(toy_pack, some), "^every edge that would satisfy it makes a cycle$")
+    # Under `every`, the first source that cannot get its targets is named.
+    every = _reach(BUILD, STUDY, aid="f1")
+    _refused(g, every, _ctx(toy_pack, every), "^i1 reaches 0 of the 1 records of `to` it needs")
+
+
+def test_reach_through_a_single_valued_kind_replaces_the_edge(toy_pack):
+    g = _graph(
+        _item("i1", area="docs"), _item("i2", "study"), _item("i3"), edges=[("i1", "i3", "blocks")]
+    )
+    a = _reach(DOCS, STUDY, via=("blocks",), aid="f1")
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _edges(out) == [("i1", "i2", "blocks")]
+
+
+# --- distinct_values, differ, all_of ------------------------------------------
+
+
+def test_distinct_values_assigns_vocabulary_values(toy_pack):
+    g = _graph(_item("i1", area="south"))
+    a = fact("f1", kind="distinct_values", select={}, field="area", min=3)
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert [_fields(out, rid)["area"] for rid in _ids(out)] == ["north", "south", "docs"]
+    # Past the vocabulary come the enum's values; a value both offer is used once.
+    target = copy.deepcopy(toy_pack.target)
+    target["artifact_types"]["item"]["enums"]["area"] = ["south", "west"]
+    b = fact("f1", kind="distinct_values", select={}, field="area", min=4)
+    ctx = Context(target=target, task=_ctx(toy_pack, b).task, seed=SEED, pack=toy_pack)
+    out = _satisfy(g, b, ctx)
+    assert [_fields(out, rid)["area"] for rid in _ids(out)] == ["north", "south", "docs", "west"]
+
+
+def test_distinct_values_without_enough_values_is_a_probe_error(toy_pack):
+    """A null is no value to the verifier, so the vocabulary's null is not offered."""
+    g = _graph(_item("i1"))
+    a = fact("f1", kind="distinct_values", select={}, field="area", min=2)
+    ctx = _ctx(toy_pack, a, vocabulary={"item": {"area": [None, "north"]}})
+    _refused(g, a, ctx, "offer 1 value for area, and it needs 2")
+
+
+def test_differ_is_a_probe_error(toy_pack):
+    g = _graph(_item("i1"))
+    a = fact("f1", kind="differ", a=BUILD, b=STUDY)
+    _refused(g, a, _ctx(toy_pack, a), "^no method makes a differ assertion true$")
+
+
+def test_all_of_satisfies_each_part(toy_pack):
+    g = _graph(_item("i1"))
+    a = fact(
+        "f1",
+        kind="all_of",
+        of=[
+            {"kind": "count", "select": STUDY},
+            {"kind": "every", "select": STUDY, "field": "area", "any_of": ["docs"]},
+        ],
+    )
+    out = _satisfy(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2"]
+    assert _fields(out, "i2") == {"name": "i1", "kind": "study", "area": "docs", "extra": False}
+
+
+def test_satisfying_two_forbidden_assertions_in_sequence(toy_pack):
+    """As fabricate does it: the second edit starts from the first one's result and keeps it."""
+    g = _graph(_item("i1"), _item("i2", "study"))
+    f1 = fact("f1", kind="count", select=DOCS)
+    f2 = _reach(DOCS, STUDY, fq="some", aid="f2")
+    ctx = _ctx(toy_pack, forbidden=[f1, f2])
+    first = _satisfy(g, f1, ctx)
+    second = _satisfy(first, f2, ctx)
+    assert held(second, f1)
+    assert second["records"] == first["records"]
+    assert _edges(second) == [("i3", "i2", "needs")]
+
+
+def test_satisfy_checks_after_the_round_trip(toy_pack):
+    """`extra` comes from the id, so setting it is undone by the parse."""
+    g = _graph(_item("i1"), _item("i2"))
+    a = fact("f1", kind="every", select={}, field="extra", any_of=[True])
+    _refused(g, a, _ctx(toy_pack, a), "after the round trip through the pack: i1 has extra False")
+
+
+def test_a_result_the_verifier_cannot_read_is_a_probe_error(tmp_path):
+    """This copy's parser reports a problem the target sets no penalty for, on every study."""
+    line = '            fields["extra"] = rid.startswith("x-")\n'
+    unpriced = (
+        '            if fields.get("kind") == "study":\n'
+        '                problems.append(_problem("unpriced", rid, "a study"))\n'
+    )
+    pack = _edited_pack(tmp_path, "parse_output.py", line, line + unpriced)
+    g = _graph(_item("i1"))
+    a = fact("f1", kind="count", select=STUDY)
+    _refused(g, a, _ctx(pack, a), "no penalty for the 'unpriced' rule")
+
+
+# --- mute -----------------------------------------------------------------------
+
+
+def test_mute_keeps_one_main_record_with_required_fields_and_no_edges(toy_pack):
+    """i2 is the first item in graph order. With `tags` required, it is kept and emptied."""
+    g = _graph(
+        _item("i2", "study", area="north", tags=["h1"]),
+        _item("i1", area="south", tags=["h2"]),
+        _item("x-i3"),
+        edges=[("i2", "i1", "needs"), ("x-i3", "i2", "blocks")],
+    )
+    target = copy.deepcopy(toy_pack.target)
+    target["artifact_types"]["item"]["required_fields"].append("tags")
+    ctx = Context(target=target, task=_ctx(toy_pack).task, seed=SEED, pack=toy_pack)
+    before = copy.deepcopy(g)
+    out = mute(g, ctx)
+    assert g == before
+    assert [r["id"] for r in out["records"]] == ["i2", "summary"]
+    # `extra` is not stripped: the parser derives it from the id.
+    assert _fields(out, "i2") == {"name": "i2", "kind": "study", "tags": [], "extra": False}
+    assert out["edges"] == []
+    # An edge kept to a dropped record would come back as a dangling problem.
+    assert out["problems"] == []
+    assert va.graph_problems(out, target) == []
+
+
+def test_mute_strips_the_summary(toy_pack):
+    """The eb-003 shape: the summary type has no required field, so its note is gone."""
+    g = _graph(_item("i1"))
+    g["records"][-1] = rec("summary", "summary", note="below-threshold")
+    summary = {"type": "summary"}
+    a = fact("r1", kind="every", select=summary, field="note", any_of=["below-threshold"])
+    ctx = _ctx(toy_pack, a)
+    assert held(round_trip(g, ctx), a)
+    out = mute(g, ctx)
+    assert _fields(out, "summary") == {}
+    assert not held(out, a)

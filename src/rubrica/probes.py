@@ -1,4 +1,4 @@
-"""Probes: edits to a record graph that make an assertion false, checked through a target pack.
+"""Probes: edits to a record graph that make an assertion false or true, checked through a pack.
 
 calibrate scores a task's two reference plans and a set of probes built from
 them. A probe is a reference with a targeted edit, and every edit here is
@@ -16,6 +16,11 @@ Walked through by hand on two epic-creator tasks: making "some epic traces
 HLR-3" false by dropping the epic scored 0.417, against 0.958 for removing
 HLR-3 from it; making "one or two Investigations" false by changing an epic's
 type scored 0.676, against 0.752 for dropping it.
+
+satisfy makes an assertion true, for the fabricate probe. It has one method
+per kind too, but it does not search: the first edit that holds after the
+round trip is enough. mute keeps one main record and strips every kept record
+to its required fields.
 
 The edits never add an edge that makes a cycle over the target's acyclic edge
 kinds: a cycle zeroes validity, so a probe with one scores low while testing no
@@ -75,6 +80,47 @@ def falsify(graph: dict, assertion: dict, ctx: Context) -> dict:
     if false_after(base):
         return base
     return _best(_FALSIFIERS[assertion["kind"]](base, assertion, ctx), false_after, ctx)
+
+
+def satisfy(graph: dict, assertion: dict, ctx: Context) -> dict:
+    """-> the round trip of `graph` with an edit that makes `assertion` true.
+
+    An assertion that already holds on the round trip of `graph` comes back as
+    that round trip. `graph` itself is never changed. Unlike falsify, satisfy
+    does not look for the best edit. fabricate needs one output that holds
+    every forbidden assertion, so the first edit that holds after the parse is
+    enough. When the edit does not hold after the round trip, it is a
+    ProbeError with the verifier's detail.
+    """
+    base = _parsed(graph, ctx)
+    if _holds(base, assertion, ctx):
+        return base
+    return _checked(_SATISFIERS[assertion["kind"]](base, assertion, ctx), assertion, ctx)
+
+
+def mute(graph: dict, ctx: Context) -> dict:
+    """-> the round trip of `graph` cut down to the plan of a run that says almost nothing.
+
+    It keeps the first main-type record, in graph order, and every record of
+    another type. Each kept record keeps only its type's required fields, and
+    a required list field is emptied. Every edge is removed. The other types
+    are stripped too: an epic-creator summary kept whole still held a fact,
+    and that put a correct task's mute score above the limit.
+    """
+    main = ctx.target["main_type"]
+    first = next((r["id"] for r in graph["records"] if r["type"] == main), None)
+    out = copy.deepcopy(graph)
+    out["records"] = [r for r in out["records"] if r["type"] != main or r["id"] == first]
+    for record in out["records"]:
+        spec = ctx.target["artifact_types"][record["type"]]
+        lists = spec.get("list_fields", [])
+        record["fields"] = {
+            field: [] if field in lists else record["fields"][field]
+            for field in spec.get("required_fields", [])
+            if field in record["fields"]
+        }
+    out["edges"] = []
+    return round_trip(out, ctx)
 
 
 # --- the graph edits -----------------------------------------------------------
@@ -192,6 +238,23 @@ def _other_values(rtype: str, field: str, excluded: list, ctx: Context) -> list:
                 if not any(va.same(value, seen) for seen in found):
                     found.append(value)
                 break
+    return found
+
+
+def _offered(rtype: str, field: str, ctx: Context) -> list:
+    """-> each value for `field` in the task's vocabulary, then in the target's enum.
+
+    A null is left out, since the verifier does not count a null as a value,
+    and a value both sources list is given once, compared with va.same.
+    """
+    listed = (
+        *ctx.task.get("vocabulary", {}).get(rtype, {}).get(field, []),
+        *ctx.target["artifact_types"][rtype].get("enums", {}).get(field, []),
+    )
+    found = []
+    for value in (va.literal(v) for v in listed):
+        if value is not None and not any(va.same(value, seen) for seen in found):
+            found.append(value)
     return found
 
 
@@ -368,6 +431,157 @@ _FALSIFIERS = {
 }
 
 
+# --- one satisfy method per assertion kind --------------------------------------
+# Each returns an edited graph, and satisfy checks it after the round trip. A
+# loop that adds records runs a fixed number of times: a new record linked
+# through a single-valued kind can take another record out of the selection, so
+# "until enough are selected" might never end. satisfy's check reports a shortfall.
+
+
+def _satisfy_count(base: dict, a: dict, ctx: Context) -> dict:
+    select, low = a["select"], a.get("min", 1)
+    if len(_selected(base, select, ctx)) >= low:
+        # The count does not hold, so it is above max.
+        return _deselect_until(base, select, partial(_holds, assertion=a, ctx=ctx), ctx)
+    grown = copy.deepcopy(base)
+    for _ in range(low - len(_selected(base, select, ctx))):
+        _conjure(grown, select, ctx)
+    return grown
+
+
+def _satisfy_every(base: dict, a: dict, ctx: Context) -> dict:
+    grown = copy.deepcopy(base)
+    if not _selected(grown, a["select"], ctx):
+        _conjure(grown, a["select"], ctx)
+    ids = _selected(grown, a["select"], ctx)
+    if a.get("quantifier", "every") == "some":
+        ids = ids[:1]
+    value = va.literal(a["any_of"][0])
+    return _changed(grown, ids, partial(_put, field=a["field"], value=value))
+
+
+def _satisfy_reach(base: dict, a: dict, ctx: Context) -> dict:
+    """Each source gets its targets from _reach_from.
+
+    Under from_quantifier `every`, every source must get them. Under `some`,
+    the sources are tried in graph order, each from the graph before any
+    link. The first one whose links are all accepted, and whose result holds
+    after the round trip, is kept. This is the eb-014 shape: every link from
+    the first main epic makes a cycle, and a link from the second one does not.
+    """
+    grown = copy.deepcopy(base)
+    if not _selected(grown, a["from"], ctx):
+        _conjure(grown, a["from"], ctx)
+    want = a["to_quantifier"]
+    if want != "all":
+        # Under "all", an empty `to` already holds, so no record is added for it.
+        least = want["at_least"] if isinstance(want, dict) else 1
+        for _ in range(least - len(_selected(grown, a["to"], ctx))):
+            _conjure(grown, a["to"], ctx)
+    sources = _selected(grown, a["from"], ctx)
+    targets = _selected(grown, a["to"], ctx)
+    if a["from_quantifier"] == "every":
+        for source in sources:
+            grown = _reach_from(grown, source, targets, a, ctx)
+        return grown
+    for source in sources:
+        try:
+            return _checked(_reach_from(grown, source, targets, a, ctx), a, ctx)
+        except ProbeError:
+            continue
+    raise ProbeError("every edge that would satisfy it makes a cycle")
+
+
+def _reach_from(graph: dict, source: str, targets: list[str], a: dict, ctx: Context) -> dict:
+    """-> a copy of `graph` where `source` reaches as many of `targets` as `a` needs.
+
+    `source` needs one target (to_quantifier `some`), n targets (`at_least`),
+    or every target but itself (`all`), since a record never reaches itself.
+    Each target it does not reach yet is linked to it directly, in `targets`
+    order, with one edge of each `via` kind it does not have yet. When _link
+    refuses one of those edges because it would make a cycle, that target gets
+    none of them, and the next target is tried.
+    """
+    want = a["to_quantifier"]
+    others = [t for t in targets if t != source]
+    if want == "some":
+        need = 1
+    elif want == "all":
+        need = len(others)
+    else:
+        need = want["at_least"]
+    goal = set(targets)
+
+    def reached(g: dict) -> set[str]:
+        return va.Graph(g).reached(source, a["via"], a["path"]) & goal
+
+    current = copy.deepcopy(graph)
+    for target in others:
+        hit = reached(current)
+        if len(hit) >= need:
+            break
+        if target in hit:
+            continue
+        trial = copy.deepcopy(current)
+        if all(
+            _has_edge(trial, source, target, kind) or _link(trial, source, target, kind, ctx)
+            for kind in a["via"]
+        ):
+            current = trial
+    got = len(reached(current))
+    if got < need:
+        raise ProbeError(
+            f"{source} reaches {got} of the {need} records of `to` it needs, "
+            "after every link that makes no cycle"
+        )
+    return current
+
+
+def _satisfy_distinct_values(base: dict, a: dict, ctx: Context) -> dict:
+    """The first `min` selected records each get a different value from _offered."""
+    select, field, low = a["select"], a["field"], a["min"]
+    values = _offered(select.get("type", ctx.target["main_type"]), field, ctx)
+    if len(values) < low:
+        raise ProbeError(
+            f"the task's vocabulary and the target's enums offer {len(values)} "
+            f"value{'' if len(values) == 1 else 's'} for {field}, and it needs {low}"
+        )
+    grown = copy.deepcopy(base)
+    for _ in range(low - len(_selected(grown, select, ctx))):
+        _conjure(grown, select, ctx)
+    chosen = dict(zip(_selected(grown, select, ctx), values[:low], strict=False))
+    for record in grown["records"]:
+        if record["id"] in chosen:
+            _put(record["fields"], field, chosen[record["id"]])
+    return grown
+
+
+def _satisfy_differ(base: dict, a: dict, ctx: Context) -> dict:
+    raise ProbeError("no method makes a differ assertion true")
+
+
+def _satisfy_all_of(base: dict, a: dict, ctx: Context) -> dict:
+    """Each part in order, from the result of the part before.
+
+    A later part can undo an earlier one. Then satisfy's check of the whole
+    assertion refuses the result.
+    """
+    current = base
+    for part in a["of"]:
+        current = satisfy(current, part, ctx)
+    return current
+
+
+_SATISFIERS = {
+    "count": _satisfy_count,
+    "every": _satisfy_every,
+    "reach": _satisfy_reach,
+    "differ": _satisfy_differ,
+    "distinct_values": _satisfy_distinct_values,
+    "all_of": _satisfy_all_of,
+}
+
+
 # --- small helpers -------------------------------------------------------------
 
 
@@ -381,6 +595,21 @@ def _parsed(graph: dict, ctx: Context) -> dict:
             + "; ".join(problems)
         )
     return parsed
+
+
+def _checked(graph: dict, assertion: dict, ctx: Context) -> dict:
+    """-> _parsed(graph), refused unless `assertion` holds on it, with the verifier's detail."""
+    parsed = _parsed(graph, ctx)
+    held, detail = va.evaluate(va.Graph(parsed), assertion, ctx.target["main_type"])
+    if not held:
+        raise ProbeError(
+            f"the edit does not make it hold after the round trip through the pack: {detail}"
+        )
+    return parsed
+
+
+def _has_edge(graph: dict, a: str, b: str, kind: str) -> bool:
+    return any(e["from"] == a and e["to"] == b and e["kind"] == kind for e in graph["edges"])
 
 
 def _attempts(makers: list[Callable[[], dict]], *ready: dict) -> list[dict]:
