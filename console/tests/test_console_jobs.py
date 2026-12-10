@@ -1439,6 +1439,32 @@ def test_set_limit_passes_a_whole_number_to_rubrica_as_digits(
     assert args[args.index("--max-scenarios") + 1] == "4"
 
 
+def test_set_limit_with_no_limit_is_refused_before_any_command(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # The real `_human` stays in place, so a job it made would be on record; only
+    # the command runner is watched. The old `len(args) == 6` check never fired, and
+    # this call made a halted "Change a limit" job from `set-limit` exiting 2.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(console, "_gate", lambda job, args, *a, **kw: ran.append(args))
+    before = intake_run.manifest.read_bytes()
+    name = intake_run.root.name
+    with pytest.raises(ConsoleError, match="no limit given"):
+        console.set_limit(name, {}, "r")
+    assert ran == []
+    assert console.jobs(name) == []
+    assert intake_run.manifest.read_bytes() == before
+
+
+def test_set_limit_with_no_limit_and_no_reason_is_refused_for_the_reason(
+    tmp_path, fake, intake_run
+):
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    with pytest.raises(ConsoleError, match="a note is required"):
+        console.set_limit(intake_run.root.name, {}, "  ")
+
+
 def test_set_limit_with_a_string_number_changes_the_manifest(tmp_path, fake, intake_run):
     console = _console(tmp_path, intake_run.root.parent, fake)
     job = console.set_limit(intake_run.root.name, {"max_rounds": "4"}, "one more round")

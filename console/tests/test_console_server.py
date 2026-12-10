@@ -1444,6 +1444,35 @@ def test_set_limit_with_a_bad_value_is_a_409_naming_the_limit(console, run, limi
     assert run.manifest.read_bytes() == before
 
 
+def test_set_limit_with_no_limit_is_a_409_and_makes_no_job(console, run):
+    # The page drops blank fields, so "Set limit" with every field empty sends {}.
+    before = run.manifest.read_bytes()
+    with _serving(console) as port:
+        status, _, body = _req(
+            port, "POST", f"/api/runs/{run.root.name}/set-limit", {"limits": {}, "reason": "r"}
+        )
+    assert status == 409, body
+    assert b"no limit given" in body
+    assert console.jobs(run.root.name) == []
+    assert run.manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("value", ["", None], ids=repr)
+def test_set_limit_with_only_blank_limits_is_no_limit_given(console, run, value):
+    # The handler drops "" and null values as fields left blank, so a body whose every
+    # limit is blank reaches `set_limit` as {} and is the same refusal, with no job.
+    with _serving(console) as port:
+        status, _, body = _req(
+            port,
+            "POST",
+            f"/api/runs/{run.root.name}/set-limit",
+            {"limits": {"max_rounds": value}, "reason": "r"},
+        )
+    assert status == 409, body
+    assert b"no limit given" in body
+    assert console.jobs(run.root.name) == []
+
+
 @pytest.mark.parametrize("limits", [["max_scenarios", 4], "max_scenarios=4", 4], ids=repr)
 def test_set_limit_with_limits_that_are_not_an_object_is_a_409(console, run, limits):
     with _serving(console) as port:

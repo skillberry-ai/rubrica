@@ -1610,12 +1610,17 @@ class Console:
             "max_scenarios": "--max-scenarios",
             "max_scenario_part_bytes": "--max-scenario-part-bytes",
         }
+        given: list[str] = []
         for key, value in limits.items():
             if key not in flags:
                 raise ConsoleError(f"unknown limit {key}")
-            args += [flags[key], _whole_positive(key, value)]
-        if len(args) == 6:
+            given += [flags[key], _whole_positive(key, value)]
+        # Checked on what was given, not on len(args): that test compared against 6
+        # while args starts at 5 and grows by 2, so it never fired and an empty form
+        # became a halted "needs a human" job in the run's history instead of this.
+        if not given:
             raise ConsoleError("no limit given")
+        args += given
         return self._human(name, "Change a limit", [args])
 
     def delete_run(self, name: str, confirm: str) -> None:
