@@ -670,6 +670,35 @@ def test_intake_run_reports_a_non_object_catalogue_or_triage_record(
     assert not run.inputs_dir.exists()
 
 
+@pytest.mark.parametrize("entry", [7, None, "", ["a"]])
+def test_intake_run_reports_a_corpus_roots_entry_that_is_not_a_non_empty_string(
+    tmp_path, entry, capsys
+):
+    """`Path(7)` once raised TypeError out of main() -- exit 1 with empty
+    stdout -- and `Path("")` silently became the current folder. Each is
+    refused like a missing corpus_roots: a finding against the catalogue on
+    stdout, before anything is created.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    catalogue = json.loads(run.catalogue.read_text(encoding="utf-8"))
+    catalogue["request"]["corpus_roots"] = [entry]
+    run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out.strip()
+    assert "Traceback" not in captured.out + captured.err
+    assert run.catalogue.name in captured.out
+    assert "/request/corpus_roots/0" in captured.out
+    assert repr(entry) in captured.out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
 def _drop(key):
     return lambda c: c.pop(key)
 

@@ -951,6 +951,25 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
                 "which corpus root each admitted candidate came from",
             )
         ]
+    # A non-empty list is not yet a list of roots: `Path(7)` in the loop below
+    # and in `_container_path` was measured to raise TypeError straight out of
+    # main() -- exit 1 with empty stdout -- and `Path("")` silently resolves to
+    # the current folder, copying from wherever intake happened to be run. Same
+    # outcome, artifact and placement as the check just above (before the
+    # mkdir), one finding per bad entry so a human knows which one to repair.
+    entry_findings = [
+        Finding(
+            run.catalogue,
+            "internal",
+            f"/request/corpus_roots/{i}",
+            f"corpus_roots entry {root!r} is not a non-empty string; intake --run cannot "
+            "resolve a corpus root from it",
+        )
+        for i, root in enumerate(roots)
+        if not isinstance(root, str) or not root
+    ]
+    if entry_findings:
+        return entry_findings
     # `roots[candidate.get("root_index", 0)]` in the loop below is an index into
     # a list whose length nothing has checked against the value the catalogue
     # supplies. `_container_path` already guards its own copy of exactly this
