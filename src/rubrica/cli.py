@@ -504,7 +504,8 @@ def _report(findings) -> int:
     `adopt-projection`, each with its own catch -- so the split is not literally
     universal. Neither can produce a waived finding: `waivers.WAIVABLE_CHECKS`
     has one row and its checker is `refs.check_claim_utilisation`, which neither
-    of those two runs.
+    of those two runs. Their last-resort `[backstop]` line does come through
+    here, and cannot be waived either: no waiver keys on that layer.
 
     Both invariants of the exit-code contract survive: a `1` still means unwaived
     findings, one per line on stdout, and still never has empty stdout. A run
@@ -516,6 +517,74 @@ def _report(findings) -> int:
         return CLEAN
     print(format_findings(findings))
     return FINDINGS if any(not f.waived for f in findings) else CLEAN
+
+
+# The layer a backstop line carries, and the reason it is not "internal". Two of
+# the blocks that sit before main()'s try -- `intake --run` and `adopt-projection`
+# -- end in a last `except Exception` that reports one finding at exit 1, and a
+# test has to be able to tell that line from a finding someone named on purpose.
+# "internal" cannot do it: intake.py already reports deliberate, named findings
+# under that layer, so `"[internal]" not in out` would fail a correct run, and
+# matching on message text breaks on the first rewording. A label of its own
+# means a backstop line is never mistaken for a named fix, and a test that wants
+# every crash to stay visible asserts on `[backstop]` alone.
+BACKSTOP_LAYER = "backstop"
+
+# The advice main()'s own catch-all gives. Every subcommand that reaches it reads
+# a run a stage wrote, so a malformed artifact is the likely cause and
+# `validate` is where the reader finds out which.
+_CATCH_ALL_ADVICE = (
+    "An artifact in this run is malformed in a way layer 1 must reject first; run "
+    "`rubrica validate --stage <stage>` for the stages this run has reached and repair "
+    "the artifact it names"
+)
+
+
+def _backstop_advice(run_root: Path) -> str:
+    """The advice a pre-net block's backstop line gives about `run_root`.
+
+    Narrower than _CATCH_ALL_ADVICE because the reader is narrower: `intake --run`
+    and `adopt-projection` read the catalogue `survey` wrote and the triage record
+    `triage-seal` assembled, so those two stages are the ones to validate. And it
+    says outright that a clean pair means a rubrica bug, because the line cannot
+    tell a malformed record from a defect in the command itself -- claiming the
+    first when it is the second would send a human to repair a file that was fine.
+    """
+    return (
+        f"Run `rubrica validate --run {run_root} --stage survey` and `rubrica validate "
+        f"--run {run_root} --stage triage-seal` and repair what they name; if both are "
+        "clean, this is a rubrica bug, not a defect in this run (the traceback is on stderr)"
+    )
+
+
+def _crash_finding(artifact: Path, command: str, exc: BaseException, layer: str, advice: str):
+    """One finding-shaped line for an exception nothing named.
+
+    Shared by main()'s catch-all and the backstops of the blocks before it, so
+    the "<command> raised <Exc>: <msg>" wording lives in one place. The message is
+    folded onto one line, because the contract is one finding per line on stdout
+    and an exception's text is free to hold a newline.
+    """
+    detail = " ".join(str(exc).splitlines())
+    message = f"{command} raised {type(exc).__name__}: {detail}. {advice}"
+    return Finding(artifact, layer, "", message)
+
+
+def _usage_crash(command: str, exc: BaseException) -> int:
+    """The backstop for a pre-net block that read nothing a stage wrote.
+
+    `survey` and `intake --input` read a corpus and the command line. An
+    exception nothing named there cannot be a stage defect -- no stage produced
+    their input -- so it exits 2, on stderr, with stdout left empty: a 1 would
+    send whoever reads it looking for a stage to repair, and none exists.
+    """
+    traceback.print_exc(file=sys.stderr)
+    print(
+        f"error: {command} raised {type(exc).__name__}: {exc}; "
+        "no stage wrote what this command read",
+        file=sys.stderr,
+    )
+    return USAGE
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -565,6 +634,13 @@ def main(argv: list[str] | None = None) -> int:
         # usage error or a misconfigured harness -- there is no stage to send
         # a finding back to.
         #
+        # That is also why its last `except Exception` exits 2 rather than 1.
+        # The block sits before main()'s try, so an exception nothing named
+        # used to escape main() altogether: exit 1, empty stdout, and main() not
+        # returning an int. "A stage defect must never surface as 2" cannot be
+        # broken here, because no stage wrote anything survey reads; a 1 would
+        # send its reader looking for a stage to repair when none exists.
+        #
         # A blank --corpus or --runs-dir is refused here, before Path() sees
         # it (see _refuse_blank): a blank --corpus would silently catalogue
         # whatever folder the caller happened to be in, $HOME or a repository
@@ -597,9 +673,13 @@ def main(argv: list[str] | None = None) -> int:
             # artifact some other way (a corpus root's own name, say). Survey
             # sits outside main()'s catch-all, so without this it was a
             # traceback with exit 1 and empty stdout. `2`, not `1`: no stage
-            # exists to repair a corpus survey could not name.
+            # exists to repair a corpus survey could not name. Kept ahead of
+            # the generic backstop below because it names the problem, which
+            # that one cannot.
             print(f"error: survey met text it cannot write as UTF-8: {exc}", file=sys.stderr)
             return USAGE
+        except Exception as exc:
+            return _usage_crash("survey", exc)
         print(run.root)
         return CLEAN
 
@@ -649,6 +729,27 @@ def main(argv: list[str] | None = None) -> int:
             except (UsageError, ArtifactError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
+            except Exception as exc:
+                # The last resort, for an exception nothing above named. This
+                # block sits before main()'s try, so such an exception used to
+                # escape main() altogether: exit 1, empty stdout. It exits 1
+                # still, but with one `[backstop]` line against the run folder,
+                # and 1 rather than survey's 2 on purpose: admit_from_triage reads
+                # the triage record `triage-seal` assembled from stage-written
+                # parts, so the likely cause is a stage defect, and a stage defect
+                # must never surface as 2. The line says it may be a rubrica bug
+                # instead, because nothing here can tell the two apart. Every
+                # named failure keeps its own, better message; a test that sees
+                # `[backstop]` treats it as a crash still to be named.
+                traceback.print_exc(file=sys.stderr)
+                root = Path(args.run)
+                return _report(
+                    [
+                        _crash_finding(
+                            root, "intake --run", exc, BACKSTOP_LAYER, _backstop_advice(root)
+                        )
+                    ]
+                )
             if findings:
                 print(format_findings(findings))
                 return FINDINGS
@@ -660,6 +761,8 @@ def main(argv: list[str] | None = None) -> int:
         # really is a usage error or a misconfigured harness -- there is no
         # stage to send a finding back to. OSError covers the FileNotFoundError
         # for a missing input and the FileExistsError for a run id collision.
+        # For the same reason its last `except Exception` exits 2, as survey's
+        # does, rather than escaping main() with exit 1 and empty stdout.
         try:
             missing = [
                 flag
@@ -687,6 +790,19 @@ def main(argv: list[str] | None = None) -> int:
         except (UsageError, ArtifactError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return USAGE
+        except UnicodeError as exc:
+            # Backstop only: intake() refuses a non-UTF-8 --target-name or
+            # --target-interface before minting, so this is for a surrogate
+            # reaching the manifest some other way (an input's own file name on
+            # Linux, say). intake sits outside main()'s catch-all, so without
+            # this it was a traceback with exit 1 and empty stdout. `2`, not
+            # `1`: no stage exists to repair what a person passed on the
+            # command line. Ahead of the generic backstop below, which cannot
+            # name the problem the way this does.
+            print(f"error: intake met text it cannot write as UTF-8: {exc}", file=sys.stderr)
+            return USAGE
+        except Exception as exc:
+            return _usage_crash("intake --input", exc)
         print(run.root)
         return CLEAN
 
@@ -700,6 +816,11 @@ def main(argv: list[str] | None = None) -> int:
         # failure shape: check_acceptance's findings, repairable by
         # manufacturing the file again, so it is handled after the try like
         # admit_from_triage's findings are.
+        #
+        # Its last `except Exception` is intake --run's, for intake --run's
+        # reason: it parses 00-triage.json, which a stage's parts assembled, so
+        # an exception nothing named exits 1 with one `[backstop]` line against
+        # the run folder rather than 2 -- a stage defect must never surface as 2.
         try:
             run = _run_dir(args.run)
             findings = triage.adopt_projection(
@@ -711,6 +832,16 @@ def main(argv: list[str] | None = None) -> int:
         except (UsageError, ArtifactError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return USAGE
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            root = Path(args.run)
+            return _report(
+                [
+                    _crash_finding(
+                        root, "adopt-projection", exc, BACKSTOP_LAYER, _backstop_advice(root)
+                    )
+                ]
+            )
         if findings:
             print(format_findings(findings))
             return FINDINGS
@@ -1202,16 +1333,18 @@ def main(argv: list[str] | None = None) -> int:
         # docstring says it closed, and main() stopped returning an int at all.
         # diff-runs' run-shaped argument is --a, and "." is the last resort so
         # this line can never be the thing that fails.
+        #
+        # The layer stays "internal" here, not BACKSTOP_LAYER: every subcommand
+        # reaching this handler reads a run a stage wrote, and the tests that
+        # pin this line pin that label. Only the wording is shared.
         return _report(
             [
-                Finding(
+                _crash_finding(
                     Path(getattr(args, "run", None) or getattr(args, "a", ".")),
+                    args.command,
+                    exc,
                     "internal",
-                    "",
-                    f"{args.command} raised {type(exc).__name__}: {exc}. An artifact in this run "
-                    "is malformed in a way layer 1 must reject first; run `rubrica validate "
-                    "--stage <stage>` for the stages this run has reached and repair the "
-                    "artifact it names",
+                    _CATCH_ALL_ADVICE,
                 )
             ]
         )

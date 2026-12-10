@@ -3021,41 +3021,54 @@ guard, if this is ever paid down, is a test asserting that the site lists and th
 generic walk agree on the golden world model — which stays true as sites are
 added, where a count of them does not.
 
-### `survey`, `intake` and `adopt-projection` sit outside the exception net
+### `survey`, `intake` and `adopt-projection` sat outside the exception net — closed
 
 `cli.py` wraps its subcommand dispatch in a catch-all that converts an
 unexpected exception into a finding-shaped exit 1, precisely so that no
 subcommand can exit 1 with empty stdout. Three blocks return before that `try`
 begins, each with its own narrower catch for `UsageError`, `ArtifactError` and
-`OSError`.
+`OSError`. Until this was closed, an unexpected exception in any of the three
+escaped `main()` altogether: exit 1, empty stdout, and `main()` not returning an
+int — measured on all four paths (`survey`, `intake --input`, `intake --run`,
+`adopt-projection`) by making the function each one calls raise `RuntimeError`.
 
-So an unexpected exception in one of the three exits 1 with empty stdout — the
-exact mode the net was added to close.
+**Closed by a last `except Exception` after each block's narrow catch, not by
+moving the blocks inside the net.** The net's line would have named the wrong
+thing: for `survey` and `intake --input` the folder the command was run from,
+since neither has a run yet, and for all four the advice to repair whichever
+artifact `validate` names. The blocks stay where they are; every named catch
+before the new one keeps its own message, including the two `UnicodeError`
+catches, which must stay ahead of it because `UnicodeError` would otherwise land
+there. The traceback goes to stderr in every case.
 
-Parked because the crash surface is genuinely small and the placement is
-deliberate. Slug generation cannot emit an unsafe segment, and IO raises
-`OSError`, which is caught.
+**The exit splits two and one, and the split is the ruling.**
 
-**The second of the two triggers this entry named has since fired, for
-`adopt-projection` only.** The reasoning above rested on all three blocks
-reading paths a human or an orchestrator supplied rather than artifacts a stage
-wrote — so a failure there was a usage error, with no stage to send a finding
-back to. That is no longer true of `adopt-projection`: it parses
-`00-triage.json`, `00-catalogue.json` and `00-adoptions.json`, and it now
-returns findings rather than only raising. The two container-shape defects that
-path can reach — a triage record or a catalogue that is readable JSON but not an
-object — were closed where they arise, each returning a `Finding` naming the
-artifact it came from instead of an `AttributeError`; before that, a
-`00-triage.json` holding `null` exited 1 with empty stdout, verbatim the mode the
-net exists to close.
+- `survey` and `intake --input` exit **2**, with `error: <command> raised
+  <Exc>: <msg>; no stage wrote what this command read` on stderr and nothing on
+  stdout. They read a corpus and the command line. No stage wrote any of it, so
+  "a stage defect must never surface as 2" cannot be broken here, and a 1 would
+  send its reader looking for a stage to repair when none exists.
+- `intake --run` and `adopt-projection` exit **1**, with exactly one finding on
+  stdout against the run folder, under the layer `backstop`. They read
+  `00-triage.json`, which `triage-seal` assembled from parts a stage wrote, and
+  most of the crashes this path has had were exactly that kind of malformed
+  content — so a blanket 2 would break "a stage defect must never surface as 2"
+  for the common case. The line does not claim to know which it is: it names the
+  command and the exception, tells the reader to run `rubrica validate --stage
+  survey` and `--stage triage-seal`, and says that if both are clean this is a
+  rubrica bug. A wrong 1 here costs little, because `rb-orchestrate` never runs
+  these commands and so no automatic retry is spent on it.
 
-Still live, and still parked, because the *placement* is unchanged: those are
-the two defects that were measured, not a proof that the path has no others, and
-any further unexpected exception inside `adopt-projection` exits 1 with empty
-stdout exactly as before. What would close it is moving the block inside the
-net — which means giving the three a finding-shaped exit for genuine usage errors
-too, a wider change than this entry's cost justifies. The first trigger, a
-fourth block, has not fired: there are still three.
+**The backstop must not hide the next crash, and the label is what stops it.**
+A backstop line satisfies "exit 1, stdout not empty", which is all
+`tests/unit/test_malformed_artifact_exits.py` used to assert of `intake --run`
+and `adopt-projection` — so, left there, the net would have turned every future
+crash in its mutations green. Those two tests now also fail on any `[backstop]`
+line. The label is its own rather than `internal` because intake already reports
+deliberate, named findings under `internal`, and matching on message text breaks
+on the first rewording. Measured once: with the named `root_index` guard removed,
+two mutations reached the backstop and both went red. Every named fix that
+predates the net is kept; each says more than a backstop line can.
 
 ### The catch-all blames the artifact, and names the wrong run for `diff-runs`
 

@@ -635,3 +635,162 @@ def _is_case_sensitive(directory):
         return not (directory / "CASE-PROBE").exists()
     finally:
         probe.unlink()
+
+
+@pytest.mark.parametrize(
+    "which,payload",
+    [
+        *[(w, p) for w in ("catalogue", "triage") for p in ("null", "[]", "7", '"hi"')],
+        ("catalogue", '{"candidates": 5}'),
+        ("triage", '{"dispositions": "x"}'),
+    ],
+)
+def test_intake_run_reports_a_non_object_catalogue_or_triage_record(
+    tmp_path, which, payload, capsys
+):
+    """check_triage lets these shapes through, and admit_from_triage once
+    crashed on them with AttributeError/TypeError: exit 1 with empty stdout,
+    the one failure the exit-code contract forbids.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    path = getattr(run, which)
+    path.write_text(payload, encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.strip()
+    assert path.name in out
+    other = run.triage if which == "catalogue" else run.catalogue
+    assert other.name not in out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+@pytest.mark.parametrize("entry", [7, None, "", ["a"]])
+def test_intake_run_reports_a_corpus_roots_entry_that_is_not_a_non_empty_string(
+    tmp_path, entry, capsys
+):
+    """`Path(7)` once raised TypeError out of main() -- exit 1 with empty
+    stdout -- and `Path("")` silently became the current folder. Each is
+    refused like a missing corpus_roots: a finding against the catalogue on
+    stdout, before anything is created.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    catalogue = json.loads(run.catalogue.read_text(encoding="utf-8"))
+    catalogue["request"]["corpus_roots"] = [entry]
+    run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out.strip()
+    assert "Traceback" not in captured.out + captured.err
+    assert run.catalogue.name in captured.out
+    assert "/request/corpus_roots/0" in captured.out
+    assert repr(entry) in captured.out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+def _drop(key):
+    return lambda c: c.pop(key)
+
+
+def _set(key, value):
+    return lambda c: c.__setitem__(key, value)
+
+
+@pytest.mark.parametrize(
+    "mutate,field",
+    [
+        (_drop("kind"), "kind"),
+        (_drop("path"), "path"),
+        (_set("kind", 7), "kind"),
+        (_set("path", ["api.json"]), "path"),
+        # The toy run admits only corpus candidates, so the projection and
+        # container_element shapes are reached by relabelling one.
+        (_set("origin", "projection"), "provenance"),
+        (_set("origin", "container_element"), "container"),
+        (
+            lambda c: c.update(origin="container_element", container={"candidate_id": "x"}),
+            "json_pointer",
+        ),
+    ],
+)
+def test_intake_run_reports_an_admitted_candidate_missing_a_field_materialise_reads(
+    tmp_path, mutate, field, capsys
+):
+    """materialise indexes these fields with plain subscripts, and a catalogue
+    entry missing one once raised KeyError out of main(): exit 1 with empty
+    stdout, the one failure the exit-code contract forbids.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    catalogue = json.loads(run.catalogue.read_text(encoding="utf-8"))
+    (candidate,) = [c for c in catalogue["candidates"] if c["candidate_id"] == "api-json"]
+    mutate(candidate)
+    run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.strip()
+    assert run.catalogue.name in out
+    assert "'api-json'" in out
+    assert field in out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "container_id,pointer,expect,names",
+    [
+        # A malformed pointer is survey's defect: named by catalogue and candidate.
+        ("api-json", "paths", "not a JSON pointer", ["00-catalogue.json", "'api-json'"]),
+        # The corpus changed since survey: named by the container file.
+        ("api-json", "/no/such/element", "no longer resolves", ["api.json", "re-run survey"]),
+        # notes.md is markdown, so parsing it as the container's JSON fails.
+        ("notes-md", "", "not valid JSON", ["notes.md", "re-run survey"]),
+    ],
+)
+def test_intake_run_refuses_a_container_element_it_cannot_resolve(
+    tmp_path, container_id, pointer, expect, names, capsys
+):
+    """A container edited in the corpus after survey once made materialise raise
+    ValueError, TypeError or JSONDecodeError out of main(): exit 1 with empty
+    stdout, the one failure the exit-code contract forbids. The owner ruled
+    each is exit 2, naming the file: no stage re-dispatch can repair a corpus
+    that changed after survey, so a human re-runs survey.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    catalogue = json.loads(run.catalogue.read_text(encoding="utf-8"))
+    (candidate,) = [c for c in catalogue["candidates"] if c["candidate_id"] == "api-json"]
+    candidate.update(
+        origin="container_element",
+        container={"candidate_id": container_id, "json_pointer": pointer},
+    )
+    run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert "Traceback" not in captured.err
+    assert expect in captured.err
+    for name in names:
+        assert name in captured.err
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()

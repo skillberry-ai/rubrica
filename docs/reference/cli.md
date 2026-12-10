@@ -97,6 +97,11 @@ rubrica survey \
 # runs/run-20260806-123005
 ```
 
+An unexpected error — one none of the cases above names — exits 2, with the
+traceback and `error: survey raised <error>: <message>; no stage wrote what this
+command read` on stderr and nothing on stdout: no stage wrote anything `survey`
+reads, so there is no stage to send a finding back to.
+
 ### `rubrica intake`
 
 Mints a run directly from hand-picked inputs, or admits whatever a triage
@@ -109,6 +114,8 @@ optional `--max-rounds MAX_ROUNDS` / `--max-scenarios MAX_SCENARIOS` (default
 2 and 128). No corpus, no catalogue, no triage record, no gate 0.
 `--target-interface` means what it means under `survey` above, and is
 free text here for the same reason.
+A `--target-name` or `--target-interface` that is not valid UTF-8 is refused
+at exit 2, naming the flag, before the run is minted, so nothing is left on disk.
 
 `--run PATH` path: mints the manifest from the catalogue and triage record at
 that run instead — the five flags above are illegal alongside it, since the
@@ -117,6 +124,23 @@ catalogue already carries their equivalents.
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
 exit 1 instead.
+
+On `--run`, an admitted container element whose container file is no longer
+valid JSON, whose pointer no longer resolves in that file, or whose pointer is
+not a JSON pointer at all is exit 2, checked before anything is written: the
+error names the container file (or, for a malformed pointer, the catalogue and
+the candidate). The corpus changed after `survey`, or `survey` recorded it
+wrong, so no stage re-dispatch can fix it; re-run `survey`. A source file
+deleted after `survey` is exit 2 for the same reason.
+
+On `--run`, every admitted candidate's bytes are also compared with the
+`sha256` the catalogue recorded for it, before anything is written: a file
+edited since `survey` — or a container element edited in place, whose pointer
+still resolves — is exit 2, naming the file and both digests. Gate 0 approved
+the bytes the catalogue hashed, and `check-refs` cannot catch the difference
+later, because it compares `00-inputs/` against the manifest intake wrote from
+the edited bytes. Re-run `survey`; for a projection, adopt it again with
+`adopt-projection`.
 
 Before copying anything, intake works out the name each input will be stored
 under in `00-inputs/` and refuses the whole intake if two of those names are
@@ -139,6 +163,14 @@ rubrica intake \
 # Once 00-triage.json exists and human gate 0 has held:
 rubrica intake --run runs/run-20260806-123005
 ```
+
+An unexpected error — one none of the cases above names — exits 2 on `--input`,
+with the traceback and `error: intake --input raised …; no stage wrote what this
+command read` on stderr, and 1 on `--run`, with the traceback on stderr and one
+`[backstop]` finding against the run folder on stdout telling you to run
+`rubrica validate --stage survey` and `--stage triage-seal` (if both are clean,
+it is a rubrica bug). `--run` gets the 1 because the triage record it reads was
+assembled from what a stage wrote.
 
 ### `rubrica adopt-projection`
 
@@ -178,6 +210,10 @@ for every admitted input before it copies anything.
 rubrica adopt-projection --run runs/run-20260806-123005 \
   --projection proj-001 --file path/to/manufactured-tool-schema.json
 ```
+
+An unexpected error — one none of the cases above names — exits 1 as `intake
+--run`'s does, for its reason: the traceback on stderr, and one `[backstop]`
+finding against the run folder on stdout naming the two `validate` stages to run.
 
 ## Checking
 
