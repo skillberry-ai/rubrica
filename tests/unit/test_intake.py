@@ -668,3 +668,55 @@ def test_intake_run_reports_a_non_object_catalogue_or_triage_record(
     assert other.name not in out
     assert not run.manifest.exists()
     assert not run.inputs_dir.exists()
+
+
+def _drop(key):
+    return lambda c: c.pop(key)
+
+
+def _set(key, value):
+    return lambda c: c.__setitem__(key, value)
+
+
+@pytest.mark.parametrize(
+    "mutate,field",
+    [
+        (_drop("kind"), "kind"),
+        (_drop("path"), "path"),
+        (_set("kind", 7), "kind"),
+        (_set("path", ["api.json"]), "path"),
+        # The toy run admits only corpus candidates, so the projection and
+        # container_element shapes are reached by relabelling one.
+        (_set("origin", "projection"), "provenance"),
+        (_set("origin", "container_element"), "container"),
+        (
+            lambda c: c.update(origin="container_element", container={"candidate_id": "x"}),
+            "json_pointer",
+        ),
+    ],
+)
+def test_intake_run_reports_an_admitted_candidate_missing_a_field_materialise_reads(
+    tmp_path, mutate, field, capsys
+):
+    """materialise indexes these fields with plain subscripts, and a catalogue
+    entry missing one once raised KeyError out of main(): exit 1 with empty
+    stdout, the one failure the exit-code contract forbids.
+    """
+    from rubrica import cli
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    catalogue = json.loads(run.catalogue.read_text(encoding="utf-8"))
+    (candidate,) = [c for c in catalogue["candidates"] if c["candidate_id"] == "api-json"]
+    mutate(candidate)
+    run.catalogue.write_text(json.dumps(catalogue), encoding="utf-8")
+
+    code = cli.main(["intake", "--run", str(run.root)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.strip()
+    assert run.catalogue.name in out
+    assert "'api-json'" in out
+    assert field in out
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()

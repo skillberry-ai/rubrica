@@ -457,6 +457,35 @@ def _container_path(candidate: dict, run: RunPaths) -> Path:
     )
 
 
+def _materialise_field_problems(candidate: dict) -> list[str]:
+    """Why `materialise` could not read this candidate, one phrase per field.
+
+    Mirrors exactly the subscripts materialise and _container_path perform, so
+    that admit_from_triage can report them before anything is created rather
+    than let a KeyError escape. Empty means materialise can index everything.
+    """
+    problems = []
+    if not isinstance(candidate.get("kind"), str):
+        problems.append(f"has a missing or non-string kind {candidate.get('kind')!r}")
+    origin = candidate.get("origin")
+    if origin == "container_element":
+        container = candidate.get("container")
+        if not isinstance(container, dict):
+            problems.append(f"has a missing or non-object container {container!r}")
+        else:
+            for key in ("candidate_id", "json_pointer"):
+                if not isinstance(container.get(key), str):
+                    problems.append(
+                        f"has a missing or non-string container {key} {container.get(key)!r}"
+                    )
+        return problems
+    if not isinstance(candidate.get("path"), str):
+        problems.append(f"has a missing or non-string path {candidate.get('path')!r}")
+    if origin == "projection" and not isinstance(candidate.get("provenance"), dict):
+        problems.append(f"has a missing or non-object provenance {candidate.get('provenance')!r}")
+    return problems
+
+
 def materialise(run: RunPaths, *, candidate: dict, source_root: Path, artifact_id: str) -> dict:
     """Put one admitted candidate into 00-inputs/ and describe it for the manifest.
 
@@ -862,6 +891,25 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     ]
     if root_findings:
         return root_findings
+
+    # materialise (and _container_path) index `kind`, `path`, `provenance` and
+    # `container` with plain subscripts, and an admitted catalogue entry missing
+    # one was measured to raise KeyError straight out of main(): exit 1 with
+    # empty stdout, the shape the exit-code contract forbids. Same reasoning and
+    # placement as the root_index check above -- before the mkdir, one finding
+    # per candidate, against the catalogue where the defect lives.
+    field_findings = [
+        Finding(
+            run.catalogue,
+            "internal",
+            "/candidates",
+            f"admitted candidate {candidate.get('candidate_id')!r} {problem}",
+        )
+        for candidate in admitted
+        for problem in _materialise_field_problems(candidate)
+    ]
+    if field_findings:
+        return field_findings
 
     # Before the mkdir, exactly like the corpus_roots check just above and for
     # the same reason: a catalogue this function cannot mint a manifest from
