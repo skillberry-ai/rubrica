@@ -1501,3 +1501,133 @@ def test_the_run_and_job_endpoints_read_jobs_through_the_locked_view(console, ru
         status, _, body = _req(port, "GET", "/api/jobs/job-view-1", token=None)
     assert status == 200 and seen == ["job-view-1"]
     assert json.loads(body)["cost"] == 0.5
+
+
+# -- every request field is type-checked by name -----------------------------------
+
+# Only a missing key, null or "" is blank. `x or default` read `0`, `false` and `[]`
+# as blank too (a silent default model), and `.strip()` on a list or number was a 500.
+_WRONG_TYPES = [["x"], 5, 0, False, {}]
+_TYPE_WORDS = {list: b"a list", int: b"a number", bool: b"a boolean", dict: b"an object"}
+
+
+def _no_dispatch(monkeypatch) -> list:
+    seen: list = []
+    monkeypatch.setattr(Console, "run_step", lambda self, *a, **k: seen.append(a) or 1 / 0)
+    monkeypatch.setattr(Console, "run_to_gate", lambda self, *a, **k: seen.append(a) or 1 / 0)
+    return seen
+
+
+@pytest.mark.parametrize("route", ["steps/extract/run", "run-to-gate"])
+@pytest.mark.parametrize("field", ["model", "effort", "agents"])
+@pytest.mark.parametrize("value", _WRONG_TYPES, ids=repr)
+def test_a_wrong_typed_option_is_a_409_naming_it_and_dispatches_nothing(
+    console, run, monkeypatch, route, field, value
+):
+    seen = _no_dispatch(monkeypatch)
+    with _serving(console) as port:
+        status, _, body = _req(port, "POST", f"/api/runs/{run.root.name}/{route}", {field: value})
+    assert status == 409, body
+    assert f"{field} is ".encode() + _TYPE_WORDS[type(value)] + b", not a string" in body
+    assert seen == []
+
+
+@pytest.mark.parametrize("route", ["steps/extract/run", "run-to-gate"])
+def test_trimmed_good_options_reach_the_dispatch(console, run, monkeypatch, route):
+    from rubrica_console.jobs import Options
+
+    seen: list[Options] = []
+
+    def record(self, *args, **kwargs):
+        seen.append(next(a for a in args if isinstance(a, Options)))
+        raise console_server.ConsoleError("recorded")
+
+    monkeypatch.setattr(Console, "run_step", record)
+    monkeypatch.setattr(Console, "run_to_gate", record)
+    body = {"model": "  some-model  ", "effort": " high ", "agents": " roster.json "}
+    with _serving(console) as port:
+        status, _, _ = _req(port, "POST", f"/api/runs/{run.root.name}/{route}", body)
+    assert status == 409
+    [opts] = seen
+    assert (opts.model, opts.effort, opts.agents) == ("some-model", "high", "roster.json")
+
+
+@pytest.mark.parametrize("body", [{}, {"model": None}, {"model": ""}, {"model": "   "}])
+def test_a_blank_model_is_the_default_and_blank_agents_is_none(bare_console, body):
+    opts = console_server._opts(bare_console, {**body, "agents": "  "})
+    assert opts.model == bare_console.defaults.model.strip()
+    assert opts.agents is None
+
+
+@pytest.mark.parametrize("value", _WRONG_TYPES, ids=repr)
+def test_the_credentials_test_refuses_a_wrong_typed_model(cred_console, monkeypatch, value):
+    from rubrica_console import credentials
+
+    seen: list = []
+    monkeypatch.setattr(credentials, "test", lambda *a, **k: seen.append(a) or {"ok": True})
+    with _serving(cred_console) as port:
+        status, _, body = _req(port, "POST", "/api/credentials/test", {"model": value})
+    assert status == 409, body
+    assert b"model is " + _TYPE_WORDS[type(value)] + b", not a string" in body
+    assert seen == []
+
+
+def test_the_credentials_test_trims_a_good_model(cred_console, monkeypatch):
+    from rubrica_console import credentials
+
+    seen: list = []
+    monkeypatch.setattr(cred_console.credentials, "load", lambda: "creds")
+    monkeypatch.setattr(credentials, "test", lambda *a, **k: seen.append(a) or {"ok": True})
+    with _serving(cred_console) as port:
+        status, _, _ = _req(port, "POST", "/api/credentials/test", {"model": " m-1 "})
+    assert status == 200
+    assert seen == [("creds", "m-1")]
+
+
+@pytest.mark.parametrize(
+    ("route", "field"),
+    [
+        ("steps/extract/accept", "note"),
+        ("gates/3/approve", "note"),
+        ("gates/3/feedback", "note"),
+        ("stop-rounds", "note"),
+        ("decide", "note"),
+        ("waive", "check"),
+        ("waive", "subject"),
+        ("waive", "remedy"),
+        ("waive", "reason"),
+        ("set-limit", "reason"),
+        ("delete", "confirm"),
+    ],
+)
+@pytest.mark.parametrize("value", [["x"], 5, {}], ids=repr)
+def test_a_wrong_typed_text_field_is_a_409_naming_it(console, run, route, field, value):
+    good = {"note": "n", "check": "c", "subject": "s", "remedy": "r", "reason": "r"}
+    good["limits"] = {"max_scenarios": 4}
+    with _serving(console) as port:
+        status, _, body = _req(
+            port, "POST", f"/api/runs/{run.root.name}/{route}", {**good, field: value}
+        )
+    assert status == 409, body
+    assert f"{field} is ".encode() + _TYPE_WORDS[type(value)] + b", not a string" in body
+    assert run.root.exists()
+
+
+@pytest.mark.parametrize("limits", [[], 0, False], ids=repr)
+def test_set_limit_with_falsy_non_object_limits_names_the_type(console, run, limits):
+    with _serving(console) as port:
+        status, _, body = _req(
+            port, "POST", f"/api/runs/{run.root.name}/set-limit", {"limits": limits, "reason": "r"}
+        )
+    assert status == 409, body
+    assert b"limits must be an object" in body
+
+
+@pytest.mark.parametrize("field", ["include", "exclude"])
+@pytest.mark.parametrize("value", ["src", 5, {"a": 1}], ids=repr)
+def test_expand_refuses_include_or_exclude_that_is_not_a_list(console, tmp_path, field, value):
+    body = {"include": [str(tmp_path)], field: value}
+    with _serving(console, root=tmp_path) as port:
+        status, _, data = _req(port, "POST", "/api/fs/expand", body)
+    assert status == 409, data
+    assert f"{field} is a".encode() in data and b"not a list" in data

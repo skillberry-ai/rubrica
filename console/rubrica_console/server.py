@@ -204,15 +204,61 @@ def _budget(raw: object) -> str | None:
     return text[:-2] if text.endswith(".0") else text
 
 
+def _type_name(value: object) -> str:
+    """A JSON value's type in the words a request's author used: `list`, not `list[str]`."""
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "an object"
+    if isinstance(value, str):
+        return "a string"
+    return f"a {type(value).__name__}"
+
+
+def _text(body: dict, name: str) -> str:
+    """A request field that must be a string, as given; missing or null is "".
+
+    Checked by name because the page always sends strings but a scripted call need
+    not: a list note reached `" ".join(note.split())` as an AttributeError, so a 500
+    with a traceback, and a list `check` reached the `waive` argv. Not trimmed here:
+    each consumer already decides what whitespace means for its own field.
+    """
+    raw = body.get(name)
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ConsoleError(f"{name} is {_type_name(raw)}, not a string")
+    return raw
+
+
+def _choice(body: dict, name: str) -> str | None:
+    """A trimmed string field, or None when it is blank.
+
+    Only a missing key, null, or a string that trims to nothing counts as blank.
+    `body.get(name) or default` also read `0`, `false` and `[]` as blank, so a
+    wrong-typed model silently dispatched with the default one; and `.strip()` on
+    a list or a number raised, which answered 500. Refused by type instead, as
+    `_budget` does.
+    """
+    text = _text(body, name).strip()
+    return text or None
+
+
 def _opts(console: Console, body: dict) -> Options:
-    effort = body.get("effort") or console.defaults.effort
+    effort = _choice(body, "effort") or console.defaults.effort
     if effort not in validate.manifest_stage_efforts():
         raise ConsoleError(f"effort must be one of {validate.manifest_stage_efforts()}")
     budget = _budget(body.get("budget"))
-    model = (body.get("model") or console.defaults.model).strip()
+    model = _choice(body, "model") or console.defaults.model.strip()
     if not model or any(c.isspace() for c in model):
         raise ConsoleError("a model id has no spaces")
-    return Options(model=model, effort=effort, budget=budget, agents=body.get("agents") or None)
+    # Checked here too: `jobs` hands `str(opts.agents)` to `rubrica smoke`, so a
+    # list became the roster path "['a']" and failed later as "no such file".
+    return Options(model=model, effort=effort, budget=budget, agents=_choice(body, "agents"))
 
 
 def _is_continuation(byte: int) -> bool:
@@ -691,8 +737,18 @@ class Handler(BaseHTTPRequestHandler):
             # Case-blind like survey, so `.GIT` is skipped as `.git` is.
             return not name.startswith(".") or (hidden and not survey._is_vcs_name(name))
 
-        include = [inside(p) for p in body.get("include") or []]
-        exclude = {inside(p).resolve() for p in body.get("exclude") or []}
+        def paths(name: str) -> list:
+            # A list or nothing: `or []` iterated a string's characters, each one
+            # resolved against the working directory, and a number raised (a 500).
+            raw = body.get(name)
+            if raw is None:
+                return []
+            if not isinstance(raw, list):
+                raise ConsoleError(f"{name} is {_type_name(raw)}, not a list")
+            return raw
+
+        include = [inside(p) for p in paths("include")]
+        exclude = {inside(p).resolve() for p in paths("exclude")}
 
         def excluded(path: Path) -> bool:
             resolved = path.resolve()
@@ -878,7 +934,8 @@ class Handler(BaseHTTPRequestHandler):
             elif action == ["clear"]:
                 store.clear()
             elif action == ["test"]:
-                model = (body.get("model") or self.console.defaults.model).strip()
+                # The same blank rule as `_opts`, so a list model is a 409, not a 500.
+                model = _choice(body, "model") or self.console.defaults.model.strip()
                 result = credentials.test(store.load(), model)
                 return self._json(HTTPStatus.OK, result)
             else:
@@ -907,37 +964,45 @@ class Handler(BaseHTTPRequestHandler):
         if len(seg) < 4 or seg[:2] != ["api", "runs"]:
             raise ConsoleError("no such API path")
         name, action = seg[2], seg[3:]
+        # Every free-text field goes through `_text`: `jobs._note` calls `.split()` on
+        # a note, so a list or a number there answered 500, and a non-string `check`
+        # or `subject` reached the `waive` argv unchecked.
         if action == ["delete"]:
-            c.delete_run(name, body.get("confirm", ""))
+            c.delete_run(name, _text(body, "confirm"))
             return self._json(HTTPStatus.OK, {"deleted": name})
         if len(action) == 3 and action[0] == "steps" and action[2] in ("run", "repair"):
             job = c.run_step(name, action[1], _opts(c, body), repair=action[2] == "repair")
         elif len(action) == 3 and action[0] == "steps" and action[2] == "accept":
-            job = c.accept(name, action[1], body.get("note", ""))
+            job = c.accept(name, action[1], _text(body, "note"))
         elif action == ["run-to-gate"]:
             job = c.run_to_gate(name, _opts(c, body))
         elif len(action) == 3 and action[0] == "gates" and action[2] == "approve":
-            job = c.approve_gate(name, self._gate_number(action[1]), body.get("note", ""))
+            job = c.approve_gate(name, self._gate_number(action[1]), _text(body, "note"))
         elif len(action) == 3 and action[0] == "gates" and action[2] == "feedback":
-            job = c.gate_feedback(name, self._gate_number(action[1]), body.get("note", ""))
+            job = c.gate_feedback(name, self._gate_number(action[1]), _text(body, "note"))
         elif action == ["stop-rounds"]:
-            job = c.stop_rounds(name, body.get("note", ""))
+            job = c.stop_rounds(name, _text(body, "note"))
         elif action == ["decide"]:
-            job = c.decide(name, body.get("note", ""))
+            job = c.decide(name, _text(body, "note"))
         elif action == ["waive"]:
             job = c.waive(
                 name,
-                body.get("check", ""),
-                body.get("subject", ""),
-                body.get("remedy", ""),
-                body.get("reason", ""),
+                _text(body, "check"),
+                _text(body, "subject"),
+                _text(body, "remedy"),
+                _text(body, "reason"),
             )
         elif action == ["set-limit"]:
-            raw = body.get("limits") or {}
+            # Only a missing key or null means "no limits": `or {}` read `[]`, `0`
+            # and `false` as an empty object, so the refusal named no limit given
+            # rather than the wrong type.
+            raw = body.get("limits")
+            if raw is None:
+                raw = {}
             if not isinstance(raw, dict):
                 raise ConsoleError("limits must be an object of limit names to numbers")
             limits = {k: v for k, v in raw.items() if v not in (None, "")}
-            job = c.set_limit(name, limits, body.get("reason", ""))
+            job = c.set_limit(name, limits, _text(body, "reason"))
         else:
             raise ConsoleError("no such API path")
         return self._json(HTTPStatus.OK, c.view(job))
