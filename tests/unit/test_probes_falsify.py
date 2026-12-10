@@ -161,6 +161,30 @@ def test_count_cuts_only_the_edge_into_a_record_reached_by(toy_pack):
     assert held(out, b)
 
 
+def test_a_record_selected_again_after_its_deselection_is_a_probe_error(toy_pack):
+    """Deselecting i2 makes it a study, which reaches i3 and selects it again.
+
+    i3 goes first: cutting i1 -> i3 keeps "two builds", so it beats every other
+    edit. Then i2's change to study ties the cut into i2 at 0.5 and, being
+    earlier, wins; as a study, i2 reaches i3 through i2 -> i3.
+    """
+    g = _graph(
+        _item("i1", "study"),
+        _item("i2"),
+        _item("i3"),
+        edges=[("i1", "i2", "needs"), ("i1", "i3", "needs"), ("i2", "i3", "needs")],
+    )
+    reached = {"from": STUDY, "via": ["needs"], "path": "direct"}
+    a = fact("r1", kind="count", select={**BUILD, "reached_by": reached})
+    two_builds = fact("r2", kind="count", select=BUILD, min=2)
+    ctx = _ctx(toy_pack, a, two_builds)
+    assert held(g, a)
+    before = copy.deepcopy(g)
+    with pytest.raises(ProbeError, match="i3 is selected again after it was deselected"):
+        falsify(g, a, ctx)
+    assert g == before
+
+
 def test_a_candidate_the_parse_undoes_is_skipped(toy_pack):
     """`extra` comes from the id, so changing it comes back unchanged; only the drop is left."""
     g = _graph(_item("i1"), _item("x-i2"))
@@ -477,6 +501,14 @@ def test_conjure_makes_a_source_when_from_selects_nothing(toy_pack):
     assert _ids(g) == ["i1", "i2", "i3"]
     assert _fields(g, "i2")["kind"] == "study"
     assert _edges(g) == [("i2", "i3", "needs")]
+
+
+def test_conjure_refuses_an_id_already_in_use(tmp_path):
+    """Two records with one id would render as one file, and the selector would still pick it."""
+    pack = _edited_pack(tmp_path, "render_output.py", 'return f"{prefix}i{n}"', 'return "i1"')
+    g = _graph(_item("i1"))
+    with pytest.raises(ProbeError, match="'i1', an id the graph already has"):
+        _conjure(g, BUILD, _ctx(pack))
 
 
 def test_conjure_with_no_record_to_copy_is_a_probe_error(toy_pack):
