@@ -50,6 +50,29 @@ CLEAN, FINDINGS, USAGE = 0, 1, 2
 _FAIL_FAST_AFTER = 3
 # How a member's `error` starts when the console, not the dispatch, failed it.
 _CONSOLE_ERROR = "console error: "
+
+
+def _console_error(exc: BaseException) -> str:
+    """The message for a job or member the console, not the stage, failed.
+
+    Built on `_CONSOLE_ERROR` everywhere, because `_dispatch_members` matches that
+    prefix to keep the run's one repair attempt: a hand-typed copy could drift from it.
+    """
+    return f"{_CONSOLE_ERROR}{type(exc).__name__}: {exc}"
+
+
+def _could_not_save(what: str, exc: BaseException) -> str:
+    """The note said when the console could not save `what` (a record)."""
+    return f"the console could not save {what}: {type(exc).__name__}: {exc}"
+
+
+def _with_note(text: str, note: str | None) -> str:
+    """`text` with `note` appended in brackets, or `note` alone when `text` is empty."""
+    if not note:
+        return text
+    return f"{text} ({note})" if text else note
+
+
 # The `skill` line of dispatch-stage.sh's closing summary: the SKILL.md the prompt
 # named. Read back so `record-stage --skill` hashes that file rather than one the
 # console resolved on its own: the two once disagreed under
@@ -560,9 +583,7 @@ class Console:
             # is on disk, so it is taken off the run rather than marked HALTED.
             with self._lock:
                 self._jobs.pop(job.id, None)
-            raise ConsoleError(
-                f"the console could not save this job's record: {type(exc).__name__}: {exc}"
-            ) from exc
+            raise ConsoleError(_could_not_save("this job's record", exc)) from exc
         return job
 
     def run_step(self, name: str, step_id: str, opts: Options, *, repair: bool = False) -> Job:
@@ -681,7 +702,7 @@ class Console:
         except _Stop as stop:
             job.status, job.message = stop.status, stop.message
         except Exception as exc:  # a console bug must not leave a job "running"
-            job.status, job.message = HALTED, f"console error: {type(exc).__name__}: {exc}"
+            job.status, job.message = HALTED, _console_error(exc)
         finally:
             job.ended = time.time()
             with self._lock:
@@ -695,7 +716,7 @@ class Console:
             self._persist(job)
             job.status = self._run_recipe(job, step, opts, repair=job.repair)
         except Exception as exc:
-            job.status, job.message = HALTED, f"console error: {type(exc).__name__}: {exc}"
+            job.status, job.message = HALTED, _console_error(exc)
         finally:
             job.ended = time.time()
             with self._lock:
@@ -1134,8 +1155,11 @@ class Console:
                 self._run_member(job, member, argv, env)
             except Exception as exc:
                 member.status = HALTED
-                member.error = f"{_CONSOLE_ERROR}{type(exc).__name__}: {exc}"
-            self._save_member(job, member)
+                member.error = _console_error(exc)
+            # Said on the member rather than the job's message, which the job's own
+            # thread owns. The status is already set in memory, and the job's next
+            # save writes it.
+            member.error = _with_note(member.error, self._save(job, "its record"))
             self._maybe_fail_fast(job, keys)
 
     def _run_member(self, job: Job, member: Member, argv: list[str], env: dict) -> None:
@@ -1176,19 +1200,6 @@ class Console:
             member.status = CANCELLED
         else:
             member.status = SUCCEEDED if proc.returncode == 0 else HALTED
-
-    def _save_member(self, job: Job, member: Member) -> None:
-        """Save after a member ends; a failure is said on the member, never raised.
-
-        `_save_final`'s pattern, but the note goes on the member rather than the job's
-        message, which the job's own thread owns. The status is already set in memory,
-        and the job's next save writes it.
-        """
-        try:
-            self._persist(job)
-        except Exception as exc:
-            note = f"the console could not save its record: {type(exc).__name__}: {exc}"
-            member.error = f"{member.error} ({note})" if member.error else note
 
     def _maybe_fail_fast(self, job: Job, keys: list[str]) -> None:
         """Stop a fan-out whose first dispatches all failed without spending anything.
@@ -1263,6 +1274,19 @@ class Console:
         self._save_final(job)
         return job
 
+    def _save(self, job: Job, what: str) -> str | None:
+        """Save `job`'s record; return the could-not-save note on a failure, never raise.
+
+        Used where a job or member has already ended: its status is set in memory,
+        which is what unlocks the run, and a raise here would kill a worker thread for
+        nothing. The caller says the note on the field its own thread owns.
+        """
+        try:
+            self._persist(job)
+        except Exception as exc:
+            return _could_not_save(what, exc)
+        return None
+
     def _save_final(self, job: Job) -> None:
         """Save an ended job's record; a failure is said in its message, never raised.
 
@@ -1270,11 +1294,7 @@ class Console:
         has already set the final status and `ended` in memory, which is what unlocks
         the run; a raise here would kill a worker thread for nothing.
         """
-        try:
-            self._persist(job)
-        except Exception as exc:
-            note = f"the console could not save this job's record: {type(exc).__name__}: {exc}"
-            job.message = f"{job.message} ({note})" if job.message else note
+        job.message = _with_note(job.message, self._save(job, "this job's record"))
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:
         """Run a human's action synchronously: a few quick CLI calls, no model."""
@@ -1287,7 +1307,7 @@ class Console:
         except Exception as exc:  # a console bug must not leave a job "running"
             # Returned, not re-raised, as `_execute` does: the UI then shows the
             # message on the job instead of a bare 500.
-            return self._finish(job, HALTED, f"console error: {type(exc).__name__}: {exc}")
+            return self._finish(job, HALTED, _console_error(exc))
         return self._finish(job, SUCCEEDED, title)
 
     @staticmethod

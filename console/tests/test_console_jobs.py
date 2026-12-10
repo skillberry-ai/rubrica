@@ -637,7 +637,7 @@ def test_a_human_action_that_hits_an_unexpected_error_ends_halted_and_unlocks_th
     else:
         job = console.approve_gate(name, 1, "world model reads right")
     assert job.status == HALTED
-    assert "console error: FileNotFoundError" in job.message
+    assert f"{jobs_mod._CONSOLE_ERROR}FileNotFoundError" in job.message
     assert job.ended is not None
     assert console.active_job(name) is None
     # The run is unlocked: a second action is accepted and, with a working CLI, succeeds.
@@ -665,7 +665,7 @@ def test_a_human_action_whose_record_will_not_save_still_ends_and_unlocks(
     monkeypatch.setattr(console, "_persist", flaky)
     job = console.decide(name, "a note")
     assert job.status == HALTED
-    assert "console error: OSError: disk full" in job.message
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: disk full" in job.message
     assert console.active_job(name) is None
 
     # And when the closing save is the one that fails: the job still ends in memory.
@@ -679,7 +679,7 @@ def test_a_human_action_whose_record_will_not_save_still_ends_and_unlocks(
     job = console.decide(name, "another note")
     assert job.status == HALTED
     assert job.ended is not None
-    assert "console error: FileNotFoundError" in job.message
+    assert f"{jobs_mod._CONSOLE_ERROR}FileNotFoundError" in job.message
     assert "could not save this job's record: OSError: read-only lab" in job.message
     assert console.active_job(name) is None
     monkeypatch.setattr(console, "_persist", real)
@@ -775,7 +775,7 @@ def test_a_job_whose_running_save_fails_ends_halted_and_unlocks_the_run(
     job = _settle(console, started.id)
     assert errors == []
     assert job.status == HALTED
-    assert "console error: OSError: disk full" in job.message
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: disk full" in job.message
     assert job.ended is not None
     assert console.active_job(name) is None
     assert _calls(fake) == []
@@ -810,7 +810,7 @@ def test_a_chain_whose_running_and_closing_saves_fail_says_both_and_unlocks(
     assert errors == []
     assert job.status == HALTED
     assert job.ended is not None
-    assert "console error: OSError: disk full" in job.message
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: disk full" in job.message
     assert "could not save this job's record: OSError: read-only lab" in job.message
     assert console.active_job(name) is None
 
@@ -828,11 +828,20 @@ def _assert_members_halted_by_the_console(job, name: str, console) -> None:
     halted = [m for m in extract.values() if m.status == HALTED]
     assert halted
     for m in halted:
-        assert m.error.startswith("console error: OSError: "), m.error
+        assert m.error.startswith(f"{jobs_mod._CONSOLE_ERROR}OSError: "), m.error
     assert job.status == HALTED
-    assert "console error: OSError: " in job.message
+    assert f"{jobs_mod._CONSOLE_ERROR}OSError: " in job.message
     assert "no gate was run" in job.message
     assert console.active_job(name) is None
+
+
+def test_console_error_carries_the_prefix_dispatch_members_matches():
+    # `_dispatch_members` halts before any gate on `error.startswith(_CONSOLE_ERROR)`,
+    # which keeps the run's one repair; every site builds the message through
+    # `_console_error`, so a reword of the constant cannot half-apply.
+    message = jobs_mod._console_error(OSError("x"))
+    assert message.startswith(jobs_mod._CONSOLE_ERROR)
+    assert message == f"{jobs_mod._CONSOLE_ERROR}OSError: x"
 
 
 # `pytest`'s own thread-exception warning is made an error rather than patching
