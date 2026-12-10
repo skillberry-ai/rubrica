@@ -29,6 +29,11 @@
 #   RUBRICA_BUDGET       hard dollar ceiling for the dispatch. UNSET BY DEFAULT --
 #                        no ceiling is imposed unless you ask for one. The cost is
 #                        reported either way, in the closing summary below.
+#   RUBRICA_TIMEOUT      wall-clock limit for the dispatch, in whole seconds. UNSET
+#                        BY DEFAULT -- no limit. Past it the dispatched `claude` and
+#                        every process it started are killed, the summary says
+#                        TIMED OUT, and the script exits 124. Anything but a whole
+#                        number above 0 is refused (exit 2) before dispatch.
 #   RUBRICA_NO_SANDBOX   set to 1 to omit the sandbox block entirely. The script
 #                        also omits it on its own when `bwrap` cannot engage --
 #                        see the probe below -- and says so on stderr either way.
@@ -129,6 +134,25 @@ if [ -n "$SLICE" ]; then
     triage-rule)           SLICE_LINE="Your slice_id:     $SLICE" ;;
     *) echo "$STAGE is a single dispatch over everything; it takes no slice id" >&2; exit 2 ;;
   esac
+fi
+
+# The wall-clock limit is checked here, before the lab is touched or anything is
+# dispatched, because a limit that cannot be read is a misconfigured call rather
+# than a stage defect: no re-dispatch with the same value can work, so it is a `2`.
+# Whole seconds only. `0` is refused rather than read as "no limit", because a
+# caller who typed it most likely meant a limit and would otherwise get none; the
+# way to ask for no limit is to leave the variable unset or empty, as with
+# RUBRICA_BUDGET.
+TIMEOUT=""
+if [ -n "${RUBRICA_TIMEOUT:-}" ]; then
+  # At most nine significant digits (about 31 years): a longer value overflows
+  # bash arithmetic and would be quietly read as some other number.
+  if ! [[ "$RUBRICA_TIMEOUT" =~ ^0*[0-9]{1,9}$ ]] || [ "$((10#$RUBRICA_TIMEOUT))" -le 0 ]; then
+    echo "RUBRICA_TIMEOUT must be a whole number of seconds above 0, got: $RUBRICA_TIMEOUT" >&2
+    echo "  unset it for no limit" >&2
+    exit 2
+  fi
+  TIMEOUT=$((10#$RUBRICA_TIMEOUT))
 fi
 
 mkdir -p "$LAB/transcripts"
@@ -828,18 +852,112 @@ fi
 # a repo-relative path, so a run-dir cwd means it cannot resolve back to the
 # original fixture file even by accident.
 cd "$RUN"
-claude -p "$PROMPT" \
-  --safe-mode \
-  --settings "$SETTINGS_FILE" \
-  --strict-mcp-config \
-  --disable-slash-commands \
-  --add-dir "$SKILL_DIR" \
-  --add-dir "$REPO" \
-  --output-format stream-json --verbose \
-  --model "${RUBRICA_MODEL:-sonnet}" \
-  --effort "${RUBRICA_EFFORT:-medium}" \
-  ${BUDGET_ARGS[@]+"${BUDGET_ARGS[@]}"} \
-  < /dev/null | tee "$TRANSCRIPT"
+CLAUDE_ARGS=(-p "$PROMPT"
+  --safe-mode
+  --settings "$SETTINGS_FILE"
+  --strict-mcp-config
+  --disable-slash-commands
+  --add-dir "$SKILL_DIR"
+  --add-dir "$REPO"
+  --output-format stream-json --verbose
+  --model "${RUBRICA_MODEL:-sonnet}"
+  --effort "${RUBRICA_EFFORT:-medium}"
+  ${BUDGET_ARGS[@]+"${BUDGET_ARGS[@]}"})
+
+# ---------------------------------------------------------------------------
+# The wall-clock limit: without one, a hung model call blocks the run
+# forever. With RUBRICA_TIMEOUT unset the dispatch line runs exactly as it always
+# has, in the foreground.
+#
+# GNU `timeout` is not used because macOS does not reliably ship it, and because
+# killing only the `claude` parent is not enough: a tool call it started (a
+# `rubrica check-refs`, a Bash command) would outlive it and keep writing into the
+# run. So the dispatch runs as a background job under `set -m`, which gives it a
+# process group of its own whose id is the job's pid, and a watchdog kills that
+# whole group -- TERM first, KILL after a short grace if anything is still there.
+#
+# `set +m` inside the job, so the pipeline in it does not get split off into a
+# group of its own. The watchdog's own stdio goes to /dev/null and it is a group
+# of its own too, so killing it on a clean finish takes its `sleep` with it rather
+# than leaving an orphan holding the caller's stdout open.
+#
+# Which way it ended is read from a marker file the watchdog writes, never from
+# the exit status: `claude` can exit 143 by itself, and a status alone cannot say
+# who sent the signal.
+# ---------------------------------------------------------------------------
+TIMED_OUT=""
+if [ -z "$TIMEOUT" ]; then
+  claude "${CLAUDE_ARGS[@]}" < /dev/null | tee "$TRANSCRIPT"
+else
+  TIMEOUT_MARK="$LAB/timed-out-$DISPATCH_NAME"
+  rm -f "$TIMEOUT_MARK"
+  # A group of its own also means a signal sent to *this* script's group -- Ctrl-C
+  # at a terminal, or the console's Cancel, which is `killpg(SIGTERM)` on the
+  # script's session -- no longer reaches `claude`. Without this trap the script
+  # would die and leave `claude` spending money and writing into the run until the
+  # watchdog fired, up to the whole limit later. So the trap passes the signal on
+  # to both groups, gives them the same grace the watchdog does, then KILLs.
+  # Installed before the jobs start so there is no window without it; the pid
+  # guards cover a signal that lands before `$!` is read. Subshells reset caught
+  # traps to default, so neither job inherits it.
+  DISPATCH_PID=""
+  WATCHDOG_PID=""
+  forward_signal() {
+    trap - INT TERM HUP
+    local groups=() g
+    [ -z "$DISPATCH_PID" ] || groups+=("-$DISPATCH_PID")
+    [ -z "$WATCHDOG_PID" ] || groups+=("-$WATCHDOG_PID")
+    if [ "${#groups[@]}" -gt 0 ]; then
+      kill -TERM -- "${groups[@]}" 2>/dev/null || true
+      for _ in 1 2 3 4 5; do
+        for g in "${groups[@]}"; do
+          kill -0 -- "$g" 2>/dev/null && break
+          g=""
+        done
+        [ -n "$g" ] || break
+        sleep 1
+      done
+      kill -KILL -- "${groups[@]}" 2>/dev/null || true
+    fi
+    rm -f "$TIMEOUT_MARK"
+    exit "$1"
+  }
+  trap 'forward_signal 130' INT
+  trap 'forward_signal 143' TERM
+  trap 'forward_signal 129' HUP
+  set -m
+  ( set +m; claude "${CLAUDE_ARGS[@]}" < /dev/null | tee "$TRANSCRIPT" ) &
+  DISPATCH_PID=$!
+  (
+    sleep "$TIMEOUT"
+    kill -0 -- "-$DISPATCH_PID" 2>/dev/null || exit 0
+    : > "$TIMEOUT_MARK"
+    kill -TERM -- "-$DISPATCH_PID" 2>/dev/null || exit 0
+    for _ in 1 2 3 4 5; do
+      sleep 1
+      kill -0 -- "-$DISPATCH_PID" 2>/dev/null || exit 0
+    done
+    kill -KILL -- "-$DISPATCH_PID" 2>/dev/null || true
+  ) < /dev/null > /dev/null 2>&1 &
+  WATCHDOG_PID=$!
+  set +m
+  DISPATCH_STATUS=0
+  wait "$DISPATCH_PID" 2>/dev/null || DISPATCH_STATUS=$?
+  trap - INT TERM HUP
+  if [ -e "$TIMEOUT_MARK" ]; then
+    # Let the watchdog finish: the job's leader can be gone while a child it
+    # started is still in the group, and the KILL step is what reaches that child.
+    wait "$WATCHDOG_PID" 2>/dev/null || true
+    rm -f "$TIMEOUT_MARK"
+    TIMED_OUT=1
+  else
+    kill -TERM -- "-$WATCHDOG_PID" 2>/dev/null || true
+    wait "$WATCHDOG_PID" 2>/dev/null || true
+    # Same as the foreground line under `set -e`: a dispatch that failed by
+    # itself ends the script with its own status.
+    [ "$DISPATCH_STATUS" -eq 0 ] || exit "$DISPATCH_STATUS"
+  fi
+fi
 
 if [ -n "$SANDBOX_OFF_REASON" ]; then
   SANDBOX_LINE="off -- $SANDBOX_OFF_REASON"
@@ -930,6 +1048,18 @@ dispatch    ERRORED -- $OUTCOME
 EOF
 fi
 
+# Printed on its own line for the reason the ERRORED line is: it must not be
+# skimmed. Unlike that line, it does change the exit code (see the end of this
+# script), because here this script is what ended the dispatch.
+if [ -n "$TIMED_OUT" ]; then
+  cat <<EOF
+
+dispatch    TIMED OUT -- killed after ${TIMEOUT}s (RUBRICA_TIMEOUT), with every
+            process it started. Anything it wrote may be partial: check the
+            artifact before reading this as a stage defect.
+EOF
+fi
+
 # The skill line is the path the prompt named, and the console reads it back to
 # pass to `record-stage --skill`, so the digest recorded is the digest of the
 # prompt that was sent. The sha256 is printed beside it, computed by
@@ -958,3 +1088,11 @@ sibling's slice produces a byte-identical artifact to one that did not, so no
 schema, no check-refs and no digest can see the difference -- the transcript is
 the only instrument there is.
 EOF
+
+# 124, the code GNU `timeout` uses, and deliberately neither 1 nor 2: a `1`
+# promises findings on stdout and a `2` an unreadable run, and a dispatch this
+# script killed is neither. Non-zero so a caller cannot read a killed dispatch as
+# one that finished.
+if [ -n "$TIMED_OUT" ]; then
+  exit 124
+fi
