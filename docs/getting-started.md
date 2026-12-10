@@ -532,14 +532,27 @@ that instance and reports a finding no further stage can clear. The repair is a
 single re-dispatch of `rb-instantiate` for that scenario carrying the
 adversary's objection verbatim, and guide §9 is how that is done.
 
-A scenario with an `llm_judge` assertion needs a judge key at run time
-(`RUBRICA_JUDGE_API_KEY`); [`docs/reference/cli.md`](reference/cli.md) lists the
-settings and what Harbor needs to run such a package.
-
 Running the suite is the next thing and this page does not take that detour:
 `rubrica smoke --run "$RUN" --agents agents.json` needs a roster you author
 yourself, which the pipeline never produces. See
 [`docs/reference/cli.md`](reference/cli.md) for its shape.
+
+### Setting up the judge
+
+An `llm_judge` assertion is graded by an LLM when the suite runs. Set its key in
+the shell you run the suite from:
+
+```bash
+export RUBRICA_JUDGE_API_KEY=sk-ant-...
+```
+
+That is all an Anthropic key needs. For another provider or a gateway, also set
+`RUBRICA_JUDGE_URL` (the full endpoint, such as
+`https://<gateway>/v1/chat/completions`), `RUBRICA_JUDGE_FORMAT=openai` and
+`RUBRICA_JUDGE_MODEL`; [`docs/reference/cli.md`](reference/cli.md) has the details.
+
+Without a key, a suite with no `llm_judge` assertion runs as before; a package
+with one is not graded.
 
 ## The hand-picked shortcut
 
