@@ -571,6 +571,24 @@ def _strings(value):
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _non_finite(value, where):
+    """-> a problem for each NaN or infinity anywhere in `value`, a JSON value.
+
+    same() compares with ==, and NaN equals nothing, itself included. Measured:
+    two records whose field was NaN passed distinct_values min 2, a where value
+    of NaN matched no record, so a forbidden fact over it could never hold, and
+    a required field holding NaN counted as present. read_json refuses the bare
+    constants; this covers a library caller that passes dicts to check().
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"{where} is {value!r}, a non-finite number, which cannot be compared"]
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in _non_finite(v, f"{where}.{k}")]
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in _non_finite(v, f"{where}[{i}]")]
+    return []
+
+
 def target_problems(target):
     """Problems with the target; empty when the task and the graph can be read against it."""
     if not isinstance(target, dict):
@@ -593,6 +611,8 @@ def target_problems(target):
             found.append(
                 f"target artifact type {name!r}: enums does not map each field to a non-empty list"
             )
+        else:
+            found += _non_finite(enums, f"target artifact type {name!r}: enums")
         # A list field must be one the type already names. A misspelt one would
         # declare nothing and leave the real field compared whole, so a run whose
         # every tag is allowed is charged for each record; that is the silent typo
@@ -684,6 +704,8 @@ def _selector_problems(selector, where, types):
     for part in ("where", "not_where"):
         if part in selector and not isinstance(selector[part], dict):
             found.append(f"{where}: {part} must map fields to values")
+    for part in ("where", "not_where", "has", "lacks"):
+        found += _non_finite(selector.get(part), f"{where}.{part}")
     for part in ("has", "lacks"):
         value = selector.get(part, {})
         if not (isinstance(value, dict) and all(isinstance(v, list) for v in value.values())):
@@ -750,6 +772,7 @@ def _assertion_problems(a, where, types, top=True):
             found.append(f"{where}: field must be a string")
         if not (isinstance(a.get("any_of"), list) and a["any_of"]):
             found.append(f"{where}: any_of must be a non-empty list")
+        found += _non_finite(a.get("any_of"), f"{where}.any_of")
         if a.get("quantifier", "every") not in QUANTIFIERS:
             found.append(f"{where}: quantifier must be one of {', '.join(QUANTIFIERS)}")
     elif kind == "reach":
@@ -821,6 +844,7 @@ def task_problems(task, target):
                 )
             if not isinstance(values, list):
                 found.append(f"task vocabulary for {rtype}.{field} is not a list")
+            found += _non_finite(values, f"task vocabulary for {rtype}.{field}")
     seen = set()
     for side in ("required", "forbidden"):
         items = task.get(side)
@@ -874,6 +898,7 @@ def graph_problems(graph, target):
             )
         if r["id"] in ids:
             found.append(f"records[{i}]: duplicate record id {r['id']!r}")
+        found += _non_finite(r["fields"], f"records[{i}] ({r['id']}): fields")
         ids.add(r["id"])
     edges = graph.get("edges")
     if not isinstance(edges, list):
@@ -937,9 +962,18 @@ def read_json(path, what):
     except (OSError, UnicodeDecodeError) as exc:
         return None, [f"{what} at {path} could not be read: {exc}"]
     try:
-        return json.loads(text), []
+        return json.loads(text, parse_constant=_refuse_constant), []
     except ValueError as exc:
         return None, [f"{what} at {path} is not parseable JSON: {exc}"]
+
+
+def _refuse_constant(name):
+    """json.loads calls this for NaN, Infinity and -Infinity, which strict JSON lacks.
+
+    Python's json.dumps writes them by default, so a parser that stores
+    float("nan") produces them; read as floats they score wrongly (_non_finite).
+    """
+    raise ValueError(f"{name} is a non-finite number, which JSON does not allow")
 
 
 def main(argv=None):

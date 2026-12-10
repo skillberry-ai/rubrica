@@ -1158,7 +1158,11 @@ touched. An input that is not a regular file, such as a FIFO, a pipe or a
 directory, is refused without being read, since a read of a FIFO nobody
 writes to would never return; an input that is a link to a regular file is
 read as that file. An internal error is a refusal too, with its traceback on
-stderr.
+stderr. A non-finite number is refused too: a bare `NaN`, `Infinity` or
+`-Infinity` in an input file makes it not parseable JSON, named by file, and
+`check()` refuses a NaN or infinite float anywhere in a record's fields, a
+selector's values, `any_of`, the target's enums or the task's vocabulary, since
+NaN equals nothing, itself included, and would be scored wrongly.
 
 ## `report`
 
