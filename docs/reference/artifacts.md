@@ -8,9 +8,10 @@ which stages read it, its on-disk path within a run (`paths.py`), what it is
 for, and the fields worth knowing before you open one. Entries are ordered the
 way a run produces them, not alphabetically.
 
-`waivers` is neither a stage output nor a config: it is human-authored like the
-configs, and it lives inside a run like the stage outputs. Its entry sits last,
-before the configs.
+`adoptions` and `waivers` are neither stage output nor config: each is
+human-authored like the configs, and each lives inside a run like the stage
+outputs. `adoptions` sits right after `triage`, which folds it in. `waivers` sits
+last, before the configs.
 
 The artifact verifier's inputs sit outside both groups. They have no schema
 under `src/rubrica/schema/`, and no stage reads them: a file does,
@@ -137,6 +138,46 @@ arithmetic a reader can check rather than testimony.
 
 Absent on every artifact of a run that declared no phase, which is what makes such a
 run's files indistinguishable from ones written before the field existed.
+
+## `adoptions`
+
+- **Schema:** `src/rubrica/schema/adoptions-0.1.json`
+- **Written by:** a human, through `rubrica adopt-projection` — no stage writes it,
+  and no skill declares it in `reads` or `writes`
+- **Read by:** `triage-seal`, which folds it into `00-triage.json`; `check-refs`,
+  which counts each adoption as the one ruling on its
+  candidate; and `adopt-projection` itself, which looks here before it appends so
+  one projection is not adopted twice. `intake --run` does not read this file. It
+  reads the sealed `00-triage.json`, which already carries the adoptions.
+- **Path:** `00-adoptions.json`, at the run root beside `00-triage.json`
+
+The record of what a human admitted at gate 0 by hand: a manufactured artifact
+(a "projection" the audit proposed to close a gap in the corpus) that the human
+chose to bring into the run. Each adoption is one entry in `adoptions[]`.
+
+It is a separate file, and not an edit to `00-triage.json`, because
+`00-triage.json` is derived. Re-running `triage-seal` rebuilds it from its parts,
+and a hand edit there would be erased. This file is a part, so it survives every
+re-seal. It is only ever appended to, through the command. Nothing edits an entry
+afterwards.
+
+**An absent file is not a defect.** No human has necessarily adopted anything, so
+`triage-seal` and `check-refs` read a missing file as an empty list. This is the
+one triage part with that rule. A file that is present but broken is still
+reported, like any other part.
+
+Fields, all required on each entry:
+
+- `candidate_id`: the catalogue candidate minted for the projection's file. It
+  is the same id `disposition.candidate_id` names, repeated here so a reader can
+  find the row without opening the disposition.
+- `disposition`: the `admit` ruling, with `authority: human`. It has the same
+  shape as a disposition in a slice's part. It differs only in living in this
+  file.
+- `projection_id`: which projection in `00-audit.json` this adoption satisfies.
+  `triage-seal` sets that projection's `satisfied_by` to `candidate_id`.
+- `closed_deficiency_ids`: the deficiencies this adoption closes. There is at
+  least one. `triage-seal` sets `closed_by` on each to `projection_id`.
 
 ## `slices`
 
