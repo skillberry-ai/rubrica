@@ -47,6 +47,8 @@ CLEAN, FINDINGS, USAGE = 0, 1, 2
 # How many dispatches of one fan-out must all fail, spending nothing, before the
 # rest are cancelled. Three is the dispatch cap: one full wave.
 _FAIL_FAST_AFTER = 3
+# How a member's `error` starts when the console, not the dispatch, failed it.
+_CONSOLE_ERROR = "console error: "
 # The `skill` line of dispatch-stage.sh's closing summary: the SKILL.md the prompt
 # named. Read back so `record-stage --skill` hashes that file rather than one the
 # console resolved on its own: the two once disagreed under
@@ -982,6 +984,22 @@ class Console:
             t.start()
         for t in threads:
             t.join()
+        # Before fail-fast and the gates: a member the console itself failed has no
+        # output for a gate to judge, and the gates would blame the stage for it --
+        # spending the run's one repair on a stage that was never at fault. The job
+        # halts here, before any gate runs, and its message names the console error.
+        broken = [
+            job.members[k]
+            for k in keys
+            if job.members[k].status == HALTED and job.members[k].error.startswith(_CONSOLE_ERROR)
+        ]
+        if broken:
+            self._failfast.pop(job.id, None)
+            raise _Stop(
+                HALTED,
+                f"{len(broken)} {stage} dispatch(es) did not finish because the console "
+                f"failed, not the stage; no gate was run: {broken[0].error}",
+            )
         if job.id in self._failfast:
             raise _Stop(HALTED, self._failfast.pop(job.id))
         if job.id in self._cancel:
@@ -1065,8 +1083,24 @@ class Console:
             if job.id in self._cancel:
                 member.status = CANCELLED
                 return
-            member.status = RUNNING
-            self._persist(job)
+            # This runs on the member's own thread, so nothing above it catches a raise.
+            # Unguarded, a failed save, log open or process start killed the thread with
+            # the member RUNNING, skipped fail-fast, and `_dispatch_members` -- counting
+            # only HALTED members -- let the gates blame the stage's missing output,
+            # which could spend the run's one repair on a stage that was never at fault.
+            try:
+                self._run_member(job, member, argv, env)
+            except Exception as exc:
+                member.status = HALTED
+                member.error = f"{_CONSOLE_ERROR}{type(exc).__name__}: {exc}"
+            self._save_member(job, member)
+            self._maybe_fail_fast(job, keys)
+
+    def _run_member(self, job: Job, member: Member, argv: list[str], env: dict) -> None:
+        member.status = RUNNING
+        self._persist(job)
+        proc: subprocess.Popen | None = None
+        try:
             with open(member.log, "w", encoding="utf-8") as fh:
                 # bandit B603 -- argv is a list, never a shell string: bash, the
                 # dispatch script, and a stage name, run root and slice id, each one
@@ -1081,20 +1115,38 @@ class Console:
                     start_new_session=True,
                 )
                 self._track(job, proc)
-                try:
-                    while proc.poll() is None:
-                        self._refresh(member)
-                        time.sleep(0.5)
-                finally:
-                    self._untrack(job, proc)
-            member.exit = proc.returncode
-            self._refresh(member)
-            if job.id in self._cancel:
-                member.status = CANCELLED
-            else:
-                member.status = SUCCEEDED if proc.returncode == 0 else HALTED
+                while proc.poll() is None:
+                    self._refresh(member)
+                    time.sleep(0.5)
+        except BaseException:
+            # A raise while the dispatch is still going (a log read, say) would leave
+            # it running with nobody watching or able to cancel it, so it is stopped.
+            if proc is not None and proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+            raise
+        finally:
+            if proc is not None:
+                self._untrack(job, proc)
+        member.exit = proc.returncode
+        self._refresh(member)
+        if job.id in self._cancel:
+            member.status = CANCELLED
+        else:
+            member.status = SUCCEEDED if proc.returncode == 0 else HALTED
+
+    def _save_member(self, job: Job, member: Member) -> None:
+        """Save after a member ends; a failure is said on the member, never raised.
+
+        `_save_final`'s pattern, but the note goes on the member rather than the job's
+        message, which the job's own thread owns. The status is already set in memory,
+        and the job's next save writes it.
+        """
+        try:
             self._persist(job)
-            self._maybe_fail_fast(job, keys)
+        except Exception as exc:
+            note = f"the console could not save its record: {type(exc).__name__}: {exc}"
+            member.error = f"{member.error} ({note})" if member.error else note
 
     def _maybe_fail_fast(self, job: Job, keys: list[str]) -> None:
         """Stop a fan-out whose first dispatches all failed without spending anything.

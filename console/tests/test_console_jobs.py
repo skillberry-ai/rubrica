@@ -754,6 +754,86 @@ def test_a_chain_whose_running_and_closing_saves_fail_says_both_and_unlocks(
     assert console.active_job(name) is None
 
 
+def _on_a_member_thread() -> bool:
+    # `_dispatch_members` starts each member as `Thread(target=self._member)`, which
+    # Python names "Thread-N (_member)"; the job's own thread and the test's are not.
+    return threading.current_thread().name.endswith("(_member)")
+
+
+def _assert_members_halted_by_the_console(job, name: str, console) -> None:
+    extract = {k: m for k, m in job.members.items() if k.startswith("extract")}
+    assert extract
+    assert all(m.status != jobs_mod.RUNNING for m in extract.values())
+    halted = [m for m in extract.values() if m.status == HALTED]
+    assert halted
+    for m in halted:
+        assert m.error.startswith("console error: OSError: "), m.error
+    assert job.status == HALTED
+    assert "console error: OSError: " in job.message
+    assert "no gate was run" in job.message
+    assert console.active_job(name) is None
+
+
+# `pytest`'s own thread-exception warning is made an error rather than patching
+# `threading.excepthook`, so a member thread that dies fails this test the way it
+# would be reported in any other.
+_NO_THREAD_ERRORS = pytest.mark.filterwarnings(
+    "error::pytest.PytestUnhandledThreadExceptionWarning"
+)
+
+
+@_NO_THREAD_ERRORS
+def test_a_member_whose_saves_fail_ends_halted_with_the_reason(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # `_member` ran on its own thread with no `try`: a failed save killed the thread,
+    # left the member RUNNING, and the job went on to its gates to blame the stage.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    real = console._persist
+    lock = threading.Lock()
+    seen = {"n": 0}
+
+    def flaky(job):
+        if _on_a_member_thread():
+            with lock:
+                seen["n"] += 1
+            raise OSError("disk full")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+    job = _settle(console, console.run_step(name, "extract", OPTS).id)
+    assert seen["n"] > 0
+    _assert_members_halted_by_the_console(job, name, console)
+    assert "disk full" in job.message
+    # The first save failed, so no dispatch was started.
+    assert _calls(fake) == []
+    monkeypatch.setattr(console, "_persist", real)
+    assert _settle(console, console.run_step(name, "extract", OPTS).id).status == SUCCEEDED
+
+
+@_NO_THREAD_ERRORS
+def test_a_member_whose_process_will_not_start_ends_halted_with_the_reason(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    real = jobs_mod.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        # Only the member's own start fails; the gates' `rubrica` calls still run.
+        if _on_a_member_thread():
+            raise OSError("no such interpreter")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    job = _settle(console, console.run_step(name, "extract", OPTS).id)
+    _assert_members_halted_by_the_console(job, name, console)
+    assert "no such interpreter" in job.message
+    assert _calls(fake) == []
+    assert not any(console._procs.get(job.id, set()))
+
+
 def test_smoke_never_runs_without_a_roster(tmp_path, fake):
     run = build_toy_run(tmp_path / "runs")
     console = _console(tmp_path, run.root.parent, fake)
