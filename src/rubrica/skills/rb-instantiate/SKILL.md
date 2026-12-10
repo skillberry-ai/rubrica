@@ -401,6 +401,16 @@ artifacts that validate and mean nothing.
    count: it requires the answer to carry the token delimited, so a
    near-miss id that merely contains the right digits does not satisfy it.
 
+   **Use `answer_contains` only for a literal a correct answer must contain
+   verbatim** -- an id, a number, a name, a value you seeded. Never use it for
+   a descriptive phrase ("is blocked by the payment check", "was escalated to
+   support"): the verifier checks for that exact substring, ignoring case and
+   nothing else, so a correct answer that says the same thing in other words
+   fails it, and the test then marks a right answer wrong. If the fact you
+   want to check is a description, assert the literal it turns on -- the
+   status value, the record id, the name -- and leave the wording to the
+   agent.
+
    **`answer_excludes` inverts the check.** Its pointer must resolve to
    *nothing* -- the seed must not contain what the assertion says it lacks,
    and the gate reports an exclusion whose pointer resolves to a real value
@@ -481,6 +491,12 @@ artifacts that validate and mean nothing.
    should have been rejected. Nothing gates this file, so it is only ever as
    good as you choose to make it. Keep it about your own world: a rationale
    that mentions another scenario is the fan-out leak section 1 describes.
+
+**The files at your own output paths may already be your earlier output from a
+previous dispatch; read each one before you write it, then overwrite it.**
+`seed.json`, `expected.json` and `rationale.md` under
+`04-instances/<scenario_id>/` can exist when you are re-dispatched, and the
+`Write` tool refuses to replace a file this session has not read.
 
 ## 4. Invariants
 

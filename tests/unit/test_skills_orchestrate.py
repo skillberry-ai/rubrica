@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from rubrica.cli import subcommand_names
+from rubrica.cli import CLEAN, FINDINGS, USAGE, subcommand_names
 from rubrica.paths import STAGES
 from rubrica.skills import (
     CODE_ONLY_STAGES,
@@ -436,9 +436,14 @@ def test_it_states_all_three_exit_codes_and_what_each_means():
     own "exits 1 | Re-dispatch that stage once, findings appended" row would
     otherwise satisfy this code on its own, and one leaking code in a
     three-code assertion is one code with no gate on it.
+
+    The numbers come from `cli`'s own constants
+    rather than hand-typed: the prose is a claim about what the code returns, so if
+    `cli.FINDINGS` ever changed, a test pinned to "1" would stay green while the
+    orchestrator branched on a code the CLI no longer emits.
     """
     method = method_body()
-    for code, meaning in (("0", "clean"), ("1", "stdout"), ("2", "misconfigur")):
+    for code, meaning in ((CLEAN, "clean"), (FINDINGS, "stdout"), (USAGE, "misconfigur")):
         assert re.search(rf"exits?[- ]{code}\b.{{0,140}}{meaning}", method, re.I | re.S), (
             f"exit {code}'s meaning is not stated in the Method section"
         )

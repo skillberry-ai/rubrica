@@ -247,3 +247,69 @@ def test_it_requires_the_discriminating_fact_to_be_copied_verbatim():
     body = load(SKILL).body
     assert "discriminating_fact" in body
     assert "verbatim" in body.lower()
+
+
+def test_it_keeps_answer_contains_to_literals_a_correct_answer_cannot_reword():
+    """Exact-substring answer checks fail correct paraphrases (prompt half;
+    an LLM-judged kind is a separate design question). `answer_contains` is a case-insensitive
+    substring check (`suite/verify.py`), so an assertion on a descriptive
+    phrase fails a correct answer that words the same fact differently -- the
+    test then marks a right answer wrong. The rule has to say both halves in
+    one place: what the kind is for (a literal the answer must carry verbatim)
+    and what it is not for (a phrase that could be reworded).
+
+    Scoped to one Method paragraph that names the kind, because the kind is
+    named across the section and the words "verbatim" and "phrase" each turn
+    up elsewhere in the file. Measured both ways in a /tmp copy under
+    RUBRICA_SKILLS_DIR: red with the rule's paragraph deleted, green with it
+    reworded to "answer_contains is for exact tokens only ... a description a
+    right answer might put in other words".
+    """
+    literal = ("verbatim", "literal", "exact")
+    reworded = ("phrase", "description", "descriptive", "other words", "reword", "paraphrase")
+    ruled = [
+        para
+        for para in paragraphs(method_body())
+        if "`answer_contains`" in para
+        and any(word in para.lower() for word in literal)
+        and any(word in para.lower() for word in reworded)
+        and ("never" in para.lower() or "only" in para.lower())
+    ]
+    assert ruled, (
+        "no Method paragraph limits `answer_contains` to a literal a correct answer must carry "
+        "verbatim and rules out a descriptive phrase a correct answer could reword"
+    )
+
+
+def test_method_says_to_read_an_earlier_instance_before_overwriting_it():
+    """A re-dispatch must read its own earlier output before replacing it.
+
+    On a re-dispatch the three files under
+    `04-instances/<scenario_id>/` can already exist from the previous pass, and the
+    harness's `Write` tool refuses to replace a file the session has not read,
+    so a stage the prompt never warned spent its turns recovering after the
+    expensive work was done. Only the prompt half is here; marking a re-judgment
+    in the artifact is the fix parked in limitations.md
+    ("A re-challenge is indistinguishable from a first challenge").
+
+    Scoped to one Method paragraph, since "read", "write" and "dispatch" each
+    turn up all over the file. Measured both ways in a /tmp copy under
+    RUBRICA_SKILLS_DIR: red with the paragraph deleted, green with it reworded
+    to "Files from a prior pass may be sitting where you write; look at each
+    first, then replace it".
+    """
+    earlier = ("earlier", "previous", "prior", "last")
+    redispatch = ("dispatch", "run", "pass")
+    replaces = ("overwrite", "replace", "write over")
+    ruled = [
+        para
+        for para in paragraphs(method_body())
+        if any(word in para.lower() for word in earlier)
+        and any(word in para.lower() for word in redispatch)
+        and any(word in para.lower() for word in ("read", "open", "look at"))
+        and any(word in para.lower() for word in replaces)
+    ]
+    assert ruled, (
+        "no Method paragraph says the stage's own output may already exist from an earlier "
+        "dispatch and must be read before it is overwritten"
+    )

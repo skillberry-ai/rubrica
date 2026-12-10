@@ -12,10 +12,20 @@ dispatched with exactly three things: the run directory, the stage name, and
 the path to its skill file. No conversational context is threaded through. If
 a stage needs a fact, it reads it from an artifact, or it does not have it.
 
-Fan-out members — extract, reconcile-contradict, instantiate, challenge — get a
-fourth thing: the id of their own slice (`artifact_id`, `subject_id`,
-`scenario_id`). That id is an address, not context: it tells a member which
-file to open, never what a sibling concluded. It is never a sibling's id.
+Fan-out members get a fourth thing: the id of their own slice. Each fan-out
+stage, in pipeline order, and the id it is given:
+
+- `triage-rule` — `slice_id`, one member per slice of the catalogue;
+- `extract` — `artifact_id`, one member per registered input;
+- `reconcile-contradict` — `subject_id`, one member per subject;
+- `propose` — `batch_id`, one member per batch of the round;
+- `instantiate` — `scenario_id`, one member per active scenario;
+- `challenge` — `scenario_id`, one member per instance.
+
+That id is an address, not context: it tells a member which file to open,
+never what a sibling concluded. It is never a sibling's id. The list is the
+set of stages `scripts/dispatch-stage.sh` accepts a slice id for, and
+`tests/unit/test_docs_accuracy.py` fails if the two disagree.
 
 `reconcile-contradict`'s slice shows what "address" means most sharply: its
 `subject_id` narrows what it must *compare*, not what it may *read*. Inside its
@@ -59,17 +69,36 @@ dispatches, not in a cache.
 ```
 runs/run-20260810-051723/
 ├── 00-catalogue.json        # every candidate survey found, one bounded digest each
+├── 00-adoptions.json        # manufactured artifacts adopt-projection admitted
+├── 00-slices.json           # how triage-slices partitioned the catalogue
+├── 00-slices/<slice-id>.json        # one shard per slice, what triage-rule reads
+├── 00-objective.json        # triage-objective's verdict on the corpus map
+├── 00-dispositions/<slice-id>.json  # triage-rule's rulings, one part per slice
+├── 00-audit.json            # triage-audit's pass over the parts
 ├── 00-triage.json           # one disposition per candidate, plus deficiencies and projections
 ├── manifest.json            # inputs, hashes, limits, per-stage model + skill hash
 ├── decisions.md             # append-only lab notebook
+├── waivers.json             # human-written waivers of check-refs findings, if any
 ├── 00-inputs/               # byte copies of every registered input
 ├── 01-claims/
 │   ├── api-json.json        # one file per input artifact
 │   ├── notes-md.json
 │   └── trace-json.json
+├── 01-subjects.json         # which claims each subject covers
+├── 01-contradictions/<subject-id>.json  # one part per subject
+├── 01-capabilities.json     # the reconcile partials, one per pass ...
+├── 01-outcomes.json
+├── 01-entities.json
+├── 01-goals.json
+├── 01-gaps.json
+├── 01-services.json         # ... the last of them groups operations into services
+├── 01-interfaces/<service-id>.json  # one OpenAPI document per service
 ├── 01-world-model.json      # capabilities, entities, goals, invariants,
 │                            # contradictions, gaps, frozen denominator
+├── 02-batches/round-N.json  # the round's closable holes, split into batches
+├── 02-scenarios/round-N/<batch-id>.json  # propose's parts, one per batch
 ├── 02-scenarios.json        # every round's scenarios, with status
+├── 03-score/round-N.json    # score's part for the round
 ├── 03-coverage/
 │   ├── round-1.json
 │   └── latest.json          # the pointer the next round reads
@@ -80,16 +109,27 @@ runs/run-20260810-051723/
 ├── 05-verdicts/<scenario-id>.json
 ├── 06-suite/<scenario-id>/   # the emitted task package
 ├── 07-report.json
-└── measurement/             # recall, stability, review sampling
+└── measurement/             # outputs of the measurement tools, not of stages
+    ├── recall.json          # recall against a gold set, and its rendering
+    ├── recall.md
+    ├── review/
+    │   ├── sample.json      # the sample drawn for human review
+    │   └── packet.md        # what the reviewer reads
+    └── smoke/<role>/<scenario-id>/  # one directory per smoke-run task
 ```
 
-`00-catalogue.json` and `00-triage.json` sit above `manifest.json` because
-they exist before a run has one: `survey` writes the catalogue and
-`triage-seal` writes the triage record before `intake` mints `manifest.json` and
-`00-inputs/` — the numbering in the directory names stays intake's regardless,
-since intake is still what fixes the run's identity. A run that skips the
-survey/triage path (`intake --input`, hand-picked files) simply never writes
-either file.
+The `00-` files above `manifest.json` sit there because they exist before a
+run has one: `survey` writes the catalogue, the triage family writes its
+slices, objective, dispositions and audit, and `triage-seal` writes the triage
+record, all before `intake` mints `manifest.json` and `00-inputs/` — the
+numbering in the directory names stays intake's regardless, since intake is
+still what fixes the run's identity. A run that skips the survey/triage path
+(`intake --input`, hand-picked files) simply never writes any of them.
+
+The tree names every path `src/rubrica/paths.py`'s `RunPaths` defines, and
+`tests/unit/test_docs_accuracy.py` fails if one is missing. What each file
+holds, field by field, is in
+[`docs/reference/artifacts.md`](../reference/artifacts.md).
 
 ## Two check layers
 
