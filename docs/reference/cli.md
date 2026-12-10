@@ -254,12 +254,18 @@ Takes no `--run`: it checks the skill files themselves, not a run's output.
 Exit codes:
 
 - `0`: clean.
-- `1`: findings, one per line on stdout.
+- `1`: findings, one per line on stdout. This includes a skill whose contract
+  names something that does not exist, a skill folder this build does not
+  recognise, and a missing or out-of-order mandatory section (Inputs through
+  Refusal conditions): that one is reported as a finding that names the file and
+  the section.
 - `2`: the skills could not be read at all. Nothing is checked. The causes:
   `--skills-dir` is given but blank; the skills folder does not exist or cannot
-  be listed; a `SKILL.md` cannot be read; a `SKILL.md` has no heading for one of
-  the mandatory sections; a `SKILL.md` does not have exactly one `toml` block in
-  its `## Contract` section; or that block is not valid TOML.
+  be listed; a `SKILL.md` cannot be read; a `SKILL.md` has no `## Contract`
+  heading; a `SKILL.md` does not have exactly one `toml` block in its
+  `## Contract` section; or that block is not valid TOML. The last four apply
+  only to a folder named like one of the skills this build ships. A folder with
+  any other name is reported as a finding without its file being opened.
 
 A skill file is written by a person, and no stage re-dispatch can fix it, so
 these are `2` and not `1`.
