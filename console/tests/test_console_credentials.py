@@ -352,3 +352,93 @@ def test_env_custom_headers_have_one_line_per_header_and_nothing_else(store):
     value = store.load().env()["ANTHROPIC_CUSTOM_HEADERS"]
     assert "\r" not in value
     assert value.split("\n") == ["a: 1", "b: two words"]
+
+
+# -- one set of field checks for load, update and import (T-200) ---------------
+
+
+@pytest.mark.parametrize(
+    "env, variable",
+    [
+        ({"ANTHROPIC_AUTH_TOKEN": "sk-evil secret-9876"}, "ANTHROPIC_AUTH_TOKEN"),
+        ({"ANTHROPIC_AUTH_TOKEN": ["sk-evil-secret-9876"]}, "ANTHROPIC_AUTH_TOKEN"),
+        ({"ANTHROPIC_API_KEY": "sk-evil\nsecret-9876"}, "ANTHROPIC_API_KEY"),
+        (
+            {"ANTHROPIC_AUTH_TOKEN": "sk-evil-secret-9876", "ANTHROPIC_BASE_URL": "gw.example"},
+            "ANTHROPIC_BASE_URL",
+        ),
+    ],
+    ids=["token-with-space", "list-token", "key-with-break", "base-url-without-scheme"],
+)
+def test_import_refuses_what_the_form_would_refuse_and_leaves_the_file(
+    store, tmp_path, env, variable
+):
+    store.save(Credentials(base_url="https://kept", secret="kept-secret-1111"))
+    before = store.path.read_text(encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"env": env}))
+    with pytest.raises(CredentialError) as err:
+        store.import_claude_settings(settings)
+    message = str(err.value)
+    assert variable in message and str(settings) in message
+    assert "evil" not in message and "9876" not in message
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+def test_a_blank_row_keeps_a_stored_header_whose_name_had_a_stray_space(store):
+    _write_raw(store, {"secret": "s3cret-token-abcd", "headers": {"X-Team ": "team-value-9876"}})
+    # What the form posts for that row: the name trimmed, the value left blank.
+    store.update({"base_url": "", "secret": "", "headers": [{"name": "X-Team", "value": ""}]})
+    assert json.loads(store.path.read_text())["headers"] == {"X-Team": "team-value-9876"}
+    assert store.load().headers == {"X-Team": "team-value-9876"}
+
+
+def test_two_stored_header_names_that_trim_to_one_are_refused_naming_both(store):
+    _write_raw(
+        store,
+        {"secret": "s3cret-token-abcd", "headers": {"X-Team ": "one-9876", " X-Team": "two-5432"}},
+    )
+    before = store.path.read_text(encoding="utf-8")
+    with pytest.raises(CredentialError) as err:
+        store.update({"headers": [{"name": "X-Team", "value": ""}]})
+    message = str(err.value)
+    assert "'X-Team '" in message and "' X-Team'" in message
+    assert "9876" not in message and "5432" not in message
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["abcd evil-1234", "abcd1234\nX-Evil: 1", ["evil-secret-1234"]],
+    ids=["space", "line-break", "list"],
+)
+def test_a_stored_secret_the_form_would_refuse_is_refused_marked_and_fixable(store, secret):
+    _write_raw(store, {"base_url": "https://gw.example", "secret": secret})
+    with pytest.raises(CredentialError) as err:
+        store.load()
+    message = str(err.value)
+    assert str(store.path) in message and "secret" in message
+    assert "evil" not in message.lower() and "1234" not in message
+    view = store.view()
+    assert view["secret_problem"] and view["error"] == message
+    assert view["base_url"] == "https://gw.example"
+    assert "evil" not in json.dumps(view).lower()
+    # A blank secret field cannot keep it, and says so.
+    form = {"base_url": view["base_url"], "auth_kind": view["auth_kind"], "headers": []}
+    with pytest.raises(CredentialError, match="type a new one"):
+        store.update({**form, "secret": ""})
+    store.update({**form, "secret": "new-secret-5678"})
+    creds = store.load()
+    assert creds.secret == "new-secret-5678" and creds.base_url == "https://gw.example"
+
+
+@pytest.mark.parametrize("base_url", ["gw.example", ["https://gw.example"]])
+def test_a_stored_base_url_the_form_would_refuse_is_refused_and_marked(store, base_url):
+    _write_raw(store, {"base_url": base_url, "secret": "s3cret-token-abcd"})
+    with pytest.raises(CredentialError) as err:
+        store.load()
+    assert str(store.path) in str(err.value) and "base URL" in str(err.value)
+    view = store.view()
+    assert view["base_url_problem"] and view["secret_hint"] == "…abcd"
+    store.update({"base_url": "https://gw.example", "secret": ""})
+    assert store.load().base_url == "https://gw.example"

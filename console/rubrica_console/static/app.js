@@ -614,9 +614,14 @@ async function settingsPage() {
     h("p", {}, "Dispatches use these credentials and nothing else — not the shell the console was started from, and not Claude Code's own settings. They stay on this machine; the page never receives a secret back, only its last four characters."),
     view.error ? h("div", { class: "banner err" }, view.error) : status,
     view.insecure ? h("div", { class: "banner err" }, `${view.path} can be read by other users. Run: chmod 600 "${view.path}"`) : null,
+    // A stored base URL or secret the server refuses is marked as a refused header
+    // row is. The secret's mark says a blank field cannot keep it: blank means
+    // "keep", and the server refuses to keep this one.
     h("label", {}, "Base URL"), baseUrl,
+    view.base_url_problem ? h("span", { class: "msg bad" }, `refused: ${view.base_url_problem} — fix it or clear it`) : null,
     h("label", {}, "Kind of secret"), kind,
     h("label", {}, "Secret"), secret,
+    view.secret_problem ? h("span", { class: "msg bad" }, `refused: the stored secret ${view.secret_problem} — type a new one; leaving this blank cannot keep it`) : null,
     h("label", {}, "Extra headers"), h("div", { class: "muted" }, "Some gateways need one, such as x-context-guru-token."), headerRows,
     h("button", { class: "ghost", onclick: () => addHeader() }, "+ Add header"),
     h("div", { class: "row", style: "margin-top:14px" },

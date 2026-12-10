@@ -78,6 +78,69 @@ def _header_problem(name: object, value: object) -> str | None:
     return None
 
 
+def _base_url_problem(value: object) -> str | None:
+    """Why a base URL may not be used, or None when it may (blank is the default API).
+
+    Refused rather than given `https://`: a guessed scheme is a guess about where
+    the secret is sent, the same reason a bad header is refused, not coerced.
+    """
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        return f"is a {type(value).__name__}, not a string"
+    if not value.startswith(("https://", "http://")):
+        return "must start with https:// or http://"
+    return None
+
+
+def _secret_problem(value: object) -> str | None:
+    """Why a secret may not be sent, or None when it may (blank is "not set").
+
+    `str()` of a list stored "['sk-...']" and sent that as the token, and a line
+    break inside one reached ANTHROPIC_AUTH_TOKEN as-is; either way every dispatch
+    answered 401 with nothing saying why. Never quotes the value.
+    """
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        return f"is a {type(value).__name__}, not a string"
+    if any(c.isspace() for c in value):
+        return "has a space or line break in it"
+    return None
+
+
+def _check_fields(
+    base_url: object,
+    secret: object,
+    headers: dict,
+    *,
+    where: str,
+    base_url_label: str = "the base URL",
+    secret_label: str = "the secret",
+) -> None:
+    """The one set of field checks `load`, `update` and the import all go through.
+
+    Three entry points checking fields three ways is how each of T-195, T-198 and
+    T-199 found a value one of them stored and another refused. `where` names the
+    file the problem is in; the labels name the field (or the settings variable).
+    The auth kind is not here: `load` falls back on a bad stored one by design.
+    """
+    prefix = f"{where}: " if where else ""
+    problem = _base_url_problem(base_url)
+    if problem:
+        raise CredentialError(f"{prefix}{base_url_label} {problem}")
+    problem = _secret_problem(secret)
+    if problem:
+        raise CredentialError(f"{prefix}{secret_label} {problem}")
+    for name, value in headers.items():
+        # Refused rather than coerced or dropped: `str()` of a list is not the
+        # header anyone meant, and silently dropping one hides why the gateway
+        # now answers 401. Named by header, never by value.
+        problem = _header_problem(name, value)
+        if problem:
+            raise CredentialError(f"{prefix}header {name!r} {problem}")
+
+
 def _hint(secret: str) -> str:
     return f"…{secret[-4:]}" if len(secret) >= 8 else "set"
 
@@ -124,28 +187,17 @@ class Store:
 
     def load(self) -> Credentials:
         creds = self._load_raw()
-        problem = self._stored_header_problem(creds.headers)
-        if problem:
-            raise CredentialError(problem)
+        _check_fields(creds.base_url, creds.secret, creds.headers, where=str(self.path))
         return creds
 
-    def _stored_header_problem(self, headers: dict) -> str | None:
-        for name, value in headers.items():
-            # Refused rather than coerced or dropped: `str()` of a list is not the
-            # header anyone meant, and silently dropping one hides why the gateway
-            # now answers 401. Named by header, never by value.
-            problem = _header_problem(name, value)
-            if problem:
-                return f"{self.path}: header {name!r} {problem}"
-        return None
-
     def _load_raw(self) -> Credentials:
-        """The stored file with its headers unchecked -- for `update` alone.
+        """The stored file with its fields unchecked -- for `update` and `view` alone.
 
-        `update` must be able to read a file whose headers `load` refuses, or the
-        Settings form could not save the very edit that drops or replaces the bad
-        header, and only "clear" or a hand edit would get out. Everything else
-        goes through `load`, which stays strict.
+        `update` must be able to read a file `load` refuses, or the Settings form
+        could not save the very edit that fixes the bad field, and only "clear" or
+        a hand edit would get out. Everything else goes through `load`, which stays
+        strict. The base URL and secret are kept as stored, not `str()`-ed, so the
+        checks see a list as a list rather than as the text "['x']".
         """
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -166,9 +218,9 @@ class Store:
         if not isinstance(kind, str) or kind not in _ENV_FOR_KIND:
             kind = AUTH_TOKEN
         return Credentials(
-            base_url=str(data.get("base_url") or ""),
+            base_url=data.get("base_url") or "",
             auth_kind=kind,
-            secret=str(data.get("secret") or ""),
+            secret=data.get("secret") or "",
             headers=dict(headers),
         )
 
@@ -202,10 +254,27 @@ class Store:
             if problem:
                 row["problem"] = problem
             rows.append(row)
-        # The rest through `Credentials.view` without the unchecked headers, which
-        # it would hint at as if each value were a string.
-        creds.headers = {}
-        return {**creds.view(), "headers": rows, "error": error}
+        # The base URL and secret are marked the way a header row is, by the same
+        # checks `load` used. A base URL that is a string is shown even when
+        # refused, so the human sees what to fix; anything else is shown blank.
+        # A secret is never shown, and one that is not a string gets no hint for
+        # the reason a header value does not.
+        base_url, secret = creds.base_url, creds.secret
+        out = {
+            **Credentials(auth_kind=creds.auth_kind).view(),
+            "configured": bool(secret),
+            "base_url": base_url if isinstance(base_url, str) else "",
+            "secret_hint": (_hint(secret) if isinstance(secret, str) else "set") if secret else "",
+            "headers": rows,
+            "error": error,
+        }
+        problem = _base_url_problem(base_url)
+        if problem:
+            out["base_url_problem"] = problem
+        problem = _secret_problem(secret)
+        if problem:
+            out["secret_problem"] = problem
+        return out
 
     def insecure(self) -> bool:
         """True when someone other than the owner can read the file."""
@@ -245,23 +314,41 @@ class Store:
         # Lenient on the stored headers: only the ones this save writes are checked,
         # so a form that drops or replaces a bad stored header can be saved.
         current = self._load_raw()
-        base_url = str(body.get("base_url", current.base_url) or "").strip()
-        if base_url and not base_url.startswith(("https://", "http://")):
-            raise CredentialError("the base URL must start with https:// or http://")
+        # Each field is checked where it comes from, by the same `_check_fields`
+        # `load` uses: a typed value is the form's problem and is named as such; a
+        # kept one is the stored file's, named as `load` names it.
+        if "base_url" in body:
+            base_url = body.get("base_url") or ""
+            if isinstance(base_url, str):
+                base_url = base_url.strip()
+            _check_fields(base_url, "", {}, where="")
+        else:
+            base_url = current.base_url
+            _check_fields(base_url, "", {}, where=str(self.path))
         kind = body.get("auth_kind", current.auth_kind)
         # The type first: `[] in dict` raises TypeError, a 500 instead of this.
         if not isinstance(kind, str) or kind not in _ENV_FOR_KIND:
             raise CredentialError("auth_kind must be auth_token or api_key")
-        secret = str(body.get("secret") or "").strip() or current.secret
-        if any(c.isspace() for c in secret):
-            raise CredentialError("a secret has no spaces or line breaks")
+        typed_secret = body.get("secret") or ""
+        if isinstance(typed_secret, str):
+            typed_secret = typed_secret.strip()
+        if typed_secret:
+            _check_fields("", typed_secret, {}, where="")
+            secret = typed_secret
+        else:
+            secret = current.secret
+            if _secret_problem(secret):
+                # Said outright: a blank field means "keep", and keeping is exactly
+                # what cannot happen here, so the only way out is a new secret.
+                raise CredentialError(
+                    f"{self.path}: the stored secret {_secret_problem(secret)};"
+                    " a blank secret field keeps it, so type a new one"
+                )
         rows = body.get("headers")
         if rows is None:
             # Not in the form at all: keep the stored headers as they are -- but a
             # bad one would be written straight back, so refuse as `load` does.
-            problem = self._stored_header_problem(current.headers)
-            if problem:
-                raise CredentialError(problem)
+            _check_fields("", "", current.headers, where=str(self.path))
             headers = dict(current.headers)
         else:
             headers = {}
@@ -273,17 +360,32 @@ class Store:
                     continue
                 # A blank value keeps the stored one, so the page never needs it.
                 typed = str(row.get("value") or "").strip()
-                value = typed or current.headers.get(name, "")
-                problem = _header_problem(name, value)
-                if problem:
-                    # A kept value is the stored file's problem, so it is named as
-                    # `load` names it; a typed one is the form's.
-                    where = "" if typed else f"{self.path}: "
-                    raise CredentialError(f"{where}header {name!r} {problem}")
+                value = typed or self._kept_header(current.headers, name)
+                _check_fields("", "", {name: value}, where="" if typed else str(self.path))
                 headers[name] = value
         creds = Credentials(base_url=base_url, auth_kind=kind, secret=secret, headers=headers)
         self.save(creds)
         return creds
+
+    def _kept_header(self, stored: dict, name: str) -> object:
+        """The stored value a blank row keeps: under `name`, or under the one stored
+        name that trims to it.
+
+        The form trims every name, so a stored "X-Team " (which `load` refuses)
+        came back as "X-Team" and found nothing to keep -- refused as having no
+        value, naming a header that is not in the file. Two stored names trimming
+        to the same one are ambiguous, so neither is guessed at.
+        """
+        if name in stored:
+            return stored[name]
+        matches = [k for k in stored if isinstance(k, str) and k.strip() == name]
+        if len(matches) > 1:
+            listed = " and ".join(repr(k) for k in matches)
+            raise CredentialError(
+                f"{self.path}: headers {listed} both trim to {name!r}; type its value"
+                " or remove one by hand"
+            )
+        return stored[matches[0]] if matches else ""
 
     def clear(self) -> None:
         with contextlib.suppress(FileNotFoundError):
@@ -315,17 +417,25 @@ class Store:
         for line in str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "").splitlines():
             name, sep, value = line.partition(":")
             if sep and name.strip() and value.strip():
-                name, value = name.strip(), value.strip()
-                # Held to the same rule as the form, or this would save a file
-                # that `load` then refuses on every page view.
-                problem = _header_problem(name, value)
-                if problem:
-                    raise CredentialError(f"{settings}: header {name!r} {problem}")
-                headers[name] = value
+                headers[name.strip()] = value.strip()
+        base_url = env.get("ANTHROPIC_BASE_URL") or ""
+        secret = token or key
+        # Held to the same checks as the form and `load`, or this would save a file
+        # every dispatch then sends a 401 with, and `load` refuses on every page view.
+        # Not `str()`-ed first: a list token was stored as "['sk-...']". Checked
+        # before `save`, so a refused import leaves the stored file as it was.
+        _check_fields(
+            base_url,
+            secret,
+            headers,
+            where=str(settings),
+            base_url_label="ANTHROPIC_BASE_URL",
+            secret_label="ANTHROPIC_AUTH_TOKEN" if token else "ANTHROPIC_API_KEY",
+        )
         creds = Credentials(
-            base_url=str(env.get("ANTHROPIC_BASE_URL") or ""),
+            base_url=base_url,
             auth_kind=AUTH_TOKEN if token else API_KEY,
-            secret=str(token or key),
+            secret=secret,
             headers=headers,
         )
         self.save(creds)
