@@ -1534,7 +1534,25 @@ Writes a stratified human-review packet over the emitted suite.
 
 Required: `--run RUN`. Optional: `--size SIZE` (default 3).
 
-Prints the packet path.
+Writes two files under `measurement/review/`: `packet.md`, the packet a
+person reads, and `sample.json`, a machine-readable record of the same sample
+(format `rubrica-review/1`, holding the run id, the size asked for, the sampled
+tasks and the review questions). `sample.json` carries no timestamp, so two runs
+over the same suite write the same record. Prints only the `packet.md` path on
+stdout, and only when a packet was written.
+
+Exit codes:
+
+- `0`: the packet and `sample.json` were written.
+- `1`: findings, one `[review]` line each on stdout. Two causes write
+  **nothing**: there are no emitted packages in `06-suite/` (run `emit` first),
+  or `02-scenarios.json` could not be read. A third cause writes **both files
+  first**: the suite has no high-confidence accept to sample, because verdicts
+  are missing, damaged or not a schema-valid accept, so the packet may miss a
+  blind spot shared by the labeler and the adversary. Here the path is printed,
+  then the findings, so a flagged packet is still a usable one.
+- `2`: `--size` is below 1, or `--run` is not a run directory (no readable
+  `manifest.json`). Nothing is written.
 
 ```bash
 rubrica sample-for-review --run runs/run-20260806-123005
