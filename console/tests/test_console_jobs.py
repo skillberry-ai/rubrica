@@ -666,6 +666,94 @@ def test_a_step_whose_first_save_fails_does_not_lock_the_run(
     assert console.wait(job.id, timeout=60).status == SUCCEEDED
 
 
+def _thread_errors(monkeypatch) -> list:
+    """Collect exceptions that escape any thread, so a test can fail on one."""
+    seen: list = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: seen.append(args.exc_value))
+    return seen
+
+
+def _settle(console, job_id) -> Job:
+    # `wait` returns once the status leaves the active set, which `except` sets before
+    # `finally` runs; joining the worker makes `ended` and the closing save settled.
+    job = console.wait(job_id, timeout=60)
+    for t in threading.enumerate():
+        if t.name.endswith(job_id):
+            t.join(timeout=60)
+    return job
+
+
+def _fail_save(console, monkeypatch, *, nth: int | None = None, final: bool = False):
+    real = console._persist
+    calls = {"n": 0}
+
+    def flaky(job):
+        calls["n"] += 1
+        if calls["n"] == nth:
+            raise OSError("disk full")
+        if final and job.ended is not None:
+            raise OSError("read-only lab")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+    return real
+
+
+@pytest.mark.parametrize("chain", [False, True], ids=["step", "chain"])
+def test_a_job_whose_running_save_fails_ends_halted_and_unlocks_the_run(
+    tmp_path, fake, intake_run, monkeypatch, chain
+):
+    # `_execute` and `_execute_chain` once saved "now running" before their `try`: a
+    # failure killed the worker thread with the job RUNNING, locking the run.
+    errors = _thread_errors(monkeypatch)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    # The first save is `_new_job`'s; the second is the worker's "now running".
+    real = _fail_save(console, monkeypatch, nth=2)
+    started = console.run_to_gate(name, OPTS) if chain else console.run_step(name, "extract", OPTS)
+    job = _settle(console, started.id)
+    assert errors == []
+    assert job.status == HALTED
+    assert "console error: OSError: disk full" in job.message
+    assert job.ended is not None
+    assert console.active_job(name) is None
+    assert _calls(fake) == []
+    monkeypatch.setattr(console, "_persist", real)
+    again = console.run_step(name, "extract", OPTS)
+    assert _settle(console, again.id).status == SUCCEEDED
+
+
+def test_a_step_whose_closing_save_fails_keeps_its_status_and_unlocks_the_run(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    errors = _thread_errors(monkeypatch)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _fail_save(console, monkeypatch, final=True)
+    job = _settle(console, console.run_step(name, "extract", OPTS).id)
+    assert errors == []
+    assert job.status == SUCCEEDED
+    assert job.ended is not None
+    assert "could not save this job's record: OSError: read-only lab" in job.message
+    assert console.active_job(name) is None
+
+
+def test_a_chain_whose_running_and_closing_saves_fail_says_both_and_unlocks(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    errors = _thread_errors(monkeypatch)
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _fail_save(console, monkeypatch, nth=2, final=True)
+    job = _settle(console, console.run_to_gate(name, OPTS).id)
+    assert errors == []
+    assert job.status == HALTED
+    assert job.ended is not None
+    assert "console error: OSError: disk full" in job.message
+    assert "could not save this job's record: OSError: read-only lab" in job.message
+    assert console.active_job(name) is None
+
+
 def test_smoke_never_runs_without_a_roster(tmp_path, fake):
     run = build_toy_run(tmp_path / "runs")
     console = _console(tmp_path, run.root.parent, fake)

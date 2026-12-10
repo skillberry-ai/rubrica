@@ -600,8 +600,10 @@ class Console:
 
     def _execute_chain(self, job: Job, opts: Options) -> None:
         job.status, job.started = RUNNING, time.time()
-        self._persist(job)
         try:
+            # Inside the try: a failed "now running" save once killed this thread with
+            # the job still RUNNING, so the run refused all work until a restart.
+            self._persist(job)
             ran = 0
             while True:
                 if job.id in self._cancel:
@@ -640,12 +642,13 @@ class Console:
             job.ended = time.time()
             with self._lock:
                 self._cancel.discard(job.id)
-            self._persist(job)
+            self._save_final(job)
 
     def _execute(self, job: Job, step: pipeline.Step, opts: Options) -> None:
         job.status, job.started = RUNNING, time.time()
-        self._persist(job)
         try:
+            # Inside the try, for `_execute_chain`'s reason.
+            self._persist(job)
             job.status = self._run_recipe(job, step, opts, repair=job.repair)
         except Exception as exc:
             job.status, job.message = HALTED, f"console error: {type(exc).__name__}: {exc}"
@@ -653,7 +656,7 @@ class Console:
             job.ended = time.time()
             with self._lock:
                 self._cancel.discard(job.id)
-            self._persist(job)
+            self._save_final(job)
 
     def _run_recipe(
         self, job: Job, step: pipeline.Step, opts: Options, *, repair: bool = False
@@ -1163,12 +1166,21 @@ class Console:
         # save is said in the message instead; the stale record on disk reads as
         # interrupted after a restart, which is what it then is.
         job.status, job.message, job.ended = status, message, time.time()
+        self._save_final(job)
+        return job
+
+    def _save_final(self, job: Job) -> None:
+        """Save an ended job's record; a failure is said in its message, never raised.
+
+        The one closing save for `_finish`, `_execute` and `_execute_chain`. The caller
+        has already set the final status and `ended` in memory, which is what unlocks
+        the run; a raise here would kill a worker thread for nothing.
+        """
         try:
             self._persist(job)
         except Exception as exc:
             note = f"the console could not save this job's record: {type(exc).__name__}: {exc}"
-            job.message = f"{message} ({note})" if message else note
-        return job
+            job.message = f"{job.message} ({note})" if job.message else note
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:
         """Run a human's action synchronously: a few quick CLI calls, no model."""
