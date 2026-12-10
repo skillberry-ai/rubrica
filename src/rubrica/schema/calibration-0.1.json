@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "calibration-0.1.json",
+  "title": "Calibration verdict for one artifact task",
+  "description": "Written by calibrate.calibrate(). It scores the task's two reference plans and its probes with the artifact verifier, and holds each score to a fixed threshold. The probes come in a fixed order: reference_a, reference_b, empty, mute, echo, fabricate, then one wrong_<id> per required assertion, in the task's order. `checks` holds one entry per threshold rule, in probe order; a probe that was skipped or not built has none. `ok` is true exactly when calibrate() returned no findings. A task or a reference that the verifier refuses gives a verdict with no probes and no checks.",
+  "type": "object",
+  "required": [
+    "schema_version", "task_id", "outcome_class", "thresholds", "probes", "checks", "ok"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "task_id": {
+      "description": "The task's task_id. Null only when the task has no non-empty string task_id, which the verifier refuses.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "outcome_class": { "enum": ["success", "underspecified", "exempt"] },
+    "thresholds": {
+      "type": "object",
+      "required": ["reference", "empty", "mute", "echo", "fabricate"],
+      "additionalProperties": false,
+      "properties": {
+        "reference": { "$ref": "#/$defs/fraction" },
+        "empty": { "$ref": "#/$defs/fraction" },
+        "mute": { "$ref": "#/$defs/fraction" },
+        "echo": { "$ref": "#/$defs/fraction" },
+        "fabricate": { "$ref": "#/$defs/fraction" }
+      }
+    },
+    "probes": { "type": "array", "items": { "$ref": "#/$defs/probe" } },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "ok": { "type": "boolean" }
+  },
+  "$defs": {
+    "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "probe": {
+      "type": "object",
+      "required": [
+        "name", "role", "assertion", "built", "reason", "score", "completion", "validity",
+        "facts", "failed_required", "held_forbidden"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\A(reference_a|reference_b|empty|mute|echo|fabricate|wrong_[\\s\\S]+)\\Z"
+        },
+        "role": { "enum": ["reference", "empty", "mute", "echo", "fabricate", "wrong"] },
+        "assertion": {
+          "description": "The id of the required assertion a wrong probe makes false. Null for every other role.",
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "built": { "type": "boolean" },
+        "reason": {
+          "description": "Why the probe was skipped or not built. Null when it was built.",
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "score": { "$ref": "#/$defs/fraction_or_null" },
+        "completion": { "$ref": "#/$defs/fraction_or_null" },
+        "validity": { "$ref": "#/$defs/fraction_or_null" },
+        "facts": { "$ref": "#/$defs/fraction_or_null" },
+        "failed_required": { "$ref": "#/$defs/ids_or_null" },
+        "held_forbidden": { "$ref": "#/$defs/ids_or_null" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "role": { "const": "wrong" } }, "required": ["role"] },
+          "then": { "properties": { "assertion": { "type": "string" } } },
+          "else": { "properties": { "assertion": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "built": { "const": true } }, "required": ["built"] },
+          "then": {
+            "properties": {
+              "reason": { "type": "null" },
+              "score": { "type": "number" },
+              "completion": { "type": "number" },
+              "validity": { "type": "number" },
+              "facts": { "type": "number" },
+              "failed_required": { "type": "array" },
+              "held_forbidden": { "type": "array" }
+            }
+          },
+          "else": {
+            "properties": {
+              "reason": { "type": "string" },
+              "score": { "type": "null" },
+              "completion": { "type": "null" },
+              "validity": { "type": "null" },
+              "facts": { "type": "null" },
+              "failed_required": { "type": "null" },
+              "held_forbidden": { "type": "null" }
+            }
+          }
+        }
+      ]
+    },
+    "fraction_or_null": {
+      "oneOf": [{ "$ref": "#/$defs/fraction" }, { "type": "null" }]
+    },
+    "ids_or_null": {
+      "oneOf": [{ "$ref": "#/$defs/ids" }, { "type": "null" }]
+    },
+    "check": {
+      "type": "object",
+      "required": ["check", "ok", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "check": { "type": "string", "minLength": 1 },
+        "ok": { "type": "boolean" },
+        "detail": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

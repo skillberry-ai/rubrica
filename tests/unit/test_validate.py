@@ -18,6 +18,7 @@ from tests.builders import (
     minimal_agents,
     minimal_audit,
     minimal_batches,
+    minimal_calibration,
     minimal_capabilities_part,
     minimal_catalogue,
     minimal_claims,
@@ -125,6 +126,7 @@ MINIMAL_BUILDERS = {
     "agents": minimal_agents,
     "gold": minimal_gold,
     "waivers": minimal_waivers,
+    "calibration": minimal_calibration,
 }
 
 

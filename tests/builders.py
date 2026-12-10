@@ -855,3 +855,38 @@ def minimal_waivers(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_calibration(**over: Any) -> dict[str, Any]:
+    # The example verdict in the S2 plan's Shared interfaces: one wrong probe, one check.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "task_id": "eb-001",
+        "outcome_class": "success",
+        "thresholds": {
+            "reference": 1.0,
+            "empty": 0.25,
+            "mute": 0.5,
+            "echo": 0.35,
+            "fabricate": 0.35,
+        },
+        "probes": [
+            {
+                "name": "wrong_r3",
+                "role": "wrong",
+                "assertion": "r3",
+                "built": True,
+                "reason": None,
+                "score": 0.8,
+                "completion": 1.0,
+                "validity": 1.0,
+                "facts": 0.8,
+                "failed_required": ["r3"],
+                "held_forbidden": [],
+            }
+        ],
+        "checks": [{"check": "wrong_r3 < 1.0", "ok": True, "detail": "0.800"}],
+        "ok": True,
+    }
+    payload.update(over)
+    return payload

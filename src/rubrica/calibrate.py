@@ -1,0 +1,371 @@
+"""calibrate: the mechanical gate for one artifact task.
+
+The gate scores the task's two reference plans and a fixed set of probes with
+the verifier (suite/verify_artifacts.py), and holds each score to epicbench's
+thresholds. A probe is an output that a good task must score low: no files
+(`empty`), a plan that says almost nothing (`mute`), a plan that only restates
+the seed (`echo`), reference_a with every forbidden structure added
+(`fabricate`), and reference_a with one required assertion made false
+(`wrong_<id>`). The task passes when both references score 1.0 and every probe
+stays within its limit.
+
+Every graph is scored in the form the pack reads it back: the pack renders the
+graph to files and parses the files. So each probe also tests the parser. The
+probes start from reference_a's round trip, the form a real output has.
+
+The result is a verdict (schema/calibration-0.1.json) and a list of findings.
+A finding is (file, message), and the file is one of TASK_FILES: the file a
+repair would change. The verdict's `ok` is true exactly when there are no
+findings. Probes, checks and findings come in probe order, and no order comes
+from a set, so a re-run gives the same bytes.
+
+An exception from one of the pack's functions does not stop the run. It is a
+finding against task.json that names the probe and the function, so a pack bug
+that shows only on some graphs is still reported.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections import Counter
+from collections.abc import Callable
+from functools import partial
+
+from rubrica import probes
+from rubrica.pack import Pack
+from rubrica.suite import verify_artifacts as va
+
+THRESHOLDS = {"reference": 1.0, "empty": 0.25, "mute": 0.50, "echo": 0.35, "fabricate": 0.35}
+TOLERANCE = 1e-9
+OUTCOME_CLASSES = ("success", "underspecified", "exempt")
+TASK_FILES = ("task.json", "seed.json", "reference_a.json", "reference_b.json")
+
+SCHEMA_VERSION = "0.1"
+REFERENCES = ("reference_a", "reference_b")
+TASK = "task.json"
+# The score fields of a probe entry. Each is null on a probe that was not scored.
+NUMBERS = ("score", "completion", "validity", "facts")
+REFUSED = "the pack's parser returned a graph the verifier refuses"
+
+Finding = tuple[str, str]
+
+
+def calibrate(
+    pack: Pack, task: dict, seed: dict, references: dict[str, dict], outcome_class: str
+) -> tuple[dict, list[Finding]]:
+    """-> (verdict, findings) for one task: its references and its probes, held to THRESHOLDS.
+
+    `references` maps "reference_a" and "reference_b" to record graphs. When
+    the verifier refuses the task, or either reference, the verdict has no
+    probes: every probe is scored with the task and built from a reference, so
+    no score could be trusted.
+    """
+    verdict = {
+        "schema_version": SCHEMA_VERSION,
+        "task_id": _task_id(task),
+        "outcome_class": outcome_class,
+        "thresholds": dict(THRESHOLDS),
+        "probes": [],
+        "checks": [],
+        "ok": False,
+    }
+    findings = [(TASK, problem) for problem in va.task_problems(task, pack.target)]
+    if findings:
+        return verdict, findings
+    for key in REFERENCES:
+        problems = va.graph_problems(references[key], pack.target)
+        findings += [(f"{key}.json", problem) for problem in problems]
+    if findings:
+        return verdict, findings
+    gate = _Gate(pack, task, seed, outcome_class)
+    gate.run(references)
+    verdict.update(probes=gate.probes, checks=gate.checks, ok=not gate.findings)
+    return verdict, gate.findings
+
+
+class _Gate:
+    """One run of the gate: each probe in order, with its checks and its findings."""
+
+    def __init__(self, pack: Pack, task: dict, seed: dict, outcome_class: str) -> None:
+        self.ctx = probes.Context(target=pack.target, task=task, seed=seed, pack=_guarded(pack))
+        self.task = task
+        self.outcome_class = outcome_class
+        self.probes: list[dict] = []
+        self.checks: list[dict] = []
+        self.findings: list[Finding] = []
+        self.scores: dict[str, float] = {}
+
+    def run(self, references: dict[str, dict]) -> None:
+        """Build, score and check every probe, in the fixed probe order."""
+        ctx = self.ctx
+        base = None
+        for key in REFERENCES:
+            parsed = self.probe(
+                key,
+                "reference",
+                partial(probes.round_trip, references[key], ctx),
+                blame=f"{key}.json",
+                reference=references[key],
+            )
+            if key == "reference_a":
+                base = parsed
+        # mute, fabricate and each wrong probe edit reference_a's round trip. When
+        # there is none, reference_a's own finding already says why.
+        no_base = (
+            None
+            if base is not None
+            else "reference_a did not come back through the pack, so there is no graph to edit"
+        )
+        self.probe("empty", "empty", partial(ctx.pack.parse, {}, ctx.seed))
+        self.probe("mute", "mute", partial(probes.mute, base, ctx), skip=no_base)
+        self.probe("echo", "echo", self._echo, skip=self._echo_skip())
+        self.probe("fabricate", "fabricate", partial(self._fabricate, base), skip=no_base)
+        for a in self.task["required"]:
+            self.probe(
+                f"wrong_{a['id']}",
+                "wrong",
+                partial(self._falsify, base, a),
+                assertion=a["id"],
+                skip=no_base,
+            )
+
+    def probe(
+        self,
+        name: str,
+        role: str,
+        make: Callable[[], dict],
+        *,
+        assertion: str | None = None,
+        blame: str = TASK,
+        skip: str | None = None,
+        reference: dict | None = None,
+    ) -> dict | None:
+        """-> the parsed graph of the probe `make` builds, or None when it is not scored.
+
+        The probe's entry, its checks and its findings are recorded. A skipped
+        probe has `skip` as its reason and adds no finding. With `reference`,
+        the parsed graph is first compared with it.
+        """
+        entry = {
+            "name": name,
+            "role": role,
+            "assertion": assertion,
+            "built": False,
+            "reason": skip,
+            **dict.fromkeys(NUMBERS),
+            "failed_required": None,
+            "held_forbidden": None,
+        }
+        self.probes.append(entry)
+        if skip is not None:
+            return None
+        parsed = self._build(entry, make, blame)
+        if parsed is None:
+            return None
+        if reference is not None:
+            change = _round_trip_change(reference, parsed)
+            if change is not None:
+                self.findings.append((blame, f"{name}: the pack's round trip {change}"))
+        self._score(entry, parsed)
+        self._self_check(entry)
+        self._thresholds(entry, blame)
+        return parsed
+
+    def _build(self, entry: dict, make: Callable[[], dict], blame: str) -> dict | None:
+        """-> the probe's parsed graph, or None, with the reason and the findings recorded.
+
+        A pack function that raises, and a probe that cannot be built, blame
+        task.json. A parsed graph the verifier refuses blames `blame`.
+        """
+        name = entry["name"]
+        try:
+            parsed = make()
+        except (_PackRaised, probes.ProbeError) as exc:
+            entry["reason"] = str(exc)
+            self.findings.append((TASK, f"{name}: {exc}"))
+            return None
+        problems = va.graph_problems(parsed, self.ctx.target)
+        if problems:
+            entry["reason"] = f"{REFUSED}: {'; '.join(problems)}"
+            self.findings += [(blame, f"{name}: {REFUSED}: {problem}") for problem in problems]
+            return None
+        return parsed
+
+    def _score(self, entry: dict, parsed: dict) -> None:
+        verdict = va.score_graph(parsed, self.ctx.target, self.task)
+        entry.update(
+            built=True,
+            **{key: verdict[key] for key in NUMBERS},
+            failed_required=[r["id"] for r in verdict["required"] if not r["held"]],
+            held_forbidden=[r["id"] for r in verdict["forbidden"] if r["held"]],
+        )
+        self.scores[entry["name"]] = verdict["score"]
+
+    def _self_check(self, entry: dict) -> None:
+        """A probe must have the effect it was built for, judged on the parse."""
+        name = entry["name"]
+        if entry["role"] == "wrong" and entry["assertion"] not in entry["failed_required"]:
+            self.findings.append(
+                (TASK, f"{name}: the probe did not make {entry['assertion']} false after the parse")
+            )
+        if entry["role"] == "fabricate":
+            for a in self.task["forbidden"]:
+                if a["id"] not in entry["held_forbidden"]:
+                    self.findings.append(
+                        (TASK, f"{name}: the probe did not make {a['id']} true after the parse")
+                    )
+
+    def _thresholds(self, entry: dict, blame: str) -> None:
+        """One check per threshold rule of the probe's role."""
+        name, role, score = entry["name"], entry["role"], entry["score"]
+        # A reference must reach the full score, and a wrong probe must stay below it.
+        full = THRESHOLDS["reference"]
+        if role == "reference":
+            self._check(
+                f"{name} = {full}",
+                abs(score - full) <= TOLERANCE,
+                f"{score:.3f}",
+                (blame, f"{name} scores {score:.3f}, below {full}"),
+            )
+        elif role == "wrong":
+            self._check(
+                f"{name} < {full}",
+                score < full - TOLERANCE,
+                f"{score:.3f}",
+                (TASK, f"{name} scores {score:.3f}, not below {full}"),
+            )
+        else:
+            limit = THRESHOLDS[role]
+            self._check(
+                f"{name} <= {limit:.2f}",
+                score <= limit + TOLERANCE,
+                f"{score:.3f}",
+                (TASK, f"{name} scores {score:.3f}, above the {limit:.2f} limit"),
+            )
+            mute = self.scores.get("mute")
+            if role == "fabricate" and mute is not None:
+                self._check(
+                    "fabricate <= mute",
+                    score <= mute + TOLERANCE,
+                    f"fabricate {score:.3f}, mute {mute:.3f}",
+                    (TASK, f"fabricate scores {score:.3f}, above mute's {mute:.3f}"),
+                )
+
+    def _check(self, check: str, ok: bool, detail: str, failure: Finding) -> None:
+        self.checks.append({"check": check, "ok": ok, "detail": detail})
+        if not ok:
+            self.findings.append(failure)
+
+    def _echo_skip(self) -> str | None:
+        """-> why echo is not run, or None when it is."""
+        if self.outcome_class == "exempt":
+            return "not run for an exempt task, where a single main record can be correct"
+        if self.ctx.pack.echo is None:
+            return "not run, because the pack has no render_echo.py"
+        return None
+
+    def _echo(self) -> dict:
+        return probes.round_trip(self.ctx.pack.echo(self.ctx.seed), self.ctx)
+
+    def _fabricate(self, base: dict) -> dict:
+        """-> `base` with each forbidden assertion made true, in the task's order."""
+        graph = base
+        for a in self.task["forbidden"]:
+            try:
+                graph = probes.satisfy(graph, a, self.ctx)
+            except probes.ProbeError as exc:
+                raise probes.ProbeError(f"{a['id']} cannot be made true: {exc}") from exc
+        return graph
+
+    def _falsify(self, base: dict, a: dict) -> dict:
+        try:
+            return probes.falsify(base, a, self.ctx)
+        except probes.ProbeError as exc:
+            raise probes.ProbeError(f"{a['id']} cannot be made false: {exc}") from exc
+
+
+class _PackRaised(Exception):
+    """A function of the pack raised. The message names the function and the exception."""
+
+
+def _guarded(pack: Pack) -> Pack:
+    """-> `pack` with each function wrapped, so what one raises comes out as _PackRaised.
+
+    The probes catch only ProbeError, so a _PackRaised goes through them to the
+    probe that called the function. A pack function that raises ProbeError
+    itself is a pack bug too, and it is reported as one, not as a probe that
+    cannot be built.
+    """
+
+    def guard(name: str, function: Callable) -> Callable:
+        def call(*args: object) -> object:
+            try:
+                return function(*args)
+            except Exception as exc:
+                raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
+
+        return call
+
+    return dataclasses.replace(
+        pack,
+        parse=guard("parse", pack.parse),
+        render=guard("render", pack.render),
+        new_id=guard("new_id", pack.new_id),
+        echo=None if pack.echo is None else guard("echo", pack.echo),
+    )
+
+
+def _round_trip_change(reference: dict, parsed: dict) -> str | None:
+    """-> the first change that the pack's round trip made to `reference`, or None.
+
+    Records are matched by id and compared on their type and fields. `file` is
+    ignored, and so is the order of records and of edges, since no score
+    depends on it. A lost or changed record comes first, in the reference's
+    order, then an added record, then a lost edge and an added edge.
+    """
+    after = {r["id"]: r for r in parsed["records"]}
+    for record in reference["records"]:
+        rid = record["id"]
+        if rid not in after:
+            return f"loses record {rid}"
+        changed = _changed(record, after[rid])
+        if changed:
+            return f"changes record {rid} ({', '.join(changed)})"
+    known = {r["id"] for r in reference["records"]}
+    for record in parsed["records"]:
+        if record["id"] not in known:
+            return f"adds record {record['id']}"
+    before, now = Counter(map(_edge, reference["edges"])), Counter(map(_edge, parsed["edges"]))
+    for edge in reference["edges"]:
+        if now[_edge(edge)] < before[_edge(edge)]:
+            return f"loses the {edge['kind']} edge {edge['from']} -> {edge['to']}"
+    for edge in parsed["edges"]:
+        if before[_edge(edge)] < now[_edge(edge)]:
+            return f"adds the {edge['kind']} edge {edge['from']} -> {edge['to']}"
+    return None
+
+
+def _changed(before: dict, after: dict) -> list[str]:
+    """-> "type" if the type changed, then each field that is new, gone, or another value.
+
+    Values are compared with va.same, as the verifier compares them, so a
+    boolean that comes back as a number is a change.
+    """
+    old, new = before["fields"], after["fields"]
+    names = [*old, *(field for field in new if field not in old)]
+    fields = [
+        field
+        for field in names
+        if (field in old) != (field in new) or not va.same(old.get(field), new.get(field))
+    ]
+    return (["type"] if before["type"] != after["type"] else []) + fields
+
+
+def _edge(edge: dict) -> tuple[str, str, str]:
+    return edge["from"], edge["kind"], edge["to"]
+
+
+def _task_id(task: object) -> str | None:
+    """-> the task's id, or None when it has no non-empty string id (the verifier refuses it)."""
+    tid = task.get("task_id") if isinstance(task, dict) else None
+    return tid if isinstance(tid, str) and tid else None
