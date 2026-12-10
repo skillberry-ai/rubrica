@@ -561,6 +561,71 @@ def test_gate_0_approval_admits_the_inputs_and_records_the_triage_passes(tmp_pat
     assert "human gate 0 (console)" in run.decisions.read_text()
 
 
+@pytest.mark.parametrize("action", ["decide", "approve_gate"])
+def test_a_human_action_that_hits_an_unexpected_error_ends_halted_and_unlocks_the_run(
+    tmp_path, fake, action
+):
+    # `_human` once caught only `_Stop`: an OSError from Popen escaped with the job
+    # still "running", and every later action on the run was refused until restart.
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    console.rubrica_argv = [str(tmp_path / "no-such-interpreter")]
+    if action == "decide":
+        job = console.decide(name, "a note")
+    else:
+        job = console.approve_gate(name, 1, "world model reads right")
+    assert job.status == HALTED
+    assert "console error: FileNotFoundError" in job.message
+    assert job.ended is not None
+    assert console.active_job(name) is None
+    # The run is unlocked: a second action is accepted and, with a working CLI, succeeds.
+    console.rubrica_argv = Console(run.root.parent, tmp_path / "lab2").rubrica_argv
+    again = console.decide(name, "second try")
+    assert again.status == SUCCEEDED, again.message
+
+
+def test_a_human_action_whose_record_will_not_save_still_ends_and_unlocks(
+    tmp_path, fake, monkeypatch
+):
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    real = console._persist
+    calls = {"n": 0}
+
+    def flaky(job):
+        # The first save is `_new_job`'s; the second is `_cli`'s, mid-action.
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("disk full")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", flaky)
+    job = console.decide(name, "a note")
+    assert job.status == HALTED
+    assert "console error: OSError: disk full" in job.message
+    assert console.active_job(name) is None
+
+    # And when the closing save is the one that fails: the job still ends in memory.
+    def fail_on_finish(job):
+        if job.ended is not None:
+            raise OSError("read-only lab")
+        real(job)
+
+    monkeypatch.setattr(console, "_persist", fail_on_finish)
+    console.rubrica_argv = [str(tmp_path / "no-such-interpreter")]
+    job = console.decide(name, "another note")
+    assert job.status == HALTED
+    assert job.ended is not None
+    assert "console error: FileNotFoundError" in job.message
+    assert "could not save this job's record: OSError: read-only lab" in job.message
+    assert console.active_job(name) is None
+    monkeypatch.setattr(console, "_persist", real)
+    console.rubrica_argv = Console(run.root.parent, tmp_path / "lab2").rubrica_argv
+    assert console.decide(name, "third try").status == SUCCEEDED
+
+
 def test_smoke_never_runs_without_a_roster(tmp_path, fake):
     run = build_toy_run(tmp_path / "runs")
     console = _console(tmp_path, run.root.parent, fake)

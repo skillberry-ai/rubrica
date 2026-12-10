@@ -1147,8 +1147,17 @@ class Console:
         return job
 
     def _finish(self, job: Job, status: str, message: str = "") -> Job:
+        # The in-memory status is what unlocks the run (`active_job` reads it), so it
+        # is set before the save: a save that raised here once left the job "running"
+        # and every later action on the run refused until a console restart. A failed
+        # save is said in the message instead; the stale record on disk reads as
+        # interrupted after a restart, which is what it then is.
         job.status, job.message, job.ended = status, message, time.time()
-        self._persist(job)
+        try:
+            self._persist(job)
+        except Exception as exc:
+            note = f"the console could not save this job's record: {type(exc).__name__}: {exc}"
+            job.message = f"{message} ({note})" if message else note
         return job
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:
@@ -1159,6 +1168,10 @@ class Console:
                 self._gate(job, args, args[0], repairable=False)
         except _Stop as stop:
             return self._finish(job, stop.status, stop.message)
+        except Exception as exc:  # a console bug must not leave a job "running"
+            # Returned, not re-raised, as `_execute` does: the UI then shows the
+            # message on the job instead of a bare 500.
+            return self._finish(job, HALTED, f"console error: {type(exc).__name__}: {exc}")
         return self._finish(job, SUCCEEDED, title)
 
     @staticmethod
