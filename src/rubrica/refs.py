@@ -5792,6 +5792,11 @@ def check_instances(run: RunPaths) -> list[Finding]:
             for path in _artifact_instance_files(run, sid)
             if path.exists()
         )
+        # Layer 1 lists expected.json only for an instance without task.json, so
+        # it has not checked this one, and the tool checks below index it as
+        # though it had. The stray file's finding stands alone until it is removed.
+        if run.artifact_task(sid).is_file():
+            continue
 
         seed = _load(run.seed(sid))
         expected = _load(run.expected(sid))

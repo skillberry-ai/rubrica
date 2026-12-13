@@ -29,6 +29,7 @@ from rubrica.pack import load_pack
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, run_pack_target
 from rubrica.suite import verify_artifacts as va
+from rubrica.validate import validate_stage
 from tests.builders import minimal_artifact_task, minimal_expected
 from tests.toy import build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
@@ -91,6 +92,34 @@ def test_instance_file_sets(tmp_path, make):
     findings = check_all(run)
     assert [(f.artifact, f.layer, f.pointer) for f in findings] == [(path, "refs", "")]
     assert words in findings[0].message
+
+
+def test_a_tool_instance_with_a_stray_task_gets_only_that_finding(tmp_path, capsys):
+    """Layer 1 lists expected.json only for an instance without task.json, so here
+    it never checked scn-open's expected.json. An expected.json without
+    `trajectory` would then raise in the tool checks, which index it as layer 1
+    left it. So the stray file is the one finding, and the tool checks wait until
+    it is removed."""
+    run = build_toy_run(tmp_path / "runs", upto="instantiate")
+    assert check_all(run) == []
+    write_json(run.artifact_task("scn-open"), minimal_artifact_task())
+    _edit(run.expected("scn-open"), lambda expected: expected.pop("trajectory"))
+    assert validate_stage(run, "instantiate") == []
+
+    findings = check_all(run)
+    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
+        (run.artifact_task("scn-open"), "refs", "")
+    ]
+    assert "task.json belongs only in an artifact scenario's" in findings[0].message
+
+    capsys.readouterr()
+    assert main(["check-refs", "--run", str(run.root)]) == 1
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and str(run.artifact_task("scn-open")) in out[0]
+
+    # With the stray file gone, layer 1 checks expected.json again and names it.
+    run.artifact_task("scn-open").unlink()
+    assert [f.artifact for f in validate_stage(run, "instantiate")] == [run.expected("scn-open")]
 
 
 def test_an_artifact_instance_is_never_read_as_a_tool_instance(tmp_path):

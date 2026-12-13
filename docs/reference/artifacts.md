@@ -1221,8 +1221,10 @@ artifact scenario is one whose capabilities are all artifact-bound
 `seed.json` and `expected.json`. `check-refs` reports each file in an instance
 that belongs to the other kind, and each of `task.json`, `reference_a.json` and
 `reference_b.json` that an artifact instance lacks. A missing `seed.json` or
-`expected.json` is layer 1's finding, as before. `rationale.md` may be in
-either.
+`expected.json` is layer 1's finding, as before. A tool instance with a stray
+`task.json` gets only the stray-file finding: layer 1 skips its `expected.json`,
+so `check-refs` does too, and both check it once the stray file is removed.
+`rationale.md` may be in either.
 
 The schema checks only the root keys and the `contract`. `check-refs` holds
 the rest to the verifier's own rules, `va.task_problems`, read against the
