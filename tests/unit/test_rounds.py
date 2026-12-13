@@ -1614,6 +1614,77 @@ def test_a_goal_is_covered_only_when_every_expected_depth_is_present():
     assert row["covered"] is True
 
 
+def test_goal_matrix_counts_only_the_goals_unit(tmp_path):
+    """A goal row counts only the scenarios in the goal's hop unit, so goal
+    coverage never adds tool calls to rules. A tool scenario that names a `rules`
+    goal is not in that goal's row, and an artifact scenario is not in a
+    `tool_calls` row. check_coverage recomputes the row with the same helper,
+    refs.scenario_hop_unit, so it agrees with the seal."""
+    world = _world(caps=1, ocs=1, goals=1)
+    world["capabilities"].append(
+        {
+            "id": "cap-art",
+            "binding": {"kind": "artifact", "artifact_types": ["item"]},
+            "outcome_classes": [{"id": "cap-art-oc-0"}],
+        }
+    )
+    # No pack, so the artifact cell is not drivable. Kept true all the same.
+    world["denominator"]["capability_cells"] = len(refs.drivable_cells(world))
+    world["goals"][0]["expected_hop_depths"] = [1, 2]
+    world["goals"][0]["hop_unit"] = "rules"
+    tool_scenario = _scenario("sc-tool", status="active", depth=1)
+    artifact_scenario = _scenario(
+        "sc-art",
+        status="active",
+        depth=2,
+        refs=[{"capability_id": "cap-art", "outcome_class_id": "cap-art-oc-0"}],
+    )
+    scenarios = [tool_scenario, artifact_scenario]
+
+    # Counted with the tool scenario, the row would be covered at depths 1 and 2.
+    row = rounds.goal_matrix(world, scenarios)["rows"][0]
+    assert row["scenario_ids"] == ["sc-art"]
+    assert row["hop_depths_present"] == [2]
+    assert row["covered"] is False
+
+    tool_calls_goal = {**world, "goals": [{"id": "goal-0", "expected_hop_depths": [1, 2]}]}
+    row = rounds.goal_matrix(tool_calls_goal, scenarios)["rows"][0]
+    assert row["scenario_ids"] == ["sc-tool"]
+    assert row["hop_depths_present"] == [1]
+
+    # The same run through the real seals: check_coverage agrees with the row.
+    run = _run_with_world(tmp_path, world)
+    _part(run, 1, "b01", scenarios)
+    _score_part(
+        run,
+        1,
+        holes=[
+            {
+                "ref": "goal:goal-0",
+                "reason": "not_yet_attempted",
+                "justification": "no scenario reaches the goal at one rule",
+            }
+        ],
+    )
+    rounds.seal_scenarios(run)
+    path, findings = rounds.seal_score(run, round_n=1)
+    assert findings == []
+    assert read_json(path)["goal_matrix"]["rows"][0]["scenario_ids"] == ["sc-art"]
+    assert refs.check_coverage(run) == []
+
+    # A row that counts the tool scenario, as the seal did before units, is a
+    # finding on that scenario's place in the row.
+    coverage = read_json(run.coverage_latest)
+    coverage["goal_matrix"]["rows"][0]["scenario_ids"] = ["sc-art", "sc-tool"]
+    write_json(run.coverage_latest, coverage)
+    findings = refs.check_coverage(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.coverage_latest, "/goal_matrix/rows/0/scenario_ids/1")
+    ], [f.message for f in findings]
+    for word in ("sc-tool", "goal-0", "tool_calls", "rules"):
+        assert word in findings[0].message, findings[0].message
+
+
 def test_expected_hop_depths_come_from_the_goal_not_from_the_scenarios():
     # rb-score's goal-matrix step requires the expected depths be taken from the
     # goal's own expected_hop_depths rather than re-derived or trimmed to what the

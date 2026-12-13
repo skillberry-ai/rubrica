@@ -670,7 +670,9 @@ every goal needs a real `actor_id` to resolve.
 Fields worth knowing: `goals[].expected_hop_depths` (as in the world model, the
 multi-hop depths a goal is expected to be tested at); `goals[].hop_unit`
 (optional, as in the world model: what those depths count, `tool_calls` or
-`rules`);
+`rules`; the goal's row in the [`coverage`](#coverage) goal matrix counts only
+the scenarios of this unit, so a goal that artifact-bound capabilities serve
+needs `rules`);
 `inputs_seen[].own_kind_total` (how many claims of this pass's two kinds —
 `actor` and `goal` — the named input holds); both element arrays lack `minItems`,
 because a corpus that establishes no actor is a fact for `rb-reconcile-gaps` to
@@ -1067,6 +1069,29 @@ task folder, and on a case-insensitive filesystem `sc-001` and `SC-001` are the
 same one. `propose-seal` refuses such a pair across parts, and `check-refs` reports
 it against this document, worded to say the ids differ only in case.
 
+**A scenario has one binding kind:** the kind that every capability in its
+`capability_refs` shares (see the [`world-model`](#world-model) entry). The kind
+decides how the scenario is driven and what its `hop_depth` counts: for an
+artifact scenario, whose every capability is artifact-bound, the depth counts
+the rules it combines; for every other scenario it counts tool calls.
+`check-refs` holds each scenario to three rules, each one finding:
+
+- The capabilities it names have one binding kind. Two kinds, for example an
+  artifact-bound capability and a tool-bound one, are a finding at
+  `/scenarios/<i>/capability_refs`.
+- An `exempt` cell is not next to a cell that is not exempt: a scenario is
+  exempt only when every cell it names is exempt. A finding at
+  `/scenarios/<i>/capability_refs`.
+- Its hop unit is its goal's `hop_unit` (`tool_calls` when the goal has none).
+  A goal counts only the scenarios of its own unit in the
+  [`coverage`](#coverage) goal matrix, so a scenario of the other unit would not
+  count toward its goal. A finding at `/scenarios/<i>/goal_id`.
+
+A capability or an outcome class that the world model does not declare has its
+own finding, and these rules add none for it. A run written before binding
+kinds existed has only tool bindings, no `exempt` cell and no `hop_unit`, so
+none of the three rules can give a finding there.
+
 ## `coverage`
 
 - **Schema:** `src/rubrica/schema/coverage-0.1.json`
@@ -1082,7 +1107,10 @@ One round's coverage report against the frozen `denominator`: a
 `capability_matrix` (the **drivable** capability × outcome-class cells — those
 whose capability declares a `binding.tool` that, when the world model carries a
 `services` list, is exactly the name of a tool in it — each `covered` or not, with the
-`scenario_ids` that cover it), a `goal_matrix` (same shape, per goal), a list of
+`scenario_ids` that cover it), a `goal_matrix` (same shape, per goal; a goal's
+row counts only the scenarios of the goal's `hop_unit`, as the
+[`scenarios`](#scenarios) entry says, and `check-refs` reports a row that lists a
+scenario of the other unit), a list of
 uncovered `holes` (each with a `reason` — `not_yet_
 attempted`, `unreachable`, `out_of_scope`, or `blocked_by_gap`, the last
 requiring a `gap_id`), `progress` counters, and the round's `verdict`.

@@ -51,7 +51,9 @@ from rubrica.refs import (
     _cells,
     binding_kind,
     drivable_cells,
+    goal_hop_unit,
     run_output_types,
+    scenario_hop_unit,
 )
 
 # The measured maximum scenario on run-20260825-094033 was 1,579 serialized
@@ -1037,14 +1039,25 @@ def goal_matrix(world: dict, scenarios: list[dict]) -> dict:
     probe. Sorted rather than echoed in the goal's own order because two runs
     with identical parts must produce byte-identical output; check_coverage
     compares the two as sets, so the order is this seal's to fix.
+
+    A row counts only the scenarios of the goal's own hop unit
+    (refs.scenario_hop_unit against refs.goal_hop_unit), so a row never adds a
+    depth that counts tool calls to one that counts rules. check_coverage
+    recomputes the row with the same two helpers, and check_scenarios reports a
+    scenario whose unit is not its goal's, so a scenario never drops out of a
+    row with no finding. rb-score's step 5 does not name units: a tool-only run
+    has one unit, and every row is what it was before units existed.
     """
     live_statuses = _live_statuses()
     rows = []
     for goal in world.get("goals", []):
+        unit = goal_hop_unit(goal)
         mine = [
             s
             for s in scenarios
-            if s.get("status") in live_statuses and s.get("goal_id") == goal["id"]
+            if s.get("status") in live_statuses
+            and s.get("goal_id") == goal["id"]
+            and scenario_hop_unit(world, s) == unit
         ]
         expected = sorted(set(goal["expected_hop_depths"]))
         present = sorted({s["hop_depth"] for s in mine})

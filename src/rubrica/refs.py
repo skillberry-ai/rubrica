@@ -455,6 +455,78 @@ def binding_kind(cap: dict) -> str | None:
     return kind if kind in BINDING_KINDS else None
 
 
+# The values of world-model-0.1.json's goal `hop_unit`, in its order.
+HOP_UNITS = ("tool_calls", "rules")
+
+
+def _named_capabilities(world: dict, scenario: dict) -> list[dict | None]:
+    """-> one entry for each of `scenario`'s capability refs, in order.
+
+    The entry is the capability the ref names, or None when the world model does
+    not declare it. A ref that is not an object, or whose `capability_id` is not
+    a string, is None too: layer 1 rejects both, and a string test before the
+    lookup keeps an unhashable id from raising.
+    """
+    by_id = {
+        cap["id"]: cap
+        for cap in _as_list(world.get("capabilities"))
+        if isinstance(cap, dict) and isinstance(cap.get("id"), str)
+    }
+    named: list[dict | None] = []
+    for ref in _as_list(scenario.get("capability_refs")):
+        cap_id = ref.get("capability_id") if isinstance(ref, dict) else None
+        named.append(by_id.get(cap_id) if isinstance(cap_id, str) else None)
+    return named
+
+
+def scenario_binding_kind(world: dict, scenario: dict) -> str | None:
+    """-> the binding kind that every capability `scenario` names shares, or None.
+
+    None when the scenario names capabilities of two or more kinds, a capability
+    the world model does not declare, a capability whose `binding_kind` is None,
+    or no capability at all. check_scenarios reports a scenario that mixes kinds,
+    and a scenario that names a missing capability already has its own finding.
+    It never raises.
+    """
+    kinds = {
+        binding_kind(cap) if cap is not None else None
+        for cap in _named_capabilities(world, scenario)
+    }
+    if len(kinds) != 1:
+        return None
+    (kind,) = kinds
+    return kind
+
+
+def scenario_hop_unit(world: dict, scenario: dict) -> str:
+    """-> what `scenario`'s hop depth counts: "rules" or "tool_calls".
+
+    "rules" only when every capability it names is artifact-bound
+    (`scenario_binding_kind` is "artifact"): such a scenario is driven by the
+    files the target writes, and its depth counts the rules of those files that
+    it combines. "tool_calls" for every other scenario, so a tool-only run counts
+    every depth as it did before units existed.
+
+    The one rule for a scenario's unit. rounds.goal_matrix counts a scenario in a
+    goal's row only when this equals `goal_hop_unit(goal)`, check_coverage
+    recomputes the row with it, and check_scenarios reports a scenario whose unit
+    is not its goal's. So the three cannot disagree.
+    """
+    return "rules" if scenario_binding_kind(world, scenario) == "artifact" else "tool_calls"
+
+
+def goal_hop_unit(goal: dict) -> str:
+    """-> what `goal`'s hop depths count: its `hop_unit`, or "tool_calls".
+
+    "tool_calls" when the key is absent, so every world model written before the
+    key existed reads as it did. Also for a value that is not one of HOP_UNITS:
+    layer 1 rejects it. `in` on a tuple compares with `==`, so an unhashable
+    value does not raise.
+    """
+    unit = goal.get("hop_unit")
+    return unit if unit in HOP_UNITS else "tool_calls"
+
+
 def binding_is_drivable(
     cap: dict, tools: set[str] | None, *, output_types: frozenset[str] = frozenset()
 ) -> bool:
@@ -4595,6 +4667,107 @@ def check_score_parts(run: RunPaths) -> list[Finding]:
     return out
 
 
+def _check_scenario_kinds(
+    report: Callable[[str, str], None],
+    world: dict,
+    goals: dict[str, dict],
+    i: int,
+    scenario: dict,
+) -> None:
+    """Three rules for the scenario at /scenarios/<i>, each one finding.
+
+    1. Every capability it names has the same binding kind, because the kind
+       decides how the scenario is driven and what its hop depth counts. Only
+       known kinds count here: a capability with no binding, or with a kind
+       layer 1 rejects, is not a second kind.
+    2. An `exempt` cell is not next to a cell that is not exempt. A scenario is
+       exempt only when every cell it names is exempt.
+    3. Its hop unit (`scenario_hop_unit`) is its goal's (`goal_hop_unit`).
+       rounds.goal_matrix counts a scenario only in a goal of its own unit, so
+       without this a scenario would drop out of its goal's row with no finding.
+
+    A capability, an outcome class or a goal that the world model does not
+    declare already has its own finding in check_scenarios, so it adds nothing
+    here: rules 1 and 2 skip such a cell, and rule 3 is not checked for a
+    scenario that names a missing capability or goal. Rule 3 is not checked for
+    a scenario that breaks rule 1 either, because its unit is not defined. A run
+    written before binding kinds existed has only tool bindings, no exempt class
+    and no hop_unit, so every scenario and every goal counts tool calls and none
+    of the three can fire.
+    """
+    sid = scenario.get("id")
+    refs = _as_list(scenario.get("capability_refs"))
+    named = _named_capabilities(world, scenario)
+
+    ids_by_kind: dict[str, list[str]] = {}
+    for cap in named:
+        kind = None if cap is None else binding_kind(cap)
+        if kind is None:
+            continue
+        ids = ids_by_kind.setdefault(kind, [])
+        if cap["id"] not in ids:
+            ids.append(cap["id"])
+    if len(ids_by_kind) > 1:
+        kinds = [
+            f"{kind} ({', '.join(ids_by_kind[kind])})"
+            for kind in BINDING_KINDS
+            if kind in ids_by_kind
+        ]
+        report(
+            f"/scenarios/{i}/capability_refs",
+            f"scenario {sid} names capabilities of more than one binding kind: "
+            f"{_and_join(kinds)}; every capability a scenario names must have the same "
+            "binding kind, because the kind decides how the scenario is driven and what its "
+            "hop depth counts",
+        )
+
+    exempt: list[str] = []
+    not_exempt: list[str] = []
+    for ref, cap in zip(refs, named, strict=True):
+        if cap is None:
+            continue
+        outcome_class = next(
+            (
+                oc
+                for oc in _as_list(cap.get("outcome_classes"))
+                if isinstance(oc, dict) and oc.get("id") == ref.get("outcome_class_id")
+            ),
+            None,
+        )
+        if outcome_class is None:
+            continue
+        cell = cell_ref(cap["id"], outcome_class["id"])
+        cells = exempt if outcome_class.get("kind") == "exempt" else not_exempt
+        if cell not in cells:
+            cells.append(cell)
+    if exempt and not_exempt:
+        report(
+            f"/scenarios/{i}/capability_refs",
+            f"scenario {sid} names exempt cells and cells that are not exempt (exempt: "
+            f"{', '.join(exempt)}; not exempt: {', '.join(not_exempt)}); a scenario is exempt "
+            "only when every cell it names is exempt, so it does not mix exempt with other "
+            "outcome classes",
+        )
+
+    goal = goals.get(_str_or_none(scenario.get("goal_id")))
+    if goal is None or None in named or len(ids_by_kind) > 1:
+        return
+    unit = scenario_hop_unit(world, scenario)
+    goal_unit = goal_hop_unit(goal)
+    if unit != goal_unit:
+        why = (
+            "every capability it names is artifact-bound"
+            if unit == "rules"
+            else "not every capability it names is artifact-bound"
+        )
+        report(
+            f"/scenarios/{i}/goal_id",
+            f"the hop depth of scenario {sid} counts {unit} ({why}), but the hop depths of its "
+            f"goal {goal['id']} count {goal_unit}; a goal counts only the scenarios of its own "
+            "hop unit, so this scenario does not count toward its goal",
+        )
+
+
 def check_scenarios(run: RunPaths) -> list[Finding]:
     """Scenario references into the world model, and internal consistency.
 
@@ -4619,6 +4792,9 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
     cells = _cells(world) if _cells_walkable(world) else None
     capability_ids = _ids_or_none(world.get("capabilities", []))
     goal_ids = _ids_or_none(world.get("goals", []))
+    goals_by_id = {
+        g["id"]: g for g in dict_members(world.get("goals")) if isinstance(g.get("id"), str)
+    }
     actor_ids = _ids_or_none(world.get("actors", []))
     scenarios = _array(scenarios_doc, "scenarios", report)
     members = dict_members(scenarios)
@@ -4675,6 +4851,7 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
                     f"/scenarios/{i}/capability_refs/{j}/outcome_class_id",
                     f"capability {capability_id} has no outcome class {outcome_class_id}",
                 )
+        _check_scenario_kinds(report, world, goals_by_id, i, scenario)
         provenance = _object(scenario, "provenance", report, at=at)
         # `round` is required, and check_limits compares it with max_rounds; an
         # absent one raised KeyError before T-250.
@@ -4935,14 +5112,35 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     goals_by_id = {
         g["id"]: g for g in dict_members(world.get("goals", [])) if "id" in g and _hashable(g["id"])
     }
-    hop_by_scenario = {
-        s["id"]: s.get("hop_depth") for s in scenario_members if "id" in s and _hashable(s["id"])
-    }
+    # The same guarded read as scenario_ids above, keeping each scenario whole:
+    # its hop unit is read below.
+    scenarios_by_id = {s["id"]: s for s in scenario_members if "id" in s and _hashable(s["id"])}
     for i, row in indexed_rows:
-        for j, sid in enumerate(row["scenario_ids"]):
-            if sid not in scenario_ids:
-                report(f"/goal_matrix/rows/{i}/scenario_ids/{j}", f"no such scenario: {sid}")
         goal = goals_by_id.get(row["goal_id"])
+        # The row's scenarios in the goal's hop unit, which are the ones
+        # rounds.goal_matrix counts. Both ask refs.scenario_hop_unit, so the two
+        # cannot disagree. A scenario of the other unit is a finding on its place
+        # in the row, and its depth is not counted below. In a run with only tool
+        # bindings and no hop_unit, every scenario and every goal counts tool
+        # calls, so this keeps every scenario.
+        in_unit: list[dict] = []
+        for j, sid in enumerate(row["scenario_ids"]):
+            scenario = scenarios_by_id.get(sid)
+            if scenario is None:
+                report(f"/goal_matrix/rows/{i}/scenario_ids/{j}", f"no such scenario: {sid}")
+                continue
+            if goal is not None:
+                unit = scenario_hop_unit(world, scenario)
+                goal_unit = goal_hop_unit(goal)
+                if unit != goal_unit:
+                    report(
+                        f"/goal_matrix/rows/{i}/scenario_ids/{j}",
+                        f"goal {row['goal_id']} counts {goal_unit}, but the hop depth of "
+                        f"scenario {sid} counts {unit}; a goal row counts only the scenarios "
+                        "of the goal's own hop unit, so the score stage must recompute coverage",
+                    )
+                    continue
+            in_unit.append(scenario)
         expected_depths: set[int] = set()
         declared_depths = goal.get("expected_hop_depths") if goal is not None else None
         if isinstance(declared_depths, list) and all(_is_number(d) for d in declared_depths):
@@ -4954,9 +5152,9 @@ def check_coverage(run: RunPaths) -> list[Finding]:
                     f"world model declares {sorted(expected_depths)} for {row['goal_id']}",
                 )
         present = {
-            hop_by_scenario[sid]
-            for sid in row["scenario_ids"]
-            if isinstance(hop_by_scenario.get(sid), int)
+            scenario["hop_depth"]
+            for scenario in in_unit
+            if isinstance(scenario.get("hop_depth"), int)
         }
         if set(row["hop_depths_present"]) != present:
             report(
