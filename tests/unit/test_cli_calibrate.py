@@ -26,6 +26,7 @@ import rubrica.cli
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
 from rubrica.cli import main
+from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import TOY_PACK, copy_toy_pack, fact
 from tests.unit.test_calibrate import (
@@ -565,6 +566,27 @@ def test_a_broken_pack_is_2(tmp_path, capsys, breakage):
     assert code == 2, captured.out
     _usage_error(captured)
     assert blamed in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+def test_a_pack_file_that_is_a_fifo_is_2(tmp_path, capsys, name):
+    """Refused by name, before it is read or imported: a FIFO nobody writes to would never return.
+
+    Measured before: target.json was read with a blocking read_text, and each
+    module with importlib's blocking read, so the command hung until a writer
+    came. _writer_for is that writer here, so the test cannot hang.
+    """
+    root = copy_toy_pack(tmp_path / "pack")
+    d = _task_dir(tmp_path)
+    path = root / name
+    with _as_fifo(path) as blocked:
+        code = _run(root, d)
+    captured = capsys.readouterr()
+    assert not blocked, "the open of the FIFO blocked until a writer came"
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"{path} is not a regular file" in captured.err
     assert not (d / "calibration.json").exists()
 
 

@@ -353,6 +353,7 @@ task yet.
 | A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
 | A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
+| A pack file (`target.json` or one of the `.py` modules) that is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is refused before it is read or imported, and it is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
 | An `--out` that is the `--pack` directory or a path in it, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the pack directory. Nothing is written or removed, so the pack stays as it was. This holds when `--pack` does not exist, and for the default `--out` when the task directory is in the pack: then name an `--out` outside the pack. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |

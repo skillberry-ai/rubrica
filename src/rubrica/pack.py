@@ -24,6 +24,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -92,11 +93,39 @@ def load_pack(root: Path) -> Pack:
     )
 
 
+def _read_regular(path: Path) -> bytes:
+    """-> the bytes of the pack file `path`, read without ever blocking on the open or the read.
+
+    The approach of cli._read_task_file: open with O_NONBLOCK, then fstat what
+    was opened, so a FIFO swapped in after the directory was listed still
+    cannot block. A file that is not a regular file (a FIFO, a directory, a
+    device) is a PackError, before any of it is read. Measured before this
+    check: `rubrica calibrate` waited in the open of a target.json or a module
+    that was a FIFO until a writer came, so for good when none did. fstat runs
+    on the bare descriptor, before os.fdopen, which refuses a directory with
+    its own error.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError as exc:
+        raise PackError(f"{path} cannot be read: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise PackError(f"{path} is not a regular file, so it is not read")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    except OSError as exc:
+        raise PackError(f"{path} cannot be read: {exc}") from exc
+    finally:
+        os.close(fd)
+
+
 def _read_target(path: Path) -> dict:
     """-> target.json, held to the verifier's target_problems and to single_valued_edges."""
+    data = _read_regular(path)
     try:
-        target = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError) as exc:
+        target = json.loads(data.decode("utf-8"))
+    except UnicodeDecodeError as exc:
         raise PackError(f"{path} cannot be read: {exc}") from exc
     except ValueError as exc:
         raise PackError(f"{path} is not parseable JSON: {exc}") from exc
@@ -127,14 +156,21 @@ def _import(path: Path) -> ModuleType:
     imported made `rubrica calibrate` exit 0 with no output, and sys.exit(1)
     gave a 1 with empty stdout. KeyboardInterrupt is not caught, so Ctrl-C
     still stops the load.
+
+    The code run is compiled from the bytes _read_regular returned, not
+    loaded by spec.loader, which would open the file again with a blocking
+    read. So no bytecode cache is read or written either: the module is
+    always the file's text as read here. dont_inherit keeps this file's own
+    `from __future__` imports out of the pack's code.
     """
+    source = _read_regular(path)
     digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
     name = f"rubrica_pack_{digest}_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
+        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
     except (Exception, SystemExit) as exc:
         sys.modules.pop(name, None)
         raise PackError(f"{path}: importing it raised {type(exc).__name__}: {exc}") from exc
