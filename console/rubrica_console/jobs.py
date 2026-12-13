@@ -199,17 +199,37 @@ class _Stop(Exception):
         self.message = message
 
 
-def _close_entries(job: Job, status: str) -> None:
+def _close_entries(job: Job, status: str) -> bool:
     """Give every entry still queued or running `status`; a finished one keeps its own.
 
     Entries get their status at the end of the code that added them, so a raise in
     between (`_cli`'s Popen, a chain's `_run_recipe`) or a console restart once left
     them reading "running" forever on a job that had ended. Closing them where the
-    job closes covers every raise site at once.
+    job closes covers every raise site at once. Returns whether any entry changed.
     """
+    changed = False
     for entry in job.entries:
         if entry.status in _ACTIVE:
             entry.status = status
+            changed = True
+    return changed
+
+
+def _close_members(job: Job, status: str) -> bool:
+    """`_close_entries` for members: give each one still queued or running `status`.
+
+    Only a started thread gives a member its final status, and `_dispatch_members`
+    adds every member before any thread starts, so a raise in between
+    (`log.parent.mkdir`, `dispatch.env_for`, `_persist`) once left them "queued" on a
+    job that had ended (the page read "0/3 dispatches finished"). Returns whether
+    any member changed.
+    """
+    changed = False
+    for member in job.members.values():
+        if member.status in _ACTIVE:
+            member.status = status
+            changed = True
+    return changed
 
 
 @dataclass
@@ -762,11 +782,21 @@ class Console:
                 job.status = INTERRUPTED
                 job.message = "the console stopped while this job was running"
                 job.ended = job.ended or time.time()
-                for member in job.members.values():
-                    if member.status in _ACTIVE:
-                        member.status = INTERRUPTED
+                _close_members(job, INTERRUPTED)
                 _close_entries(job, INTERRUPTED)
+                changed = True
+            else:
+                # A record saved before entries were closed with their job (T-219) can
+                # hold an ended job with a step still "running", and nothing else ever
+                # closes it again. Use `_save_final`'s rule: the job's own status, or
+                # HALTED for a success, since the step never recorded its own outcome.
+                closed = HALTED if job.status == SUCCEEDED else job.status
+                changed = _close_members(job, closed)
+                changed = _close_entries(job, closed) or changed
             self._jobs[job.id] = job
+            # A record with nothing to close is not re-saved, so it stays byte-identical.
+            if not changed:
+                continue
             # Best effort: the in-memory INTERRUPTED mark is what the page and a
             # resume read this session, so a failed save must not stop startup.
             try:
@@ -1342,10 +1372,16 @@ class Console:
             )
             threads.append(t)
         self._persist(job)
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        # Join every thread that did start even if a later start raises, so no member
+        # thread is still writing its status when `_save_final` closes the rest.
+        started = []
+        try:
+            for t in threads:
+                t.start()
+                started.append(t)
+        finally:
+            for t in started:
+                t.join()
         # Before fail-fast and the gates: a member the console itself failed has no
         # output for a gate to judge, and the gates would blame the stage for it --
         # spending the run's one repair on a stage that was never at fault. The job
@@ -1595,7 +1631,11 @@ class Console:
         """
         # A job that succeeded but left an entry open ended that entry by some path
         # that never set it (a raise between append and status), so it reads HALTED.
-        _close_entries(job, HALTED if job.status == SUCCEEDED else job.status)
+        # Members the same: every thread `_dispatch_members` started has been joined
+        # by now, so one still open never started and will never close itself.
+        closed = HALTED if job.status == SUCCEEDED else job.status
+        _close_members(job, closed)
+        _close_entries(job, closed)
         job.message = _with_note(job.message, self._save(job, "this job's record"))
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:

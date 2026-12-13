@@ -783,6 +783,69 @@ def test_a_restart_closes_entries_left_running(tmp_path, fake, intake_run):
     assert [e["status"] for e in saved["entries"]] == want
 
 
+def test_a_restart_closes_entries_on_an_already_ended_job(tmp_path, fake, intake_run):
+    # T-219 closed entries only on jobs still running at startup, so a record saved
+    # before it -- a job already ended, with a step entry left "running" -- kept that
+    # entry running forever (a real one sits in the autotrade lab).
+    name = intake_run.root.name
+    jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
+    jobs_dir.mkdir(parents=True)
+    cases = {"ji": (INTERRUPTED, INTERRUPTED), "jh": (HALTED, HALTED), "js": (SUCCEEDED, HALTED)}
+    for job_id, (status, _) in cases.items():
+        record = _record(job_id, name)
+        record["status"] = status
+        record["members"][0]["status"] = SUCCEEDED
+        record["entries"] = [
+            {"label": "done", "status": "succeeded", "exit": 0, "log": ""},
+            {"label": "step: Reconcile entities", "status": "running", "exit": None, "log": ""},
+        ]
+        (jobs_dir / f"{job_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    # An ended record with nothing open must not be rewritten at all.
+    clean = _record("jc", name)
+    clean["status"] = FAILED
+    clean["members"][0]["status"] = FAILED
+    clean["entries"] = [{"label": "done", "status": "failed", "exit": 1, "log": ""}]
+    clean_text = json.dumps(clean)
+    (jobs_dir / "jc.json").write_text(clean_text, encoding="utf-8")
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+
+    for job_id, (status, closed) in cases.items():
+        job = console.job(job_id)
+        assert job.status == status
+        assert [e.status for e in job.entries] == [SUCCEEDED, closed], job_id
+        saved = json.loads((jobs_dir / f"{job_id}.json").read_text(encoding="utf-8"))
+        assert [e["status"] for e in saved["entries"]] == [SUCCEEDED, closed], job_id
+        assert saved["entries"][0] == {"label": "done", "status": "succeeded", "exit": 0, "log": ""}
+    assert (jobs_dir / "jc.json").read_text(encoding="utf-8") == clean_text
+
+
+def test_a_fan_out_that_fails_before_its_dispatches_start_closes_its_members(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # `_dispatch_members` adds each member QUEUED before any thread starts, and only a
+    # started thread closes one, so a raise in between once left them "queued" on an
+    # ended job. The second `env_for` raises: two members exist, none has started.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    real = dispatch.env_for
+    calls = []
+
+    def flaky(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(**kw)
+
+    monkeypatch.setattr(dispatch, "env_for", flaky)
+    job = console.wait(console.run_step(intake_run.root.name, "extract", OPTS).id, timeout=60)
+    assert job.status == HALTED, job.message
+    assert len(job.members) == 2
+    assert all(m.status not in ("queued", "running") for m in job.members.values())
+    path = tmp_path / "lab" / "console" / intake_run.root.name / "jobs" / f"{job.id}.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [m["status"] for m in saved["members"]] == [HALTED, HALTED]
+
+
 def test_a_human_action_whose_command_will_not_start_closes_its_entry(tmp_path, fake):
     # `_cli` sets its entry's status only after Popen; a Popen that raised once left
     # the entry "running" on a job that had ended HALTED.
