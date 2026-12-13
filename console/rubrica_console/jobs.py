@@ -194,6 +194,21 @@ def _whole_positive(key: str, value: object) -> str:
     return str(number)
 
 
+# Said when a step's checks pass but no dispatch of its stage has a saved model
+# and effort (a ledger from before `dispatched`): `used` is left without it.
+_UNKNOWN_MODEL = (
+    "the model and effort {stage}'s dispatch ran with are unknown, so nothing was "
+    "saved for manifest.stages"
+)
+
+
+def _dispatches_nothing(step: pipeline.Step) -> bool:
+    """True when every model op of `step` is a fan-out with no member left to send."""
+    fanouts = [op for op in step.recipe if op["op"] == "fanout"]
+    others = any(op["op"] in ("dispatch", "followup") for op in step.recipe)
+    return bool(fanouts) and not others and all(not op["ids"] for op in fanouts)
+
+
 class _Stop(Exception):
     """Internal: a recipe op ended the job (findings, halt, or cancel).
 
@@ -1084,7 +1099,15 @@ class Console:
         with self._lock:
             attempts = state.data["attempts"]
             before = attempts.get(step.id)
-            attempts[step.id] = attempts.get(step.id, 0) + 1 if repair else 1
+            if repair:
+                attempts[step.id] = attempts.get(step.id, 0) + 1
+            elif not _dispatches_nothing(step) or step.id not in attempts:
+                # A Run that sends no member (every slice already on disk) is not a
+                # fresh start: resetting here would hand back a repair after a failed
+                # one with nothing re-dispatched. With no count yet it still counts as
+                # the first attempt, or the next failed repair would read 1 and allow
+                # a second one.
+                attempts[step.id] = 1
             findings_from = state.data["failed"].get(step.id) if repair else None
             state.save()
         try:
@@ -1119,9 +1142,15 @@ class Console:
             return stop.status
         with self._lock:
             state.data["failed"].pop(step.id, None)
-            if step.stage:
-                state.data["used"][step.stage] = {"model": opts.model, "effort": opts.effort}
+            # From the stage's last real dispatch, never the request: a Run that sent
+            # no member would otherwise save a model nobody ran with, and gate 0
+            # writes `used` into manifest.stages.
+            ran = state.data["dispatched"].get(step.stage) if step.stage else None
+            if ran is not None:
+                state.data["used"][step.stage] = dict(ran)
             state.save()
+        if step.calls_model and step.stage and ran is None:
+            job.message = _UNKNOWN_MODEL.format(stage=step.stage)
         return SUCCEEDED
 
     def _recheck(self, job: Job, run: RunPaths, step: pipeline.Step, opts: Options) -> str | None:
@@ -1142,10 +1171,13 @@ class Console:
             ran = state.data["dispatched"].get(step.stage) if step.stage else None
         if ran is not None:
             opts = replace(opts, model=ran["model"], effort=ran["effort"])
-        unrecordable = ran is None and any(op["op"] == "record" for op in step.recipe)
+        # Any step with a stage, record op or not: triage-rule has none, yet gate 0
+        # records whatever `used` holds for it.
+        unknown = ran is None and step.stage is not None
+        unrecordable = unknown and any(op["op"] == "record" for op in step.recipe)
         try:
             for op in step.recipe:
-                if op["op"] == "fanout" or (unrecordable and op["op"] == "record"):
+                if op["op"] == "fanout" or (unknown and op["op"] == "record"):
                     continue
                 if job.id in self._cancel:
                     raise _Stop(CANCELLED, "cancelled")
@@ -1169,13 +1201,15 @@ class Console:
             return HALTED
         with self._lock:
             state.data["failed"].pop(step.id, None)
-            if step.stage:
-                state.data["used"][step.stage] = {"model": opts.model, "effort": opts.effort}
+            if ran is not None:
+                state.data["used"][step.stage] = dict(ran)
             state.save()
         job.message = (
             f"{step.title}'s checks now pass, so nothing was dispatched and the "
             "step's one repair was not spent"
         )
+        if unknown:
+            job.message += "; " + _UNKNOWN_MODEL.format(stage=step.stage)
         return SUCCEEDED
 
     def _preflight(self, job: Job) -> None:
@@ -1213,6 +1247,17 @@ class Console:
         elif kind == "check-refs":
             self._gate(job, ["check-refs", *rid], "check-refs")
         elif kind == "record":
+            # The model and effort the stage's members ran with, never the request's:
+            # a Run whose slices were all on disk dispatched nothing with them.
+            with self._lock:
+                ran = self._state(job.run).data["dispatched"].get(op["stage"])
+            if ran is None:
+                raise _Stop(
+                    HALTED,
+                    f"{step.title}'s checks pass, but the stage could not be recorded: "
+                    "the model and effort its dispatch ran with are unknown, so nothing "
+                    "was written to manifest.stages",
+                )
             skill = self._skill_used(job.run, op["stage"])
             self._gate(
                 job,
@@ -1222,9 +1267,9 @@ class Console:
                     "--stage",
                     op["stage"],
                     "--model",
-                    opts.model,
+                    ran["model"],
                     "--effort",
-                    opts.effort,
+                    ran["effort"],
                     "--skill",
                     str(skill),
                 ],
@@ -1793,6 +1838,7 @@ class Console:
         run = self.run_paths(name)
         rid = ["--run", str(run.root)]
         commands: list[list[str]] = []
+        skipped: list[str] = []
         if gate == 0:
             # Gate 0's approval is what admits the inputs: intake reads the sealed
             # triage record and mints the manifest. Then the triage passes, which
@@ -1800,7 +1846,11 @@ class Console:
             commands.append(["intake", *rid])
             used = self._state(name).data["used"]
             for stage in ("triage-objective", "triage-rule", "triage-audit"):
-                if stage in used:
+                if stage not in used:
+                    # `used` holds only what a real dispatch ran with; recording a
+                    # guess would put a model no member ran with in manifest.stages.
+                    skipped.append(stage)
+                else:
                     skill = self._skill_used(name, stage)
                     commands.append(
                         [
@@ -1817,7 +1867,15 @@ class Console:
                         ]
                     )
         commands.append(["decide", *rid, "--note", f"human gate {gate} (console): {text}"])
-        return self._human(name, f"Approve gate {gate}", commands)
+        job = self._human(name, f"Approve gate {gate}", commands)
+        if skipped and job.status == SUCCEEDED:
+            job.message += "; " + "; ".join(
+                f"{stage} was not recorded in manifest.stages: the model and effort its "
+                "dispatch ran with are unknown"
+                for stage in skipped
+            )
+            self._save_final(job)
+        return job
 
     def gate_feedback(self, name: str, gate: int, note: str) -> Job:
         """Record a human's comments on a gate without approving it.

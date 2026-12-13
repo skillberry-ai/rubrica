@@ -493,6 +493,133 @@ def test_a_repair_that_dispatches_records_its_own_model(tmp_path, fake, intake_r
     assert state.data["dispatched"]["extract"] == {"model": "other-model", "effort": "high"}
 
 
+def _triage_stages(run) -> dict:
+    return json.loads(run.manifest.read_text())["stages"]
+
+
+def test_a_triage_rule_recheck_with_no_saved_dispatch_saves_no_model_for_gate_0(tmp_path, fake):
+    """T-227: triage-rule has no record op, so T-226's guard missed it: its re-check
+    saved the repair request's model in `used`, and gate 0 recorded that."""
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    state = console._state(name)
+    stale = tmp_path / "old-findings.txt"
+    stale.write_text("[refs] stale line\n", encoding="utf-8")
+    # A ledger from before `dispatched`: triage-rule failed once, model unknown.
+    with console._lock:
+        state.data["failed"]["triage-rule"] = str(stale)
+        state.data["attempts"]["triage-rule"] = 1
+        state.save()
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "triage-rule", other, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert _calls(fake) == []
+    assert "triage-rule" not in state.data["used"]
+    assert "triage-rule's dispatch ran with are unknown" in job.message
+    gate = console.approve_gate(name, 0, "admit what triage chose")
+    assert gate.status == SUCCEEDED, (gate.message, [(e.label, e.exit) for e in gate.entries])
+    assert "triage-rule" not in _triage_stages(run)
+    assert "triage-rule was not recorded in manifest.stages" in gate.message
+    assert "unknown" in gate.message
+
+
+def test_a_triage_rule_recheck_keeps_the_model_its_members_ran_with(tmp_path, fake, monkeypatch):
+    # The module's reference run starts at intake; the triage parts come from this one.
+    reference = build_toy_run(tmp_path / "triage-ref", upto="triage-seal").root
+    monkeypatch.setenv("FAKE_REF", str(reference))
+    run = build_toy_run(tmp_path / "runs", upto="triage-objective")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    todo = pipeline.find(console.steps(name), "triage-rule").members_todo
+    bad = todo[0]
+    monkeypatch.setenv("FAKE_BAD", f"triage-rule:{bad}")
+    failed = console.wait(console.run_step(name, "triage-rule", OPTS).id, timeout=60)
+    assert failed.status == FAILED, failed.message
+    monkeypatch.delenv("FAKE_BAD")
+    # Fixed by hand, so the repair's re-check passes and nothing is dispatched.
+    shutil.copyfile(reference / "00-dispositions" / f"{bad}.json", run.disposition_part(bad))
+    calls_before = len(_calls(fake))
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "triage-rule", other, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    assert state.data["used"]["triage-rule"] == {"model": "test-model", "effort": "medium"}
+    to_gate = console.wait(console.run_to_gate(name, OPTS).id, timeout=120)
+    assert to_gate.status == SUCCEEDED, to_gate.message
+    gate = console.approve_gate(name, 0, "admit what triage chose")
+    assert gate.status == SUCCEEDED, (gate.message, [(e.label, e.exit) for e in gate.entries])
+    recorded = _triage_stages(run)["triage-rule"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+
+
+def test_a_run_that_dispatches_nothing_records_the_last_dispatch_model(tmp_path, fake, intake_run):
+    """A plain Run on a done fan-out sends no member, so the top bar's model ran nothing."""
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    first = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert first.status == SUCCEEDED, first.message
+    calls_before = len(_calls(fake))
+    other = Options(model="other-model", effort="high")
+    again = console.wait(console.run_step(name, "extract", other).id, timeout=60)
+    assert again.status == SUCCEEDED, again.message
+    assert len(_calls(fake)) == calls_before
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+    used = console._state(name).data["used"]["extract"]
+    assert used == {"model": "test-model", "effort": "medium"}
+
+
+def test_a_run_that_dispatches_nothing_does_not_hand_back_a_spent_repair(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    monkeypatch.setenv("FAKE_BAD", f"extract:{inputs[0]}")
+    monkeypatch.setenv("FAKE_BAD_ON_REPAIR", f"extract:{inputs[0]}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    assert console.wait(console.run_step(name, "extract", OPTS).id, timeout=60).status == FAILED
+    repair = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repair.status == HALTED, repair.message
+    state = console._state(name)
+    assert state.data["attempts"]["extract"] == 2
+    calls_before = len(_calls(fake))
+    # Every slice is on disk (the bad one too), so this Run sends no member.
+    again = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert again.status == HALTED and "after its one repair" in again.message, again.message
+    assert len(_calls(fake)) == calls_before
+    assert state.data["attempts"]["extract"] == 2
+    with pytest.raises(ConsoleError, match="already failed its repair"):
+        console.run_step(name, "extract", OPTS, repair=True)
+
+
+def test_a_run_that_dispatches_nothing_still_counts_a_first_attempt(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """With no count saved (a run made outside the console), a Run that sends no member
+    is still attempt 1, so the one repair after it halts rather than allowing a second."""
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    monkeypatch.setenv("FAKE_BAD", f"extract:{inputs[0]}")
+    monkeypatch.setenv("FAKE_BAD_ON_REPAIR", f"extract:{inputs[0]}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    assert console.wait(console.run_step(name, "extract", OPTS).id, timeout=60).status == FAILED
+    state = console._state(name)
+    with console._lock:
+        del state.data["attempts"]["extract"]
+        state.save()
+    calls_before = len(_calls(fake))
+    again = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert again.status == FAILED, again.message
+    assert len(_calls(fake)) == calls_before
+    assert state.data["attempts"]["extract"] == 1
+    repair = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repair.status == HALTED, repair.message
+    with pytest.raises(ConsoleError, match="already failed its repair"):
+        console.run_step(name, "extract", OPTS, repair=True)
+
+
 def test_a_line_still_unrouted_after_the_recheck_stops_with_the_fresh_findings(
     tmp_path, fake, intake_run, reference
 ):
