@@ -395,16 +395,20 @@ export CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-64000}"
 #                   was killed before it got there, which is luck, not a control.
 #   measurement/    recall.json/.md and review/sample.json/packet.md -- the
 #                   human review surface, which is scored *against* the stages.
+#   superseded/     a re-dispatched member's own earlier output, moved there by
+#                   the block just before the dispatch line below. Reading it
+#                   would anchor the new judgment on the old one, which is the
+#                   whole reason it is moved rather than left in place.
 #
 # Derived, not guessed: the union of every skill's `reads` is capabilities_part,
 # claims_dir, contradictions_dir, coverage_latest, entities_part,
 # expected, goals_part, input_file, manifest, outcomes_part, scenarios, seed,
-# subjects, verdict and world_model. Neither of these two is in it -- and, per
+# subjects, verdict and world_model. None of these three is in it -- and, per
 # the block below, neither is read by check-refs, which is the constraint that
 # actually bounds this list. Re-derive rather than trust this line:
 #   uv run python -c "from rubrica.skills import discover; print(sorted(
 #     {n for s in discover() for n in s.contract.get('reads', [])}))"
-RUN_DENY=("$RUN/decisions.md" "$RUN/measurement")
+RUN_DENY=("$RUN/decisions.md" "$RUN/measurement" "$RUN/superseded")
 
 # ---------------------------------------------------------------------------
 # What may NOT go in that list, MEASURED on 2026-08-13 and costing a wrong commit:
@@ -430,8 +434,8 @@ RUN_DENY=("$RUN/decisions.md" "$RUN/measurement")
 #
 # So the rule is not "deny what the stage may not read" -- that is unenforceable
 # here, because the stage's own gate must read the whole run. It is "deny only
-# what check-refs never looks at", which is why decisions.md and measurement/
-# stay: refs.py never references either. tests/unit/test_dispatch_harness.py
+# what check-refs never looks at", which is why decisions.md, measurement/ and
+# superseded/ stay: refs.py references none of them. tests/unit/test_dispatch_harness.py
 # derives this from refs._readable_targets rather than trusting this comment.
 # ---------------------------------------------------------------------------
 
@@ -595,12 +599,26 @@ fi
 # RUBRICA_SKILLS_DIR is pinned to the root resolved above rather than inherited,
 # so the contract read here is the SKILL.md the prompt names -- the same file,
 # not a second resolution that happens to agree.
-mapfile -t WRITE_PATHS < <(RUBRICA_SKILLS_DIR="$SKILLS_ROOT" \
+#
+# The output and exit status are captured first, and only then split into lines.
+# `mapfile < <(...)` returns 0 whatever the command did, so an `||` on it never
+# fired: a failing lookup fell through to the empty-scope message below, which
+# blames the skill's `writes` instead of the real cause. The script's own stderr
+# is captured too so its one `error:` line can be quoted as the reason.
+scope_err=$(mktemp)
+scope_out=$(RUBRICA_SKILLS_DIR="$SKILLS_ROOT" \
   "$REPO/.venv/bin/python" "$REPO/scripts/stage-write-scope.py" \
-  "$RUN" "$STAGE" ${SLICE:+"$SLICE"}) || {
-  echo "error: could not resolve the write scope for stage '$STAGE'" >&2
+  "$RUN" "$STAGE" ${SLICE:+"$SLICE"} 2>"$scope_err") || {
+  echo "error: could not resolve the write scope for stage '$STAGE':" \
+    "$(tr '\n' ' ' <"$scope_err" | sed 's/ *$//')" >&2
+  rm -f "$scope_err"
   exit 2
 }
+rm -f "$scope_err"
+WRITE_PATHS=()
+# `<<<` on an empty string yields one empty line, which would pass the count
+# check below; reading only a non-empty result keeps that check honest.
+[ -z "$scope_out" ] || mapfile -t WRITE_PATHS <<<"$scope_out"
 [ "${#WRITE_PATHS[@]}" -gt 0 ] || {
   echo "error: stage '$STAGE' resolved to an empty write scope" >&2
   exit 2
@@ -818,6 +836,91 @@ fi
 if [ "${RUBRICA_PRINT_TRANSCRIPT:-0}" = "1" ]; then
   echo "$TRANSCRIPT"
   exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# A re-dispatched member's own earlier output is moved aside before it starts.
+#
+# A re-dispatched `challenge` or `instantiate` member used to find what its earlier
+# dispatch wrote sitting at the very path it was about to write. Its `reads` does
+# not name that file, the prompt above forbids reading outside `reads`, and
+# audit-reads.sh grades such a read Important -- yet the harness's `Write` tool
+# refuses to replace a file the session has not read. And reading it is the worse
+# failure: docs/design/limitations.md records a re-challenge that found its stale
+# verdict and declined to re-judge, fixed only when a human moved the file aside by
+# hand. An old judgment in view anchors the new one, and that anchoring is exactly
+# what this experiment cannot afford to have happen unobserved. So code does it.
+#
+# Moved, not copied: a copy would leave the file in place, which is the problem.
+# Into superseded/<stage>/<slice_id>/<n>/ (RunPaths.superseded), one numbered
+# folder per re-dispatch so two re-dispatches never collide, kept as a record.
+# Denied to the stage in both settings scopes (RUN_DENY above), and read by no
+# skill's `reads`, no refs.py checker and not emit.
+#
+# Only these two stages, because only for them does this script know each
+# member's own output paths exactly: a scenario_id names one verdict file, or one
+# instance's three files. stage-write-scope.py falls back to a whole directory
+# where it cannot pin an id, and moving a directory a sibling also writes into
+# would hide the sibling's output -- so the other stages are left as they were.
+#
+# After the two print-only modes on purpose: a mode that dispatches nothing must
+# not change the run. Every failure here is a `2` before anything is dispatched,
+# because no prompt re-dispatch fixes a directory permission.
+# ---------------------------------------------------------------------------
+if [ -n "$SLICE" ] && { [ "$STAGE" = "challenge" ] || [ "$STAGE" = "instantiate" ]; }; then
+  # First line: this member's superseded folder. Then one line per own output.
+  # From RunPaths, so the folder and the output paths have one definition each.
+  # Captured into a variable first, then split: `mapfile ... || {}` never takes
+  # its `||` branch, because mapfile returns 0 whatever the command feeding it
+  # does (the T-211 write-scope bug, measured), so a failed lookup has to be
+  # caught on the command substitution itself.
+  OWN_OUT=$("$REPO/.venv/bin/python" -c '
+import sys
+from rubrica.paths import RunPaths
+run, stage, sid = RunPaths(sys.argv[1]), sys.argv[2], sys.argv[3]
+print(run.superseded(stage, sid))
+if stage == "challenge":
+    outs = [run.verdict(sid)]
+else:
+    outs = [run.seed(sid), run.expected(sid), run.rationale(sid)]
+for p in outs:
+    print(p)
+' "$RUN" "$STAGE" "$SLICE") || {
+    echo "error: could not resolve $STAGE $SLICE's own output paths" >&2
+    exit 2
+  }
+  mapfile -t OWN <<<"$OWN_OUT"
+  if [ "${#OWN[@]}" -le 1 ]; then
+    echo "error: could not resolve $STAGE $SLICE's own output paths" >&2
+    exit 2
+  fi
+  SUPERSEDED_BASE=${OWN[0]}
+  EXISTING=()
+  for f in "${OWN[@]:1}"; do
+    [ -e "$f" ] && EXISTING+=("$f")
+  done
+  if [ "${#EXISTING[@]}" -gt 0 ]; then
+    n=1
+    while [ -e "$SUPERSEDED_BASE/$n" ]; do
+      n=$((n + 1))
+    done
+    SUPERSEDED_TO="$SUPERSEDED_BASE/$n"
+    # Plain `mkdir` for the last level, so a folder another dispatch made in the
+    # meantime is a refusal rather than a shared one.
+    if ! { mkdir -p "$SUPERSEDED_BASE" && mkdir "$SUPERSEDED_TO"; } 2>/dev/null; then
+      echo "error: cannot create $SUPERSEDED_TO to move $STAGE $SLICE's earlier output aside" >&2
+      echo "  nothing was dispatched" >&2
+      exit 2
+    fi
+    for f in "${EXISTING[@]}"; do
+      if ! mv "$f" "$SUPERSEDED_TO/" 2>/dev/null; then
+        echo "error: cannot move $f into $SUPERSEDED_TO" >&2
+        echo "  nothing was dispatched" >&2
+        exit 2
+      fi
+      echo "moved aside: $f -> $SUPERSEDED_TO/$(basename "$f")"
+    done
+  fi
 fi
 
 # ---------------------------------------------------------------------------

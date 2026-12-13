@@ -11,6 +11,7 @@ dispatches, and that it never widens back to the run.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -151,3 +152,93 @@ def test_the_output_is_sorted_and_free_of_duplicates(tmp_path):
     assert first == second
     assert lines == sorted(lines)
     assert len(lines) == len(set(lines))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_an_unreadable_batches_folder_is_exit_2_with_one_error_line(tmp_path):
+    """An unreadable `02-batches/` is a broken run, not "no plan yet". It once
+    escaped as a traceback at exit 1 -- `paths.list_dir` raises UsageError, which the
+    old `except OSError` never caught -- and dispatch-stage.sh then blamed the
+    skill's `writes` for an "empty write scope". It must neither do that nor fall
+    back to the directory grant, which would hide the fault behind a derived scope.
+    """
+    batches = tmp_path / "02-batches"
+    batches.mkdir()
+    batches.chmod(0o000)
+    try:
+        result = _scope(tmp_path, "propose", "b01")
+    finally:
+        batches.chmod(0o755)
+    assert result.returncode == 2, result
+    assert result.stdout == ""
+    lines = result.stderr.splitlines()
+    assert len(lines) == 1, result.stderr
+    assert lines[0].startswith("error: ")
+    assert "02-batches" in lines[0]
+    assert "Traceback" not in result.stderr
+
+
+def test_a_contract_naming_no_run_path_is_exit_2_not_exit_1(tmp_path):
+    """A `writes` entry that is no RunPaths attribute used to raise SystemExit(str),
+    which exits 1 -- the code a caller reads as a repairable stage defect."""
+    skills = tmp_path / "skills"
+    skill = skills / f"{SKILL_PREFIX}propose"
+    skill.mkdir(parents=True)
+    text = (skills_dir() / f"{SKILL_PREFIX}propose" / "SKILL.md").read_text()
+    skill.joinpath("SKILL.md").write_text(
+        text.replace('writes = ["scenario_part"]', 'writes = ["no_such_path"]')
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(tmp_path / "run"), "propose", "b01"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RUBRICA_SKILLS_DIR": str(skills)},
+    )
+    assert result.returncode == 2, result
+    assert result.stderr.strip() == "error: 'no_such_path' is not a RunPaths attribute"
+
+
+def test_a_non_string_writes_entry_is_exit_2_not_a_traceback(tmp_path):
+    """`writes = [1]` reached getattr in `_resolve` and escaped as a TypeError
+    traceback at exit 1. check-skills rejects such a contract, but a scratch
+    RUBRICA_SKILLS_DIR copy never passed it, so the script must refuse it itself."""
+    skills = tmp_path / "skills"
+    skill = skills / f"{SKILL_PREFIX}propose"
+    skill.mkdir(parents=True)
+    text = (skills_dir() / f"{SKILL_PREFIX}propose" / "SKILL.md").read_text()
+    patched = text.replace('writes = ["scenario_part"]', "writes = [1]")
+    assert patched != text, "the propose contract no longer has the line this test edits"
+    skill.joinpath("SKILL.md").write_text(patched)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(tmp_path / "run"), "propose", "b01"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RUBRICA_SKILLS_DIR": str(skills)},
+    )
+    assert result.returncode == 2, result
+    assert result.stdout == ""
+    assert result.stderr.startswith("error:"), result.stderr
+    assert "non-string writes entry: 1" in result.stderr
+    assert len(result.stderr.splitlines()) == 1, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_an_unexpected_error_is_one_error_line_and_exit_2(tmp_path, monkeypatch, capsys):
+    """The catch-all in `main`: an exception of a kind nobody listed must still be
+    one `error:` line at exit 2, never a traceback that exits 1."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("stage_write_scope", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("something nobody foresaw")
+
+    monkeypatch.setattr(module, "_resolve", boom)
+    code = module.main([str(tmp_path), "extract", "art-1"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert captured.err == "error: RuntimeError: something nobody foresaw\n"
+    assert "Traceback" not in captured.err

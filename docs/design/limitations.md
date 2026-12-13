@@ -3772,10 +3772,26 @@ re-judgment returned `accept`.
 `verdict-0.1.json` that says "this is a re-judgment", so a stage cannot tell the
 two situations apart from what is on disk.
 
-Parked because the fix is a schema field plus a prompt change plus an
-orchestrator step, and because the manual workaround is one file move that a
-human at gate 3 can see the need for. It is owed, and it is cheap; it is not
-free.
+**The hand move is now the dispatcher's.** Before it dispatches a `challenge` or
+`instantiate` member, `scripts/dispatch-stage.sh` moves that member's own earlier
+output — `05-verdicts/<scenario_id>.json`, or the three files under
+`04-instances/<scenario_id>/` — into `superseded/<stage>/<scenario_id>/<n>/`,
+one numbered folder per re-dispatch, prints each move, and denies the folder to
+the stage. A move that fails is exit 2 before anything is dispatched. So a
+re-dispatched member now meets an empty slot, as on its first dispatch, and
+cannot anchor on its earlier judgment. A short-lived alternative — telling both
+skills to read their earlier output before overwriting it — was reverted: no
+`reads` names that file, the dispatch prompt forbids reading outside `reads`,
+and reading it is the anchoring this experiment is trying to observe.
+
+**What is still not signalled.** The new verdict or instance carries nothing
+saying it replaced an earlier one; only the presence of a `superseded/` folder
+and the dispatch's printed output show it. Nothing in the pipeline reads that
+folder, so `gate-brief` does not mention a re-judgment either. A human at gate 3
+who wants the history looks in `superseded/` by hand. Other stages are not moved
+aside at all, because the dispatcher only knows a member's exact output paths for
+these two. The schema field is still owed for the signalling half; the hand move
+no longer is.
 
 ### A re-seed whose remedy lies outside `rb-instantiate`'s `writes` cannot be repaired at all
 

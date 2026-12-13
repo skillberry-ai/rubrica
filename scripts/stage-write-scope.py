@@ -38,6 +38,7 @@ import os
 import sys
 from pathlib import Path
 
+from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica.skills import SKILL_PREFIX, load, skills_dir
 
@@ -53,18 +54,22 @@ def _current_round(run: RunPaths) -> int | None:
     The latest round with a batch plan, because `propose-batches` writes that plan
     before either `propose` or `score` is dispatched for the round. Returns None on
     a run that has no plan yet, where the caller falls back to a directory grant.
+
+    An unreadable `02-batches/` is an error, not "no plan yet": `paths.list_dir`
+    raises UsageError for it and `main` reports that as exit 2. Falling back to
+    the directory grant there would hide a broken run behind a scope that looks
+    derived.
     """
-    try:
-        rounds = run.batches_rounds()
-    except OSError:
-        return None
+    rounds = run.batches_rounds()
     return max(rounds) if rounds else None
 
 
 def _resolve(run: RunPaths, name: str, slice_id: str | None) -> list[Path]:
     attribute = getattr(type(run), name, None)
     if attribute is None:
-        raise SystemExit(f"error: {name!r} is not a RunPaths attribute")
+        # UsageError rather than SystemExit(str), which exits 1: a contract naming
+        # no RunPaths attribute is a misconfigured run, the exit-2 kind.
+        raise UsageError(f"{name!r} is not a RunPaths attribute")
 
     if isinstance(attribute, property):
         return [Path(getattr(run, name))]
@@ -92,8 +97,8 @@ def _resolve(run: RunPaths, name: str, slice_id: str | None) -> list[Path]:
         second = Path(method(2, _PROBE) if wants_id else method(2))
         root = Path(os.path.commonpath([first, second]))
         if root == run.root or run.root not in root.parents:
-            raise SystemExit(
-                f"error: {name!r} resolves to the run root, which would grant "
+            raise UsageError(
+                f"{name!r} resolves to the run root, which would grant "
                 "everything; refusing rather than widening the scope"
             )
         return [root / "**"]
@@ -113,6 +118,28 @@ def _resolve(run: RunPaths, name: str, slice_id: str | None) -> list[Path]:
 
 
 def main(argv: list[str]) -> int:
+    # Every failure is one `error:` line on stderr and exit 2, never a traceback.
+    # dispatch-stage.sh shows that line as the reason it stopped, and a traceback
+    # exits 1, which reads as a repairable stage defect when no retry can help.
+    try:
+        return _main(argv)
+    except UsageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        # An unreadable skill file, a contract that will not parse, or an id that
+        # is not a safe path segment: a bad run or contract, so exit 2 as well.
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        # The last net. A failure nobody foresaw is still a broken run or contract,
+        # never a stage defect, so it gets the same one-line exit 2 rather than a
+        # traceback at exit 1 -- the shape that let `writes = [1]` escape before.
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str]) -> int:
     if not 2 <= len(argv) <= 3:
         print(__doc__.strip().splitlines()[-2], file=sys.stderr)
         return 2
@@ -132,6 +159,16 @@ def main(argv: list[str]) -> int:
     if not isinstance(writes, list):
         print(f"error: {skill_path}'s contract has a non-list writes", file=sys.stderr)
         return 2
+    for name in writes:
+        # `_resolve` hands each entry to getattr, which raises TypeError on a
+        # non-string. check-skills would reject such a contract, but this script
+        # also runs against skill copies that never passed it (RUBRICA_SKILLS_DIR).
+        if not isinstance(name, str):
+            print(
+                f"error: {skill_path}'s contract has a non-string writes entry: {name!r}",
+                file=sys.stderr,
+            )
+            return 2
 
     run = RunPaths(Path(run_dir))
     paths: set[str] = set()

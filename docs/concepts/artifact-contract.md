@@ -109,6 +109,8 @@ runs/run-20260810-051723/
 ├── 05-verdicts/<scenario-id>.json
 ├── 06-suite/<scenario-id>/   # the emitted task package
 ├── 07-report.json
+├── superseded/<stage>/<slice-id>/<n>/  # a re-dispatched member's earlier output,
+│                            # moved aside by the dispatcher; read by nothing
 └── measurement/             # outputs of the measurement tools, not of stages
     ├── recall.json          # recall against a gold set, and its rendering
     ├── recall.md
