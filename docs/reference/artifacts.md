@@ -1233,7 +1233,9 @@ those files back into a record graph.
 `files` maps each POSIX relative path to its text, and `render` returns the
 same shape. `parse` must not read the disk: `files` is all it may use. `seed` is
 the task's `seed.json`. `record`, in `new_id`, is a draft of the new record:
-its `type` and its `fields`, with no id yet.
+its `type` and its `fields`, with no id yet. `calibrate` gives each call its
+own copy of every argument, so a function that changes what it is given
+changes nothing that another call reads.
 
 `render` must follow two rules:
 

@@ -28,6 +28,7 @@ that shows only on some graphs is still reported.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from collections import Counter
 from collections.abc import Callable
@@ -295,6 +296,13 @@ class _PackRaised(Exception):
 def _guarded(pack: Pack) -> Pack:
     """-> `pack` with each function wrapped, so what one raises comes out as _PackRaised.
 
+    Each call also gets its own deep copy of every argument, so a pack
+    function cannot change what a later call reads. Every call gets the seed,
+    and new_id's draft becomes the new record's fields. Measured before the
+    copies: a render that popped a seed collection made every later render
+    and echo raise, so the verdict depended on the order of the probes, and
+    the caller's seed was changed.
+
     The probes catch only ProbeError, so a _PackRaised goes through them to the
     probe that called the function. A pack function that raises ProbeError
     itself is a pack bug too, and it is reported as one, not as a probe that
@@ -308,8 +316,10 @@ def _guarded(pack: Pack) -> Pack:
 
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
+            # Before the try: a copy that fails is not a bug of the pack.
+            own = copy.deepcopy(args)
             try:
-                return function(*args)
+                return function(*own)
             except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
 

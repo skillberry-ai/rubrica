@@ -12,6 +12,7 @@ verdict validates against calibration-0.1.json.
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -435,6 +436,37 @@ def test_a_pack_render_that_calls_sys_exit_is_a_finding(tmp_path):
         probe = _probe(verdict, name)
         assert probe["built"] is False
         assert probe["reason"] == "the pack's render raised SystemExit: 0"
+
+
+def _render_pops_a_seed_collection():
+    """(name, old, new) for _edited_pack: render pops the seed's areas, which echo reads."""
+    old = '    items = [r for r in graph["records"] if r["type"] == "item"]\n'
+    return "render_output.py", old, '    seed["collections"].pop("areas")\n' + old
+
+
+def _new_id_changes_its_draft():
+    """(name, old, new) for _edited_pack: new_id writes into the draft it is given."""
+    old = '    numbers = [int(n) for r in graph["records"] for n in re.findall(r"\\d+", r["id"])]\n'
+    return "render_output.py", old, '    record["fields"]["area"] = "north"\n' + old
+
+
+@pytest.mark.parametrize("edit", [_render_pops_a_seed_collection, _new_id_changes_its_draft])
+def test_a_pack_that_changes_its_arguments_changes_no_verdict(toy_pack, tmp_path, edit):
+    """Each pack call gets its own copy of the seed, and new_id its own copy of the draft.
+
+    Measured before the copies. The render that pops the seed's areas took
+    them from the caller's seed, so every later render and echo raised
+    KeyError: reference_a passed and reference_b did not, only because
+    reference_a came first. The new_id that writes into its draft gave
+    fabricate's new record the area north, so its selector did not pick it,
+    and fabricate was not built.
+    """
+    expected = calibrate(toy_pack, _task(), copy.deepcopy(SEED), _references(), "success")
+    assert expected[1] == []
+    seed = copy.deepcopy(SEED)
+    pack = _edited_pack(tmp_path, *edit())
+    assert calibrate(pack, _task(), seed, _references(), "success") == expected
+    assert seed == SEED
 
 
 def test_probes_from_an_unreadable_reference_a_are_not_built(tmp_path):
