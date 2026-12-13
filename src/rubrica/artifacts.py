@@ -109,6 +109,35 @@ def canonical_bytes(payload: Any) -> bytes:
     )
 
 
+# The temp-name rule, in one place. write_json builds its temp names from
+# temp_affixes, and run-summary recognises a stray one with is_temp_name, so the
+# two cannot drift: run-summary once matched only the Write tool's `*.tmp.*` shape
+# and could never see a temp file a killed code stage (propose-seal, the world-model
+# seal, the manifest) left behind under write_json's `.<name>.<random>.tmp` (T-215).
+_TEMP_SUFFIX = ".tmp"
+
+
+def temp_affixes(name: str) -> tuple[str, str]:
+    """The (prefix, suffix) write_json hands mkstemp for a file called `name`.
+
+    Leading dot so the temp is hidden from a plain `ls`, and a `.tmp` suffix so
+    `list_json`, which keeps only `.json`, never reads a half-written artifact.
+    """
+    return f".{name}.", _TEMP_SUFFIX
+
+
+def is_temp_name(name: str) -> bool:
+    """True when `name` is the shape of a temp file an interrupted write leaves.
+
+    Two shapes: write_json's own `.<name>.<random>.tmp` (see temp_affixes), and
+    the Write tool's `<name>.tmp.<pid>.<random>`, which a prompt stage leaves
+    when its dispatch dies mid-write.
+    """
+    if ".tmp." in name:
+        return True
+    return name.startswith(".") and name.endswith(_TEMP_SUFFIX) and len(name) > 1 + len(".tmp")
+
+
 def write_json(path: Path | str, payload: Any) -> None:
     """Write `payload` atomically in the canonical artifact format.
 
@@ -120,7 +149,8 @@ def write_json(path: Path | str, payload: Any) -> None:
     path = Path(path)
     body = canonical_bytes(payload).decode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    prefix, suffix = temp_affixes(path.name)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=prefix, suffix=suffix)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             # fchmod on the fd, before the write and the replace, so the file is

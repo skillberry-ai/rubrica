@@ -13,10 +13,11 @@ import errno
 import json
 import os
 import re
+import tempfile
 
 import pytest
 
-from rubrica import cli, summary, summary_html
+from rubrica import artifacts, cli, summary, summary_html
 from rubrica.paths import STAGES, RunPaths
 from tests.toy import build_toy_run
 from tests.unit.test_phase_pipeline import phase_run_through_intake
@@ -3649,6 +3650,44 @@ def test_orphaned_temp_files_sorts_more_than_one(tmp_path):
         "01-goals.json.tmp.1.aa",
         "02-scenarios.json.tmp.9.zz",
     ]
+
+
+def _write_json_stray(run: RunPaths, name: str) -> str:
+    """A temp file with exactly the name write_json would give `name`'s temp.
+
+    Built through mkstemp with write_json's own affixes, so it is the file a code
+    stage killed between mkstemp and os.replace (SIGKILL, a timeout kill) leaves.
+    """
+    prefix, suffix = artifacts.temp_affixes(name)
+    fd, tmp = tempfile.mkstemp(dir=run.root, prefix=prefix, suffix=suffix)
+    os.close(fd)
+    return os.path.basename(tmp)
+
+
+def test_orphaned_temp_files_finds_a_write_json_stray(tmp_path):
+    """T-215: the scan matched only the Write tool's `*.tmp.*`, so a temp left by
+    write_json (`.<name>.<random>.tmp`) -- propose-seal, the world-model seal and
+    the manifest are all written by it -- was never reported."""
+    run = build_toy_run(tmp_path / "runs", upto="propose-seal")
+    stray = _write_json_stray(run, "02-scenarios.json")
+    assert summary.orphaned_temp_files(run) == [stray]
+
+
+def test_flags_fire_orphaned_temp_for_a_write_json_stray(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="propose-seal")
+    stray = _write_json_stray(run, "01-world-model.json")
+    fired = {f.id_: f for f in summary.flags(run)}
+    assert "orphaned-temp" in fired
+    assert stray in fired["orphaned-temp"].detail
+
+
+def test_orphaned_temp_files_ignores_an_ordinary_dotfile(tmp_path):
+    """The write_json shape needs both the leading dot and the `.tmp` suffix, so
+    a dotfile a person or a tool drops in the run root is not a stray."""
+    run = build_toy_run(tmp_path / "runs", upto="propose-seal")
+    for name in (".DS_Store", ".gitignore", "notes.tmp"):
+        (run.root / name).write_text("", encoding="utf-8")
+    assert summary.orphaned_temp_files(run) == []
 
 
 def test_orphaned_temp_files_is_empty_on_a_clean_run(tmp_path):
