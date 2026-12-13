@@ -210,6 +210,16 @@ def _dispatches_nothing(step: pipeline.Step) -> bool:
     return bool(fanouts) and not others and all(not op["ids"] for op in fanouts)
 
 
+def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
+    """The scenario ids a followup step's recipe lists under `key` (reseed or reject)."""
+    return [sid for op in step.recipe if op["op"] == "followup" for sid in op.get(key) or []]
+
+
+def _followup_sends(step: pipeline.Step) -> bool:
+    """True when a followup step will dispatch members: a re-seed or a reject."""
+    return bool(_followup_ids(step, "reseed") or _followup_ids(step, "reject"))
+
+
 def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -1018,33 +1028,74 @@ class Console:
         # A plain Run that sends members is refused here, before a job exists. A
         # repair is checked in `_run_recipe` instead, after its re-check: one whose
         # checks now pass dispatches nothing, so the request's model mixes nothing.
-        elif any(op["op"] == "fanout" and op["ids"] for op in step.recipe):
-            conflict = self._resume_conflict(name, step, opts)
+        elif any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _followup_sends(step):
+            conflict = self._dispatch_conflict(name, step, opts)
             if conflict:
                 raise ConsoleError(conflict)
 
-    def _resume_conflict(self, name: str, step: pipeline.Step, opts: Options) -> str | None:
-        """Why dispatching more of `step`'s members with `opts` would mix a stage, or None.
+    def _dispatch_conflict(self, name: str, step: pipeline.Step, opts: Options) -> str | None:
+        """Why running `step` with `opts` would mix a stage's members, or None.
+
+        A fan-out step dispatches members of its own stage. The followup step's recipe
+        is a single `followup` op, yet a re-seed re-dispatches `instantiate` and
+        `challenge` members beside the ones still on disk from those stages' own
+        steps, and a later Run of either records one model for all of them (T-232).
+        A reject re-dispatches `score`, whose earlier rounds' parts, and the round's
+        own part it revises, ran with what `score` was saved with. So the followup is
+        held to the same rule, once per stage it re-dispatches.
+        """
+        if any(op["op"] == "fanout" for op in step.recipe):
+            return self._resume_conflict(name, step.stage, step.title, step.members_done, opts)
+        if _followup_ids(step, "reject"):
+            conflict = self._score_conflict(name, step.title, opts)
+            if conflict:
+                return conflict
+        reseed = set(_followup_ids(step, "reseed"))
+        if not reseed:
+            return None
+        all_steps = self.steps(name)
+        for stage in ("instantiate", "challenge"):
+            own = pipeline.find(all_steps, stage)
+            # Every member on disk counts, the re-seeded ones too. The followup has no
+            # `record` op, so `manifest.stages` keeps the earlier dispatch's model even
+            # when every member is re-seeded; checking only the members it will not
+            # replace let a second model through then, and left the ledger's
+            # `dispatched` saying B beside a manifest saying A.
+            done = own.members_done if own else []
+            conflict = self._resume_conflict(
+                name, stage, f"{step.title} (re-dispatching {stage})", done, opts
+            )
+            if conflict:
+                return conflict
+        return None
+
+    def _score_conflict(self, name: str, title: str, opts: Options) -> str | None:
+        """Why re-scoring for rejects with `opts` would mix `score`'s record, or None."""
+        parts = [f"round-{r}" for r in self.run_paths(name).score_part_rounds()]
+        return self._resume_conflict(name, "score", f"{title} (re-dispatching score)", parts, opts)
+
+    def _resume_conflict(
+        self, name: str, stage: str | None, title: str, members_done: list[str], opts: Options
+    ) -> str | None:
+        """Why dispatching more of `stage`'s members with `opts` would mix it, or None.
 
         A Run dispatches only the members whose output is not on disk, and a repair
         only the members its findings name, so either can finish a fan-out whose other
         members ran earlier. `manifest.stages` holds one model, effort and skill digest
         per stage: a second model would be recorded as if every member had used it
         (T-228). The owner's ruling is to prevent the mix, not to record around it.
+        `members_done` is the stage's members on disk that the dispatch will not replace.
         """
-        stage = step.stage
-        if not stage or not step.members_done:
-            return None
-        if not any(op["op"] == "fanout" for op in step.recipe):
+        if not stage or not members_done:
             return None
         state = self._state(name)
         with self._lock:
             ran = state.data["dispatched"].get(stage)
             saved_digest = state.data["skill_digests"].get(stage)
-        earlier = f"{len(step.members_done)} {stage} member(s) already on disk"
+        earlier = f"{len(members_done)} {stage} member(s) already on disk"
         if ran is None:
             return (
-                f"{step.title}: {earlier} came from a dispatch whose model and effort are "
+                f"{title}: {earlier} came from a dispatch whose model and effort are "
                 "unknown (this run's console record predates saving them), so dispatching "
                 f"the rest with {opts.model} at {opts.effort} effort could mix models in "
                 f"one stage. {_FROM_SCRATCH}"
@@ -1056,7 +1107,7 @@ class Console:
         ]
         if differs:
             return (
-                f"{step.title}: this asks for {' and '.join(differs)}; {earlier} ran with "
+                f"{title}: this asks for {' and '.join(differs)}; {earlier} ran with "
                 f"{ran['model']} at {ran['effort']} effort, and one stage is recorded with "
                 f"one model and effort. Choose {ran['model']} and {ran['effort']} to go on. "
                 f"{_FROM_SCRATCH}"
@@ -1066,18 +1117,18 @@ class Console:
             now = _digest(skill)
         except OSError as exc:
             return (
-                f"{step.title}: cannot read {skill} to compare it with the skill the "
+                f"{title}: cannot read {skill} to compare it with the skill the "
                 f"earlier members used: {exc}"
             )
         if saved_digest is None:
             return (
-                f"{step.title}: {earlier} came from a dispatch whose skill file digest is "
+                f"{title}: {earlier} came from a dispatch whose skill file digest is "
                 f"unknown, so whether {skill} (now {_short(now)}) is the one they used "
                 f"cannot be told. {_FROM_SCRATCH}"
             )
         if now != saved_digest:
             return (
-                f"{step.title}: {skill} has changed since {earlier} were dispatched "
+                f"{title}: {skill} has changed since {earlier} were dispatched "
                 f"(digest {_short(saved_digest)} then, {_short(now)} now), and one stage "
                 f"is recorded with one skill digest. {_FROM_SCRATCH}"
             )
@@ -1196,11 +1247,16 @@ class Console:
             done = self._recheck(job, run, step, opts)
             if done is not None:
                 return done
-        if repair or any(op["op"] == "fanout" and op["ids"] for op in step.recipe):
+        if (
+            repair
+            or any(op["op"] == "fanout" and op["ids"] for op in step.recipe)
+            or _followup_sends(step)
+        ):
             # Before the attempt is counted: refused, the repair is still unspent and
             # the step keeps its open findings. A chain's later steps never pass
-            # `_check_runnable`, so a plain Run is checked here too.
-            conflict = self._resume_conflict(job.run, step, opts)
+            # `_check_runnable`, so a plain Run is checked here too -- a chained
+            # followup included, before its re-seeds dispatch anything.
+            conflict = self._dispatch_conflict(job.run, step, opts)
             if conflict:
                 job.message = conflict
                 job.findings_file = state.data["failed"].get(step.id, "") if repair else ""
@@ -1461,6 +1517,12 @@ class Console:
         follow = pipeline.find(steps_now, "followup")
         reject = list(follow.recipe[0].get("reject") or []) if follow else []
         if reject:
+            # Checked again here, not only up front: a re-seed whose new verdict is
+            # `re-seed` again becomes a reject only now, so the up-front check could
+            # not know this followup would re-score.
+            conflict = self._score_conflict(job.run, "Act on re-seed and reject verdicts", opts)
+            if conflict:
+                raise _Stop(HALTED, conflict)
             r = str(op.get("round") or 1)
             self._dispatch_members(job, run, "score", [None], opts, reject=reject)
             self._gate(job, ["validate", "--stage", "score", *rid], "validate score")

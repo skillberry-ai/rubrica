@@ -1982,6 +1982,9 @@ def test_followup_reseeds_once_and_carries_rejects_to_score(tmp_path, fake):
         run.verdict(sid).write_text(json.dumps(doc))
     console = _console(tmp_path, run.root.parent, fake)
     name = run.root.name
+    # T-232: the followup re-dispatches all three, so each is held to its saved model.
+    for stage in ("instantiate", "challenge", "score"):
+        _as_dispatched(console, name, stage, OPTS)
     step = pipeline.find(console.steps(name), "followup")
     assert step.status == pipeline.READY
     assert sorted(step.members_todo) == sorted([reseed, reject])
@@ -1995,6 +1998,164 @@ def test_followup_reseeds_once_and_carries_rejects_to_score(tmp_path, fake):
     # Once is the budget: the ledger remembers the re-seed.
     assert reseed in console.ledger_view(name)["reseeded"]
     assert job.status in (SUCCEEDED, FAILED)
+
+
+def _verdicts_to(run, marks: dict[str, str]) -> None:
+    for sid, verdict in marks.items():
+        doc = json.loads(run.verdict(sid).read_text())
+        doc["verdict"] = verdict
+        run.verdict(sid).write_text(json.dumps(doc))
+
+
+def _record_as(console, run, name: str, stage: str, opts: Options) -> None:
+    """Save `stage` as dispatched with `opts`, and record manifest.stages the same."""
+    from rubrica import cli
+
+    _as_dispatched(console, name, stage, opts)
+    skill = console._skill_used(name, stage)
+    argv = ["record-stage", "--run", str(run.root), "--stage", stage]
+    argv += ["--model", opts.model, "--effort", opts.effort, "--skill", str(skill)]
+    assert cli.main(argv) == 0
+
+
+def _assert_ledger_matches_manifest(console, run, name: str, stages) -> None:
+    dispatched = console._state(name).data["dispatched"]
+    recorded = _stages(run)
+    for stage in stages:
+        ran = dispatched[stage]
+        assert (recorded[stage]["model"], recorded[stage]["effort"]) == (
+            ran["model"],
+            ran["effort"],
+        ), stage
+
+
+_THREE = ("instantiate", "challenge", "score")
+
+
+def _reseed_run(tmp_path, fake):
+    """A finished run whose first instance is marked re-seed, with instantiate and
+    challenge saved as dispatched with OPTS and the shipped skills."""
+    run = build_toy_run(tmp_path / "runs")
+    reseed = run.scenario_ids_with_instances()[0]
+    _verdicts_to(run, {reseed: "re-seed"})
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    for stage in _THREE:
+        _record_as(console, run, name, stage, OPTS)
+    return run, console, name, reseed
+
+
+def test_a_followup_reseed_with_another_model_is_refused_before_any_dispatch(tmp_path, fake):
+    """T-232: the followup's recipe has no fan-out op, so T-228's check missed it and
+    a re-seed mixed a second model into instantiate and challenge."""
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    jobs_before = len(console.jobs(name))
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "instantiate" in message
+    assert "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    assert _calls(fake) == []
+    assert len(console.jobs(name)) == jobs_before
+    # Only challenge's record differing is refused too, naming challenge.
+    state = console._state(name)
+    with console._lock:
+        state.data["dispatched"]["challenge"] = {"model": "other-model", "effort": "high"}
+        state.save()
+    with pytest.raises(ConsoleError, match="challenge member") as second:
+        console.run_step(name, "followup", OPTS)
+    assert "re-dispatching challenge" in str(second.value)
+    assert _calls(fake) == []
+    _assert_ledger_matches_manifest(console, run, name, ("instantiate", "score"))
+
+
+def test_a_chained_followup_with_another_model_halts_before_any_dispatch(tmp_path, fake):
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    step = pipeline.find(console.steps(name), "followup")
+    job = console._new_job(name, step, OTHER, repair=False)
+    assert console._run_recipe(job, step, OTHER) == HALTED
+    assert "instantiate" in job.message and "other-model" in job.message
+    assert _calls(fake) == []
+
+
+def test_a_followup_reseed_with_the_same_model_keeps_both_stages_on_it(tmp_path, fake):
+    run, console, name, reseed = _reseed_run(tmp_path, fake)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    calls = _calls(fake)
+    assert [c["member"] for c in calls if c["stage"] == "instantiate"] == [reseed]
+    assert [c["member"] for c in calls if c["stage"] == "challenge"] == [reseed]
+    assert all(c["model"] == "test-model" for c in calls), job.message
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+    for stage in ("instantiate", "challenge"):
+        done = console.wait(console.run_step(name, stage, OPTS).id, timeout=120)
+        assert done.status == SUCCEEDED, (stage, done.message)
+        recorded = _stages(run)[stage]
+        assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+
+
+def test_a_followup_reseeding_every_instance_is_still_held_to_the_earlier_model(tmp_path, fake):
+    """With every instance re-seeded no earlier member survives on disk, yet the
+    followup records nothing, so manifest.stages would keep the earlier model while
+    the ledger said the new one. Checking only the surviving members let that through."""
+    run = build_toy_run(tmp_path / "runs")
+    ids = run.scenario_ids_with_instances()
+    _verdicts_to(run, dict.fromkeys(ids, "re-seed"))
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    for stage in _THREE:
+        _record_as(console, run, name, stage, OPTS)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "instantiate" in message and "other-model" in message and "test-model" in message
+    assert _calls(fake) == []
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    calls = _calls(fake)
+    assert sorted(c["member"] for c in calls if c["stage"] == "instantiate") == sorted(ids)
+    assert all(c["model"] == "test-model" for c in calls), job.message
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+
+
+def test_a_followup_reseed_after_a_skill_change_is_refused(tmp_path, fake):
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    skill = console._skill_used(name, "instantiate")
+    then = hashlib.sha256(skill.read_bytes()).hexdigest()
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+    now = hashlib.sha256(skill.read_bytes()).hexdigest()
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OPTS)
+    message = str(refused.value)
+    assert then[:12] in message and now[:12] in message and str(skill) in message
+    assert "instantiate" in message
+    assert _calls(fake) == []
+
+
+def test_a_reject_only_followup_is_held_to_scores_earlier_model(tmp_path, fake):
+    """A reject re-dispatches score through the same member path, so it is held to
+    the model score ran with (T-232), and instantiate and challenge are not asked."""
+    run = build_toy_run(tmp_path / "runs")
+    reject = run.scenario_ids_with_instances()[1]
+    _verdicts_to(run, {reject: "reject"})
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    _record_as(console, run, name, "score", OPTS)
+    assert "instantiate" not in console._state(name).data["dispatched"]
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "score" in message and "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    assert _calls(fake) == []
+    _assert_ledger_matches_manifest(console, run, name, ("score",))
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    calls = _calls(fake)
+    assert [c["stage"] for c in calls] == ["score"]
+    assert reject in calls[0]["reject"].split() and calls[0]["model"] == "test-model"
+    assert job.status in (SUCCEEDED, FAILED)
+    _assert_ledger_matches_manifest(console, run, name, ("score",))
 
 
 # -- the console's own credentials ---------------------------------------------------

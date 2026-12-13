@@ -119,7 +119,11 @@ action, and each command's log.
   or after the skill file has changed, is refused before anything is dispatched or
   spent; the message says which value differs and what the earlier members used. A
   run whose console record predates saving that model is refused the same way, as
-  unknown. To switch, run the step from scratch (see below).
+  unknown. To switch, run the step from scratch (see below). The same holds for
+  **Act on re-seed and reject verdicts**: a re-seed re-dispatches instantiate and
+  challenge members (even when every instance is re-seeded, since the follow-up
+  does not re-record those stages), and a reject re-dispatches score, so it must use the model, effort and skill each of those stages used
+  before. Otherwise it is refused up front, naming the stage.
 - At most `--max-parallel` dispatches (default 3) run at once, across every run the
   console drives. Three is the cap `rb-orchestrate` uses for the shared gateway.
 - **Cancel** stops a job's running dispatches. Its finished members stay on disk.
