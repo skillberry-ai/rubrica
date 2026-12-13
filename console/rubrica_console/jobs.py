@@ -274,6 +274,22 @@ def _close_members(job: Job, status: str) -> bool:
     return changed
 
 
+def _close_open(job: Job, status: str | None = None) -> bool:
+    """Close an ended job's open members and entries; return whether anything changed.
+
+    The one home of the rule three sites once copied by hand, each of which drifted
+    once (T-219, T-220, T-227). `status` defaults to the job's own, or HALTED for a
+    success, since an open step never recorded its own outcome. Both closers run
+    before their results are combined: `a() or b()` would skip the entries whenever
+    a member changed.
+    """
+    if status is None:
+        status = HALTED if job.status == SUCCEEDED else job.status
+    members = _close_members(job, status)
+    entries = _close_entries(job, status)
+    return members or entries
+
+
 @dataclass
 class Member:
     id: str
@@ -833,17 +849,13 @@ class Console:
                 job.status = INTERRUPTED
                 job.message = "the console stopped while this job was running"
                 job.ended = job.ended or time.time()
-                _close_members(job, INTERRUPTED)
-                _close_entries(job, INTERRUPTED)
+                _close_open(job, INTERRUPTED)
                 changed = True
             else:
                 # A record saved before entries were closed with their job (T-219) can
                 # hold an ended job with a step still "running", and nothing else ever
-                # closes it again. Use `_save_final`'s rule: the job's own status, or
-                # HALTED for a success, since the step never recorded its own outcome.
-                closed = HALTED if job.status == SUCCEEDED else job.status
-                changed = _close_members(job, closed)
-                changed = _close_entries(job, closed) or changed
+                # closes it again. `_close_open`'s default is `_save_final`'s rule.
+                changed = _close_open(job)
             self._jobs[job.id] = job
             # A record with nothing to close is not re-saved, so it stays byte-identical.
             if not changed:
@@ -1921,9 +1933,7 @@ class Console:
         # that never set it (a raise between append and status), so it reads HALTED.
         # Members the same: every thread `_dispatch_members` started has been joined
         # by now, so one still open never started and will never close itself.
-        closed = HALTED if job.status == SUCCEEDED else job.status
-        _close_members(job, closed)
-        _close_entries(job, closed)
+        _close_open(job)
         job.message = _with_note(job.message, self._save(job, "this job's record"))
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:

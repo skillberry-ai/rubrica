@@ -1292,6 +1292,31 @@ def test_a_restart_closes_entries_on_an_already_ended_job(tmp_path, fake, intake
     assert (jobs_dir / "jc.json").read_text(encoding="utf-8") == clean_text
 
 
+def test_close_open_closes_a_member_and_an_entry_in_one_call():
+    # T-229: the one helper behind all three closing sites. Both closers must run
+    # even when the first changed something (`a() or b()` would skip the entries).
+    from rubrica_console.jobs import Entry, Member, _close_open
+
+    job = Job("j", "run", "extract", "Extract", "stage", status=SUCCEEDED)
+    job.members = {"a": Member("a"), "b": Member("b", status=FAILED)}
+    job.entries = [Entry("step"), Entry("done", status=SUCCEEDED)]
+    assert _close_open(job) is True
+    # A success closes its open slices HALTED; a finished one keeps its own status.
+    assert [m.status for m in job.members.values()] == [HALTED, FAILED]
+    assert [e.status for e in job.entries] == [HALTED, SUCCEEDED]
+    # Nothing left open: nothing changes, which is what keeps a record un-resaved.
+    assert _close_open(job) is False
+    # An explicit status wins over the job's own; a failed job closes with FAILED.
+    job.members["c"] = Member("c")
+    job.entries.append(Entry("late"))
+    assert _close_open(job, INTERRUPTED) is True
+    assert job.members["c"].status == job.entries[-1].status == INTERRUPTED
+    failed = Job("f", "run", "extract", "Extract", "stage", status=FAILED)
+    failed.entries = [Entry("step")]
+    assert _close_open(failed) is True
+    assert failed.entries[0].status == FAILED
+
+
 def test_a_fan_out_that_fails_before_its_dispatches_start_closes_its_members(
     tmp_path, fake, intake_run, monkeypatch
 ):
