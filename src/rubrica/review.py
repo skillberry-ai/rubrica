@@ -24,6 +24,7 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.manifest import read_run_id
 from rubrica.paths import RunPaths
+from rubrica.refs import MINIMUM_FOUND_FIELDS, minimum_found_unit
 from rubrica.validate import _validator_for, schema_dir, validate_artifact
 
 # Fixed, so review is a trend line rather than a fresh opinion each time.
@@ -316,6 +317,10 @@ def _section(run: RunPaths, entry: dict[str, Any]) -> list[str]:
             digest = f"({_label(run, run.seed(sid))} could not be read: {exc.strerror or exc})"
     else:
         digest = "(no seed.json)"
+    # The count the verdict has, named by its own field: minimum_rules_found for
+    # an artifact scenario, minimum_tool_calls_found otherwise. A verdict with
+    # neither count, or with both, shows the tool count's line, as before.
+    found_field = MINIMUM_FOUND_FIELDS[minimum_found_unit(verdict) or "tool_calls"]
     lines = [
         f"## `{sid}` — confidence band: **{entry['band']}**, hop depth {entry['hop_depth']}",
         "",
@@ -357,7 +362,7 @@ def _section(run: RunPaths, entry: dict[str, Any]) -> list[str]:
         f"- **Verdict:** {verdict.get('verdict')}",
         f"- **Uniquely determined:** {verdict.get('uniquely_determined')}",
         f"- **Derivable without guessing:** {verdict.get('derivable_without_guessing')}",
-        f"- **`minimum_tool_calls_found`:** {verdict.get('minimum_tool_calls_found')}",
+        f"- **`{found_field}`:** {verdict.get(found_field)}",
         f"- **Notes:** {verdict.get('notes', '')}",
         "",
         "### Rubric",

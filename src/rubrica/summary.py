@@ -58,8 +58,10 @@ from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
 
 # The run's target-pack output types, which `drivability_counts` needs for an
 # artifact binding. The same function gate 1 and gate 2 call, for the reason
-# above.
-from rubrica.refs import run_output_types
+# above. `minimum_found` and `minimum_found_unit` are check_verdicts' own reading
+# of a verdict's count, for the same reason: the page and the gate must agree on
+# which count a verdict has.
+from rubrica.refs import minimum_found, minimum_found_unit, run_output_types
 
 # The implied suite size, composed rather than recomputed for `claim_utilisation`'s
 # reason: `gate-brief` reports this same number at gates 1 and 2, and a second
@@ -1331,7 +1333,15 @@ class ScenarioRow:
     verdict: str
     uniquely_determined: object
     derivable: object
+    # The adversary's count, in the unit `min_found_unit` names: whichever of
+    # `minimum_tool_calls_found` and `minimum_rules_found` the verdict has
+    # (refs.minimum_found). The field keeps its name from before rules existed, so
+    # a tool-only run reads as it did.
     min_tool_calls: object
+    # "rules" when the verdict counts rules, "tool_calls" otherwise. Also
+    # "tool_calls" for a row with no verdict, or a verdict with neither count or
+    # both, so such a row renders as it did before rules existed.
+    min_found_unit: str
     notes: str
     has_instance: bool
     suite_files: list[str]
@@ -1408,7 +1418,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
         joinable = is_safe_segment(sid)
         verdict = _mapping(_quietly(run.verdict(sid))) if joinable else {}
         hop = member.get("hop_depth")
-        found = verdict.get("minimum_tool_calls_found")
+        found = minimum_found(verdict)
         # Whether the two counts can be *compared at all*. See the two flag fields
         # below for what each exclusion closes; it is one name because both flags
         # need the identical guard and a second copy is a second thing to drift.
@@ -1445,6 +1455,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
                 # for all four rows is indistinguishable from a uniform read.
                 derivable=verdict.get("derivable_without_guessing"),
                 min_tool_calls=found,
+                min_found_unit=minimum_found_unit(verdict) or "tool_calls",
                 notes=str(verdict.get("notes", "")),
                 has_instance=(_exists(run.instance_dir(sid)) if joinable else False),
                 suite_files=_suite_files(run, sid),
@@ -1918,7 +1929,15 @@ def flags(run: RunPaths) -> list[Flag]:
         # untested while the matrix reports it covered. The more consequential
         # direction is not allowed to sit below its sibling in a list read
         # top-down.
-        understated = [r.id_ for r in rows if r.difficulty_understated]
+        #
+        # One flag per direction and per unit, because each is its own rule: a
+        # verdict that counts rules is compared through `minimum_rules_found`, and
+        # its flag says so. The two rules flags come after their tool siblings, so
+        # a tool-only run lists exactly the flags it always did. Their detail does
+        # not say "shipped": emit does not write an artifact test yet.
+        understated = [
+            r.id_ for r in rows if r.difficulty_understated and r.min_found_unit == "tool_calls"
+        ]
         if understated:
             found.append(
                 Flag(
@@ -1928,7 +1947,21 @@ def flags(run: RunPaths) -> list[Flag]:
                     detail=", ".join(understated) + " -- shipped tagged shallower than it is",
                 )
             )
-        overstated = [r.id_ for r in rows if r.difficulty_overstated]
+        understated_rules = [
+            r.id_ for r in rows if r.difficulty_understated and r.min_found_unit == "rules"
+        ]
+        if understated_rules:
+            found.append(
+                Flag(
+                    id_="difficulty-understated-rules",
+                    headline=f"{len(understated_rules)} scenario(s) need more rules than claimed",
+                    threshold="minimum_rules_found > hop_depth",
+                    detail=", ".join(understated_rules) + " -- tagged shallower than it is",
+                )
+            )
+        overstated = [
+            r.id_ for r in rows if r.difficulty_overstated and r.min_found_unit == "tool_calls"
+        ]
         if overstated:
             found.append(
                 Flag(
@@ -1936,6 +1969,18 @@ def flags(run: RunPaths) -> list[Flag]:
                     headline=f"{len(overstated)} scenario(s) reachable in fewer calls",
                     threshold="minimum_tool_calls_found < hop_depth",
                     detail=", ".join(overstated),
+                )
+            )
+        overstated_rules = [
+            r.id_ for r in rows if r.difficulty_overstated and r.min_found_unit == "rules"
+        ]
+        if overstated_rules:
+            found.append(
+                Flag(
+                    id_="difficulty-overstated-rules",
+                    headline=f"{len(overstated_rules)} scenario(s) need fewer rules than claimed",
+                    threshold="minimum_rules_found < hop_depth",
+                    detail=", ".join(overstated_rules),
                 )
             )
 

@@ -146,6 +146,10 @@ def test_it_names_the_four_judgment_fields_the_verdict_carries():
     Derived from the schema rather than listed, so the name cannot drift from the
     fields again: every property of `verdict-0.1.json` that carries a *judgment*
     (as opposed to identity or the rendered verdict itself) must be named.
+
+    `minimum_rules_found` is the count of an artifact scenario, in place of
+    `minimum_tool_calls_found`. A verdict has one of the two, so it still carries
+    four judgment fields, and the schema has five.
     """
     schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["verdict"])
     identity = {"schema_version", "scenario_id", "verdict", "flags", "notes"}
@@ -243,6 +247,30 @@ def test_the_output_section_names_both_flag_directions_together():
     assert both, (
         "no single Output block names both flag directions; the field list is where the "
         "adversary learns what flags exist, and a one-sided list contradicts the schema"
+    )
+
+
+def test_the_output_section_says_which_scenario_counts_rules():
+    """The two counts are stated together, with the condition that picks one.
+
+    check_verdicts reports a verdict whose count is not in its scenario's unit.
+    So the adversary must learn which of the two to write in the place where it
+    learns the fields: `minimum_rules_found` for a scenario whose capabilities
+    are artifact-bound, and then no `minimum_tool_calls_found`. A co-occurrence
+    in one Output paragraph, not a whole-body check: the whole-body test above
+    is met by the field's name alone, which says nothing about when to write it.
+    """
+    owning = [
+        block
+        for block in paragraphs(section_body(load(SKILL), SECTIONS[1]))
+        if "minimum_rules_found" in block
+        and "minimum_tool_calls_found" in block
+        and "artifact" in block
+    ]
+    assert owning, (
+        "no single Output block says that a scenario of artifact-bound capabilities gets "
+        "minimum_rules_found in place of minimum_tool_calls_found; check_verdicts reports a "
+        "count in the wrong unit"
     )
 
 

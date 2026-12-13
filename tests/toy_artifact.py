@@ -12,9 +12,11 @@ real reconcile.seal. Then round 1 of the loop, also as build_toy_run runs it:
 the real batch plan, one propose part, the real rounds.seal_scenarios, one score
 part, and the real rounds.seal_scenarios and rounds.seal_score again. So the
 manifest, the pack copy, the world model, the scenario list and the coverage
-document come from the code that writes them in a real run. Last, one
+document come from the code that writes them in a real run. Then one
 hand-written instance per scenario: a seed of the pack's input records, a task,
-and two references.
+and two references. Last, one hand-written verdict per instance, which counts
+rules (`minimum_rules_found`), because every scenario here is an artifact
+scenario.
 tests/fixtures/toy/ is not touched.
 
 The world model holds only what the seal and check-refs need: the capability
@@ -52,7 +54,7 @@ ARTIFACT_SIDS: tuple[str, ...] = ("scn-plan", "scn-quiet")
 # propose part, "propose-seal" seals the scenario list (every scenario still
 # `proposed`), "score" writes the score part, and "score-seal" folds the rulings
 # and seals the coverage document. "instantiate" writes one instance for each
-# scenario. A later task adds "challenge".
+# scenario, and "challenge" one verdict for each instance.
 _UPTO_STAGES: tuple[str, ...] = (
     "intake",
     "reconcile-seal",
@@ -61,6 +63,7 @@ _UPTO_STAGES: tuple[str, ...] = (
     "score",
     "score-seal",
     "instantiate",
+    "challenge",
 )
 _UPTO_INDEX: dict[str, int] = {name: i for i, name in enumerate(_UPTO_STAGES)}
 
@@ -418,6 +421,33 @@ def _instance(sid: str) -> dict[str, dict[str, Any]]:
     return dict(zip(TASK_FILES, (task, seed, reference_a, reference_b), strict=True))
 
 
+def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
+    """An accepting adversary whose rule count matches the claimed hop depth.
+
+    The artifact twin of tests/toy.py's toy_verdict. It carries
+    `minimum_rules_found` and no `minimum_tool_calls_found`, because the hop depth
+    of an artifact scenario counts rules (refs.scenario_hop_unit). The count
+    equals the hop depth for toy_verdict's reason: it is the only count that
+    needs neither difficulty flag, so the clean run is clean. A test that wants a
+    flag edits one verdict on a built run.
+    """
+    scenario = next(s for s in _SCENARIOS if s["id"] == scenario_id)
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "scenario_id": scenario_id,
+        "uniquely_determined": True,
+        "derivable_without_guessing": True,
+        "minimum_rules_found": scenario["hop_depth"],
+        "verdict": "accept",
+        "notes": (
+            "wrote the plan from the seed alone and it met the task; no second plan meets "
+            "the task as well"
+        ),
+    }
+    payload.update(over)
+    return payload
+
+
 def _cited(node: Any) -> set[str]:
     """Every id in every `claims` array anywhere in a part."""
     found: set[str] = set()
@@ -558,4 +588,9 @@ def build_toy_artifact_run(runs_dir: Path, *, upto: str | None = None) -> RunPat
     for sid in ARTIFACT_SIDS:
         for name, payload in _instance(sid).items():
             write_json(run.instance_dir(sid) / name, payload)
+    if stop < _UPTO_INDEX["challenge"]:
+        return run
+
+    for sid in ARTIFACT_SIDS:
+        write_json(run.verdict(sid), toy_artifact_verdict(sid))
     return run

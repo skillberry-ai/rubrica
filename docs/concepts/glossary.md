@@ -579,7 +579,9 @@ the caller's rights. Its files and their rules are under "The target pack" in
 
 `rb-challenge`'s ruling on one instantiated scenario: `accept`, `re-seed`, or
 `reject`. The schema also requires `uniquely_determined`,
-`derivable_without_guessing`, `minimum_tool_calls_found`, and `notes`
+`derivable_without_guessing`, `notes`, and one count of the fewest hops the
+adversary needed: `minimum_tool_calls_found` for a tool scenario, or
+`minimum_rules_found` for a scenario whose capabilities are artifact-bound
 (`src/rubrica/schema/verdict-0.1.json`); a `false` `uniquely_determined`
 requires at least one `alternative_answers` entry with its own
 `world_consistent_reason`, so a verdict that says the scenario is ambiguous

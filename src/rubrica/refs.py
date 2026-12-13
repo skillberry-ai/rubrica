@@ -469,6 +469,45 @@ def binding_kind(cap: dict) -> str | None:
 # The values of world-model-0.1.json's goal `hop_unit`, in its order.
 HOP_UNITS = ("tool_calls", "rules")
 
+# Why a scenario's hop depth counts its unit (scenario_hop_unit), for the
+# findings that name the unit.
+_HOP_UNIT_REASONS = {
+    "rules": "every capability it names is artifact-bound",
+    "tool_calls": "not every capability it names is artifact-bound",
+}
+
+# The verdict-0.1.json field that records the fewest hops the adversary needed,
+# for each hop unit. A verdict has exactly one of the two (the schema's oneOf),
+# and check_verdicts holds it to the one of its scenario's unit.
+MINIMUM_FOUND_FIELDS = {
+    "tool_calls": "minimum_tool_calls_found",
+    "rules": "minimum_rules_found",
+}
+
+
+def minimum_found_unit(verdict: dict) -> str | None:
+    """-> the hop unit `verdict`'s count is in: "tool_calls" or "rules".
+
+    The unit of the one MINIMUM_FOUND_FIELDS field the verdict has. None when it
+    has neither or both: layer 1 rejects both shapes, and with both there is no
+    way to tell which count the adversary meant.
+    """
+    units = [unit for unit, field in MINIMUM_FOUND_FIELDS.items() if field in verdict]
+    return units[0] if len(units) == 1 else None
+
+
+def minimum_found(verdict: dict) -> int | None:
+    """-> the fewest hops the adversary needed: whichever of the two counts the verdict has.
+
+    None when it has neither or both (minimum_found_unit). On a verdict that
+    layer 1 accepts the value is an int. A hand-edited value is returned as the
+    document holds it, so a report can show it; a caller that compares it with
+    a hop depth checks its type first, as check_verdicts and summary.scenarios
+    do.
+    """
+    unit = minimum_found_unit(verdict)
+    return None if unit is None else verdict[MINIMUM_FOUND_FIELDS[unit]]
+
 
 def _named_capabilities(world: dict, scenario: dict) -> list[dict | None]:
     """-> one entry for each of `scenario`'s capability refs, in order.
@@ -521,7 +560,8 @@ def scenario_hop_unit(world: dict, scenario: dict) -> str:
     The one rule for a scenario's unit. rounds.goal_matrix counts a scenario in a
     goal's row only when this equals `goal_hop_unit(goal)`, check_coverage
     recomputes the row with it, and check_scenarios reports a scenario whose unit
-    is not its goal's. So the three cannot disagree.
+    is not its goal's. So the three cannot disagree. check_verdicts uses it too:
+    a verdict records its count in the field of this unit (MINIMUM_FOUND_FIELDS).
     """
     return "rules" if scenario_binding_kind(world, scenario) == "artifact" else "tool_calls"
 
@@ -4806,16 +4846,11 @@ def _check_scenario_kinds(
     unit = scenario_hop_unit(world, scenario)
     goal_unit = goal_hop_unit(goal)
     if unit != goal_unit:
-        why = (
-            "every capability it names is artifact-bound"
-            if unit == "rules"
-            else "not every capability it names is artifact-bound"
-        )
         report(
             f"/scenarios/{i}/goal_id",
-            f"the hop depth of scenario {sid} counts {unit} ({why}), but the hop depths of its "
-            f"goal {goal['id']} count {goal_unit}; a goal counts only the scenarios of its own "
-            "hop unit, so this scenario does not count toward its goal",
+            f"the hop depth of scenario {sid} counts {unit} ({_HOP_UNIT_REASONS[unit]}), but "
+            f"the hop depths of its goal {goal['id']} count {goal_unit}; a goal counts only the "
+            "scenarios of its own hop unit, so this scenario does not count toward its goal",
         )
 
 
@@ -6223,14 +6258,24 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     still in flight, is therefore *not* tolerated; the guard is `is_dir()`, not
     a count. That is deliberate: check-refs is dispatched after the fan-out
     completes, so a missing verdict at that point is real.
+
+    The count a verdict records is in its scenario's hop unit
+    (scenario_hop_unit): `minimum_rules_found` for a scenario whose capabilities
+    are all artifact-bound, `minimum_tool_calls_found` for every other one. A
+    verdict whose count is in the other unit is one finding at that count, and
+    the count is not compared with the hop depth, because it does not count this
+    scenario's hops. The world model decides the unit. With no world model that
+    can be read, every scenario counts tool calls, as before units existed; the
+    world model's own checks report why it cannot be read.
     """
     if not run.verdicts_dir.is_dir():
         return []
     # Read through _scenarios_by_id: a malformed 02-scenarios.json is that
     # document's own finding, never a reason for this checker to raise.
-    hop_depths = {
-        sid: s.get("hop_depth") for sid, s in _scenarios_by_id(_load(run.scenarios)).items()
-    }
+    by_id = _scenarios_by_id(_load(run.scenarios))
+    world = _load(run.world_model)
+    if not isinstance(world, dict):
+        world = {}
     instantiated = run.scenario_ids_with_instances()
     out: list[Finding] = []
 
@@ -6268,8 +6313,19 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     "verdict is accept but the answer is reported as not uniquely determined; "
                     "those cannot both be true",
                 )
-        claimed = hop_depths.get(sid)
-        found = verdict.get("minimum_tool_calls_found")
+        scenario = by_id.get(sid, {})
+        unit = scenario_hop_unit(world, scenario)
+        field = MINIMUM_FOUND_FIELDS[unit]
+        has = minimum_found_unit(verdict)
+        if has is not None and has != unit:
+            report(
+                f"/{MINIMUM_FOUND_FIELDS[has]}",
+                f"the hop depth of scenario {sid} counts {unit} ({_HOP_UNIT_REASONS[unit]}), so "
+                f"its verdict records {field}, not {MINIMUM_FOUND_FIELDS[has]}",
+            )
+            continue
+        claimed = scenario.get("hop_depth")
+        found = minimum_found(verdict)
         flags = verdict.get("flags", [])
         # `"x" not in None` raises TypeError, so a non-list flags is reported
         # and then read as empty -- which still lets the required-flag findings
@@ -6277,6 +6333,8 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
         if not isinstance(flags, list):
             report("/flags", f"flags is {flags!r}, not a list")
             flags = []
+        # "call(s)" for a tool scenario is the text these findings have always had.
+        hops = "rule(s)" if unit == "rules" else "call(s)"
         if isinstance(claimed, int) and isinstance(found, int):
             # Both directions since the unrecordable understatement was closed, and
             # each is required rather than merely permitted for the same reason: both
@@ -6294,14 +6352,14 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
             # limitations.md).
             if found < claimed and "difficulty_overstated" not in flags:
                 report(
-                    "/minimum_tool_calls_found",
-                    f"adversary solved this in {found} call(s) but the scenario claims hop_depth "
+                    f"/{field}",
+                    f"adversary solved this in {found} {hops} but the scenario claims hop_depth "
                     f"{claimed}; the difficulty_overstated flag is required",
                 )
             if found > claimed and "difficulty_understated" not in flags:
                 report(
-                    "/minimum_tool_calls_found",
-                    f"adversary needed {found} call(s) but the scenario claims hop_depth "
+                    f"/{field}",
+                    f"adversary needed {found} {hops} but the scenario claims hop_depth "
                     f"{claimed}; the difficulty_understated flag is required",
                 )
 

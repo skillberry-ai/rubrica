@@ -458,6 +458,20 @@ def minimal_verdict(**over: Any) -> dict[str, Any]:
     return payload
 
 
+def minimal_rules_verdict(**over: Any) -> dict[str, Any]:
+    """minimal_verdict as the adversary of an artifact scenario writes it.
+
+    It counts rules, so it has `minimum_rules_found` and no
+    `minimum_tool_calls_found`: the verdict schema allows exactly one of the two.
+    The count is minimal_verdict's 2.
+    """
+    payload = minimal_verdict()
+    del payload["minimum_tool_calls_found"]
+    payload["minimum_rules_found"] = 2
+    payload.update(over)
+    return payload
+
+
 def minimal_catalogue(**over: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "schema_version": "0.1",

@@ -4153,8 +4153,11 @@ def _stray_claims_doc() -> dict:
     }
 
 
-# Every flag id in `summary.flags`' declaration order. Written down rather than
-# derived from a call to `flags`, for the reason
+# Every flag id a tool run can fire, in `summary.flags`' declaration order. The
+# two rules flags (`difficulty-understated-rules`, `difficulty-overstated-rules`)
+# need a verdict that counts rules, and the golden tool run has none;
+# test_the_rules_difficulty_flags_follow_their_tool_siblings places them in this
+# order. Written down rather than derived from a call to `flags`, for the reason
 # `test_flags_are_unique_and_ordered_stably` records: comparing the call to itself
 # is satisfied by `found[::-1]` and by `sorted(...)`, so the order is only
 # assertable against a literal. One constant rather than three copies because a
@@ -4275,6 +4278,55 @@ def test_flags_keep_their_relative_order_on_a_partial_run(tmp_path):
     run = build_toy_run(tmp_path / "runs", upto="propose-seal")
     (run.root / "02-scenarios.json.tmp.1.x").write_text("{}", encoding="utf-8")
     assert [f.id_ for f in summary.flags(run)] == ["orphaned-temp", "stage-record-incomplete"]
+
+
+def test_the_rules_difficulty_flags_follow_their_tool_siblings(tmp_path, monkeypatch):
+    """A verdict that counts rules has a flag of its own in each direction, right
+    after its tool sibling, so both understated flags still come before both
+    overstated ones, and a tool-only run lists exactly the flags it did.
+
+    The golden run has no verdict that counts rules, so two rows that count rules
+    are added to its scenario rows: one understated and one overstated.
+    """
+    import dataclasses
+
+    run = _run_with_every_flag(tmp_path, monkeypatch)
+    rows = summary.scenarios(run)
+    base = rows[0]
+    rules_rows = [
+        dataclasses.replace(
+            base,
+            id_="scn-rules-under",
+            min_found_unit="rules",
+            difficulty_understated=True,
+            difficulty_overstated=False,
+        ),
+        dataclasses.replace(
+            base,
+            id_="scn-rules-over",
+            min_found_unit="rules",
+            difficulty_understated=False,
+            difficulty_overstated=True,
+        ),
+    ]
+    monkeypatch.setattr(summary, "scenarios", lambda _run: rows + rules_rows)
+    fired = summary.flags(run)
+    tool_only = [f.id_ for f in fired if not f.id_.endswith("-rules")]
+    assert tool_only == list(_EVERY_FLAG_ID)
+    ids = [f.id_ for f in fired]
+    assert ids[ids.index("difficulty-understated") :][:4] == [
+        "difficulty-understated",
+        "difficulty-understated-rules",
+        "difficulty-overstated",
+        "difficulty-overstated-rules",
+    ]
+    by_id = {f.id_: f for f in fired}
+    assert by_id["difficulty-understated-rules"].detail == (
+        "scn-rules-under -- tagged shallower than it is"
+    )
+    assert by_id["difficulty-overstated-rules"].detail == "scn-rules-over"
+    for flag in fired:
+        assert flag.threshold, f"{flag.id_} states no threshold"
 
 
 def test_flags_on_an_empty_run_do_not_raise(tmp_path):

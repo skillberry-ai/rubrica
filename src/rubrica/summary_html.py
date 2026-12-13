@@ -35,7 +35,7 @@ docstring wrong.
 
 from __future__ import annotations
 
-from rubrica import brief, summary
+from rubrica import brief, refs, summary
 from rubrica.paths import RunPaths, is_safe_segment
 from rubrica.summary import Malformed, Marker, esc
 
@@ -1081,16 +1081,24 @@ def _scenarios(run: RunPaths):
         # is, and coverage is credited per hop depth. `<b>` on that one alone, for
         # the same reason -- the flag table already ranks them, and a row a reader
         # lands on from the flag should not read as its sibling's equal.
+        #
+        # A count of rules says so in the cell, and its title names the field it
+        # was read from. A count of tool calls renders as it always did, so a
+        # tool-only run's page does not change.
+        field = refs.MINIMUM_FOUND_FIELDS[row.min_found_unit]
+        unit = " rule(s)" if row.min_found_unit == "rules" else ""
         calls = _val(row.min_tool_calls)
+        if calls != _NOT_RECORDED:
+            calls += unit
         if row.difficulty_understated:
             calls = (
-                f'<span title="minimum_tool_calls_found &gt; hop_depth">'
-                f"{esc(row.min_tool_calls)} <b>(understated)</b></span>"
+                f'<span title="{field} &gt; hop_depth">'
+                f"{esc(row.min_tool_calls)}{unit} <b>(understated)</b></span>"
             )
         elif row.difficulty_overstated:
             calls = (
-                f'<span title="minimum_tool_calls_found &lt; hop_depth">'
-                f"{esc(row.min_tool_calls)} (overstated)</span>"
+                f'<span title="{field} &lt; hop_depth">'
+                f"{esc(row.min_tool_calls)}{unit} (overstated)</span>"
             )
         # Spec 3.5 asks for three hrefs per row -- `04-instances/<id>/`,
         # `05-verdicts/<id>.json` and `06-suite/<id>/` -- because the drill-in path
@@ -1128,6 +1136,13 @@ def _scenarios(run: RunPaths):
             f'<td class="mono">{package}</td>'
             "</tr>"
         )
+    # The column says rules too once any row counts rules, so a heading of tool
+    # calls never stands over a count of rules. A tool-only run keeps its heading.
+    found_heading = (
+        "min tool calls or rules"
+        if any(row.min_found_unit == "rules" for row in got)
+        else "min tool calls"
+    )
     return "\n".join(
         [
             f"<p>{esc(len(got))} scenario(s) proposed.</p>",
@@ -1148,13 +1163,13 @@ def _scenarios(run: RunPaths):
                     "verdict",
                     "uniquely determined",
                     "derivable",
-                    "min tool calls",
+                    found_heading,
                     "instance",
                     "package",
                 ),
                 rows,
                 css_id="scn-table",
-                num=("min tool calls",),
+                num=(found_heading,),
             )
             + "</div>",
             '<p class="note">Hover a title for the fact the scenario turns on, and a '

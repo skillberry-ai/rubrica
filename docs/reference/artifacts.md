@@ -1275,17 +1275,26 @@ types.
 
 `rb-challenge`'s adversarial ruling on one instantiated scenario: `accept`,
 `re-seed`, or `reject`, plus `uniquely_determined`, `derivable_without_
-guessing`, and `minimum_tool_calls_found`. A `false` `uniquely_determined`
-requires at least one `alternative_answers` entry with its own
-`world_consistent_reason` — a verdict claiming ambiguity must show the
+guessing`, and the fewest hops the adversary needed. A `false`
+`uniquely_determined` requires at least one `alternative_answers` entry with
+its own `world_consistent_reason` — a verdict claiming ambiguity must show the
 ambiguity it found, not merely assert it.
+
+The count of hops is in the scenario's hop unit, so a verdict has exactly one
+of two fields, and the schema rejects a verdict with both or with neither:
+`minimum_tool_calls_found` (the fewest tool calls) for a tool scenario, and
+`minimum_rules_found` (the fewest rules a correct output must chain) for a
+scenario whose capabilities are all artifact-bound. `check-refs` reads the
+scenario's unit from the world model. A verdict whose count is in the other
+unit is one finding at that field, and that count is not compared with the
+hop depth.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the
-adversary's own `minimum_tool_calls_found` against the scenario's claimed
-`hop_depth`; `check-refs` requires whichever one holds, the schema rejects a
-verdict carrying both, and neither changes the verdict); `notes` (required on
-every verdict — the field `rb-orchestrate` quotes verbatim on a `re-seed`
+adversary's own count against the scenario's claimed `hop_depth`;
+`check-refs` requires whichever one holds, the schema rejects a verdict
+carrying both, and neither changes the verdict); `notes` (required on every
+verdict — the field `rb-orchestrate` quotes verbatim on a `re-seed`
 re-dispatch, so its wording is what the next attempt actually receives).
 
 ## `suite-expected`

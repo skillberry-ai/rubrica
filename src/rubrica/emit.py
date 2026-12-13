@@ -34,7 +34,13 @@ from rubrica.artifacts import read_json_or_none, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import binding_is_drivable, binding_kind, service_tool_names
+from rubrica.refs import (
+    MINIMUM_FOUND_FIELDS,
+    binding_is_drivable,
+    binding_kind,
+    minimum_found_unit,
+    service_tool_names,
+)
 from rubrica.suite.verify import CONTRACT, DATA_KINDS, DEFAULT_WEIGHTS, TRAJECTORY_KINDS
 
 # Harbor task metadata. Pinned rather than discovered: a suite emitted against
@@ -276,6 +282,10 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
         f"{ref['capability_id']}/{ref['outcome_class_id']}"
         for ref in scenario.get("capability_refs", [])
     ]
+    # The count the verdict has, named by its own field, as review names it. emit
+    # refuses an artifact test before it reads the verdict, so this is the tool
+    # count on every package emit writes today.
+    found_field = MINIMUM_FOUND_FIELDS[minimum_found_unit(verdict) or "tool_calls"]
     lines = [
         "# Provenance",
         "",
@@ -296,7 +306,7 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
         f"- **Verdict:** {verdict.get('verdict')}",
         f"- **Uniquely determined:** {verdict.get('uniquely_determined')}",
         f"- **Derivable without guessing:** {verdict.get('derivable_without_guessing')}",
-        f"- **`minimum_tool_calls_found`:** {verdict.get('minimum_tool_calls_found')} "
+        f"- **`{found_field}`:** {verdict.get(found_field)} "
         f"(against a declared hop depth of {scenario['hop_depth']})",
         f"- **Notes:** {verdict.get('notes', '')}",
     ]
