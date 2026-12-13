@@ -109,6 +109,18 @@ def test_the_verifier_and_entrypoint_are_copied_verbatim(tmp_path):
     assert mode & 0o111, "test.sh must keep its executable bit"
 
 
+def test_the_json_files_of_a_package_share_the_instructions_mode(tmp_path):
+    """write_json used to leave mkstemp's 0600 on seed.json, golden.json and
+    tests/expected.json while instruction.md beside them followed the umask, so a
+    verifier run as another user could not read its own contract."""
+    run = _run(tmp_path)
+    emit_run(run)
+    task = run.task_dir(SID)
+    want = (task / "instruction.md").stat().st_mode & 0o777
+    for rel in ("seed.json", "golden.json", "tests/expected.json"):
+        assert (task / rel).stat().st_mode & 0o777 == want, rel
+
+
 def test_the_golden_holds_the_reference_answer_and_the_expected_calls(tmp_path):
     run = _run(tmp_path)
     emit_run(run)

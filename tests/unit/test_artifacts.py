@@ -1,6 +1,9 @@
 import json
 import os
 import re
+import stat
+import subprocess
+import sys
 
 import pytest
 
@@ -72,6 +75,30 @@ def test_write_overwrites_in_place(tmp_path):
     write_json(path, {"v": 1})
     write_json(path, {"v": 2})
     assert json.loads(path.read_text(encoding="utf-8")) == {"v": 2}
+
+
+@pytest.mark.parametrize(("umask", "mode"), [(0o022, 0o644), (0o077, 0o600)])
+def test_a_written_file_gets_the_umask_mode_not_mkstemps_0600(tmp_path, umask, mode):
+    """mkstemp creates 0600 and os.replace keeps it, so before the fix every artifact
+    was owner-only and a verifier run as another user could not read expected.json.
+    artifacts reads the umask once at import, so the write runs in a fresh
+    interpreter that inherits the umask set here -- the only way to show a
+    different umask yields a different mode without reloading the module."""
+    path = tmp_path / "a.json"
+    script = f"from rubrica.artifacts import write_json; write_json({str(path)!r}, {{'v': 1}})"
+    previous = os.umask(umask)
+    try:
+        subprocess.run([sys.executable, "-c", script], check=True)
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    # Same mode a plain open() gives a sibling under the same umask.
+    previous = os.umask(umask)
+    try:
+        (tmp_path / "plain.txt").write_text("x")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE((tmp_path / "plain.txt").stat().st_mode) == mode
 
 
 def test_append_decision_creates_then_appends(tmp_path):

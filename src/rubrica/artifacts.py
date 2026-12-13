@@ -18,6 +18,16 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+# mkstemp always creates its file 0600, and os.replace keeps that mode, so every
+# artifact write_json wrote was owner-only -- including tests/expected.json in an
+# emitted package, which a verifier run as another user then could not read while
+# the write_text files beside it were 0644. The mode a plain open() would give is
+# 0o666 less the umask, and the umask can only be read by setting it, so it is read
+# once here and restored on the next line rather than on every write.
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+_FILE_MODE = 0o666 & ~_UMASK
+
 
 class ArtifactError(Exception):
     """Raised when an artifact is missing or is not readable JSON."""
@@ -103,7 +113,9 @@ def write_json(path: Path | str, payload: Any) -> None:
     """Write `payload` atomically in the canonical artifact format.
 
     Serialization happens before any filesystem mutation, so an unserializable
-    payload leaves the previous content and the directory untouched.
+    payload leaves the previous content and the directory untouched. The file
+    lands with the mode a plain open() would give it (see _FILE_MODE), not
+    mkstemp's 0600.
     """
     path = Path(path)
     body = canonical_bytes(payload).decode("utf-8")
@@ -111,6 +123,9 @@ def write_json(path: Path | str, payload: Any) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            # fchmod on the fd, before the write and the replace, so the file is
+            # never visible at its final path with the wrong mode.
+            os.fchmod(fh.fileno(), _FILE_MODE)
             fh.write(body)
         os.replace(tmp, path)
     except BaseException:
