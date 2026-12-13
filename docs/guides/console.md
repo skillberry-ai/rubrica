@@ -145,8 +145,12 @@ A check that exits 1 marks the step **failed** and keeps its findings. Then:
 
 - **Repair (one attempt)** re-dispatches the step with the findings attached,
   word for word, through `RUBRICA_FINDINGS_FILE`. For a fan-out, each member gets
-  only the finding lines that name it. If the repair fails too, the step halts, as
-  `rb-orchestrate` would.
+  only the finding lines that name it. If any finding line names no member (one
+  against `manifest.json` or `01-world-model.json`, say), the repair does not start:
+  the job stops, quotes those lines, lists all of them in
+  `repair/<job id>/unrouted.txt`, and the step keeps its one repair for after you
+  fix or `waive` them. A `[waived] ` line never blocks it. If the repair fails too,
+  the step halts, as `rb-orchestrate` would.
 - **Accept these findings and continue** records your reason in `decisions.md` and
   treats those exact lines as accepted from then on. A later check that prints the
   same line no longer fails; a new line still does.

@@ -103,6 +103,9 @@ _SLICE_DIR = re.compile(
 )
 # findings.Finding.__str__: `[waived] ` (optional), then `[<layer>] `, then the path.
 _FINDING_HEAD = re.compile(r"^(?:\[waived\] )?\[[^\]\s]*\] ")
+# How many finding lines that name no member a stopped repair quotes in its message;
+# the rest are counted, and all of them are in repair/<job id>/unrouted.txt.
+_UNROUTED_SHOWN = 3
 
 
 def _named_in(message: str, member: str) -> bool:
@@ -126,7 +129,8 @@ def _finding_owners(line: str, root: Path, members: list[str]) -> list[str]:
     ("input notes has no claims file on disk"), and there the id lives only in the
     message, so the members it names as whole ids own it. Anything else -- a path
     outside the run, outside the slice directories, or a slice that is no member --
-    belongs to nobody, and the caller says so rather than guessing.
+    belongs to nobody, and the caller stops the repair and lists the line rather
+    than guessing an owner or dropping it.
     """
     head = _FINDING_HEAD.match(line)
     if head is None:
@@ -191,12 +195,18 @@ def _whole_positive(key: str, value: object) -> str:
 
 
 class _Stop(Exception):
-    """Internal: a recipe op ended the job (findings, halt, or cancel)."""
+    """Internal: a recipe op ended the job (findings, halt, or cancel).
 
-    def __init__(self, status: str, message: str):
+    `spent` is False for a repair that stopped before it dispatched anything: the
+    step keeps its one repair and its open findings, as if the repair was never asked
+    for. Only _split_findings raises one, when a finding line names no member.
+    """
+
+    def __init__(self, status: str, message: str, *, spent: bool = True):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.spent = spent
 
 
 def _close_entries(job: Job, status: str) -> bool:
@@ -1060,6 +1070,7 @@ class Console:
         run = self.run_paths(job.run)
         with self._lock:
             attempts = state.data["attempts"]
+            before = attempts.get(step.id)
             attempts[step.id] = attempts.get(step.id, 0) + 1 if repair else 1
             findings_from = state.data["failed"].get(step.id) if repair else None
             state.save()
@@ -1072,6 +1083,19 @@ class Console:
                 self._op(job, run, step, op, opts, findings_from)
         except _Stop as stop:
             job.message = stop.message
+            if not stop.spent:
+                # The repair stopped before it dispatched anything: give the attempt
+                # back and leave the step's open findings as they were, so the repair
+                # a human asks for after fixing (or waiving) the cause is still the
+                # run's one repair, not a second one.
+                with self._lock:
+                    if before is None:
+                        state.data["attempts"].pop(step.id, None)
+                    else:
+                        state.data["attempts"][step.id] = before
+                    state.save()
+                job.findings_file = findings_from or ""
+                return stop.status
             if stop.status == FAILED:
                 with self._lock:
                     state.data["failed"][step.id] = job.findings_file
@@ -1218,8 +1242,15 @@ class Console:
         """A fan-out repair goes to the members its findings name, each with its own lines.
 
         A member is named by the artifact path of a finding line -- its own slice in
-        the stage's slice directory -- see _finding_owners. Lines that name no member
-        cannot be routed to one, and the repair says so rather than guessing.
+        the stage's slice directory -- see _finding_owners. If any line that counts
+        toward the gate's failure names no member (a manifest.json finding, say, or
+        one against 01-world-model.json, which no dispatchable stage writes), the
+        repair is not started at all: re-dispatching the members cannot clear that
+        line, so the gate would fail on it again and the run's one repair would be
+        gone without the line ever being shown. The stop says how many such lines
+        there are, quotes the first few, writes all of them to
+        repair/<job id>/unrouted.txt, and leaves the repair unspent. A `[waived] `
+        line does not count toward the exit code, so it never blocks the repair.
         """
         try:
             lines = findings.read_text(encoding="utf-8").splitlines()
@@ -1227,17 +1258,32 @@ class Console:
             raise _Stop(HALTED, f"cannot read the findings to repair from: {exc}") from exc
         members = step.members_done + step.members_todo
         routed: dict[str, list[str]] = {}
+        unrouted: list[str] = []
         for line in lines:
-            for owner in _finding_owners(line, root, members):
+            if not line.strip() or line.startswith("[waived] "):
+                continue
+            owners = _finding_owners(line, root, members)
+            if not owners:
+                unrouted.append(line)
+            for owner in owners:
                 routed.setdefault(owner, []).append(line)
-        if not routed:
+        repair_dir = self._state(job.run).home / "repair" / job.id
+        if unrouted:
+            repair_dir.mkdir(parents=True, exist_ok=True)
+            listing = repair_dir / "unrouted.txt"
+            listing.write_text("\n".join(unrouted) + "\n", encoding="utf-8")
+            shown = "; ".join(unrouted[:_UNROUTED_SHOWN])
+            more = len(unrouted) - _UNROUTED_SHOWN
+            tail = f"; and {more} more" if more > 0 else ""
             raise _Stop(
                 FAILED,
-                "the findings name no member of this fan-out, so no member can be "
-                "repaired with them; accept them or fix the upstream artifact",
+                f"{len(unrouted)} finding line(s) name no member of this fan-out, so no "
+                "member can be repaired with them and the repair was not started: the "
+                "run's one repair was not spent. Fix the upstream artifact or `waive` "
+                f"them first (all are listed in {listing}): {shown}{tail}",
+                spent=False,
             )
         out: dict[str, Path] = {}
-        repair_dir = self._state(job.run).home / "repair" / job.id
         repair_dir.mkdir(parents=True, exist_ok=True)
         for member, member_lines in routed.items():
             path = repair_dir / f"{member}.txt"

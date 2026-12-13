@@ -328,6 +328,81 @@ def test_findings_fail_the_step_and_repair_sends_each_member_its_own_lines(
     assert _status(console, name)["extract"] == pipeline.DONE
 
 
+def _failed_extract(tmp_path, fake, intake_run, monkeypatch, extra: str):
+    """extract failed on one member's claims, with `extra` added to its findings file."""
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    bad = inputs[0]
+    monkeypatch.setenv("FAKE_BAD", f"extract:{bad}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    job = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert job.status == FAILED
+    findings = Path(console._state(name).data["failed"]["extract"])
+    original = findings.read_text(encoding="utf-8")
+    assert any(bad in ln for ln in original.splitlines())
+    findings.write_text(original + extra + "\n", encoding="utf-8")
+    return console, name, bad, findings, original
+
+
+def test_a_finding_no_member_owns_stops_the_repair_and_keeps_it_unspent(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """T-224: an unrouted line was dropped silently, and the repair spent on the rest."""
+    root = intake_run.root
+    stray = f"[refs] {root}/01-world-model.json: input notes contributes no cited claim"
+    console, name, bad, findings, original = _failed_extract(
+        tmp_path, fake, intake_run, monkeypatch, stray
+    )
+    calls_before = len(_calls(fake))
+    stopped = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert stopped.status == FAILED, stopped.message
+    assert "1 finding line(s) name no member" in stopped.message
+    assert stray in stopped.message
+    assert "repair was not spent" in stopped.message
+    listing = console._state(name).home / "repair" / stopped.id / "unrouted.txt"
+    assert listing.read_text(encoding="utf-8").splitlines() == [stray]
+    # Nothing was dispatched, the open findings are untouched, and the repair is
+    # still the step's one repair: not counted, so a later repair is allowed.
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    assert state.data["failed"]["extract"] == str(findings)
+    assert state.data["attempts"]["extract"] == 1
+    console._check_runnable(name, pipeline.find(console.steps(name), "extract"), OPTS, repair=True)
+    # With the stray line fixed upstream, the repair runs as the first and only one.
+    findings.write_text(original, encoding="utf-8")
+    repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repaired.status == SUCCEEDED, repaired.message
+    assert [c["member"] for c in _calls(fake) if c["findings"]] == [bad]
+
+
+def test_a_waived_line_does_not_block_the_repair(tmp_path, fake, intake_run, monkeypatch):
+    root = intake_run.root
+    waived = f"[waived] [refs] {root}/01-world-model.json: input notes contributes no claim"
+    console, name, bad, _, _ = _failed_extract(tmp_path, fake, intake_run, monkeypatch, waived)
+    repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repaired.status == SUCCEEDED, repaired.message
+    assert [c["member"] for c in _calls(fake) if c["findings"]] == [bad]
+    assert not (console._state(name).home / "repair" / repaired.id / "unrouted.txt").exists()
+
+
+def test_a_stopped_repair_quotes_the_first_few_unrouted_lines_and_counts_the_rest(tmp_path):
+    root = "/runs/r1"
+    owned = f"[refs] {root}/01-claims/notes.json#/claims/0: no such claim"
+    strays = [f"[refs] {root}/manifest.json#/inputs/{i}: bad input" for i in range(5)]
+    with pytest.raises(_Stop) as stop:
+        _split(tmp_path, root, ["notes"], [owned, *strays])
+    assert stop.value.status == FAILED
+    assert stop.value.spent is False
+    message = stop.value.message
+    assert message.startswith("5 finding line(s) name no member")
+    assert all(s in message for s in strays[:3])
+    assert strays[3] not in message and "and 2 more" in message
+    listing = tmp_path / "home" / "repair" / "j1" / "unrouted.txt"
+    assert listing.read_text(encoding="utf-8").splitlines() == strays
+    # No member file was written: the repair never started.
+    assert not (tmp_path / "home" / "repair" / "j1" / "notes.txt").exists()
+
+
 def test_a_failed_repair_halts_and_offers_no_second_repair(tmp_path, fake, intake_run, monkeypatch):
     """rb-orchestrate A4: one repair, then halt."""
     console = _console(tmp_path, intake_run.root.parent, fake)
