@@ -347,6 +347,7 @@ def register(
     created: datetime,
     phase: dict | None = None,
     pack: dict | None = None,
+    llm_judge: bool = False,
 ) -> None:
     """Write manifest.json from already-built input entries.
 
@@ -362,6 +363,13 @@ def register(
     `pack` is the run's pack field, as copy_pack returns it, or None. It works
     as `phase` does: omitted means the key is absent, so a run without a pack
     has the manifest it had before the field existed.
+
+    `llm_judge` is the run's judging opt-in (`intake --llm-judge`), written as
+    `"judging": {"llm_judge": true}` and omitted when off, for `phase`'s reason:
+    a run that did not opt in keeps a manifest byte-identical to one written
+    before the field existed. Both intake paths accept it, because neither
+    survey's catalogue nor the triage record carries it -- the decision is made
+    here, after gate 0, and nowhere else.
     """
     document = {
         "schema_version": "0.1",
@@ -376,6 +384,8 @@ def register(
         document["phase"] = phase
     if pack is not None:
         document["pack"] = pack
+    if llm_judge:
+        document["judging"] = {"llm_judge": True}
     write_json(run.manifest, document)
 
 
@@ -777,6 +787,7 @@ def intake(
     max_scenarios: int,
     now: datetime | None = None,
     pack: Path | None = None,
+    llm_judge: bool = False,
 ) -> RunPaths:
     """Create a run directory, register the inputs, and write the manifest.
 
@@ -871,6 +882,7 @@ def intake(
         max_scenarios=max_scenarios,
         created=stamp,
         pack=_write_pack(pack_contents, run) if pack_contents is not None else None,
+        llm_judge=llm_judge,
     )
     return run
 
@@ -1022,7 +1034,9 @@ def read_stage_record(path: Path, consequence: str) -> tuple[object, list[Findin
     ]
 
 
-def admit_from_triage(run: RunPaths, *, pack: Path | None = None) -> list[Finding]:
+def admit_from_triage(
+    run: RunPaths, *, pack: Path | None = None, llm_judge: bool = False
+) -> list[Finding]:
     """Register every admitted candidate and write the manifest.
 
     Returns findings and writes nothing when the triage record is internally
@@ -1338,6 +1352,7 @@ def admit_from_triage(run: RunPaths, *, pack: Path | None = None) -> list[Findin
             created=registration["created"],
             phase=_phase_for_manifest(triage),
             pack=copy_pack(pack, run) if pack is not None else None,
+            llm_judge=llm_judge,
         )
     except Exception:
         # A source file can vanish between survey and intake -- deleted,

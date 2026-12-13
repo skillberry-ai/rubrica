@@ -336,6 +336,13 @@ def seal(run: RunPaths, *, denominator_version: int = 1) -> tuple[Path | None, l
     phase_block = phase.read(manifest)
     if phase_block is not None:
         world["phase"] = phase_block
+    # The judging opt-in, carried verbatim for `phase`'s reason and on the same
+    # absent-means-off terms: rb-instantiate reads this file and never the
+    # manifest, so this copy is the only route the setting has to the stage it
+    # governs. refs.check_judging reports a world model whose copy disagrees.
+    judging = manifest.get("judging")
+    if judging is not None:
+        world["judging"] = judging
     write_json(run.world_model, world)
     _record_partials(run, assembled)
     return run.world_model, []
