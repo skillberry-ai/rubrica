@@ -11,6 +11,7 @@ dispatches, and that it never widens back to the run.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -151,3 +152,47 @@ def test_the_output_is_sorted_and_free_of_duplicates(tmp_path):
     assert first == second
     assert lines == sorted(lines)
     assert len(lines) == len(set(lines))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_an_unreadable_batches_folder_is_exit_2_with_one_error_line(tmp_path):
+    """An unreadable `02-batches/` is a broken run, not "no plan yet". It once
+    escaped as a traceback at exit 1 -- `paths.list_dir` raises UsageError, which the
+    old `except OSError` never caught -- and dispatch-stage.sh then blamed the
+    skill's `writes` for an "empty write scope". It must neither do that nor fall
+    back to the directory grant, which would hide the fault behind a derived scope.
+    """
+    batches = tmp_path / "02-batches"
+    batches.mkdir()
+    batches.chmod(0o000)
+    try:
+        result = _scope(tmp_path, "propose", "b01")
+    finally:
+        batches.chmod(0o755)
+    assert result.returncode == 2, result
+    assert result.stdout == ""
+    lines = result.stderr.splitlines()
+    assert len(lines) == 1, result.stderr
+    assert lines[0].startswith("error: ")
+    assert "02-batches" in lines[0]
+    assert "Traceback" not in result.stderr
+
+
+def test_a_contract_naming_no_run_path_is_exit_2_not_exit_1(tmp_path):
+    """A `writes` entry that is no RunPaths attribute used to raise SystemExit(str),
+    which exits 1 -- the code a caller reads as a repairable stage defect."""
+    skills = tmp_path / "skills"
+    skill = skills / f"{SKILL_PREFIX}propose"
+    skill.mkdir(parents=True)
+    text = (skills_dir() / f"{SKILL_PREFIX}propose" / "SKILL.md").read_text()
+    skill.joinpath("SKILL.md").write_text(
+        text.replace('writes = ["scenario_part"]', 'writes = ["no_such_path"]')
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(tmp_path / "run"), "propose", "b01"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RUBRICA_SKILLS_DIR": str(skills)},
+    )
+    assert result.returncode == 2, result
+    assert result.stderr.strip() == "error: 'no_such_path' is not a RunPaths attribute"

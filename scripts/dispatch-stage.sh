@@ -599,12 +599,26 @@ fi
 # RUBRICA_SKILLS_DIR is pinned to the root resolved above rather than inherited,
 # so the contract read here is the SKILL.md the prompt names -- the same file,
 # not a second resolution that happens to agree.
-mapfile -t WRITE_PATHS < <(RUBRICA_SKILLS_DIR="$SKILLS_ROOT" \
+#
+# The output and exit status are captured first, and only then split into lines.
+# `mapfile < <(...)` returns 0 whatever the command did, so an `||` on it never
+# fired: a failing lookup fell through to the empty-scope message below, which
+# blames the skill's `writes` instead of the real cause. The script's own stderr
+# is captured too so its one `error:` line can be quoted as the reason.
+scope_err=$(mktemp)
+scope_out=$(RUBRICA_SKILLS_DIR="$SKILLS_ROOT" \
   "$REPO/.venv/bin/python" "$REPO/scripts/stage-write-scope.py" \
-  "$RUN" "$STAGE" ${SLICE:+"$SLICE"}) || {
-  echo "error: could not resolve the write scope for stage '$STAGE'" >&2
+  "$RUN" "$STAGE" ${SLICE:+"$SLICE"} 2>"$scope_err") || {
+  echo "error: could not resolve the write scope for stage '$STAGE':" \
+    "$(tr '\n' ' ' <"$scope_err" | sed 's/ *$//')" >&2
+  rm -f "$scope_err"
   exit 2
 }
+rm -f "$scope_err"
+WRITE_PATHS=()
+# `<<<` on an empty string yields one empty line, which would pass the count
+# check below; reading only a non-empty result keeps that check honest.
+[ -z "$scope_out" ] || mapfile -t WRITE_PATHS <<<"$scope_out"
 [ "${#WRITE_PATHS[@]}" -gt 0 ] || {
   echo "error: stage '$STAGE' resolved to an empty write scope" >&2
   exit 2

@@ -1992,3 +1992,58 @@ def test_print_settings_mode_moves_nothing(tmp_path):
     _paths(_dispatch(tmp_path, "challenge", str(run), "scn-001", run=run))
     assert (run / "05-verdicts" / "scn-001.json").exists()
     assert not (run / "superseded").exists()
+
+
+# The write-scope step. `mapfile < <(...)` returns 0 whatever the command inside
+# does, so the old `|| { ... exit 2; }` around it could never fire: a failing
+# lookup printed a traceback and then "resolved to an empty write scope", which
+# blames the skill's `writes` for a fault somewhere else.
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_failing_write_scope_step_stops_with_its_own_reason(tmp_path):
+    """Exit 2 with the script's own reason, and the stub claude never runs."""
+    run = (tmp_path / "run").resolve()
+    batches = run / "02-batches"
+    batches.mkdir(parents=True)
+    batches.chmod(0o000)
+    try:
+        proc, record = _dispatch_with_stub_claude(
+            tmp_path, "propose", str(run), "b01", run=run, expect_exit=2
+        )
+    finally:
+        batches.chmod(0o755)
+    assert "could not resolve the write scope for stage 'propose'" in proc.stderr
+    # The reason is the script's line, not the harness's guess at one.
+    assert "cannot read run directory" in proc.stderr
+    assert "02-batches" in proc.stderr
+    assert "empty write scope" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert not record.exists(), "the stub was dispatched after the scope lookup failed"
+
+
+def test_a_genuinely_empty_write_scope_still_says_so(tmp_path):
+    """The other half: a contract that resolves to nothing, at exit 0, is still
+    reported as an empty scope rather than as a lookup failure."""
+    skills = tmp_path / "skills"
+    skill = skills / "rb-propose"
+    skill.mkdir(parents=True)
+    text = (REPO / "src" / "rubrica" / "skills" / "rb-propose" / "SKILL.md").read_text()
+    assert 'writes = ["scenario_part"]' in text
+    skill.joinpath("SKILL.md").write_text(
+        text.replace('writes = ["scenario_part"]', "writes = []"), encoding="utf-8"
+    )
+    run = (tmp_path / "run").resolve()
+    run.mkdir()
+    proc, record = _dispatch_with_stub_claude(
+        tmp_path,
+        "propose",
+        str(run),
+        "b01",
+        run=run,
+        expect_exit=2,
+        RUBRICA_SKILLS_DIR=str(skills),
+    )
+    assert "stage 'propose' resolved to an empty write scope" in proc.stderr
+    assert "could not resolve the write scope" not in proc.stderr
+    assert not record.exists()
