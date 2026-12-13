@@ -690,3 +690,17 @@ def test_the_round_part_listings_raise_a_usage_error_on_an_unreadable_directory(
     assert run.scenario_part_batch_ids(1) == ["b01"]
     assert run.unsafe_scenario_part_names(1) == []
     assert run.score_part_rounds() == [1]
+
+
+def test_the_superseded_folder_is_keyed_by_stage_and_slice_id():
+    """One folder per member, unnumbered like `measurement/`: not a stage artifact."""
+    rp = RunPaths(Path("/runs/r1"))
+    assert rp.superseded_dir == Path("/runs/r1/superseded")
+    assert rp.superseded("challenge", "scn-001") == Path("/runs/r1/superseded/challenge/scn-001")
+    assert rp.superseded("instantiate", "scn-001") != rp.superseded("challenge", "scn-001")
+
+
+@pytest.mark.parametrize("stage, slice_id", [("../..", "scn-001"), ("challenge", "../../etc")])
+def test_the_superseded_folder_refuses_an_unsafe_stage_or_slice_id(stage, slice_id):
+    with pytest.raises(UnsafeSegment):
+        RunPaths(Path("/runs/r1")).superseded(stage, slice_id)

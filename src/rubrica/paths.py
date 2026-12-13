@@ -589,6 +589,35 @@ class RunPaths:
         """
         return self.root / "waivers.json"
 
+    @property
+    def superseded_dir(self) -> Path:
+        """Where `scripts/dispatch-stage.sh` moves a member's earlier output aside.
+
+        A re-dispatched `challenge` or `instantiate` member used to find its own
+        earlier output sitting at the path it was about to write. Reading it would
+        anchor the new judgment on the old one, and no such member's `reads` names
+        it; a re-challenge that found its stale verdict declined to re-judge (see
+        "A re-challenge is indistinguishable from a first challenge" in
+        docs/design/limitations.md). So the dispatcher -- code, not a prompt --
+        moves that output here before the member starts.
+
+        Written by the dispatcher alone and read by nothing in the pipeline: no
+        skill's `reads` names it, no `refs` checker and not `emit` looks inside it,
+        and the dispatcher denies it to the stage. It is kept as a record of what
+        the earlier dispatch wrote. Unnumbered for the reason `measurement_dir` is:
+        it is not a stage's artifact.
+        """
+        return self.root / "superseded"
+
+    def superseded(self, stage: str, slice_id: str) -> Path:
+        """One member's superseded outputs, as numbered attempt folders beneath.
+
+        Keyed by stage and slice id so two members never share a folder; the
+        dispatcher adds a `1/`, `2/`, ... child per re-dispatch, so two
+        re-dispatches of the same member never overwrite each other.
+        """
+        return self.superseded_dir / safe_segment(stage) / safe_segment(slice_id)
+
     # -- per-id artifacts ------------------------------------------------
     def input_file(self, stored_as: str) -> Path:
         """The registered copy of one input artifact, by its manifest name.

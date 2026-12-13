@@ -146,15 +146,16 @@ def settings(tmp_path):
 
 # Derived, not guessed: the union of every skill's Contract `reads` is claims_dir,
 # coverage_latest, expected, input_file, manifest, scenarios, seed, verdict and
-# world_model. Neither of these is in it, and both are *about* the stages rather
-# than merely outside their scope -- an orchestrator log and the human review
-# surface.
+# world_model. None of these is in it, and each is *about* the stages rather
+# than merely outside their scope -- an orchestrator log, the human review
+# surface, and a re-dispatched member's own earlier judgment, moved aside so it
+# cannot anchor the new one.
 #
 # The list is short for a second reason, which cost a wrong commit to learn: a path
 # check-refs reads must never be denied. See
 # test_nothing_check_refs_reads_is_ever_denied below, which derives that from
 # refs.py rather than from this comment.
-OUT_OF_CONTRACT = ("decisions.md", "measurement")
+OUT_OF_CONTRACT = ("decisions.md", "measurement", "superseded")
 
 
 @pytest.mark.parametrize("leaf", OUT_OF_CONTRACT)
@@ -719,6 +720,15 @@ printf '%s\\n' "${CLAUDE_CODE_MAX_OUTPUT_TOKENS-UNSET}" >> "$STUB_ENV_RECORD"
 # the retry test invokes the stub twice with only the last call under assertion.
 printf '%s\\0' "$@" > "$STUB_ARGV_RECORD"
 echo "{\\"stub_attempt\\": \\"${STUB_ATTEMPT:-1}\\"}"
+# What the dispatched stage would find on disk, for the move-aside tests: for each
+# path in STUB_PROBE_PATHS (colon-separated), "present" or "absent", one per line.
+if [ -n "${STUB_PROBE_PATHS:-}" ]; then
+  : > "$STUB_PROBE_RECORD"
+  IFS=: read -r -a probe_paths <<< "$STUB_PROBE_PATHS"
+  for p in "${probe_paths[@]}"; do
+    if [ -e "$p" ]; then echo "present $p"; else echo "absent $p"; fi >> "$STUB_PROBE_RECORD"
+  done
+fi
 # A hung dispatch, for the RUBRICA_TIMEOUT tests: start a child that ignores TERM
 # (so only the KILL step can end it), record both pids, and wait on the child.
 if [ -n "${STUB_SLEEP:-}" ]; then
@@ -1859,3 +1869,126 @@ def test_without_the_override_the_extra_repository_deny_loop_does_not_fire(tmp_p
     siblings = {str(d) for d in SHIPPED_SKILLS.glob("rb-*") if d.name != "rb-score"}
     assert set(per_folder) == siblings, sorted(set(per_folder) ^ siblings)
     assert all(len(rules) == 2 for rules in per_folder.values()), per_folder
+
+
+# ---------------------------------------------------------------------------
+# A re-dispatched challenge or instantiate member's own earlier output is moved
+# aside by the dispatcher before the member starts, so the stage never sees it.
+#
+# These run the real dispatch line against the stub `claude`, which records what
+# it finds at the member's own output paths: "the file is gone" has to be true
+# *when the stage runs*, not merely after the script exits.
+#
+# Measured in both directions before committing, each mutation made in place in
+# the script and reverted after: the move block disabled turns the challenge,
+# instantiate, two-re-dispatch and both unwritable tests red; `mv` swapped for
+# `cp` turns the challenge and instantiate tests red (the stub sees "present");
+# the counter loop replaced with a fixed `1` turns the two-re-dispatch test red;
+# the folder-creation failure made non-fatal turns both unwritable tests red.
+# ---------------------------------------------------------------------------
+INSTANCE_FILES = ("seed.json", "expected.json", "rationale.md")
+
+
+def _probe(tmp_path):
+    """What the stub found at each probed path, as {path: "present"|"absent"}."""
+    lines = (tmp_path / "stub-probe.txt").read_text(encoding="utf-8").splitlines()
+    return {path: state for state, path in (line.split(" ", 1) for line in lines)}
+
+
+def _probe_env(tmp_path, paths):
+    return {
+        "STUB_PROBE_PATHS": ":".join(str(p) for p in paths),
+        "STUB_PROBE_RECORD": str(tmp_path / "stub-probe.txt"),
+    }
+
+
+def _challenge_run(tmp_path, sid="scn-001", body='{"old": "verdict"}'):
+    run = tmp_path / "run"
+    (run / "05-verdicts").mkdir(parents=True, exist_ok=True)
+    (run / "05-verdicts" / f"{sid}.json").write_text(body, encoding="utf-8")
+    return run.resolve()
+
+
+def test_a_re_challenge_finds_no_earlier_verdict_and_the_old_one_is_kept_aside(tmp_path):
+    run = _challenge_run(tmp_path)
+    verdict = run / "05-verdicts" / "scn-001.json"
+    proc, _ = _dispatch_with_stub_claude(
+        tmp_path, "challenge", str(run), "scn-001", run=run, **_probe_env(tmp_path, [verdict])
+    )
+    assert _probe(tmp_path) == {str(verdict): "absent"}, "the stage saw its earlier verdict"
+    kept = run / "superseded" / "challenge" / "scn-001" / "1" / "scn-001.json"
+    assert kept.read_text(encoding="utf-8") == '{"old": "verdict"}'
+    assert f"moved aside: {verdict} -> {kept}" in proc.stdout
+
+
+def test_a_re_instantiate_finds_none_of_its_earlier_files(tmp_path):
+    run = (tmp_path / "run").resolve()
+    instance = run / "04-instances" / "scn-001"
+    instance.mkdir(parents=True)
+    for name in INSTANCE_FILES:
+        (instance / name).write_text(f"old {name}", encoding="utf-8")
+    own = [instance / name for name in INSTANCE_FILES]
+    proc, _ = _dispatch_with_stub_claude(
+        tmp_path, "instantiate", str(run), "scn-001", run=run, **_probe_env(tmp_path, own)
+    )
+    assert _probe(tmp_path) == {str(p): "absent" for p in own}
+    kept = run / "superseded" / "instantiate" / "scn-001" / "1"
+    for name in INSTANCE_FILES:
+        assert (kept / name).read_text(encoding="utf-8") == f"old {name}"
+        assert f"moved aside: {instance / name} -> {kept / name}" in proc.stdout
+
+
+def test_two_re_dispatches_keep_both_earlier_copies(tmp_path):
+    run = _challenge_run(tmp_path, body="first")
+    _dispatch_with_stub_claude(tmp_path, "challenge", str(run), "scn-001", run=run)
+    # The stub writes nothing, so put a second "earlier" verdict back by hand.
+    (run / "05-verdicts" / "scn-001.json").write_text("second", encoding="utf-8")
+    _dispatch_with_stub_claude(tmp_path, "challenge", str(run), "scn-001", run=run)
+    base = run / "superseded" / "challenge" / "scn-001"
+    assert (base / "1" / "scn-001.json").read_text(encoding="utf-8") == "first"
+    assert (base / "2" / "scn-001.json").read_text(encoding="utf-8") == "second"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("locked", ["run", "superseded"])
+def test_a_superseded_folder_that_cannot_be_created_is_a_usage_error_before_dispatch(
+    tmp_path, locked
+):
+    """Exit 2, and the stub never runs: no prompt re-dispatch fixes a permission.
+
+    Two shapes: the run root itself unwritable (so `superseded/` cannot be made),
+    and an existing `superseded/` that is read-only (so the member's folder under
+    it cannot be made).
+    """
+    run = _challenge_run(tmp_path)
+    target = run
+    if locked == "superseded":
+        target = run / "superseded"
+        target.mkdir()
+    target.chmod(0o555)
+    try:
+        proc, record = _dispatch_with_stub_claude(
+            tmp_path, "challenge", str(run), "scn-001", run=run, expect_exit=2
+        )
+    finally:
+        target.chmod(0o755)
+    assert "cannot create" in proc.stderr
+    assert not record.exists(), "the stub was dispatched after the move failed"
+    assert (run / "05-verdicts" / "scn-001.json").exists(), "the earlier verdict was lost"
+
+
+def test_a_first_dispatch_moves_nothing(tmp_path):
+    run = (tmp_path / "run").resolve()
+    (run / "05-verdicts").mkdir(parents=True)
+    proc, record = _dispatch_with_stub_claude(tmp_path, "challenge", str(run), "scn-001", run=run)
+    assert record.exists(), "the stub was not dispatched"
+    assert not (run / "superseded").exists()
+    assert "moved aside" not in proc.stdout
+
+
+def test_print_settings_mode_moves_nothing(tmp_path):
+    """A mode that dispatches nothing must leave the run as it found it."""
+    run = _challenge_run(tmp_path)
+    _paths(_dispatch(tmp_path, "challenge", str(run), "scn-001", run=run))
+    assert (run / "05-verdicts" / "scn-001.json").exists()
+    assert not (run / "superseded").exists()

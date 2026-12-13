@@ -11,7 +11,8 @@ way a run produces them, not alphabetically.
 `adoptions` and `waivers` are neither stage output nor config: each is
 human-authored like the configs, and each lives inside a run like the stage
 outputs. `adoptions` sits right after `triage`, which folds it in. `waivers` sits
-last, before the configs.
+last, before `superseded/` and the configs. `superseded/` is neither: the
+dispatcher writes it and nothing in the pipeline reads it.
 
 The artifact verifier's inputs sit outside both groups. They have no schema
 under `src/rubrica/schema/`, and no stage reads them: a file does,
@@ -1287,6 +1288,31 @@ goes stale, `gate-brief` marks it as unknown, and the suppression — keyed on
 `(check, subject)` — is unaffected. `finding_text` is the copy of the finding
 this waiver answers, taken from the finding itself by `rubrica waive`, and it is
 evidence rather than a key.
+
+## `superseded/`
+
+- **Schema:** none — it holds earlier copies of artifacts that have their own
+  schemas, unchanged
+- **Written by:** `scripts/dispatch-stage.sh`, not a stage and not a subcommand
+- **Read by:** nobody in the pipeline. No skill's `reads` names it, no
+  `check-refs` checker and not `emit` looks inside it, and the dispatcher denies it
+  to every dispatched stage in both settings scopes
+- **Path:** `superseded/<stage>/<slice_id>/<n>/` (`RunPaths.superseded`, under
+  `RunPaths.superseded_dir`), at the run root
+
+Before a `challenge` or `instantiate` member is re-dispatched, the dispatcher
+moves that member's own earlier output here — `05-verdicts/<scenario_id>.json`,
+or `seed.json`, `expected.json` and `rationale.md` from
+`04-instances/<scenario_id>/` — so the member meets an empty slot, as on its first
+dispatch, and its new judgment cannot anchor on the old one. Moved, not copied.
+`<n>` counts up from `1`, one folder per re-dispatch, so two re-dispatches of the
+same member never overwrite each other. Each move is printed in the dispatch
+output; a move that fails is exit 2 before anything is dispatched. A first
+dispatch moves nothing, and nothing is moved in the print-only modes.
+
+It is kept as a record for a human — what the earlier dispatch wrote, beside the
+one that replaced it — and nothing else. Unnumbered for the reason `measurement/`
+is: it is not a stage's output.
 
 ## Human-authored configs
 

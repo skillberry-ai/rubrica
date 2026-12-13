@@ -456,6 +456,14 @@ orchestrator's own rules forbid. An empty or missing `RUBRICA_FINDINGS_FILE` is
 exit `2` rather than a silent no-append, because a repair dispatch carrying
 nothing is indistinguishable from a first dispatch.
 
+One thing a re-dispatch *loses* rather than gains: before it dispatches a
+`challenge` or `instantiate` member, the script moves that member's own earlier
+output (`05-verdicts/<sid>.json`, or the three files under `04-instances/<sid>/`)
+into `superseded/<stage>/<sid>/<n>/`, prints a `moved aside:` line for each file,
+and denies that folder to the stage, so the member never reads its earlier
+judgment. A move that fails is exit `2` before anything is dispatched; see
+[`superseded/`](../reference/artifacts.md#superseded) for the folder itself.
+
 ## 6. Isolation, and what only looks enforced
 
 **Why isolation is not tidiness.** The falsifiable claim in this project is that
