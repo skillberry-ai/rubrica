@@ -131,6 +131,12 @@ def main(argv: list[str]) -> int:
         # is not a safe path segment: a bad run or contract, so exit 2 as well.
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:
+        # The last net. A failure nobody foresaw is still a broken run or contract,
+        # never a stage defect, so it gets the same one-line exit 2 rather than a
+        # traceback at exit 1 -- the shape that let `writes = [1]` escape before.
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
 
 
 def _main(argv: list[str]) -> int:
@@ -153,6 +159,16 @@ def _main(argv: list[str]) -> int:
     if not isinstance(writes, list):
         print(f"error: {skill_path}'s contract has a non-list writes", file=sys.stderr)
         return 2
+    for name in writes:
+        # `_resolve` hands each entry to getattr, which raises TypeError on a
+        # non-string. check-skills would reject such a contract, but this script
+        # also runs against skill copies that never passed it (RUBRICA_SKILLS_DIR).
+        if not isinstance(name, str):
+            print(
+                f"error: {skill_path}'s contract has a non-string writes entry: {name!r}",
+                file=sys.stderr,
+            )
+            return 2
 
     run = RunPaths(Path(run_dir))
     paths: set[str] = set()
