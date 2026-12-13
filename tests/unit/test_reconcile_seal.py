@@ -14,7 +14,7 @@ import pytest
 from rubrica import cli, reconcile, refs, validate
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.errors import UsageError
-from tests.toy import build_toy_run, split_world_model, toy_world_model
+from tests.toy import SIDS, build_toy_run, split_world_model, toy_world_model
 from tests.unit.test_phase_pipeline import phase_run_through_seal
 
 
@@ -1000,3 +1000,61 @@ def test_a_denominator_version_of_two_still_seals_through_the_cli(tmp_path, caps
     captured = capsys.readouterr()
     assert code == 0, captured.out + captured.err
     assert read_json(run.world_model)["denominator"]["version"] == 2
+
+
+# -- the judging opt-in ------------------------------------------------------------
+def test_the_seal_carries_the_manifests_judging_block_verbatim(tmp_path):
+    run = build_toy_run(tmp_path, upto="extract")
+    manifest = read_json(run.manifest)
+    manifest["judging"] = {"llm_judge": True}
+    write_json(run.manifest, manifest)
+    _write_parts(run, split_world_model())
+    _, findings = reconcile.seal(run)
+    assert findings == []
+    assert read_json(run.world_model)["judging"] == {"llm_judge": True}
+    assert validate.validate_artifact(run.world_model, "world-model") == []
+    assert refs.check_judging(run) == []
+
+
+def test_the_seal_writes_no_judging_block_when_the_manifest_has_none(tmp_path):
+    """Off by default, and the golden world model stays byte-identical."""
+    run = _sealed(tmp_path)
+    assert "judging" not in read_json(run.world_model)
+
+
+@pytest.mark.parametrize(
+    ("in_manifest", "in_world"),
+    [({"llm_judge": True}, None), (None, {"llm_judge": True}), ({"llm_judge": True}, {})],
+)
+def test_a_world_model_whose_judging_differs_from_the_manifest_is_reported(
+    tmp_path, in_manifest, in_world
+):
+    run = _sealed(tmp_path)
+    manifest, world = read_json(run.manifest), read_json(run.world_model)
+    if in_manifest is not None:
+        manifest["judging"] = in_manifest
+    if in_world is not None:
+        world["judging"] = in_world
+    write_json(run.manifest, manifest)
+    write_json(run.world_model, world)
+    findings = refs.check_judging(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.world_model, "/judging")]
+    assert "re-run" in findings[0].message and "reconcile-seal" in findings[0].message
+    assert findings[0] in refs.check_all(run)
+
+
+def test_a_judging_on_toy_run_is_clean_and_carries_the_block_to_every_instance(tmp_path):
+    """The exercises' judging-on setup: `build_toy_run(..., llm_judge=True)` must be as
+    clean as the golden default, or a live exercise starts from a run with findings."""
+    run = build_toy_run(tmp_path, upto="instantiate", llm_judge=True)
+    assert read_json(run.world_model)["judging"] == {"llm_judge": True}
+    assert all(read_json(run.expected(sid))["judging"] == {"llm_judge": True} for sid in SIDS)
+    assert refs.check_all(run) == []
+    assert validate.validate_stage(run, "instantiate") == []
+
+
+def test_the_default_toy_run_carries_no_judging_anywhere(tmp_path):
+    run = build_toy_run(tmp_path, upto="instantiate")
+    assert "judging" not in read_json(run.manifest)
+    assert "judging" not in read_json(run.world_model)
+    assert not any("judging" in read_json(run.expected(sid)) for sid in SIDS)

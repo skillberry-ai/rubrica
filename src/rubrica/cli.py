@@ -264,6 +264,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_intake_mode = p_intake.add_mutually_exclusive_group(required=True)
     p_intake_mode.add_argument("--input", action="append", metavar="PATH")
     p_intake_mode.add_argument("--run", metavar="PATH")
+    # The run's judging opt-in, legal on both paths: neither the catalogue nor the
+    # triage record carries it, so --run has no second source for it to disagree
+    # with. Off by default, so a run that does not ask gets no llm_judge assertion
+    # and no grader that calls a network. Fixed for the run once the manifest is
+    # written -- rb-instantiate's oracles are built under it, and a later change
+    # would leave every instance written under the other setting.
+    p_intake.add_argument("--llm-judge", action="store_true")
     # These five belong to --input only -- --run's equivalents live in the
     # catalogue that survey already wrote, and mixing the two is the shape
     # that produced findings against an unfixable artifact (manifest.json,
@@ -1144,7 +1151,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"{', '.join(illegal)} is illegal alongside --run"
                     )
                 run = _real_run(args.run)
-                findings = admit_from_triage(run)
+                findings = admit_from_triage(run, llm_judge=args.llm_judge)
             except (UsageError, ArtifactError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
@@ -1197,6 +1204,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_interface=args.target_interface,
                 max_rounds=args.max_rounds if args.max_rounds is not None else 2,
                 max_scenarios=args.max_scenarios if args.max_scenarios is not None else 128,
+                llm_judge=args.llm_judge,
             )
         except (UsageError, ArtifactError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
