@@ -247,6 +247,41 @@ def test_a_probe_the_parse_undoes_is_a_finding(toy_pack, tmp_path):
     assert [c["check"] for c in verdict["checks"]][-1] == "wrong_r3 < 1.0"
 
 
+def test_a_reach_whose_to_selects_only_its_source_is_made_false(toy_pack, tmp_path):
+    """r4: every study reaches all studies. Each reference has one study, so `to` is only it.
+
+    A source must reach every `to` record but itself, so r4 holds with no edge,
+    and no cut makes it false. Measured before the method offered a new `to`
+    record here: wrong_r4 was not built, and the task got the finding "none of
+    the 1 candidate edits has its intended effect". Now the probe adds a study,
+    which the old study does not reach.
+    """
+    r4 = fact(
+        "r4",
+        kind="reach",
+        to=STUDY,
+        via=["needs"],
+        path="transitive",
+        from_quantifier="every",
+        to_quantifier="all",
+        **{"from": STUDY},
+    )
+    references = _references()
+    references["reference_b"] = _graph(
+        _item("i1", area="north"),
+        _item("i2", area="south"),
+        _item("i3", "study", area="north"),
+        edges=[("i1", "i2", "needs"), ("i2", "i3", "needs")],
+    )
+    t = _task(required=(R1, R2, R3, r4))
+    verdict, findings = _calibrate(toy_pack, tmp_path, t=t, references=references)
+    assert findings == []
+    wrong = _probe(verdict, "wrong_r4")
+    assert wrong["built"] is True
+    assert wrong["score"] < 1.0
+    assert wrong["failed_required"] == ["r4"]
+
+
 def test_the_self_check_is_a_backstop(toy_pack, tmp_path, monkeypatch):
     """With falsify and satisfy patched to return their input, no probe edits anything."""
     monkeypatch.setattr(probes, "falsify", lambda graph, assertion, ctx: graph)

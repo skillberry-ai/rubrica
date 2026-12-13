@@ -381,17 +381,29 @@ def _falsify_every(base: dict, a: dict, ctx: Context) -> list[dict]:
 
 
 def _falsify_reach(base: dict, a: dict, ctx: Context) -> list[dict]:
-    if a["to_quantifier"] == "all" and not _selected(base, a["to"], ctx):
-        # Every source reaches all of an empty `to`, so no cut can falsify it.
-        grown = copy.deepcopy(base)
-        _conjure(grown, a["to"], ctx)
-        return [grown]
+    """Cuts of the `via` edges that leave the sources, after a new `to` record when one is needed.
+
+    Under to_quantifier `all`, a source must reach every `to` record but
+    itself. So when `to` selects nothing but the source, for every source, the
+    assertion holds with no edge at all, and a cut can make it false only by
+    changing what a selector picks. A new `to` record, which no source reaches
+    yet, is then offered first. With an empty `to` it is the only candidate.
+    """
     sources = _selected(base, a["from"], ctx)
+    grown = []
+    if a["to_quantifier"] == "all":
+        targets = set(_selected(base, a["to"], ctx))
+        if all(targets <= {s} for s in sources):
+            added = copy.deepcopy(base)
+            _conjure(added, a["to"], ctx)
+            if not targets:
+                return [added]
+            grown = [added]
     via = a["via"]
     cuts = [[kind] for kind in via] + ([via] if len(via) > 1 else [])
     if a["from_quantifier"] == "every":
-        return [_cut(base, [s], kinds) for s in sources for kinds in cuts]
-    return [_cut(base, sources, kinds) for kinds in cuts]
+        return grown + [_cut(base, [s], kinds) for s in sources for kinds in cuts]
+    return grown + [_cut(base, sources, kinds) for kinds in cuts]
 
 
 def _falsify_differ(base: dict, a: dict, ctx: Context) -> list[dict]:

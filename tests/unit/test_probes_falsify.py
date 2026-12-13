@@ -382,6 +382,16 @@ def test_reach_all_with_empty_to_conjures_an_unreached_record(toy_pack):
     assert _edges(out) == [("i2", "i1", "needs")]
 
 
+def test_reach_all_whose_to_selects_only_its_source_conjures_an_unreached_record(toy_pack):
+    """i1 is the one study, so `to` minus the source is empty: it holds with no edge to cut."""
+    g = _graph(_item("i1", "study"), _item("i2"), edges=[("i2", "i1", "needs")])
+    a = _reach(STUDY, STUDY, path="transitive", tq="all")
+    out = _falsify(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3"]
+    assert _fields(out, "i3")["kind"] == "study"
+    assert _edges(out) == [("i2", "i1", "needs")]
+
+
 # --- differ, distinct_values, all_of -------------------------------------------
 
 

@@ -2863,12 +2863,22 @@ a correct task whenever its target lists no other value for a field.
 
 ### A `reach` with `some` sources, `all` targets and an empty `to` cannot be made false when `from` picks the new record
 
-Under `to_quantifier: all`, an empty `to` selection holds for every source, so
-no cut of edges can make it false. So the probe adds one new record that `to`
-picks, which the sources must then reach. That edit fails when `from` also
-picks the new record and `from_quantifier` is `some`. The new record is then a
-source itself. A record never has to reach itself, so it reaches all of `to`,
-and the assertion still holds. The probe has no other candidate edit, so the
+Under `to_quantifier: all`, a source must reach every `to` record other than
+itself. So when `to` selects nothing but the source, for every source, the
+assertion holds with no edge, and no cut of edges can make it false. This is
+the case when `to` is empty, and when `to` selects only the one source: for
+example, every study reaches all studies, in a plan with one study. The probe
+then adds one new record that `to` picks, and the sources must reach it.
+When `to` selects only the source, the edit works: the old source does not
+reach the new record, and when `from` picks the new record as well, the new
+record does not reach the old one either. Measured with `from_quantifier:
+every` on the toy pack
+(`test_a_reach_whose_to_selects_only_its_source_is_made_false` in
+`tests/unit/test_calibrate.py`). With an empty `to`, the edit fails when
+`from` also picks the new record and `from_quantifier` is `some`. The new
+record is then a source itself. A record never has to reach itself, so it
+reaches all of `to`, and the assertion still holds. The probe has no other
+candidate edit, so the
 `wrong_<id>` probe is not built, and the task gets a finding against
 `task.json`: `wrong_<id>: <id> cannot be made false: none of the 1 candidate
 edits has its intended effect after the round trip through the pack`. Measured
