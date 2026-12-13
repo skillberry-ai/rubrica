@@ -40,6 +40,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from rubrica import skills
+from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica_console import credentials as credentials_mod
 from rubrica_console import dispatch, pipeline
@@ -400,9 +401,7 @@ class _RunState:
 
     def save(self) -> None:
         # Callers hold Console._lock, so one writer at a time.
-        tmp = self.ledger_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.ledger_path)
+        write_json(self.ledger_path, self.data)
 
     def ledger(self) -> pipeline.Ledger:
         return pipeline.Ledger(
@@ -588,10 +587,11 @@ class Console:
                 print(f"console: could not re-save job record {path}: {note}", file=sys.stderr)
 
     def _persist(self, job: Job) -> None:
-        # Under the lock: fan-out members finish on their own threads, and two of
-        # them saving one record at once raced on the shared temp file (measured:
-        # FileNotFoundError on the second replace), besides serialising a members
-        # dict another thread was still adding to.
+        # Under the lock: fan-out members finish on their own threads, and serialising
+        # a members dict another thread is still adding to is unsafe. Two of them once
+        # raced on a shared fixed `.tmp` name (measured: FileNotFoundError on the
+        # second replace); write_json's unique temp name removes that at the source,
+        # and its `.<name>.json.XXXX.tmp` never matches the loader's `*.json` glob.
         # Defence in depth: the loader already skips such records, but no caller may
         # turn a job id into a path outside the jobs folder.
         if not isinstance(job.id, str) or not _JOB_ID.fullmatch(job.id):
@@ -599,9 +599,7 @@ class Console:
         state = self._state(job.run)
         path = state.jobs_dir / f"{job.id}.json"
         with self._lock:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(job.as_dict(), indent=2), encoding="utf-8")
-            tmp.replace(path)
+            write_json(path, job.as_dict())
 
     def jobs(self, name: str | None = None) -> list[Job]:
         with self._lock:
@@ -1726,7 +1724,9 @@ class Console:
             keep = {k: v for k, v in spec.items() if k != "selection"}
             keep["selection"] = spec.get("selection")
             state = self._state(name)
-            (state.home / "spec.json").write_text(json.dumps(keep, indent=2), encoding="utf-8")
+            # Atomic, so a crash mid-write cannot leave a cut-short file that
+            # run_spec would silently pass over for the derived spec.
+            write_json(state.home / "spec.json", keep)
         return name, None, output
 
     def run_spec(self, name: str) -> dict:

@@ -1313,6 +1313,46 @@ def test_a_run_made_elsewhere_has_its_inputs_read_back(tmp_path, fake):
     assert spec["mode"] == "survey" and spec["corpus"]
 
 
+@pytest.mark.parametrize("failure", ["unserialisable", "replace"])
+def test_a_failed_spec_save_leaves_the_old_spec_and_no_temp_file(
+    tmp_path, fake, monkeypatch, failure
+):
+    # spec.json was once a plain write_text: a crash mid-write left it cut short, and
+    # run_spec then quietly fell back to the derived spec. It now goes through
+    # write_json, so a failed save keeps the previous file whole and leaves no temp.
+    toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
+    console = _console(tmp_path, tmp_path / "runs", fake)
+    spec = {
+        "mode": "survey",
+        "target_name": "toy",
+        "target_interface": "http",
+        "corpus": [str(toy)],
+        "selection": {"include": [str(toy)]},
+    }
+    name, _, _ = console.create_run(spec)
+    home = console._state(name).home
+    before = (home / "spec.json").read_bytes()
+    assert json.loads(before)["selection"] == {"include": [str(toy)]}
+
+    # A second create_run that "mints" the same run, so its save lands on the old file.
+    done = types.SimpleNamespace(returncode=0, stdout=f"{console.runs_dir / name}\n", stderr="")
+    monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **k: done)
+    if failure == "unserialisable":
+        again, expected = {**spec, "selection": {"include": object()}}, TypeError
+    else:
+
+        def refuse(*_a, **_k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("rubrica.artifacts.os.replace", refuse)
+        again, expected = {**spec, "selection": {"include": ["other"]}}, OSError
+    with pytest.raises(expected):
+        console.create_run(again)
+    assert (home / "spec.json").read_bytes() == before
+    assert [p.name for p in home.iterdir() if p.name.endswith(".tmp")] == []
+    assert console.run_spec(name)["source"] == "console"
+
+
 def test_the_credentials_file_is_never_a_run_input(tmp_path, fake):
     console = _console(tmp_path, tmp_path / "runs", fake)
     with pytest.raises(ConsoleError, match="credentials"):
