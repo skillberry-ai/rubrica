@@ -1583,6 +1583,17 @@ partner, and the pairing chosen is the one that matches the **most** gold tasks
 reported unmatched. Among pairings of equal size the larger total overlap wins,
 then the smaller ids, so the same inputs always give the same result.
 
+A run with no `06-suite/` (emit has not run, or the folder was removed) is
+one exit-1 finding naming `06-suite/` — no emitted suite to compare — and
+nothing is written, so an older `recall.json` and `recall.md` stay as they
+were; a recall of 0.00 there would blame the gold list for a suite that does
+not exist. Nothing is printed on stdout but that finding, since no report path
+names a file this call wrote. A `06-suite/` that cannot be read exits 2.
+`emit` creates `06-suite/` only by writing a package into it, so a first emit
+that rejected every scenario leaves no `06-suite/` and gets this same finding;
+a `06-suite/` that exists but is empty (an earlier emit whose packages were
+all later rejected) is a real suite of zero tasks and measures as before.
+
 Task ids in the gold file must be unique: a file that repeats one is refused
 with exit 2, naming the repeated id, and nothing is written.
 

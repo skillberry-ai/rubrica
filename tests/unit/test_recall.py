@@ -839,3 +839,74 @@ def test_a_large_single_goal_bench_and_suite_match_quickly():
     # Measured about 0.9s on a laptop; the old code did not finish in 60s. The
     # limit is over ten times the measured time so a loaded machine stays green.
     assert elapsed < 10, f"assign_matches took {elapsed:.2f}s"
+
+
+# -- T-230: a run with no emitted suite is a finding, not a recall of 0.00 -----
+
+
+def test_a_run_with_no_suite_names_06_suite_and_writes_nothing(tmp_path, capsys):
+    """Before emit, an empty suite would have read as "matched nothing".
+
+    compare used to save recall 0.00 and an /unmatched_gold finding that blamed
+    the gold list for a suite that was never emitted.
+    """
+    gold = _gold_file(tmp_path)
+    run = build_state(tmp_path / "run", "challenge")
+    assert not run.suite_dir.exists()
+
+    code, out = _compare_cli(run, gold, capsys)
+    assert code == 1, out
+    findings = [line for line in out.splitlines() if line.startswith("[recall]")]
+    assert len(findings) == 1, out
+    # stdout is the finding and nothing else: no recall.md path naming a file
+    # this call never wrote.
+    assert out.strip().splitlines() == findings, out
+    assert str(run.recall_md) not in out
+    assert str(run.suite_dir) in findings[0]
+    assert "emit must run before compare-gold" in findings[0]
+    assert "unmatched_gold" not in out
+    assert not run.recall.exists()
+    assert not run.recall_md.exists()
+
+
+def test_a_run_with_no_suite_leaves_an_older_measurement_untouched(tmp_path, capsys):
+    run = build_state(tmp_path / "run", "emit")
+    gold = _gold_file(tmp_path)
+    compare_run(run, gold)
+    before_json = run.recall.read_bytes()
+    before_md = run.recall_md.read_bytes()
+    import shutil
+
+    shutil.rmtree(run.suite_dir)
+    report, findings = compare_run(run, gold)
+    assert [f.artifact for f in findings] == [run.suite_dir]
+    assert report["recall"] is None
+    assert run.recall.read_bytes() == before_json
+    assert run.recall_md.read_bytes() == before_md
+    # Nor does the CLI point at the stale report as if it were this call's.
+    code, out = _compare_cli(run, gold, capsys)
+    assert code == 1, out
+    assert str(run.recall_md) not in out
+    assert run.recall_md.read_bytes() == before_md
+
+
+def test_an_unreadable_suite_is_a_usage_error(tmp_path, capsys):
+    gold = _gold_file(tmp_path)
+    run = build_state(tmp_path / "run", "emit")
+    run.suite_dir.chmod(0)
+    try:
+        code, out = _compare_cli(run, gold, capsys)
+    finally:
+        run.suite_dir.chmod(0o755)
+    assert code == 2, out
+    assert not run.recall.exists()
+    assert not run.recall_md.exists()
+
+
+def test_an_emitted_run_still_measures_recall(tmp_path):
+    run = build_state(tmp_path / "run", "emit")
+    report, findings = compare_run(run, _gold_file(tmp_path))
+    assert report["generated_total"] and report["generated_total"] > 0
+    assert report["recall"] is not None
+    assert run.recall.exists() and run.recall_md.exists()
+    assert all(f.artifact != run.suite_dir for f in findings)

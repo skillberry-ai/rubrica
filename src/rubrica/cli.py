@@ -1081,7 +1081,12 @@ def main(argv: list[str] | None = None) -> int:
             # compare_run has already written the rendering to measurement/,
             # so `smoke`'s discipline applies: print where it is. The prose goes
             # to stderr, where a human still sees it and no parser is affected.
-            print(run.recall_md)
+            # Except on a run with no 06-suite/: compare_run wrote nothing then,
+            # so the path would name a missing file or a stale older report
+            # whose recall would read as this call's result. stdout carries
+            # only the finding.
+            if not report.get("no_suite"):
+                print(run.recall_md)
             print(render(report), file=sys.stderr)
             return _report(findings)
 
