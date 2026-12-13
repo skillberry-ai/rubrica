@@ -163,6 +163,8 @@ failure, not a smaller verdict. Two fields are conditional:
   objects. Required, with at least one entry, whenever
   `uniquely_determined` is `false`; the schema enforces that, and the
   *quality* of the reason is yours (Invariant 2).
+- **`judge_checks`** -- an array with one entry per `llm_judge` assertion in
+  the instance, and absent when it has none.
 - **`flags`** -- an array with two permitted values,
   `difficulty_overstated` and `difficulty_understated`. They are the two
   directions of one comparison -- your `minimum_tool_calls_found` against

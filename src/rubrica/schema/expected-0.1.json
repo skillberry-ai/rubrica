@@ -38,6 +38,10 @@
         }
       }
     },
+    "judging": {
+      "$ref": "manifest-0.1.json#/$defs/judging",
+      "description": "The run's judging setting, copied verbatim by rb-instantiate from 01-world-model.json, so rb-challenge -- which reads neither the world model nor the manifest -- learns from the instance itself whether a judge was available to the author. Absent when the world model has none, which means off. check-refs reports a block that differs from the world model's, and an llm_judge assertion in an instance whose run has judging off."
+    },
     "completion": {
       "type": "object",
       "required": ["status", "nonempty_answer"],
@@ -62,6 +66,7 @@
           "enum": [
             "answer_contains",
             "answer_excludes",
+            "llm_judge",
             "tool_called",
             "tool_not_called",
             "value_equals"
@@ -90,6 +95,24 @@
           },
           "then": {
             "required": ["grounded_in"],
+            "not": { "required": ["capability_id"] },
+            "additionalProperties": false,
+            "properties": {
+              "kind": true,
+              "target": true,
+              "value": true,
+              "rationale": true,
+              "grounded_in": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "llm_judge" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["target", "grounded_in"],
             "not": { "required": ["capability_id"] },
             "additionalProperties": false,
             "properties": {
