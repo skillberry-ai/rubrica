@@ -207,13 +207,13 @@ follows from that.
 ## Why `values` changes no score
 
 A literal can be grounded in the pack: its value must be one that the pack
-allows for its field. For most fields, that list is the type's `enums`. An
-enum is also a validity rule: the verifier charges a penalty when a record
-holds a value outside it. Some fields have a fixed set of values, but a value
-outside the set should cost no validity. A field that the parser derives from a
-file name is an example, and so is a boolean that the parser computes. A task
-may still require one of those values, and `check-refs` must know that the
-value is real.
+allows for its field. For a field with a fixed set of values, that list is
+usually the type's `enums`. An enum is also a validity rule: the verifier
+charges a penalty when a record holds a value outside it. Some fields have a
+fixed set of values, but a value outside the set should cost no validity. A
+field that the parser derives from a file name is an example, and so is a
+boolean that the parser computes. A task may still require one of those
+values, and `check-refs` must know that the value is real.
 
 `values` is a second list for those fields, and it is for grounding only.
 `pack.allowed_values` gives a field's `enums` and then its `values`, and only

@@ -1340,7 +1340,11 @@ class ScenarioRow:
     min_tool_calls: object
     # "rules" when the verdict counts rules, "tool_calls" otherwise. Also
     # "tool_calls" for a row with no verdict, or a verdict with neither count or
-    # both, so such a row renders as it did before rules existed.
+    # both, so such a row does not make the scenario table's heading count
+    # rules. Layer 1 rejects both of those verdicts, and `min_tool_calls` is None
+    # for each: with both counts, which one the adversary meant is not known. So
+    # a verdict with both shows no count and raises no flag, where before rules
+    # existed it showed its tool count.
     min_found_unit: str
     notes: str
     has_instance: bool

@@ -164,8 +164,8 @@ from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
 # utilisation.py exists as its own module to refuse.
 # `_cells` and `drivable_cells` are imported for the same reason and with the same
 # reservation: the denominator's arithmetic has exactly one definition in this
-# build -- `reconcile-seal` writes `len(drivable_cells(world))` and
-# `check_world_model` recomputes it -- and a second spelling here would let the
+# build -- `reconcile-seal` writes `len(drivable_cells(world, output_types=...))`
+# and `check_world_model` recomputes it -- and a second spelling here would let the
 # gate's reading surface and the field it is describing come to disagree about what
 # a cell is. Both index unguarded (`cap["id"]`, `oc["id"]`), which is why
 # `_cell_counts` below wraps them rather than calling them straight.

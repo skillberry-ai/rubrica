@@ -2285,10 +2285,10 @@ def check_pack(run: RunPaths) -> list[Finding]:
     checked here. A file in 00-pack/ that cannot be read, or that is not a
     regular file (a FIFO, a directory, a device), is a UsageError, exit 2, that
     names it: check_readable parses only target.json, and the modules are only
-    hashed, here. Exit 2 and not a finding, because intake made 00-pack/ from a
-    pack a human named, and no stage writes there, so no re-dispatch can repair
-    it. Each file is read with _read_pack_copy, so none is opened for a blocking
-    read.
+    hashed, here. Exit 2 and not a finding, as for any file of the run that
+    cannot be read: no re-dispatch makes it readable. A file that is missing or
+    edited since intake is a finding, exit 1. Each file is read with
+    _read_pack_copy, so none is opened for a blocking read.
     """
     manifest = _load(run.manifest)
     if not isinstance(manifest, dict):
@@ -3361,7 +3361,7 @@ _TOOL_OUTCOME_KINDS = ("empty", "not_found", "error")
 _NOT_ARTIFACT_BOUND = {
     "tool": "is bound to a tool",
     "system": "has a system binding",
-    None: "has no binding",
+    None: "has no binding of a known kind",
 }
 
 
@@ -5629,7 +5629,7 @@ def _literal_sites(task: dict, main_type: str) -> list[_Literal]:
 def _resolve_in_collections(collections: Any, pointer: Any) -> tuple[bool, Any]:
     """-> (True, value) where the RFC 6901 `pointer` resolves in `collections`, else (False, None).
 
-    The pointer starts inside the seed's `collections` (the plan's decision 1),
+    The pointer starts inside the seed's `collections`, not at the seed's root,
     so "/areas/0/name" is collections["areas"][0]["name"]. A null resolves, so
     (True, None) is a null, and (False, None) is a pointer that does not
     resolve. A pointer that is not a string, or that is not "" and does not start
@@ -5782,10 +5782,13 @@ def _artifact_task_problems(task: dict, seed: Any, target: dict) -> list[tuple[s
       The verifier unwraps a grounded literal there (va.literal), so this
       check compares the value that the verifier compares.
 
-    `seed` is UNSET when seed.json is missing or does not parse. Then the seed
-    literals and the vocabulary are not checked, since layer 1 or check_readable
-    reports the seed.
+    `seed` is UNSET when seed.json is missing or does not parse. A seed whose
+    `collections` is not an object is read as UNSET too. Then the seed literals
+    and the vocabulary are not checked, since layer 1 or check_readable reports
+    the seed, and each literal would otherwise get a second finding for it.
     """
+    if not (isinstance(seed, dict) and isinstance(seed.get("collections"), dict)):
+        seed = UNSET
     found: list[tuple[str, str]] = []
     literals, selectors = _task_walk(task, target["main_type"])
     outputs = pack.output_types(target)
@@ -6210,7 +6213,10 @@ def check_instances(run: RunPaths) -> list[Finding]:
         )
         # Layer 1 lists expected.json only for an instance without task.json, so
         # it has not checked this one, and the tool checks below index it as
-        # though it had. The stray file's finding stands alone until it is removed.
+        # though it had. So the tool checks below skip this instance until the
+        # stray file is removed: check_instances gives it only its stray-file
+        # findings, beside the status finding above when its status is wrong,
+        # and check_readable still parses its expected.json.
         if run.artifact_task(sid).is_file():
             continue
 

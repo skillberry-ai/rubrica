@@ -544,6 +544,21 @@ def test_an_unparseable_seed_skips_seed_grounding_and_the_vocabulary(tmp_path):
     assert _rows(check_instances(run)) == [(run.artifact_task(PLAN), "refs", _SCHEMA_ROW)]
 
 
+@pytest.mark.parametrize(
+    "seed",
+    [{"schema_version": "0.1"}, {"schema_version": "0.1", "collections": []}, []],
+    ids=["no-collections", "collections-a-list", "seed-a-list"],
+)
+def test_a_seed_with_no_collections_object_skips_seed_grounding_and_the_vocabulary(tmp_path, seed):
+    """Layer 1 reports a seed with no `collections` object. It is read as no seed
+    at all, so each seed literal does not also get "does not resolve" on
+    task.json, and each vocabulary value "does not occur in the seed"."""
+    run = _run(tmp_path)
+    _edit_task(run, PLAN, _ungroundable_task)
+    write_json(run.seed(PLAN), seed)
+    assert _rows(check_all(run)) == [(run.artifact_task(PLAN), "refs", _SCHEMA_ROW)]
+
+
 # -- planted defects, through the command ------------------------------------------------
 
 

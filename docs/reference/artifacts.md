@@ -393,8 +393,8 @@ the skill was edited after that stage ran — the hook working, not a defect.
 `pack` is there only when `intake` was given a target pack (`--pack DIR`, on
 either intake path). It is `{"files": {<file name>: <sha256>}}`: one entry per
 file intake copied into `00-pack/`, hashed from the copy. The names are the
-pack's files ([below](#the-target-pack)), and it always has the three required
-ones. It sits at the manifest's top level and not under `target`, because
+pack's files ([below](#the-target-pack)), and it always has every required
+one. It sits at the manifest's top level and not under `target`, because
 `reconcile-seal` copies `target` into the world model's closed `target` object.
 A run with neither the field nor `00-pack/` has no pack, and that is not a
 finding.
@@ -406,8 +406,9 @@ run whose manifest has no `pack` field, and a copy's `target.json` that fails a
 check `intake` makes are each a finding that names the file. A file in
 `00-pack/` that cannot be read, or that is not a regular file (a FIFO, a
 directory or a device), is exit 2, naming the file: `target.json`, or a file
-the field records. No stage writes `00-pack/`, so no re-dispatch could repair
-it. `check_pack` and `refs.run_pack_target` read these files with
+the field records. That is exit 2 as for any file of the run that cannot be
+read, since no re-dispatch makes it readable. `check_pack` and
+`refs.run_pack_target` read these files with
 `pack.read_pack_file`, as `calibrate` reads a pack, so a FIFO that no process
 writes to cannot hang `check-refs`, and `run_pack_target` gives `None` for such
 a `target.json` without waiting on it.
@@ -1111,18 +1112,19 @@ none of the three rules can give a finding there.
 - **Path:** `03-coverage/round-<N>.json`, `03-coverage/latest.json`
 
 One round's coverage report against the frozen `denominator`: a
-`capability_matrix` (the **drivable** capability × outcome-class cells — those
-whose capability declares a `binding.tool` that, when the world model carries a
-`services` list, is exactly the name of a tool in it, and those whose artifact
-binding names only output types of the run's target pack; a system binding is
-never drivable — each `covered` or not, with the `scenario_ids` that cover it),
-a `goal_matrix` (same shape, per goal; a goal's
-row counts only the scenarios of the goal's `hop_unit`, as the
-[`scenarios`](#scenarios) entry says, and `check-refs` reports a row that lists a
-scenario of the other unit), a list of
-uncovered `holes` (each with a `reason` — `not_yet_
-attempted`, `unreachable`, `out_of_scope`, or `blocked_by_gap`, the last
-requiring a `gap_id`), `progress` counters, and the round's `verdict`.
+`capability_matrix` (the **drivable** capability × outcome-class cells, each
+`covered` or not, with the `scenario_ids` that cover it), a `goal_matrix` (same
+shape, per goal; a goal's row counts only the scenarios of the goal's
+`hop_unit`, as the [`scenarios`](#scenarios) entry says, and `check-refs`
+reports a row that lists a scenario of the other unit), a list of uncovered
+`holes` (each with a `reason` — `not_yet_attempted`, `unreachable`,
+`out_of_scope`, or `blocked_by_gap`, the last requiring a `gap_id`), `progress`
+counters, and the round's `verdict`. Whether a cell is drivable depends on its
+capability's binding kind. A tool binding's cell is drivable when the binding
+declares a `binding.tool` that, when the world model carries a `services` list,
+is exactly the name of a tool in it. An artifact binding's cell is drivable when
+the binding names only output types of the run's target pack. A system
+binding's cell is never drivable.
 
 Matrix and holes together account for every cell the world model declares, not
 just the scored ones: `score-seal` writes one computed `unreachable` hole for each
@@ -1229,9 +1231,11 @@ artifact scenario is one whose capabilities are all artifact-bound
 `seed.json` and `expected.json`. `check-refs` reports each file in an instance
 that belongs to the other kind, and each of `task.json`, `reference_a.json` and
 `reference_b.json` that an artifact instance lacks. A missing `seed.json` or
-`expected.json` is layer 1's finding, as before. A tool instance with a stray
-`task.json` gets only the stray-file finding: layer 1 skips its `expected.json`,
-so `check-refs` does too, and both check it once the stray file is removed.
+`expected.json` is layer 1's finding, as before. Layer 1 skips the
+`expected.json` of a tool instance with a stray `task.json`, so
+`check_instances` gives that instance only its stray-file findings, and none on
+its `expected.json`. Both check the `expected.json` once the stray file is
+removed.
 `rationale.md` may be in either.
 
 The schema checks only the root keys and the `contract`. `check-refs` holds
@@ -1294,10 +1298,10 @@ scenario whose capabilities are all artifact-bound. A verdict with neither is
 read as a tool verdict, so its finding is that `minimum_tool_calls_found` is
 missing. `check-refs` reads the scenario's unit from the world model. A verdict
 whose count is in the other unit is one finding at that field, and that count
-is not compared with the hop depth. The unit cannot be known when no world model can be read, when the
-scenario is not in `02-scenarios.json`, or when it names a capability the world
-model does not declare. Then the verdict is not held to a unit, and its count
-is compared with the hop depth in its own unit.
+is not compared with the hop depth. The unit cannot be known when no world
+model can be read, when the scenario is not in `02-scenarios.json`, or when it
+names a capability the world model does not declare. Then the verdict is not
+held to a unit, and its count is compared with the hop depth in its own unit.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the

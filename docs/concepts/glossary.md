@@ -519,13 +519,14 @@ what is already there.
 ## seed
 
 The concrete world one scenario's test runs against, including its
-distractors, written by `rb-instantiate` per instance. The seed schema
-constrains only the envelope — `schema_version` and a `collections` object of
-arrays — because a seed's real shape comes from the world model's entities,
-which `refs.py` checks it against (`src/rubrica/schema/seed-0.1.json`). An
-artifact scenario's seed is checked against the target pack's **input types**
-instead. Every seed value is synthetic by construction: the world model has no
-representation for a field's *value domain* — `capability.params` and
+distractors. A tool scenario's seed is written by `rb-instantiate`. The seed
+schema constrains only the envelope — `schema_version` and a `collections`
+object of arrays — because a seed's real shape comes from the world model's
+entities, which `refs.py` checks it against
+(`src/rubrica/schema/seed-0.1.json`). An artifact scenario's seed is checked
+against the target pack's **input types** instead. Every seed value is
+synthetic by construction: the world model has no representation for a
+field's *value domain* — `capability.params` and
 `entity.fields` carry only a name and a type, with `additionalProperties:
 false` on both — a param must additionally state whether it is `required`,
 and a field cannot state that at all

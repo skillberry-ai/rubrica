@@ -281,9 +281,10 @@ A file in the run's `00-pack/` that cannot be read, or that is not a regular
 file (a FIFO, a directory, or a device), is exit 2, naming the file. That holds
 for `target.json` and for each file the manifest's `pack` field records; any
 other entry there is named in a finding and never read. It is exit 2 and not a
-finding because intake made `00-pack/` from a pack a person named, and no stage
-writes there, so no re-dispatch can repair it. check-refs refuses such a file
-before it reads it, so a FIFO that no process writes to cannot hang the command.
+finding, as for any file of the run that cannot be read: no re-dispatch makes
+it readable. A file there that is missing, or edited since intake, is a
+finding, exit 1. check-refs refuses such a file before it reads it, so a FIFO
+that no process writes to cannot hang the command.
 
 A `00-pack/target.json`, `task.json` or `reference_*.json` that parses but nests
 too deep for the checks to walk is one finding on that file (`<name> nests

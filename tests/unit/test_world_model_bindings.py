@@ -151,7 +151,7 @@ OC_QUIET = "/capabilities/0/outcome_classes/1"
         (_types("item", "brief"), "/capabilities/0/binding/artifact_types/1", "input type"),
         (_bind({"tool": "plan", "fixed_args": {}}), OC_QUIET, "exempt"),
         (_bind(SYSTEM), OC_QUIET, "exempt"),
-        (_unbind, OC_QUIET, "exempt"),
+        (_unbind, OC_QUIET, "has no binding of a known kind"),
         (_quiet_kind("empty"), OC_QUIET, "empty"),
         (_quiet_kind("not_found"), OC_QUIET, "not_found"),
         (_quiet_kind("error"), OC_QUIET, "error"),
