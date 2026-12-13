@@ -170,7 +170,9 @@ def _import(path: Path) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     try:
-        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+        # bandit B102 -- running the pack's code in-process is by design; see "The pack's
+        # code runs in-process, with the caller's rights" in docs/design/limitations.md.
+        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)  # nosec B102
     except (Exception, SystemExit) as exc:
         sys.modules.pop(name, None)
         raise PackError(f"{path}: importing it raised {type(exc).__name__}: {exc}") from exc
