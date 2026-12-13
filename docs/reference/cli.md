@@ -145,10 +145,14 @@ writes anything, and it imports none of the pack's modules. It makes the checks
 `calibrate` makes before it imports a pack, and one more: the directory holds
 only pack files and, at most, a `__pycache__`, which is not copied. A pack that
 fails a check is exit 2, naming the file at fault: a required file that is
-missing, a `target.json` that is not JSON or that a check refuses, or an entry
+missing, a pack file that is not a regular file (a FIFO, a directory, or a
+device), a `target.json` that is not JSON or that a check refuses, or an entry
 that is not a pack file. On `--input` nothing is minted; on `--run` the run is
 left as it was. A run that already holds a `00-pack/` is exit 2 on
-`--run --pack` too, and the directory is left alone.
+`--run --pack` too, and the directory is left alone. Intake reads each pack file
+as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
+no process writes to cannot hang the command. A file that stops being a regular
+file after the check is refused too, by the copy's own read.
 
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
@@ -271,6 +275,14 @@ Layer 2: cross-artifact references, seed conformance, reachability, and
 invariant evaluation over the whole run so far.
 
 Required: `--run RUN`. Exits 0 clean, or 1 with findings.
+
+A file in the run's `00-pack/` that cannot be read, or that is not a regular
+file (a FIFO, a directory, or a device), is exit 2, naming the file. That holds
+for `target.json` and for each file the manifest's `pack` field records; any
+other entry there is named in a finding and never read. It is exit 2 and not a
+finding because intake made `00-pack/` from a pack a person named, and no stage
+writes there, so no re-dispatch can repair it. check-refs refuses such a file
+before it reads it, so a FIFO that no process writes to cannot hang the command.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose

@@ -33,7 +33,13 @@ from rubrica.digest import is_message_list
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.manifest import is_encodable, utc_stamp
-from rubrica.pack import OPTIONAL_FILES, PACK_FILES, PackError, read_pack_target
+from rubrica.pack import (
+    OPTIONAL_FILES,
+    PACK_FILES,
+    PackError,
+    read_pack_file,
+    read_pack_target,
+)
 from rubrica.paths import (
     RunPaths,
     is_safe_segment,
@@ -377,10 +383,12 @@ def _pack_files(pack: Path) -> list[str]:
     """-> the names of the pack files in the directory `pack`, or a PackError.
 
     The names come in the order of PACK_FILES, then OPTIONAL_FILES. It refuses
-    a directory that holds any other entry, except __pycache__, and a pack that
-    pack.read_pack_target refuses. It imports no module of the pack. Python
-    writes __pycache__/ beside a module it imports, so a pack that calibrate
-    has loaded holds one, and intake does not copy it.
+    a directory that holds any other entry, except __pycache__, a pack file that
+    is not a regular file, and a pack that pack.read_pack_target refuses. It
+    imports no module of the pack. Python writes __pycache__/ beside a module
+    that it imports, so a pack whose modules were imported may hold one, and
+    intake does not copy it. calibrate writes none, since it compiles each
+    module from the bytes it read.
     """
     known = PACK_FILES + OPTIONAL_FILES
     try:
@@ -394,6 +402,9 @@ def _pack_files(pack: Path) -> list[str]:
             f"a pack holds only {', '.join(known)}, and a __pycache__ that intake does not copy"
         )
     names = [name for name in known if name in present]
+    # A stat, which never opens the file, so a FIFO cannot block here. It
+    # refuses before anything is written; copy_pack's own read refuses a file
+    # that is swapped in after it.
     for name in names:
         if not (pack / name).is_file():
             raise PackError(f"{pack / name} is not a regular file")
@@ -405,16 +416,25 @@ def copy_pack(pack: Path, run: RunPaths) -> dict:
     """Copy the target pack at `pack` into run.pack_dir, and return the manifest's pack field.
 
     -> {"files": {name: sha256}}, one entry per file copied, hashed from the
-    copy. The pack is checked first, so a PackError leaves no 00-pack/. Only the
-    pack's own files are copied, with shutil.copyfile, which copies the bytes
-    and not the mode or the times.
+    copy. Only the pack's own files are copied: their bytes, and not their mode
+    or their times. The pack is checked first, and then every file is read
+    before 00-pack/ is made, so a PackError leaves no 00-pack/.
+
+    Each file is read with pack.read_pack_file, as calibrate reads a pack, so
+    no pack file is opened for a blocking read, and a file that is not a
+    regular file is a PackError that names it, even when it was swapped in
+    after the check. Measured with shutil.copyfile, which this replaces, on a
+    file swapped in after the check: a link to /dev/null was copied as an empty
+    file, with no error, and a FIFO or a directory raised shutil's own OSError,
+    not a PackError.
     """
     pack = Path(pack)
     names = _pack_files(pack)
+    contents = {name: read_pack_file(pack / name) for name in names}
     run.pack_dir.mkdir()
     files = {}
-    for name in names:
-        shutil.copyfile(pack / name, run.pack_dir / name)
+    for name, data in contents.items():
+        (run.pack_dir / name).write_bytes(data)
         files[name] = sha256_of(run.pack_dir / name)
     return {"files": files}
 

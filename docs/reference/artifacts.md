@@ -404,7 +404,13 @@ finding.
 missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
 check `intake` makes are each a finding that names the file. A file in
-`00-pack/` that cannot be read is exit 2.
+`00-pack/` that cannot be read, or that is not a regular file (a FIFO, a
+directory or a device), is exit 2, naming the file: `target.json`, or a file
+the field records. No stage writes `00-pack/`, so no re-dispatch could repair
+it. `check_pack` and `refs.run_pack_target` read these files with
+`pack.read_pack_file`, as `calibrate` reads a pack, so a FIFO that no process
+writes to cannot hang `check-refs`, and `run_pack_target` gives `None` for such
+a `target.json` without waiting on it.
 
 ## `claims`
 
@@ -1594,11 +1600,15 @@ the pack's code.
 `intake --pack DIR` copies a pack into the run as `00-pack/`, so a run holds
 the exact pack it was built with. It checks the pack first with
 `pack.read_pack_target`, so it runs no pack code, and it refuses a directory
-that holds any entry other than the files in the table and a `__pycache__`.
-It copies only those files, with `shutil.copyfile`, and records the sha256 of
-each copy in the manifest's [`pack` field](#the-manifests-pack-field). Code that
-checks a run reads only the copy's `target.json`, as JSON, and holds it to the
-checks `read_pack_target` makes (`pack.target_problems`).
+that holds any entry other than the files in the table and a `__pycache__`, and
+a pack file that is not a regular file. It copies only those files: it reads
+each one with `pack.read_pack_file`, the reader `load_pack` uses, and writes its
+bytes, not its mode or its times. So no pack file is opened for a blocking read,
+and a file that stops being a regular file after the check is refused too. It
+records the sha256 of each copy in the manifest's
+[`pack` field](#the-manifests-pack-field). Code that checks a run reads only the
+copy's `target.json`, as JSON, and holds it to the checks `read_pack_target`
+makes (`pack.target_problems`).
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

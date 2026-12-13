@@ -17,9 +17,12 @@ import pytest
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.cli import main
 from rubrica.intake import intake
+from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_pack, run_pack_target
 from tests.artifact_graphs import TOY_PACK
+from tests.toy_artifact import build_toy_artifact_run
+from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
 
 NOW = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
 
@@ -167,6 +170,58 @@ def test_check_refs_exits_2_on_an_unreadable_pack_copy(tmp_path, capsys, name):
     assert captured.err.startswith("error: ")
     assert str(path) in captured.err
     assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_check_refs_exits_2_on_a_pack_copy_file_that_is_not_a_regular_file(
+    tmp_path, capsys, make, name
+):
+    """Exit 2 by name, as for a copy file that cannot be read. A FIFO is never waited on.
+
+    The toy pack has every pack file, so the manifest records each one here.
+    """
+    run = _run(tmp_path)
+    path = run.pack_dir / name
+
+    with make(path) as blocked:
+        code = main(["check-refs", "--run", str(run.root)])
+
+    captured = capsys.readouterr()
+    assert not blocked, "the open of the FIFO blocked until a writer came"
+    assert code == 2, captured.out
+    assert captured.out.strip() == "", "a filesystem problem must not print a finding line"
+    assert captured.err.startswith("error: ")
+    assert f"{path} is not a regular file" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_check_refs_does_not_wait_on_a_fifo_target_in_an_artifact_run(tmp_path, capsys):
+    """The checks of an artifact binding read the copy's target, so this run reaches that read.
+
+    Measured before: check-refs on this run, with 00-pack/target.json a FIFO,
+    was still waiting for a writer after 15 seconds.
+    """
+    run = build_toy_artifact_run(tmp_path / "runs")
+    assert main(["check-refs", "--run", str(run.root)]) == 0, "the baseline"
+    capsys.readouterr()
+
+    with _as_fifo(run.pack_target) as blocked:
+        code = main(["check-refs", "--run", str(run.root)])
+
+    captured = capsys.readouterr()
+    assert not blocked, "the open of the FIFO blocked until a writer came"
+    assert code == 2, captured.out
+    assert f"{run.pack_target} is not a regular file" in captured.err
+
+
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_run_pack_target_is_none_for_a_copy_target_that_is_not_a_regular_file(tmp_path, make):
+    """The seal, the loop and the reports call it, so it must not wait on a FIFO either."""
+    run = _run(tmp_path)
+    with make(run.pack_target) as blocked:
+        assert run_pack_target(run) is None
+    assert not blocked, "the open of the FIFO blocked until a writer came"
 
 
 def test_run_pack_target(tmp_path):

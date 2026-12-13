@@ -8,18 +8,21 @@ behind: no run on the --input path, and the run as it was on the --run path.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 from datetime import UTC, datetime
 
 import pytest
 
 from rubrica import cli, intake, refs
 from rubrica.artifacts import read_json, sha256_of
-from rubrica.pack import OPTIONAL_FILES, PACK_FILES, PackError
+from rubrica.pack import OPTIONAL_FILES, PACK_FILES, PackError, read_pack_target
 from rubrica.paths import RunPaths
 from rubrica.validate import schema_dir, validate_stage
 from tests.artifact_graphs import TOY_PACK, copy_toy_pack
 from tests.unit.test_admit import _surveyed_and_triaged
+from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
 
 NOW = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
 
@@ -126,6 +129,79 @@ def test_intake_refuses_a_pack_that_is_not_a_directory(tmp_path, capsys):
     assert code == 2
     assert "no-such-pack" in captured.err
     assert list(runs_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_intake_refuses_a_pack_file_that_is_not_a_regular_file(tmp_path, capsys, make, name):
+    """On --input: exit 2 by name, and no run is minted. A FIFO is never waited on."""
+    pack = copy_toy_pack(tmp_path / "pack")
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    path = pack / name
+
+    with make(path) as blocked:
+        code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(pack)))
+
+    captured = capsys.readouterr()
+    assert not blocked, "the open of the FIFO blocked until a writer came"
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert f"{path} is not a regular file" in captured.err
+    assert list(runs_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_intake_run_refuses_a_pack_file_that_is_not_a_regular_file(tmp_path, capsys, make, name):
+    """On --run: exit 2 by name, and the run is left as it was. A FIFO is never waited on."""
+    run = _surveyed_and_triaged(tmp_path)
+    pack = copy_toy_pack(tmp_path / "pack")
+    path = pack / name
+
+    with make(path) as blocked:
+        code = cli.main(["intake", "--run", str(run.root), "--pack", str(pack)])
+
+    captured = capsys.readouterr()
+    assert not blocked, "the open of the FIFO blocked until a writer came"
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert f"{path} is not a regular file" in captured.err
+    assert not run.manifest.exists()
+    assert not run.pack_dir.exists()
+    assert not run.inputs_dir.exists()
+
+
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_copy_pack_refuses_a_file_that_is_swapped_after_the_check(
+    tmp_path, monkeypatch, make, name
+):
+    """The copy reads each file itself, without a blocking open, so a swap cannot outrun the check.
+
+    _pack_files checks each file with a stat and then reads target.json. Here
+    the file is swapped as that read returns, so only the copy's own read can
+    refuse it. It must refuse it by name before 00-pack/ is made.
+    """
+    pack = copy_toy_pack(tmp_path / "pack")
+    run = RunPaths(tmp_path / "run")
+    run.root.mkdir()
+    path = pack / name
+    swapped = contextlib.ExitStack()
+    blocked = []  # one entry per swap: the list that make() gives
+
+    def check_then_swap(root):
+        target = read_pack_target(root)
+        blocked.append(swapped.enter_context(make(path)))
+        return target
+
+    monkeypatch.setattr(intake, "read_pack_target", check_then_swap)
+    with swapped, pytest.raises(PackError, match=f"{re.escape(str(path))} is not a regular file"):
+        intake.copy_pack(pack, run)
+
+    assert len(blocked) == 1, "the file is swapped once, after the check"
+    assert not blocked[0], "the open of the FIFO blocked until a writer came"
+    assert not run.pack_dir.exists()
 
 
 def test_intake_without_a_pack_is_unchanged(tmp_path, capsys):

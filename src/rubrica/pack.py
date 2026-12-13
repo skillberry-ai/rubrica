@@ -168,6 +168,17 @@ def _read_regular(path: Path) -> bytes:
         os.close(fd)
 
 
+def read_pack_file(path: Path) -> bytes:
+    """-> the bytes of one pack file, read as load_pack reads it, or a PackError naming it.
+
+    For code that reads a pack's files and loads no pack: intake copies a
+    pack, and check-refs hashes and reads the run's copy, 00-pack/. Each reads
+    through here, so every reader refuses a file that is not a regular file the
+    same way, and none of them opens a pack file for a blocking read.
+    """
+    return _read_regular(Path(path))
+
+
 def _read_target(path: Path) -> dict:
     """-> target.json, held to target_problems, single_valued_edges and the pack's own keys.
 

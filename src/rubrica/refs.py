@@ -22,6 +22,7 @@ ran, so a caller running them out of order gets a traceback, not a finding.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import math
 import re
@@ -2225,9 +2226,13 @@ def check_pack(run: RunPaths) -> list[Finding]:
     not a finding.
 
     A target.json that does not parse is check_readable's finding, so it is not
-    checked here. A file in 00-pack/ that cannot be read is a UsageError, exit
-    2, that names it: check_readable parses only target.json, and the modules
-    are only hashed, here.
+    checked here. A file in 00-pack/ that cannot be read, or that is not a
+    regular file (a FIFO, a directory, a device), is a UsageError, exit 2, that
+    names it: check_readable parses only target.json, and the modules are only
+    hashed, here. Exit 2 and not a finding, because intake made 00-pack/ from a
+    pack a human named, and no stage writes there, so no re-dispatch can repair
+    it. Each file is read with _read_pack_copy, so none is opened for a blocking
+    read.
     """
     manifest = _load(run.manifest)
     if not isinstance(manifest, dict):
@@ -2265,7 +2270,11 @@ def check_pack(run: RunPaths) -> list[Finding]:
         if name not in known:
             continue
         path = run.pack_dir / name
-        if not path.is_file():
+        # exists() and not is_file(): a path that is there but is not a regular
+        # file goes on to _read_pack_copy, which refuses it by name. Measured
+        # with is_file(): a FIFO, a directory or a link to a device was the
+        # finding "00-pack/ has no such file", exit 1, for a file that is there.
+        if not path.exists():
             out.append(
                 Finding(
                     path,
@@ -2297,30 +2306,57 @@ def check_pack(run: RunPaths) -> list[Finding]:
                     "record; intake copies only the pack's own files",
                 )
             )
-    if run.pack_target.is_file():
-        try:
-            target = read_json(run.pack_target)
-        except ArtifactError:
-            return out
-        out += [
-            Finding(
-                run.pack_target,
-                "refs",
-                "",
-                f"{problem}; intake refuses a pack whose target has this problem",
-            )
-            for problem in pack.target_problems(target)
-        ]
+    target = _pack_copy_target(run)
+    if target is UNSET:
+        return out
+    out += [
+        Finding(
+            run.pack_target,
+            "refs",
+            "",
+            f"{problem}; intake refuses a pack whose target has this problem",
+        )
+        for problem in pack.target_problems(target)
+    ]
     return out
+
+
+def _read_pack_copy(path: Path) -> bytes:
+    """-> the bytes of one file of the run's pack copy, or a UsageError that names it.
+
+    Read with pack.read_pack_file, as intake read the pack: a file that is not
+    a regular file is refused, and no file is opened for a blocking read.
+    Measured before: run_pack_target read a target.json that was a FIFO with a
+    blocking read, so check-refs on a run with artifact bindings was still
+    waiting for a writer after 15 seconds.
+    """
+    try:
+        return pack.read_pack_file(path)
+    except pack.PackError as exc:
+        raise UsageError(f"cannot read the run's pack copy: {exc}") from exc
 
 
 def _pack_file_sha256(path: Path) -> str:
     """-> the sha256 of one file of the pack copy, or a UsageError that names it."""
+    return hashlib.sha256(_read_pack_copy(path)).hexdigest()
+
+
+def _pack_copy_target(run: RunPaths) -> Any:
+    """-> the copy's target.json, parsed, or UNSET when it is absent or is not parseable JSON.
+
+    UNSET rather than None, so a target.json that holds JSON `null` still goes
+    to pack.target_problems, which refuses it. Not parseable is check_readable's
+    finding. A target.json that cannot be read, or is not a regular file, is
+    _read_pack_copy's UsageError.
+    """
+    if not run.pack_target.exists():
+        return UNSET
+    data = _read_pack_copy(run.pack_target)
     try:
-        return sha256_of(path)
-    except OSError as exc:
-        reason = exc.strerror or exc
-        raise UsageError(f"cannot read the run's pack copy: {path} ({reason})") from exc
+        return json.loads(data.decode("utf-8"))
+    except ValueError:
+        # UnicodeDecodeError and json.JSONDecodeError are both ValueErrors.
+        return UNSET
 
 
 def run_pack_target(run: RunPaths) -> dict | None:
@@ -2328,8 +2364,10 @@ def run_pack_target(run: RunPaths) -> dict | None:
 
     The target, when the manifest has a pack field and the copy's target.json
     passes pack.target_problems. None for a run without a pack, and for a copy
-    whose target.json is missing, cannot be read, does not parse or fails a
-    check: check_readable and check_pack report each of those. It does not
+    whose target.json is missing, cannot be read, is not a regular file, does
+    not parse or fails a check: check_readable and check_pack report each of
+    those. It reads target.json with _read_pack_copy, so a FIFO there does not
+    block it: the seal, the loop and the reports call it too. It does not
     compare hashes, because a changed copy is check_pack's finding. A caller
     that must tell "no pack" from "a pack that is not usable" reads the
     manifest's pack field itself.
@@ -2337,7 +2375,10 @@ def run_pack_target(run: RunPaths) -> dict | None:
     manifest = read_json_or_none(run.manifest, quiet=True)
     if not isinstance(manifest, dict) or not isinstance(manifest.get("pack"), dict):
         return None
-    target = read_json_or_none(run.pack_target, quiet=True)
+    try:
+        target = _pack_copy_target(run)
+    except Exception:  # deliberate: it never raises, as the docstring says
+        return None
     if not isinstance(target, dict) or pack.target_problems(target):
         return None
     return target
