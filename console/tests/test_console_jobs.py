@@ -278,11 +278,23 @@ def test_gate_0_records_a_triage_pass_against_the_skill_it_was_dispatched_with(t
     assert entry["skill_sha256"] == skills.skill_sha256(copy / "rb-triage-objective" / "SKILL.md")
 
 
+def _as_dispatched(console, name: str, stage: str, opts: Options) -> None:
+    """Say a member put on disk by hand came from a dispatch with `opts` and the
+    shipped skill, so a Run may resume the rest (T-228 refuses an unknown one)."""
+    state = console._state(name)
+    skill = console._skill_used(name, stage)
+    with console._lock:
+        state.data["dispatched"][stage] = {"model": opts.model, "effort": opts.effort}
+        state.data["skill_digests"][stage] = hashlib.sha256(skill.read_bytes()).hexdigest()
+        state.save()
+
+
 def test_a_fan_out_runs_only_its_missing_members(tmp_path, fake, intake_run, reference):
     first = json.loads(intake_run.manifest.read_text())["inputs"][0]["artifact_id"]
     intake_run.claims_dir.mkdir(exist_ok=True)
     shutil.copyfile(reference / "01-claims" / f"{first}.json", intake_run.claims(first))
     console = _console(tmp_path, intake_run.root.parent, fake)
+    _as_dispatched(console, intake_run.root.name, "extract", OPTS)
     job = console.wait(console.run_step(intake_run.root.name, "extract", OPTS).id, timeout=60)
     assert job.status == SUCCEEDED, job.message
     assert first not in [c["member"] for c in _calls(fake)]
@@ -365,6 +377,7 @@ def _stopped_extract(tmp_path, fake, intake_run, reference):
 
     console = _console(tmp_path, intake_run.root.parent, fake)
     name = intake_run.root.name
+    _as_dispatched(console, name, "extract", OPTS)
     failed = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
     assert failed.status == FAILED, failed.message
     lines = Path(console._state(name).data["failed"]["extract"]).read_text().splitlines()
@@ -480,17 +493,126 @@ def test_a_recheck_with_no_saved_dispatch_records_nothing_and_says_why(
     assert state.data["attempts"]["extract"] == 1
 
 
-def test_a_repair_that_dispatches_records_its_own_model(tmp_path, fake, intake_run, monkeypatch):
-    console, name, bad, _, _ = _failed_extract(tmp_path, fake, intake_run, monkeypatch, "")
-    other = Options(model="other-model", effort="high")
-    repaired = console.wait(console.run_step(name, "extract", other, repair=True).id, timeout=60)
+OTHER = Options(model="other-model", effort="high")
+
+
+def _partial_extract(tmp_path, fake, intake_run, monkeypatch, opts=OPTS):
+    """extract dispatched with `opts`, one member spent and wrote nothing: a Run of the
+    missing one is what is left. Returns the console, the run name and that member."""
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    missing = inputs[0]
+    monkeypatch.setenv("FAKE_EXIT1_AFTER_SPEND", f"extract:{missing}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    job = console.wait(console.run_step(name, "extract", opts).id, timeout=60)
+    assert job.status == FAILED, job.message
+    monkeypatch.delenv("FAKE_EXIT1_AFTER_SPEND")
+    step = pipeline.find(console.steps(name), "extract")
+    assert step.members_todo == [missing] and step.members_done
+    return console, name, missing
+
+
+def test_a_resume_with_another_model_is_refused_and_the_same_model_resumes(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """T-228: a Run dispatches only the missing members, so a second model finished the
+    fan-out and manifest.stages said the second model for every member."""
+    console, name, missing = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    calls_before = len(_calls(fake))
+    jobs_before = len(console.jobs(name))
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OTHER)
+    message = str(refused.value)
+    assert "other-model" in message and "test-model" in message
+    assert "high" in message and "medium" in message
+    assert "from scratch" in message
+    assert len(_calls(fake)) == calls_before
+    assert len(console.jobs(name)) == jobs_before
+    # Effort alone differing is refused too, naming only the effort.
+    with pytest.raises(ConsoleError, match="effort high") as effort_only:
+        console.run_step(name, "extract", Options(model="test-model", effort="high"))
+    assert "model test-model" not in str(effort_only.value)
+
+    resumed = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert resumed.status == SUCCEEDED, resumed.message
+    assert [c["member"] for c in _calls(fake)[calls_before:]] == [missing]
+    assert all(c["model"] == "test-model" for c in _calls(fake))
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+
+
+def test_a_repair_asking_for_another_model_is_refused_and_keeps_the_repair(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """Was `test_a_repair_that_dispatches_records_its_own_model`, which pinned the mix:
+    one member repaired with other-model recorded other-model for the whole stage."""
+    console, name, bad, findings, _ = _failed_extract(tmp_path, fake, intake_run, monkeypatch, "")
+    calls_before = len(_calls(fake))
+    job = console.wait(console.run_step(name, "extract", OTHER, repair=True).id, timeout=60)
+    assert job.status == HALTED, job.message
+    assert "other-model" in job.message and "test-model" in job.message
+    assert "from scratch" in job.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    # Refused before the attempt was counted: the step's one repair is unspent.
+    assert state.data["attempts"]["extract"] == 1
+    assert "extract" in state.data["failed"]
+    assert state.data["dispatched"]["extract"] == {"model": "test-model", "effort": "medium"}
+    repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
     assert repaired.status == SUCCEEDED, repaired.message
-    assert [c["member"] for c in _calls(fake) if c["findings"]] == [bad]
+    assert [c["member"] for c in _calls(fake)[calls_before:]] == [bad]
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+
+
+def test_from_scratch_a_stage_may_use_a_new_model(tmp_path, fake, intake_run, monkeypatch):
+    console, name, _ = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    # From scratch: every earlier member is moved aside, so none is left to mix with.
+    shutil.move(intake_run.claims_dir, tmp_path / "set-aside-claims")
+    calls_before = len(_calls(fake))
+    job = console.wait(console.run_step(name, "extract", OTHER).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    fresh = _calls(fake)[calls_before:]
+    assert sorted(c["member"] for c in fresh) == sorted(inputs)
+    assert all(c["model"] == "other-model" for c in fresh)
     recorded = _stages(intake_run)["extract"]
     assert (recorded["model"], recorded["effort"]) == ("other-model", "high")
     state = console._state(name)
-    assert state.data["used"]["extract"] == {"model": "other-model", "effort": "high"}
     assert state.data["dispatched"]["extract"] == {"model": "other-model", "effort": "high"}
+
+
+def test_a_skill_file_changed_since_the_earlier_members_is_refused(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console, name, _ = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    skill = console._skill_used(name, "extract")
+    then = hashlib.sha256(skill.read_bytes()).hexdigest()
+    assert console._state(name).data["skill_digests"]["extract"] == then
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+    now = hashlib.sha256(skill.read_bytes()).hexdigest()
+    calls_before = len(_calls(fake))
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OPTS)
+    message = str(refused.value)
+    assert then[:12] in message and now[:12] in message and str(skill) in message
+    assert len(_calls(fake)) == calls_before
+
+
+def test_an_old_ledger_with_members_on_disk_refuses_a_resume_as_unknown(
+    tmp_path, fake, intake_run, reference
+):
+    first = json.loads(intake_run.manifest.read_text())["inputs"][0]["artifact_id"]
+    intake_run.claims_dir.mkdir(exist_ok=True)
+    shutil.copyfile(reference / "01-claims" / f"{first}.json", intake_run.claims(first))
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    assert "extract" not in console._state(name).data["dispatched"]
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OPTS)
+    message = str(refused.value)
+    assert "unknown" in message and "from scratch" in message
+    assert _calls(fake) == []
 
 
 def _triage_stages(run) -> dict:
@@ -804,6 +926,7 @@ def test_a_corrupt_ledger_reads_as_an_empty_ledger(tmp_path, fake, intake_run, t
         "used": {},
         "skills": {},
         "dispatched": {},
+        "skill_digests": {},
     }
 
 
@@ -816,6 +939,7 @@ _LEDGER_DEFAULTS = {
     "used": {},
     "skills": {},
     "dispatched": {},
+    "skill_digests": {},
 }
 
 
@@ -838,6 +962,7 @@ _LEDGER_DEFAULTS = {
         ("skills", ["x"]),
         ("dispatched", {"extract": "sonnet"}),
         ("dispatched", {"extract": {"effort": "high"}}),
+        ("skill_digests", {"extract": 7}),
     ],
 )
 def test_a_wrong_typed_ledger_key_falls_back_to_its_default(

@@ -22,6 +22,7 @@ Rules carried over from `rb-orchestrate`, each enforced here rather than hoped f
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -207,6 +208,22 @@ def _dispatches_nothing(step: pipeline.Step) -> bool:
     fanouts = [op for op in step.recipe if op["op"] == "fanout"]
     others = any(op["op"] in ("dispatch", "followup") for op in step.recipe)
     return bool(fanouts) and not others and all(not op["ids"] for op in fanouts)
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _short(digest: str) -> str:
+    return digest[:12]
+
+
+# The way out of a refused resume, said the same way in every refusal.
+_FROM_SCRATCH = (
+    "To dispatch with something else, run the step from scratch: move its existing "
+    "outputs aside (or delete them), then Run it, so every member is dispatched again "
+    "with one model, effort and skill."
+)
 
 
 class _Stop(Exception):
@@ -484,6 +501,7 @@ _LEDGER_SHAPES = {
     "used": lambda v: _str_map(v, _model_effort),
     "skills": lambda v: _str_map(v, lambda x: isinstance(x, str)),
     "dispatched": lambda v: _str_map(v, _model_effort),
+    "skill_digests": lambda v: _str_map(v, lambda x: isinstance(x, str)),
 }
 
 
@@ -618,6 +636,9 @@ class _RunState:
             # re-check records from this, never from its own request, which may name
             # a model no member ran with.
             "dispatched": {},
+            # stage -> the sha256 of the SKILL.md its last dispatch prompted from. With
+            # `dispatched`, what a later dispatch of the same fan-out must match (T-228).
+            "skill_digests": {},
         }
         # A missing or corrupt ledger reads as empty, as it always has. A key whose
         # value is the wrong shape falls back to its default on its own: a hand-edited
@@ -982,6 +1003,73 @@ class Console:
                     "this step already failed its repair; rb-orchestrate would halt here. "
                     "Accept the findings, or run it again from scratch"
                 )
+        # A plain Run that sends members is refused here, before a job exists. A
+        # repair is checked in `_run_recipe` instead, after its re-check: one whose
+        # checks now pass dispatches nothing, so the request's model mixes nothing.
+        elif any(op["op"] == "fanout" and op["ids"] for op in step.recipe):
+            conflict = self._resume_conflict(name, step, opts)
+            if conflict:
+                raise ConsoleError(conflict)
+
+    def _resume_conflict(self, name: str, step: pipeline.Step, opts: Options) -> str | None:
+        """Why dispatching more of `step`'s members with `opts` would mix a stage, or None.
+
+        A Run dispatches only the members whose output is not on disk, and a repair
+        only the members its findings name, so either can finish a fan-out whose other
+        members ran earlier. `manifest.stages` holds one model, effort and skill digest
+        per stage: a second model would be recorded as if every member had used it
+        (T-228). The owner's ruling is to prevent the mix, not to record around it.
+        """
+        stage = step.stage
+        if not stage or not step.members_done:
+            return None
+        if not any(op["op"] == "fanout" for op in step.recipe):
+            return None
+        state = self._state(name)
+        with self._lock:
+            ran = state.data["dispatched"].get(stage)
+            saved_digest = state.data["skill_digests"].get(stage)
+        earlier = f"{len(step.members_done)} {stage} member(s) already on disk"
+        if ran is None:
+            return (
+                f"{step.title}: {earlier} came from a dispatch whose model and effort are "
+                "unknown (this run's console record predates saving them), so dispatching "
+                f"the rest with {opts.model} at {opts.effort} effort could mix models in "
+                f"one stage. {_FROM_SCRATCH}"
+            )
+        differs = [
+            f"{key} {getattr(opts, key)} (the earlier members used {ran[key]})"
+            for key in ("model", "effort")
+            if getattr(opts, key) != ran[key]
+        ]
+        if differs:
+            return (
+                f"{step.title}: this asks for {' and '.join(differs)}; {earlier} ran with "
+                f"{ran['model']} at {ran['effort']} effort, and one stage is recorded with "
+                f"one model and effort. Choose {ran['model']} and {ran['effort']} to go on. "
+                f"{_FROM_SCRATCH}"
+            )
+        skill = self._skill_used(name, stage)
+        try:
+            now = _digest(skill)
+        except OSError as exc:
+            return (
+                f"{step.title}: cannot read {skill} to compare it with the skill the "
+                f"earlier members used: {exc}"
+            )
+        if saved_digest is None:
+            return (
+                f"{step.title}: {earlier} came from a dispatch whose skill file digest is "
+                f"unknown, so whether {skill} (now {_short(now)}) is the one they used "
+                f"cannot be told. {_FROM_SCRATCH}"
+            )
+        if now != saved_digest:
+            return (
+                f"{step.title}: {skill} has changed since {earlier} were dispatched "
+                f"(digest {_short(saved_digest)} then, {_short(now)} now), and one stage "
+                f"is recorded with one skill digest. {_FROM_SCRATCH}"
+            )
+        return None
 
     def run_to_gate(self, name: str, opts: Options) -> Job:
         """Chain steps until a gate, a failure, or the end of the pipeline."""
@@ -1096,6 +1184,28 @@ class Console:
             done = self._recheck(job, run, step, opts)
             if done is not None:
                 return done
+        if repair or any(op["op"] == "fanout" and op["ids"] for op in step.recipe):
+            # Before the attempt is counted: refused, the repair is still unspent and
+            # the step keeps its open findings. A chain's later steps never pass
+            # `_check_runnable`, so a plain Run is checked here too.
+            conflict = self._resume_conflict(job.run, step, opts)
+            if conflict:
+                job.message = conflict
+                job.findings_file = state.data["failed"].get(step.id, "") if repair else ""
+                return HALTED
+        if (
+            not repair
+            and step.stage
+            and not step.members_done
+            and any(op["op"] == "fanout" and op["ids"] for op in step.recipe)
+        ):
+            # From scratch: no member of the stage is on disk, so what an earlier
+            # dispatch ran with describes nothing that remains. Forgotten here so a
+            # stale skill path cannot outlive the members it was saved for.
+            with self._lock:
+                for key in ("dispatched", "skills", "skill_digests"):
+                    state.data[key].pop(step.stage, None)
+                state.save()
         with self._lock:
             attempts = state.data["attempts"]
             before = attempts.get(step.id)
@@ -1543,6 +1653,15 @@ class Console:
         finally:
             for t in started:
                 t.join()
+        # Before any stop below: a member that ran may have left output on disk even
+        # when the fan-out then halts or is cancelled, and a later Run resuming the
+        # rest is held to what this one ran with (T-228). Saved only once a process
+        # ran, so a fan-out the console failed before any start leaves no claim.
+        if any(job.members[k].exit is not None for k in keys):
+            with self._lock:
+                state.data["dispatched"][stage] = {"model": opts.model, "effort": opts.effort}
+                state.save()
+            self._note_skill(job, stage, keys)
         # Before fail-fast and the gates: a member the console itself failed has no
         # output for a gate to judge, and the gates would blame the stage for it --
         # spending the run's one repair on a stage that was never at fault. The job
@@ -1563,10 +1682,6 @@ class Console:
             raise _Stop(HALTED, self._failfast.pop(job.id))
         if job.id in self._cancel:
             raise _Stop(CANCELLED, "cancelled")
-        self._note_skill(job, stage, keys)
-        with self._lock:
-            state.data["dispatched"][stage] = {"model": opts.model, "effort": opts.effort}
-            state.save()
         # This dispatch's own members only: an earlier round's halted `score` is
         # still in job.members and says nothing about this one.
         failed = [job.members[k] for k in keys if job.members[k].status == HALTED]
@@ -1599,11 +1714,20 @@ class Console:
                 f"{stage}: its dispatches prompted from different skill files "
                 f"({', '.join(sorted(seen))}); one recorded digest cannot describe them",
             )
-        if seen:
-            with self._lock:
-                state = self._state(job.run)
+        with self._lock:
+            state = self._state(job.run)
+            if seen:
                 state.data["skills"][stage] = seen.pop()
-                state.save()
+            # The file record-stage will hash, hashed now: a later dispatch of this
+            # stage's members must find the same bytes there (T-228).
+            skill = self._skill_used(job.run, stage)
+            try:
+                state.data["skill_digests"][stage] = _digest(skill)
+            except OSError:
+                # Unreadable now: a later resume is refused as unknown, never let
+                # through on a digest nobody took.
+                state.data["skill_digests"].pop(stage, None)
+            state.save()
 
     def _skill_used(self, name: str, stage: str) -> Path:
         """The SKILL.md `record-stage` should hash for `stage` in run `name`.
