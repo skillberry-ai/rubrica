@@ -415,3 +415,107 @@ def test_stage_config_and_input_digests_read_what_the_manifest_records(tmp_path)
     assert input_digests(run) == frozenset(
         {(manifest["inputs"][0]["artifact_id"], manifest["inputs"][0]["sha256"])}
     )
+
+
+# -- limits and phase --------------------------------------------------------
+
+
+def _edit_manifest(run, edit):
+    manifest = read_json(run.manifest)
+    edit(manifest)
+    write_json(run.manifest, manifest)
+
+
+def test_a_limit_differing_in_value_makes_the_runs_incomparable(tmp_path):
+    """Each limit shapes what the run produces, so a raised one is not noise.
+
+    max_rounds bounds the propose/score loop, max_scenarios caps rb-propose, and
+    max_scenario_part_bytes sets the batch budget -- one at a time, with both
+    values named so a reader sees which side ran under which.
+    """
+    for name, value_a, value_b in (
+        ("max_rounds", 2, 3),
+        ("max_scenarios", 8, 20),
+        ("max_scenario_part_bytes", 4000, 9000),
+    ):
+        a, b = _pair(tmp_path / name)
+        _edit_manifest(a, lambda m, n=name, v=value_a: m["limits"].__setitem__(n, v))
+        _edit_manifest(b, lambda m, n=name, v=value_b: m["limits"].__setitem__(n, v))
+        reasons = comparability(a, b)
+        assert reasons == [
+            f"limit {name!r} differs: {value_a!r} in run a against {value_b!r} in run b"
+        ]
+        assert diff_runs(a, b)["comparable"] is False
+
+
+def test_a_limit_present_on_one_side_only_is_a_difference_not_a_skip(tmp_path):
+    """Absence must not read as agreement, even where the schema supplies a default."""
+    a, b = _pair(tmp_path)
+    _edit_manifest(b, lambda m: m["limits"].__setitem__("max_scenario_part_bytes", 4000))
+    assert comparability(a, b) == [
+        "limit 'max_scenario_part_bytes' differs: absent in run a against 4000 in run b"
+    ]
+    assert diff_runs(a, b)["comparable"] is False
+
+
+def test_limits_missing_on_both_sides_do_not_compare_equal(tmp_path):
+    a, b = _pair(tmp_path)
+    for run in (a, b):
+        _edit_manifest(run, lambda m: m.pop("limits"))
+    reasons = comparability(a, b)
+    assert [r for r in reasons if "limits" in r] == [
+        "run a records no limits in manifest.json, so its limits cannot be pinned",
+        "run b records no limits in manifest.json, so its limits cannot be pinned",
+    ]
+
+
+_PHASE_1 = {"number": 1, "deferred_kinds": ["trace"], "deferred_count": 3}
+
+
+def test_a_phased_run_is_not_comparable_to_a_full_one(tmp_path):
+    a, b = _pair(tmp_path)
+    _edit_manifest(a, lambda m: m.__setitem__("phase", dict(_PHASE_1)))
+    reasons = comparability(a, b)
+    assert len(reasons) == 1
+    assert "phase 1 deferring ['trace'] in run a" in reasons[0]
+    assert "no phase in run b" in reasons[0]
+    assert diff_runs(a, b)["comparable"] is False
+
+
+def test_two_different_phases_are_not_comparable(tmp_path):
+    """A different number, or different deferred kinds, each count."""
+    for other in (
+        {"number": 2, "deferred_kinds": ["trace"]},
+        {"number": 1, "deferred_kinds": ["trace", "source_code"]},
+    ):
+        a, b = _pair(tmp_path / str(len(other["deferred_kinds"])) / str(other["number"]))
+        _edit_manifest(a, lambda m: m.__setitem__("phase", dict(_PHASE_1)))
+        _edit_manifest(b, lambda m, o=other: m.__setitem__("phase", dict(o)))
+        reasons = comparability(a, b)
+        assert len(reasons) == 1
+        assert "phase 1 deferring ['trace'] in run a" in reasons[0]
+        assert f"phase {other['number']} deferring" in reasons[0]
+
+
+def test_the_same_limits_and_phase_stay_comparable(tmp_path):
+    """The kind order and deferred_count are not part of what a phase pins."""
+    a, b = _pair(tmp_path)
+    for run, kinds, count in ((a, ["trace", "source_code"], 3), (b, ["source_code", "trace"], 5)):
+        _edit_manifest(
+            run,
+            lambda m, k=kinds, c=count: (
+                m.__setitem__("phase", {"number": 1, "deferred_kinds": k, "deferred_count": c}),
+                m["limits"].__setitem__("max_scenario_part_bytes", 4000),
+            ),
+        )
+    assert comparability(a, b) == []
+    assert diff_runs(a, b)["comparable"] is True
+
+
+def test_a_malformed_phase_on_both_sides_does_not_compare_equal(tmp_path):
+    a, b = _pair(tmp_path)
+    for run in (a, b):
+        _edit_manifest(run, lambda m: m.__setitem__("phase", "oops"))
+    reasons = comparability(a, b)
+    assert len(reasons) == 1
+    assert "not an object" in reasons[0]

@@ -1607,6 +1607,11 @@ JSON plus a `warning:` line on stderr — never mixed into stdout, since stdout
 is the findings channel and a JSON document mixed with finding lines would
 break a line-oriented parser.
 
+Two runs are comparable only if their manifests pin the same input bytes, the
+same model, effort and skill hash per stage, the same `limits` (each named with
+both values when they differ, a limit on one side only included) and the same
+`phase` declaration or none on both.
+
 ```bash
 rubrica diff-runs --a runs/run-A --b runs/run-B
 # {"comparable": true, "incomparable_reasons": [], "stages": {...}}
