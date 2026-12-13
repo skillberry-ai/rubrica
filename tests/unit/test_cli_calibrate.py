@@ -963,7 +963,7 @@ def test_an_out_that_names_a_pack_file_is_refused_with_2(tmp_path, capsys, monke
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert f"--out {out} is the --pack directory {root} or a path in it" in captured.err
     assert (root / "target.json").read_bytes() == before
     assert not (d / "calibration.json").exists()
 
@@ -980,7 +980,7 @@ def test_an_out_that_names_a_pack_file_in_another_case_is_refused_with_2(tmp_pat
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert f"--out {out} is the --pack directory {root} or a path in it" in captured.err
     assert (root / "target.json").read_bytes() == before
 
 
@@ -994,7 +994,7 @@ def test_an_out_that_names_a_new_file_in_the_pack_is_refused_with_2(tmp_path, ca
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert f"--out {out} is the --pack directory {root} or a path in it" in captured.err
     assert not out.exists()
     assert sorted(path.name for path in root.iterdir()) == before
     assert not (d / "calibration.json").exists()
@@ -1007,7 +1007,7 @@ def test_an_out_that_is_the_pack_directory_is_refused_with_2(tmp_path, capsys):
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert f"--out {root} names the --pack directory {root} or a path in it" in captured.err
+    assert f"--out {root} is the --pack directory {root} or a path in it" in captured.err
     assert (root / "target.json").is_file()
 
 
@@ -1020,7 +1020,7 @@ def test_an_out_in_a_pack_that_does_not_exist_is_refused_with_2(tmp_path, capsys
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert f"--out {out} is the --pack directory {root} or a path in it" in captured.err
     assert not root.exists()
 
 
@@ -1032,6 +1032,52 @@ def test_a_default_out_in_the_pack_directory_is_refused_with_2(tmp_path, capsys)
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    want = f"the default --out {d / 'calibration.json'} names the --pack directory {root}"
+    want = f"the default --out {d / 'calibration.json'} is the --pack directory {root}"
     assert want in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+def test_an_out_in_the_pack_through_its_real_path_is_refused_with_2(tmp_path, capsys):
+    """--pack is a link to the pack, and --out names a pack file by its real path."""
+    root = copy_toy_pack(tmp_path / "pack")
+    link = tmp_path / "link-to-pack"
+    link.symlink_to(root)
+    d = _task_dir(tmp_path)
+    before = (root / "target.json").read_bytes()
+    out = root / "target.json"
+    code = _run(link, d, "--out", str(out))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} is the --pack directory {link} or a path in it" in captured.err
+    assert (root / "target.json").read_bytes() == before
+    assert not (d / "calibration.json").exists()
+
+
+def test_an_out_under_a_regular_file_runs_the_gate_then_is_2(tmp_path, capsys, monkeypatch):
+    """No older verdict can be under a file, so the run goes on, and the write fails.
+
+    The gate runs first: the parent is found to be a file only when the verdict
+    is written.
+    """
+    ran = []
+    real_calibrate = rubrica.cli.calibrate
+
+    def spy(*args):
+        ran.append(True)
+        return real_calibrate(*args)
+
+    monkeypatch.setattr(rubrica.cli, "calibrate", spy)
+    d = _task_dir(tmp_path)
+    parent = tmp_path / "a-file"
+    parent.write_text("keep\n", encoding="utf-8")
+    out = parent / "verdict.json"
+    code = _run(TOY_PACK, d, "--out", str(out))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert ran == [True]
+    assert f"could not write the verdict to {out}: " in captured.err
+    assert parent.read_text(encoding="utf-8") == "keep\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a-file", "task"]
     assert not (d / "calibration.json").exists()

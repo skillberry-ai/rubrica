@@ -735,17 +735,26 @@ def _calibrate(args: argparse.Namespace) -> int:
 
 
 def _directory(raw: str, flag: str) -> Path:
-    """-> `raw` as a Path. A UsageError when it is blank or names no directory.
+    """-> `raw` as a Path. A UsageError when it names no directory.
 
-    Blank first, for _refuse_blank's reason: Path("") is the current folder,
-    which is a directory, so a blank --task-dir from an unset shell variable
-    would calibrate and write into whatever folder the caller is in.
+    _calibrate, the only caller, refuses a blank value before this runs, for
+    _refuse_blank's reason: Path("") is the current folder, which is a
+    directory, so a blank --task-dir from an unset shell variable would
+    calibrate and write into whatever folder the caller is in.
     """
-    _refuse_blank(flag, raw)
     path = Path(raw)
     if not path.is_dir():
         raise UsageError(f"{flag} {raw} is not a directory")
     return path
+
+
+def _out_named(raw: str | None, out: Path) -> str:
+    """-> how a refusal names --out: the flag as given, or the default path.
+
+    With no --out the default is the one named, so the message does not credit
+    the caller with a flag they never passed.
+    """
+    return f"--out {raw}" if raw is not None else f"the default --out {out}"
 
 
 def _refuse_task_file(raw: str | None, out: Path, task_dir: Path) -> None:
@@ -769,11 +778,9 @@ def _refuse_task_file(raw: str | None, out: Path, task_dir: Path) -> None:
             except OSError:
                 same = False
         if same:
-            # With no --out the default is the one named, so the message does
-            # not credit the caller with a flag they never passed.
-            named = f"--out {raw}" if raw is not None else f"the default --out {out}"
             raise UsageError(
-                f"{named} is the task file {name} in --task-dir, so the verdict does not replace it"
+                f"{_out_named(raw, out)} is the task file {name} in --task-dir, "
+                "so the verdict does not replace it"
             )
 
 
@@ -804,9 +811,8 @@ def _refuse_in_pack(raw: str | None, out: Path, pack: str) -> None:
             if inside:
                 break
     if inside:
-        named = f"--out {raw}" if raw is not None else f"the default --out {out}"
         raise UsageError(
-            f"{named} names the --pack directory {pack} or a path in it, "
+            f"{_out_named(raw, out)} is the --pack directory {pack} or a path in it, "
             "so the verdict does not go there"
         )
 

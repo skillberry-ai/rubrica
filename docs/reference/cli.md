@@ -358,27 +358,27 @@ task yet.
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
 | An `--out` that cannot be removed: a file there that this user cannot delete, or a folder on the way that this user cannot search | 2, naming the file. The gate does not run. |
 
-`--out`, the two directories, the pack and the task files are checked before
-the gate runs, in that order. Only an `--out` that cannot be written is found
-after the gate, when the verdict is written. All four task files are read
-before any finding is printed, so one repair can fix every file at once. The
-findings are sorted by file, then by pointer, then by layer, and then by
-message. Each finding is printed on one line: every run of whitespace in its
-message, newlines included, becomes one space. A pack's exception text can
-hold a newline, and the verdict keeps that text as it was.
+The blank flags, `--out`, the two directories, the pack and the task files
+are checked before the gate runs, in that order. Only an `--out` that cannot
+be written is found after the gate, when the verdict is written. All four task
+files are read before any finding is printed, so one repair can fix every file
+at once. The findings are sorted by file, then by pointer, then by layer, and
+then by message. Each finding is printed on one line: every run of whitespace
+in its message, newlines included, becomes one space. A pack's exception text
+can hold a newline, and the verdict keeps that text as it was.
 
 The verdict is written to a temporary file beside `--out` and then moved into
 place, so a reader finds a whole verdict or none. A symlink at `--out` is
 refused even when it points to a regular file, so neither the link nor its
 target is changed. `--out` is checked by its path alone, so it needs no
 directory to exist. Once it passes, an older verdict there is removed, before
-`--pack` and `--task-dir` are checked and before the pack or any task file is
-read. So a run that is refused after that, for example for a `--pack` that is
-not a directory, leaves no verdict. Only a run refused for the flags
-themselves stops before the removal and leaves an older verdict in place: a
-blank flag, an `--outcome-class` that is not one of the three, or a refused
-`--out`. So read the exit code, not the file, to learn whether this run
-passed.
+`--pack` and `--task-dir` are checked to be directories and before the pack or
+any task file is read. So a run that is refused after that, for example for a
+`--pack` that is not a directory, leaves no verdict. Only a run refused for the
+flags themselves stops before the removal and leaves an older verdict in place:
+any argparse error (such as a missing flag, or an `--outcome-class` that is not
+listed above), a blank flag, or a refused `--out`. So read the exit code, not
+the file, to learn whether this run passed.
 
 The pack is code. `calibrate` runs it in the `calibrate` process, with your
 rights. Name only a pack that a person has reviewed; see
