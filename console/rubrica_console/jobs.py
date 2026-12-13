@@ -199,6 +199,19 @@ class _Stop(Exception):
         self.message = message
 
 
+def _close_entries(job: Job, status: str) -> None:
+    """Give every entry still queued or running `status`; a finished one keeps its own.
+
+    Entries get their status at the end of the code that added them, so a raise in
+    between (`_cli`'s Popen, a chain's `_run_recipe`) or a console restart once left
+    them reading "running" forever on a job that had ended. Closing them where the
+    job closes covers every raise site at once.
+    """
+    for entry in job.entries:
+        if entry.status in _ACTIVE:
+            entry.status = status
+
+
 @dataclass
 class Member:
     id: str
@@ -752,6 +765,7 @@ class Console:
                 for member in job.members.values():
                     if member.status in _ACTIVE:
                         member.status = INTERRUPTED
+                _close_entries(job, INTERRUPTED)
             self._jobs[job.id] = job
             # Best effort: the in-memory INTERRUPTED mark is what the page and a
             # resume read this session, so a failed save must not stop startup.
@@ -1579,6 +1593,9 @@ class Console:
         has already set the final status and `ended` in memory, which is what unlocks
         the run; a raise here would kill a worker thread for nothing.
         """
+        # A job that succeeded but left an entry open ended that entry by some path
+        # that never set it (a raise between append and status), so it reads HALTED.
+        _close_entries(job, HALTED if job.status == SUCCEEDED else job.status)
         job.message = _with_note(job.message, self._save(job, "this job's record"))
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:

@@ -763,6 +763,57 @@ def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, mo
     console.wait(job.id, timeout=20)
 
 
+def test_a_restart_closes_entries_left_running(tmp_path, fake, intake_run):
+    # The loader once marked the job and its members INTERRUPTED but not its entries,
+    # so a step entry saved as running read "running" forever, on disk too.
+    name = intake_run.root.name
+    jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
+    jobs_dir.mkdir(parents=True)
+    record = _record("j1", name)
+    record["entries"] = [
+        {"label": "done", "status": "succeeded", "exit": 0, "log": ""},
+        {"label": "step: Extract", "status": "running", "exit": None, "log": ""},
+        {"label": "validate", "status": "queued", "exit": None, "log": ""},
+    ]
+    (jobs_dir / "j1.json").write_text(json.dumps(record), encoding="utf-8")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    want = [SUCCEEDED, INTERRUPTED, INTERRUPTED]
+    assert [e.status for e in console.job("j1").entries] == want
+    saved = json.loads((jobs_dir / "j1.json").read_text(encoding="utf-8"))
+    assert [e["status"] for e in saved["entries"]] == want
+
+
+def test_a_human_action_whose_command_will_not_start_closes_its_entry(tmp_path, fake):
+    # `_cli` sets its entry's status only after Popen; a Popen that raised once left
+    # the entry "running" on a job that had ended HALTED.
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    console.rubrica_argv = ["/nonexistent-rubrica"]
+    job = console.decide(run.root.name, "a note")
+    assert job.status == HALTED
+    assert job.entries and [e.status for e in job.entries] == [HALTED]
+
+
+def test_a_chain_whose_recipe_raises_closes_its_step_marker(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # `_run_recipe` catches only `_Stop`, so any other error skipped the line that
+    # gives the chain's `step: ...` marker its status.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    from rubrica_console.jobs import Entry
+
+    def boom(job, step, opts, *, repair=False):
+        job.entries.append(Entry("earlier", status=SUCCEEDED))
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(console, "_run_recipe", boom)
+    job = _settle(console, console.run_to_gate(intake_run.root.name, OPTS).id)
+    assert job.status == HALTED
+    labels = [(e.label, e.status) for e in job.entries]
+    assert labels[0][0].startswith("step: ") and labels[0][1] == HALTED, labels
+    assert labels[1] == ("earlier", SUCCEEDED)
+
+
 def test_one_job_at_a_time_per_run(tmp_path, fake, intake_run, monkeypatch):
     monkeypatch.setenv("FAKE_SLEEP", "2")
     console = _console(tmp_path, intake_run.root.parent, fake)
