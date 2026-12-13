@@ -870,7 +870,11 @@ fi
 if [ -n "$SLICE" ] && { [ "$STAGE" = "challenge" ] || [ "$STAGE" = "instantiate" ]; }; then
   # First line: this member's superseded folder. Then one line per own output.
   # From RunPaths, so the folder and the output paths have one definition each.
-  mapfile -t OWN < <("$REPO/.venv/bin/python" -c '
+  # Captured into a variable first, then split: `mapfile ... || {}` never takes
+  # its `||` branch, because mapfile returns 0 whatever the command feeding it
+  # does (the T-211 write-scope bug, measured), so a failed lookup has to be
+  # caught on the command substitution itself.
+  OWN_OUT=$("$REPO/.venv/bin/python" -c '
 import sys
 from rubrica.paths import RunPaths
 run, stage, sid = RunPaths(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -881,10 +885,15 @@ else:
     outs = [run.seed(sid), run.expected(sid), run.rationale(sid)]
 for p in outs:
     print(p)
-' "$RUN" "$STAGE" "$SLICE") && [ "${#OWN[@]}" -gt 1 ] || {
+' "$RUN" "$STAGE" "$SLICE") || {
     echo "error: could not resolve $STAGE $SLICE's own output paths" >&2
     exit 2
   }
+  mapfile -t OWN <<<"$OWN_OUT"
+  if [ "${#OWN[@]}" -le 1 ]; then
+    echo "error: could not resolve $STAGE $SLICE's own output paths" >&2
+    exit 2
+  fi
   SUPERSEDED_BASE=${OWN[0]}
   EXISTING=()
   for f in "${OWN[@]:1}"; do
