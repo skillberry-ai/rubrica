@@ -1904,8 +1904,9 @@ class Console:
         notes = {key: _spec_text(spec, key) for key in ("objective_note", "scope_note")}
         corpus = _spec_paths(spec, "corpus")
         excludes = _spec_paths(spec, "exclude")
-        for key in ("extra_exclude", "seed_files", "inputs"):
-            _spec_paths(spec, key)
+        more_paths = {
+            key: _spec_paths(spec, key) for key in ("extra_exclude", "seed_files", "inputs")
+        }
         selection = spec.get("selection")
         if _blank(selection):
             selection = None
@@ -1981,8 +1982,30 @@ class Console:
             # Kept beside the run's console records, so the same inputs can be run
             # again later without picking them again. Outside the run, like every
             # console record: the run's own contract says nothing of the console.
-            keep = {k: v for k, v in spec.items() if k != "selection"}
-            keep["selection"] = selection
+            # What is saved is the checked values, not the request body: the raw body
+            # once stored nulls and untrimmed text, so run_spec warned "ignored" on
+            # every read and the form came back with " toy ". Keys are drawn from
+            # _SPEC_SHAPES, the shape run_spec checks on load, so a key create_run
+            # does not know is never saved, and a blank value is left out.
+            checked = {
+                "mode": mode,
+                "target_name": target,
+                "target_interface": interface,
+                "objective": objective,
+                **notes,
+                "corpus": corpus,
+                "exclude": excludes,
+                **more_paths,
+                # A number, as a derived spec carries it; `limits` holds the digits
+                # the command line is given.
+                **{key: int(value) for key, value in limits.items()},
+                "selection": selection,
+            }
+            keep = {
+                key: checked[key]
+                for key in _SPEC_SHAPES
+                if not _blank(checked.get(key)) and checked.get(key) != []
+            }
             state = self._state(name)
             # Atomic, so a crash mid-write cannot leave a cut-short file that
             # run_spec would silently pass over for the derived spec.

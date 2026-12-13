@@ -1409,7 +1409,7 @@ def test_create_run_refuses_a_wrong_typed_field_by_name_and_writes_nothing(
     assert list((tmp_path / "lab").rglob("spec.json")) == []
 
 
-def test_create_run_trims_strings_and_treats_null_and_empty_as_blank(tmp_path, fake):
+def test_create_run_trims_strings_and_treats_null_and_empty_as_blank(tmp_path, fake, capsys):
     toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
     console = _console(tmp_path, tmp_path / "runs", fake)
     name, _, _ = console.create_run(
@@ -1424,6 +1424,7 @@ def test_create_run_trims_strings_and_treats_null_and_empty_as_blank(tmp_path, f
             "exclude": None,
             "selection": None,
             "max_rounds": "",
+            "unknown": {"not": "checked"},
         }
     )
     request = json.loads(console.run_paths(name).catalogue.read_text())["request"]
@@ -1431,7 +1432,23 @@ def test_create_run_trims_strings_and_treats_null_and_empty_as_blank(tmp_path, f
     assert request["objective"] == "breadth"
     assert request["scope_note"] == "the api"
     assert "objective_note" not in request
-    assert console.run_spec(name)["selection"] is None
+    # spec.json holds the checked values, not the body: the raw body once stored
+    # nulls and " toy ", and run_spec then warned "ignored" on every read.
+    saved = json.loads((console._state(name).home / "spec.json").read_text())
+    assert saved == {
+        "mode": "survey",
+        "target_name": "toy",
+        "target_interface": "http",
+        "objective": "breadth",
+        "scope_note": "the api",
+        "corpus": [str(toy)],
+    }
+    assert None not in saved.values() and set(saved) <= set(jobs_mod._SPEC_SHAPES)
+    assert all(jobs_mod._SPEC_SHAPES[k](v) for k, v in saved.items())
+    capsys.readouterr()
+    spec = console.run_spec(name)
+    assert capsys.readouterr().err == ""
+    assert spec["source"] == "console" and spec.get("selection") is None
 
 
 @pytest.mark.parametrize("note", [["a"], 5, {"n": 1}], ids=repr)
@@ -1651,9 +1668,13 @@ def test_a_failed_spec_save_leaves_the_old_spec_and_no_temp_file(
     done = types.SimpleNamespace(returncode=0, stdout=f"{console.runs_dir / name}\n", stderr="")
     monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **k: done)
     if failure == "unserialisable":
-        # A key create_run does not read is saved as sent, so it can still fail
-        # the save; a bad selection is now refused before survey ever runs.
-        again, expected = {**spec, "other": object()}, TypeError
+        # Every saved value is checked first, so no request can make one that will
+        # not serialise; the serialiser is made to fail instead.
+        def unserialisable(_payload):
+            raise TypeError("not serialisable")
+
+        monkeypatch.setattr("rubrica.artifacts.canonical_bytes", unserialisable)
+        again, expected = spec, TypeError
     else:
 
         def refuse(*_a, **_k):
