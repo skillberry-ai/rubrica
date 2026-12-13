@@ -246,25 +246,52 @@ _FROM_SCRATCH = (
 )
 
 
+def _keep_earlier(ran: dict | None, whose: str) -> str:
+    """The other way on: the values `whose` members used, named when they are known."""
+    if ran:
+        return (
+            f"Otherwise use {ran['model']} at {ran['effort']} effort and the skill file "
+            f"{whose} used."
+        )
+    return f"Otherwise use the model, effort and skill file {whose} used."
+
+
 def _restart_from_round_one(stage: str, ran: dict | None) -> str:
-    """The way out when `stage`'s earlier rounds hold members (T-235).
+    """The way out when `stage`'s count holds every round's parts (T-235, T-236).
 
     `_FROM_SCRATCH` asks to move this step's outputs aside, but a later round's
-    propose or score also counts every earlier round's parts, so following it brings
-    the same refusal back. Switching means emptying every round and starting over.
+    propose or score also counts every earlier round's parts, and the followup's
+    reject re-scores against every round's score part while writing no outputs of
+    its own, so following it brings the same refusal back. Switching means emptying
+    every round and starting over.
     """
-    keep = (
-        f"Otherwise use {ran['model']} at {ran['effort']} effort and the skill file "
-        "the earlier rounds used."
-        if ran
-        else "Otherwise use the model, effort and skill file the earlier rounds used."
-    )
     return (
-        f"{stage} is recorded once for all rounds, so moving only this round's outputs "
-        "aside does not help: the earlier rounds' parts still count. To dispatch with "
+        f"{stage} is recorded once for all rounds, so moving only one round's outputs "
+        "aside does not help: every round's parts still count. To dispatch with "
         "something else, move every round's propose parts (02-scenarios/round-N/) and "
         "score parts (03-score/round-N.json) aside, then start the loop again from "
-        f"scratch at round 1. {keep}"
+        f"scratch at round 1. {_keep_earlier(ran, 'the earlier rounds')}"
+    )
+
+
+# Where each stage the followup re-seeds keeps its members' outputs.
+_RESEED_OUTPUTS = {"instantiate": "04-instances/", "challenge": "05-verdicts/"}
+
+
+def _from_scratch_in(stage: str, step_title: str, ran: dict | None) -> str:
+    """The way out when the followup's re-seed is refused for `stage` (T-236).
+
+    The followup writes no outputs of its own, so `_FROM_SCRATCH`'s "run the step
+    from scratch" pointed at a step with nothing to move aside: the members that
+    count are `stage`'s, written by `stage`'s own step, so that is the step to name.
+    """
+    return (
+        f"The followup step writes no outputs of its own, so running it from scratch "
+        f"does not help: the {stage} members on disk were written by the "
+        f'"{step_title}" step. To dispatch {stage} with something else, move '
+        f"{_RESEED_OUTPUTS[stage]} aside (or delete it), then Run "
+        f'"{step_title}" from scratch, so every {stage} member is dispatched again '
+        f"with one model, effort and skill. {_keep_earlier(ran, 'the earlier members')}"
     )
 
 
@@ -1104,8 +1131,15 @@ class Console:
             # replace let a second model through then, and left the ledger's
             # `dispatched` saying B beside a manifest saying A.
             done = own.members_done if own else []
+            # `own` is the step that wrote these members: the way out names it, not
+            # the followup, whose own outputs are none (T-236).
             conflict = self._resume_conflict(
-                name, stage, f"{step.title} (re-dispatching {stage})", done, opts
+                name,
+                stage,
+                f"{step.title} (re-dispatching {stage})",
+                done,
+                opts,
+                reseed_from=own.title if own else stage,
             )
             if conflict:
                 return conflict
@@ -1135,7 +1169,12 @@ class Console:
     def _score_conflict(self, name: str, title: str, opts: Options) -> str | None:
         """Why re-scoring for rejects with `opts` would mix `score`'s record, or None."""
         parts = [f"round-{r}" for r in self.run_paths(name).score_part_rounds()]
-        return self._resume_conflict(name, "score", f"{title} (re-dispatching score)", parts, opts)
+        # Every round's part counts and the followup writes none of its own, so moving
+        # "its outputs" aside cannot clear this: the way out is the restart from round
+        # 1, even in a one-round run (T-236). With no part on disk there is no refusal.
+        return self._resume_conflict(
+            name, "score", f"{title} (re-dispatching score)", parts, opts, other_round=True
+        )
 
     def _resume_conflict(
         self,
@@ -1146,6 +1185,7 @@ class Console:
         opts: Options,
         *,
         other_round: bool = False,
+        reseed_from: str | None = None,
     ) -> str | None:
         """Why dispatching more of `stage`'s members with `opts` would mix it, or None.
 
@@ -1164,8 +1204,16 @@ class Console:
             saved_digest = state.data["skill_digests"].get(stage)
         earlier = f"{len(members_done)} {stage} member(s) already on disk"
         # `other_round` is True for a later round's propose or score whose count holds
-        # another round's parts: there `_FROM_SCRATCH` would loop back here (T-235).
-        way_out = _restart_from_round_one(stage, ran) if other_round else _FROM_SCRATCH
+        # another round's parts, and for the followup's reject, which counts every
+        # round's score part: there `_FROM_SCRATCH` would loop back here (T-235,
+        # T-236). `reseed_from` is the title of the step that wrote `stage`'s members
+        # when the followup re-seeds them: the followup has no outputs to move aside.
+        if other_round:
+            way_out = _restart_from_round_one(stage, ran)
+        elif reseed_from is not None:
+            way_out = _from_scratch_in(stage, reseed_from, ran)
+        else:
+            way_out = _FROM_SCRATCH
         if ran is None:
             return (
                 f"{title}: {earlier} came from a dispatch whose model and effort are "

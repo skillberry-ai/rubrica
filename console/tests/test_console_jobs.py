@@ -2163,7 +2163,10 @@ def test_a_reject_only_followup_is_held_to_scores_earlier_model(tmp_path, fake):
         console.run_step(name, "followup", OTHER)
     message = str(refused.value)
     assert "score" in message and "other-model" in message and "test-model" in message
-    assert "from scratch" in message
+    # T-236: the way out is the restart from round 1, not this step's outputs, which
+    # the followup has none of -- even in this one-round run.
+    assert "round 1" in message and "03-score/round-N.json" in message
+    assert _OLD_ADVICE not in message
     assert _calls(fake) == []
     _assert_ledger_matches_manifest(console, run, name, ("score",))
     job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
@@ -2342,6 +2345,85 @@ def test_following_the_round_one_restart_lets_another_model_run(tmp_path, fake):
         "model": "other-model",
         "effort": "high",
     }
+
+
+def _reject_run(tmp_path, fake):
+    """A finished one-round run with one instance marked reject and score saved."""
+    run = build_toy_run(tmp_path / "runs")
+    _verdicts_to(run, {run.scenario_ids_with_instances()[1]: "reject"})
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    _record_as(console, run, name, "score", OPTS)
+    return run, console, name
+
+
+def test_a_followup_rejects_refusal_names_the_restart_from_round_one(tmp_path, fake):
+    """T-236: the reject's refusal said to move the step's outputs aside, but the
+    followup writes none and every round's score part counts, so the advice looped."""
+    run, console, name = _reject_run(tmp_path, fake)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "re-dispatching score" in message and "other-model" in message
+    assert _OLD_ADVICE not in message
+    assert message.endswith(
+        jobs_mod._restart_from_round_one("score", {"model": "test-model", "effort": "medium"})
+    )
+    assert "Otherwise use test-model at medium effort" in message
+    assert _calls(fake) == []
+
+
+def test_the_in_job_reject_recheck_halts_naming_the_restart_from_round_one(tmp_path, fake):
+    run, console, name = _reject_run(tmp_path, fake)
+    step = pipeline.find(console.steps(name), "followup")
+    job = console._new_job(name, step, OTHER, repair=False)
+    op = {"op": "followup", "reseed": [], "reject": [], "round": 1}
+    with pytest.raises(jobs_mod._Stop) as stopped:
+        console._followup(job, run, op, OTHER)
+    assert stopped.value.status == HALTED
+    reason = stopped.value.message
+    assert "re-dispatching score" in reason and "other-model" in reason
+    assert _OLD_ADVICE not in reason
+    assert "round 1" in reason and "Otherwise use test-model at medium effort" in reason
+    assert _calls(fake) == []
+
+
+def test_following_the_reject_advice_clears_the_refusal(tmp_path, fake):
+    run, console, name = _reject_run(tmp_path, fake)
+    step = pipeline.find(console.steps(name), "followup")
+    assert console._dispatch_conflict(name, step, OTHER)
+    # The advice, followed: every round's propose and score parts moved aside.
+    shutil.move(run.scenario_parts_dir, tmp_path / "set-aside-scenarios")
+    shutil.move(run.score_parts_dir, tmp_path / "set-aside-score")
+    assert console._dispatch_conflict(name, step, OTHER) is None
+    assert console._score_conflict(name, step.title, OTHER) is None
+
+
+def test_a_followup_reseeds_refusal_names_the_stage_step_to_run_from_scratch(tmp_path, fake):
+    """T-236: "run the step from scratch" named the followup, which writes nothing;
+    the outputs that count are instantiate's (or challenge's), from its own step."""
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    steps = console.steps(name)
+    inst = pipeline.find(steps, "instantiate").title
+    chal = pipeline.find(steps, "challenge").title
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "re-dispatching instantiate" in message
+    assert _OLD_ADVICE not in message
+    assert f'Run "{inst}" from scratch' in message and "04-instances/" in message
+    assert "Otherwise use test-model at medium effort" in message
+    # Instantiate moved to the other model: challenge is refused, naming its own step.
+    state = console._state(name)
+    with console._lock:
+        state.data["dispatched"]["instantiate"] = {"model": "other-model", "effort": "high"}
+        state.save()
+    with pytest.raises(ConsoleError) as second:
+        console.run_step(name, "followup", OTHER)
+    message = str(second.value)
+    assert "re-dispatching challenge" in message
+    assert f'Run "{chal}" from scratch' in message and "05-verdicts/" in message
+    assert _calls(fake) == []
 
 
 # -- the console's own credentials ---------------------------------------------------

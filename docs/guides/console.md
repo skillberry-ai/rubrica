@@ -131,7 +131,14 @@ action, and each command's log.
   **Act on re-seed and reject verdicts**: a re-seed re-dispatches instantiate and
   challenge members (even when every instance is re-seeded, since the follow-up
   does not re-record those stages), and a reject re-dispatches score, so it must use the model, effort and skill each of those stages used
-  before. Otherwise it is refused up front, naming the stage.
+  before. Otherwise it is refused up front, naming the stage. That step writes no
+  outputs of its own, so running it from scratch never clears the refusal. For a
+  reject, score's parts in every round count, even in a one-round run: to switch,
+  move every round's `02-scenarios/round-N/` and `03-score/round-N.json` aside and
+  start again from round 1. For a re-seed, move that stage's outputs aside
+  (`04-instances/` for instantiate, `05-verdicts/` for challenge) and run that
+  stage's own step from scratch; the refusal names the step. Either refusal also
+  names the values used before, as the other way on.
 - At most `--max-parallel` dispatches (default 3) run at once, across every run the
   console drives. Three is the cap `rb-orchestrate` uses for the shared gateway.
 - **Cancel** stops a job's running dispatches. Its finished members stay on disk.
@@ -187,7 +194,11 @@ A check that exits 1 marks the step **failed** and keeps its findings. Then:
   with, dispatches every member, and records the new model. For propose and score
   in round 2 or later, this round's outputs are not enough: move every round's
   `02-scenarios/round-N/` and `03-score/round-N.json` aside and start again from
-  round 1, since those stages are recorded once for all rounds.
+  round 1, since those stages are recorded once for all rounds. The same restart
+  is how a reject on **Act on re-seed and reject verdicts** gets a new score
+  model. That step has no outputs to move aside, so a re-seed with a new model
+  means running **Build a test instance for each active scenario** (or
+  **Challenge each instance**) from scratch first.
 
 A code step (a seal, for instance) offers no repair: its findings name an
 artifact an earlier stage wrote, which is where the fix belongs.
