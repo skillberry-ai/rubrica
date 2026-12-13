@@ -49,6 +49,7 @@ TASK = "task.json"
 # The score fields of a probe entry. Each is null on a probe that was not scored.
 NUMBERS = ("score", "completion", "validity", "facts")
 REFUSED = "the pack's parser returned a graph the verifier refuses"
+ECHO_REFUSED = "the pack's echo in render_echo.py returned a graph the verifier refuses"
 
 Finding = tuple[str, str]
 
@@ -179,8 +180,9 @@ class _Gate:
     def _build(self, entry: dict, make: Callable[[], dict], blame: str) -> dict | None:
         """-> the probe's parsed graph, or None, with the reason and the findings recorded.
 
-        A pack function that raises, and a probe that cannot be built, blame
-        task.json. A parsed graph the verifier refuses blames `blame`.
+        A pack function that raises, a probe that cannot be built, and an echo
+        graph the verifier refuses blame task.json. A parsed graph the verifier
+        refuses blames `blame`.
         """
         name = entry["name"]
         try:
@@ -189,12 +191,19 @@ class _Gate:
             entry["reason"] = str(exc)
             self.findings.append((TASK, f"{name}: {exc}"))
             return None
+        except _EchoRefused as exc:
+            self._refused(entry, ECHO_REFUSED, exc.problems, TASK)
+            return None
         problems = va.graph_problems(parsed, self.ctx.target)
         if problems:
-            entry["reason"] = f"{REFUSED}: {'; '.join(problems)}"
-            self.findings += [(blame, f"{name}: {REFUSED}: {problem}") for problem in problems]
+            self._refused(entry, REFUSED, problems, blame)
             return None
         return parsed
+
+    def _refused(self, entry: dict, what: str, problems: list[str], blame: str) -> None:
+        """Record the reason, and one finding per problem against `blame`, for a refused graph."""
+        entry["reason"] = f"{what}: {'; '.join(problems)}"
+        self.findings += [(blame, f"{entry['name']}: {what}: {problem}") for problem in problems]
 
     def _score(self, entry: dict, parsed: dict) -> None:
         verdict = va.score_graph(parsed, self.ctx.target, self.task)
@@ -270,7 +279,17 @@ class _Gate:
         return None
 
     def _echo(self) -> dict:
-        return probes.round_trip(self.ctx.pack.echo(self.ctx.seed), self.ctx)
+        """-> the round trip of the pack's echo graph, which is checked before render sees it.
+
+        A graph the verifier refuses is not rendered. Measured before this
+        check: an echo that returned {} made render raise KeyError, and the
+        finding named render, which sends the reader to the wrong file.
+        """
+        graph = self.ctx.pack.echo(self.ctx.seed)
+        problems = va.graph_problems(graph, self.ctx.target)
+        if problems:
+            raise _EchoRefused(problems)
+        return probes.round_trip(graph, self.ctx)
 
     def _fabricate(self, base: dict) -> dict:
         """-> `base` with each forbidden assertion made true, in the task's order."""
@@ -291,6 +310,14 @@ class _Gate:
 
 class _PackRaised(Exception):
     """A function of the pack raised. The message names the function and the exception."""
+
+
+class _EchoRefused(Exception):
+    """The pack's echo returned a graph the verifier refuses. `problems` says why."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
 
 
 def _guarded(pack: Pack) -> Pack:

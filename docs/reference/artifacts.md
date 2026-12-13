@@ -1351,7 +1351,9 @@ A probe must have the effect it was built for, after the parse. A
 `wrong_<id>` that does not make `<id>` false is a finding, and so is a
 `fabricate` that does not make every forbidden assertion true. A probe that
 cannot be built is a finding with its reason, and so is a probe for which a
-pack function raised. A skipped probe is not a finding. When `reference_a`
+pack function raised. An `echo` graph that the verifier refuses is checked
+before it is rendered: each problem is a finding that names `render_echo.py`.
+A skipped probe is not a finding. When `reference_a`
 does not come back through the pack, `mute`, `fabricate` and every
 `wrong_<id>` are not built. They add no finding of their own, because
 `reference_a`'s finding already says why.

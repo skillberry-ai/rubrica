@@ -361,6 +361,30 @@ def test_echo_is_skipped_without_render_echo(tmp_path):
     assert "render_echo.py" in _skipped_echo(verdict)
 
 
+def test_an_echo_graph_the_verifier_refuses_is_an_echo_finding(tmp_path):
+    """This copy's echo returns {}, and render is not called on it.
+
+    Measured before the echo graph was checked: the finding was "echo: the
+    pack's render raised KeyError: 'records'", which sends a reader to
+    render_output.py and not to render_echo.py.
+    """
+    root = copy_toy_pack(tmp_path / "pack")
+    (root / "render_echo.py").write_text("def echo(seed):\n    return {}\n", encoding="utf-8")
+    verdict, findings = _calibrate(load_pack(root), tmp_path)
+    refused = "the pack's echo in render_echo.py returned a graph the verifier refuses"
+    problems = [
+        "record graph contract is None, not 'rubrica-graph/v1'",
+        "record graph records is not a list",
+        "record graph edges is not a list",
+        "record graph problems is not a list",
+        "record graph complete is not a boolean",
+    ]
+    assert findings == [("task.json", f"echo: {refused}: {problem}") for problem in problems]
+    echo = _probe(verdict, "echo")
+    assert echo["built"] is False
+    assert echo["reason"] == f"{refused}: {'; '.join(problems)}"
+
+
 def test_a_forbidden_differ_cannot_be_fabricated(toy_pack, tmp_path):
     f1 = fact("f1", kind="differ", a={"where": {"area": "docs"}}, b=STUDY)
     verdict, findings = _calibrate(toy_pack, tmp_path, t=_task(forbidden=(f1,)))
