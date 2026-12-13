@@ -93,9 +93,9 @@ def read_pack_target(root: Path) -> dict:
     """-> the target.json of the pack at `root`, checked, or a PackError naming the file.
 
     It checks what load_pack checks before load_pack imports anything: the pack
-    has its required files, and its target passes the verifier's target_problems,
-    the single_valued_edges check and target_extension_problems. It imports no
-    module of the pack.
+    has its required files, and its target passes this module's target_problems:
+    the verifier's target_problems, the single_valued_edges check and
+    target_extension_problems. It imports no module of the pack.
     """
     root = Path(root)
     _list_pack(root)
@@ -190,23 +190,35 @@ def _read_target(path: Path) -> dict:
         # limit, and it is no ValueError.
         raise PackError(f"{path} is not parseable JSON: {exc}") from exc
     try:
-        problems = va.target_problems(target)
+        problems = target_problems(target)
     except RecursionError as exc:
         # The verifier walks each enum's values to find a non-finite number, and
         # json.loads reads a list nested deeper than that walk can go.
         raise PackError(f"{path} is nested too deeply to check: {exc}") from exc
     if problems:
         raise PackError(f"{path}: {'; '.join(problems)}")
+    return target
+
+
+def target_problems(target: object) -> list[str]:
+    """-> the problems read_pack_target finds in a loaded target.json; [] when it has none.
+
+    It makes three checks, in this order, and gives the problems of the first
+    check that finds any: the verifier's target_problems, the single_valued_edges
+    check and target_extension_problems. The later checks read the target the
+    earlier ones accepted. It never raises, so check-refs can hold the run's copy
+    of a pack to the same checks that intake made.
+    """
+    problems = va.target_problems(target)
+    if problems:
+        return problems
     # The verifier ignores this key, since a target's keys are open, so nothing
     # downstream would notice a malformed one: a bare string would be iterated as
     # its characters and declare no real edge kind single-valued.
     single = target.get("single_valued_edges", [])
     if not (isinstance(single, list) and all(isinstance(kind, str) for kind in single)):
-        raise PackError(f"{path}: single_valued_edges is not a list of edge kinds")
-    problems = target_extension_problems(target)
-    if problems:
-        raise PackError(f"{path}: {'; '.join(problems)}")
-    return target
+        return ["single_valued_edges is not a list of edge kinds"]
+    return target_extension_problems(target)
 
 
 def target_extension_problems(target: dict) -> list[str]:

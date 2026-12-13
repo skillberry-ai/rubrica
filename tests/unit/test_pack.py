@@ -23,6 +23,7 @@ from rubrica.pack import (
     output_types,
     read_pack_target,
     target_extension_problems,
+    target_problems,
 )
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_artifact
@@ -390,6 +391,31 @@ def test_single_valued_edges_must_be_a_list_of_strings(tmp_path):
     reason = "target.json: single_valued_edges is not a list of edge kinds"
     with pytest.raises(PackError, match=re.escape(reason)):
         load_pack(root)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.update(contract="rubrica-target/v0"),
+        lambda t: t.update(single_valued_edges="blocks"),
+        lambda t: t.update(main_type="brief"),
+    ],
+    ids=["verifier", "single_valued_edges", "extension"],
+)
+def test_target_problems_is_what_read_pack_target_refuses(tmp_path, change):
+    """check-refs holds a run's copy to target_problems, so it must be intake's own check."""
+    assert target_problems(read_pack_target(TOY_PACK)) == []
+    root = copy_toy_pack(tmp_path / "pack")
+    target = _edit_target(root, change)
+    problems = target_problems(target)
+    assert problems
+    with pytest.raises(PackError) as raised:
+        read_pack_target(root)
+    assert str(raised.value) == f"{root / 'target.json'}: {'; '.join(problems)}"
+
+
+def test_target_problems_does_not_raise_on_a_target_that_is_not_an_object():
+    assert target_problems(["not", "a", "target"]) == ["the target is a list, not an object"]
 
 
 @pytest.mark.parametrize("read", [load_pack, read_pack_target])

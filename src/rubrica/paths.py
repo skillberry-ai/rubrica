@@ -298,6 +298,19 @@ class RunPaths:
         return self.root / "00-inputs"
 
     @property
+    def pack_dir(self) -> Path:
+        """The run's copy of its target pack, which intake makes when it is given one.
+
+        In the 00 band beside 00-inputs/, for the same reason: intake copies it,
+        and the manifest records the sha256 of each of its files.
+        """
+        return self.root / "00-pack"
+
+    @property
+    def pack_target(self) -> Path:
+        return self.pack_dir / "target.json"
+
+    @property
     def catalogue(self) -> Path:
         """Every candidate survey found, with one bounded digest each.
 

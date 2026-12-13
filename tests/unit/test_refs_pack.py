@@ -1,0 +1,204 @@
+"""refs.check_pack and refs.run_pack_target: the run's copy of its target pack.
+
+Intake copies the pack into 00-pack/ and records the sha256 of each file in the
+manifest's `pack` field. check_pack holds the copy to that record, and holds the
+copy's target.json to the checks intake made. run_pack_target gives the copy's
+target to code that needs it, or None, and never raises.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import UTC, datetime
+
+import pytest
+
+from rubrica.artifacts import read_json, sha256_of, write_json
+from rubrica.cli import main
+from rubrica.intake import intake
+from rubrica.paths import RunPaths
+from rubrica.refs import check_all, check_pack, run_pack_target
+from tests.artifact_graphs import TOY_PACK
+
+NOW = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
+
+_running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _run(tmp_path, *, pack=TOY_PACK) -> RunPaths:
+    source = tmp_path / "src" / "api.json"
+    source.parent.mkdir(parents=True)
+    source.write_text(json.dumps({"tools": []}), encoding="utf-8")
+    return intake(
+        inputs=[source],
+        runs_dir=tmp_path / "runs",
+        target_name="toy",
+        target_interface="files",
+        max_rounds=2,
+        max_scenarios=128,
+        now=NOW,
+        pack=pack,
+    )
+
+
+def _edit_copy_target(run: RunPaths, edit) -> None:
+    """Edit the copy's target.json, and record its new sha256 so only the target check fires."""
+    target = read_json(run.pack_target)
+    edit(target)
+    write_json(run.pack_target, target)
+    manifest = read_json(run.manifest)
+    manifest["pack"]["files"]["target.json"] = sha256_of(run.pack_target)
+    write_json(run.manifest, manifest)
+
+
+def _edit_file(run):
+    path = run.pack_dir / "render_output.py"
+    path.write_text(path.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    return path, "changed since intake"
+
+
+def _delete_file(run):
+    path = run.pack_dir / "render_echo.py"
+    path.unlink()
+    return path, "render_echo.py"
+
+
+def _extra_file(run):
+    path = run.pack_dir / "notes.txt"
+    path.write_text("a note", encoding="utf-8")
+    return path, "notes.txt"
+
+
+def _no_pack_field(run):
+    manifest = read_json(run.manifest)
+    del manifest["pack"]
+    write_json(run.manifest, manifest)
+    return run.pack_dir, "no pack"
+
+
+def _no_pack_dir(run):
+    for path in run.pack_dir.iterdir():
+        path.unlink()
+    run.pack_dir.rmdir()
+    return run.pack_dir, "no 00-pack"
+
+
+def _bad_role(run):
+    _edit_copy_target(run, lambda t: t["artifact_types"]["summary"].update(role="middle"))
+    return run.pack_target, "role 'middle'"
+
+
+def _bad_single_valued_edges(run):
+    _edit_copy_target(run, lambda t: t.update(single_valued_edges="blocks"))
+    return run.pack_target, "single_valued_edges"
+
+
+def _bad_contract(run):
+    _edit_copy_target(run, lambda t: t.update(contract="rubrica-target/v0"))
+    return run.pack_target, "contract"
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [
+        _edit_file,
+        _delete_file,
+        _extra_file,
+        _no_pack_field,
+        _no_pack_dir,
+        _bad_role,
+        _bad_single_valued_edges,
+        _bad_contract,
+    ],
+)
+def test_check_pack(tmp_path, breakage):
+    run = _run(tmp_path)
+    assert check_pack(run) == [], "the baseline this case is measured against"
+
+    named, words = breakage(run)
+
+    findings = check_pack(run)
+    assert [f.artifact for f in findings] == [named]
+    assert words in findings[0].message
+    assert findings[0].layer == "refs"
+    # check_all runs check_pack, so check-refs reports the same one finding.
+    assert check_all(run) == findings
+
+
+def test_check_pack_is_clean_on_a_run_without_a_pack(tmp_path):
+    run = _run(tmp_path, pack=None)
+    assert check_pack(run) == []
+    assert check_all(run) == []
+
+
+def test_check_pack_ignores_a_bytecode_cache_in_the_copy(tmp_path):
+    """Python writes __pycache__/ beside a module it imports, so code that loads
+    the copy may leave one there. Intake refuses no such directory either."""
+    run = _run(tmp_path)
+    (run.pack_dir / "__pycache__").mkdir()
+    (run.pack_dir / "__pycache__" / "render_output.cpython-313.pyc").write_bytes(b"cache")
+    assert check_pack(run) == []
+
+
+def test_a_copy_target_that_does_not_parse_is_named_by_check_readable(tmp_path):
+    run = _run(tmp_path)
+    run.pack_target.write_text("{", encoding="utf-8")
+    findings = check_all(run)
+    assert [f.artifact for f in findings] == [run.pack_target]
+    assert "malformed JSON" in findings[0].message
+
+
+@pytest.mark.skipif(_running_as_root, reason="root reads a chmod 000 file")
+@pytest.mark.parametrize(
+    "name", ["target.json", "render_output.py", "."], ids=["target", "module", "directory"]
+)
+def test_check_refs_exits_2_on_an_unreadable_pack_copy(tmp_path, capsys, name):
+    run = _run(tmp_path)
+    path = run.pack_dir if name == "." else run.pack_dir / name
+    path.chmod(0o000)
+    try:
+        code = main(["check-refs", "--run", str(run.root)])
+    finally:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out.strip() == "", "a filesystem problem must not print a finding line"
+    assert captured.err.startswith("error: ")
+    assert str(path) in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_run_pack_target(tmp_path):
+    run = _run(tmp_path)
+    assert run_pack_target(run) == read_json(TOY_PACK / "target.json")
+
+    run_without = _run(tmp_path / "without", pack=None)
+    assert run_pack_target(run_without) is None
+
+    no_field = _run(tmp_path / "no-field")
+    _no_pack_field(no_field)
+    assert run_pack_target(no_field) is None
+
+    broken = _run(tmp_path / "broken")
+    broken.pack_target.write_text("{", encoding="utf-8")
+    assert run_pack_target(broken) is None
+
+    for breakage in (_bad_role, _bad_single_valued_edges, _bad_contract):
+        failing = _run(tmp_path / breakage.__name__)
+        breakage(failing)
+        assert run_pack_target(failing) is None, breakage.__name__
+
+
+@pytest.mark.skipif(_running_as_root, reason="root reads a chmod 000 file")
+def test_run_pack_target_never_raises(tmp_path):
+    run = _run(tmp_path)
+    run.pack_target.chmod(0o000)
+    try:
+        assert run_pack_target(run) is None
+    finally:
+        run.pack_target.chmod(0o644)
+    run.manifest.write_text("[", encoding="utf-8")
+    assert run_pack_target(run) is None
+    run.manifest.unlink()
+    assert run_pack_target(run) is None

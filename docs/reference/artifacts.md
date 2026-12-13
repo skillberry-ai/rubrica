@@ -22,7 +22,8 @@ input.
 
 Two entries follow theirs. The target pack is the code that writes and reads
 those documents for one target. `calibration` is the verdict `rubrica
-calibrate` writes for one artifact task. No stage writes either of them yet.
+calibrate` writes for one artifact task. No stage writes either of them yet,
+though `intake` copies a pack into a run.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -339,6 +340,7 @@ The run's identity: `run_id`, `target` (name and interface), the registered
 `max_scenarios`, and the optional `max_scenario_part_bytes` — absent means
 `rounds.DEFAULT_SCENARIO_PART_BYTES`), the optional `phase` block
 ([above](#the-phase-block-on-four-artifacts)) with the `deferred_count` `intake` adds,
+the optional `pack` field ([below](#the-manifests-pack-field)),
 and `stages` — one entry per stage that
 has actually run,
 recording the `model`, `effort`, and `skill_sha256` `record-stage` computed
@@ -384,6 +386,24 @@ came from inside a container file or from a projection — `container_sha256`
 + `json_pointer`, or `projection_id` + `source_candidate_ids`); a recorded
 `skill_sha256` that no longer matches the file on disk on re-inspection means
 the skill was edited after that stage ran — the hook working, not a defect.
+
+### The manifest's `pack` field
+
+`pack` is there only when `intake` was given a target pack (`--pack DIR`, on
+either intake path). It is `{"files": {<file name>: <sha256>}}`: one entry per
+file intake copied into `00-pack/`, hashed from the copy. The names are the
+pack's files ([below](#the-target-pack)), and it always has the three required
+ones. It sits at the manifest's top level and not under `target`, because
+`reconcile-seal` copies `target` into the world model's closed `target` object.
+A run with neither the field nor `00-pack/` has no pack, and that is not a
+finding.
+
+`refs.check_pack` holds the copy to the field, as `check_inputs` holds
+`00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
+missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
+run whose manifest has no `pack` field, and a copy's `target.json` that fails a
+check `intake` makes are each a finding that names the file. A file in
+`00-pack/` that cannot be read is exit 2.
 
 ## `claims`
 
@@ -1232,8 +1252,10 @@ NaN equals nothing, itself included, and would be scored wrongly.
 
 ## The target pack
 
-- **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`
-- **Written by:** a person. No stage writes it, and no run names one yet.
+- **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`;
+  `intake --pack DIR`, through `pack.read_pack_target`
+- **Written by:** a person. No stage writes it.
+- **Path:** anywhere outside a run; a run's copy is `00-pack/`
 
 One directory that holds everything specific to one target: its target
 document and the code that writes and reads its files. `calibrate` uses the
@@ -1386,6 +1408,15 @@ read, so a FIFO that no process writes to cannot hang the command.
 `pack.read_pack_target` makes the same checks on the directory and on
 `target.json`, and returns the target. It imports no module, so it runs none of
 the pack's code.
+
+`intake --pack DIR` copies a pack into the run as `00-pack/`, so a run holds
+the exact pack it was built with. It checks the pack first with
+`pack.read_pack_target`, so it runs no pack code, and it refuses a directory
+that holds any entry other than the files in the table and a `__pycache__`.
+It copies only those files, with `shutil.copyfile`, and records the sha256 of
+each copy in the manifest's [`pack` field](#the-manifests-pack-field). Code that
+checks a run reads only the copy's `target.json`, as JSON, and holds it to the
+checks `read_pack_target` makes (`pack.target_problems`).
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

@@ -1,0 +1,218 @@
+"""intake --pack: a target pack copied into the run as 00-pack/, its hashes in the manifest.
+
+Both intake paths take the pack. Intake checks it with pack.read_pack_target,
+which imports nothing, and it refuses a pack directory that holds any entry
+other than the pack's own files and __pycache__. A refused pack leaves nothing
+behind: no run on the --input path, and the run as it was on the --run path.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from rubrica import cli, intake, refs
+from rubrica.artifacts import read_json, sha256_of
+from rubrica.pack import OPTIONAL_FILES, PACK_FILES, PackError
+from rubrica.paths import RunPaths
+from rubrica.validate import schema_dir, validate_stage
+from tests.artifact_graphs import TOY_PACK, copy_toy_pack
+from tests.unit.test_admit import _surveyed_and_triaged
+
+NOW = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
+
+
+def _input(tmp_path):
+    path = tmp_path / "src" / "api.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"tools": []}), encoding="utf-8")
+    return path
+
+
+def _intake_argv(tmp_path, runs_dir, *extra):
+    return [
+        "intake",
+        "--input",
+        str(_input(tmp_path)),
+        "--runs-dir",
+        str(runs_dir),
+        "--target-name",
+        "toy",
+        "--target-interface",
+        "files",
+        *extra,
+    ]
+
+
+def _edit_target(root, edit):
+    path = root / "target.json"
+    target = json.loads(path.read_text(encoding="utf-8"))
+    edit(target)
+    path.write_text(json.dumps(target), encoding="utf-8")
+
+
+def _the_one_run(runs_dir):
+    runs = sorted(runs_dir.iterdir())
+    assert len(runs) == 1, runs
+    return RunPaths(runs[0])
+
+
+def test_intake_copies_the_pack_and_records_hashes(tmp_path, capsys):
+    pack = copy_toy_pack(tmp_path / "pack")
+    (pack / "__pycache__").mkdir()
+    (pack / "__pycache__" / "parse_output.cpython-313.pyc").write_bytes(b"not a real cache")
+    runs_dir = tmp_path / "runs"
+
+    code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(pack)))
+
+    assert code == 0, capsys.readouterr().err
+    run = _the_one_run(runs_dir)
+    # The toy pack has every known file, so the copy holds all five, and no cache.
+    names = sorted(PACK_FILES + OPTIONAL_FILES)
+    assert sorted(p.name for p in run.pack_dir.iterdir()) == names
+    for name in names:
+        assert (run.pack_dir / name).read_bytes() == (pack / name).read_bytes()
+    manifest = read_json(run.manifest)
+    assert manifest["pack"] == {"files": {name: sha256_of(pack / name) for name in names}}
+    assert validate_stage(run, "intake") == []
+    assert refs.check_all(run) == []
+
+
+def _no_target(pack):
+    (pack / "target.json").unlink()
+
+
+def _unknown_file(pack):
+    (pack / "notes.txt").write_text("a note", encoding="utf-8")
+
+
+def _input_main_type(pack):
+    _edit_target(pack, lambda t: t.update(main_type="brief"))
+
+
+@pytest.mark.parametrize(
+    "breakage,named",
+    [
+        (_no_target, "target.json"),
+        (_unknown_file, "notes.txt"),
+        (_input_main_type, "main_type"),
+    ],
+)
+def test_intake_refuses_a_bad_pack_and_leaves_no_run(tmp_path, capsys, breakage, named):
+    pack = copy_toy_pack(tmp_path / "pack")
+    breakage(pack)
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+
+    code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(pack)))
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert named in captured.err
+    assert list(runs_dir.iterdir()) == []
+
+
+def test_intake_refuses_a_pack_that_is_not_a_directory(tmp_path, capsys):
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+
+    code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(tmp_path / "no-such-pack")))
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "no-such-pack" in captured.err
+    assert list(runs_dir.iterdir()) == []
+
+
+def test_intake_without_a_pack_is_unchanged(tmp_path, capsys):
+    runs_dir = tmp_path / "runs"
+
+    assert cli.main(_intake_argv(tmp_path, runs_dir)) == 0, capsys.readouterr().err
+
+    run = _the_one_run(runs_dir)
+    assert "pack" not in read_json(run.manifest)
+    assert not run.pack_dir.exists()
+
+
+def test_run_accepts_pack(tmp_path, capsys):
+    run = _surveyed_and_triaged(tmp_path)
+    scratch = RunPaths(tmp_path / "scratch")
+    scratch.root.mkdir()
+    expected = intake.copy_pack(TOY_PACK, scratch)
+
+    code = cli.main(["intake", "--run", str(run.root), "--pack", str(TOY_PACK)])
+
+    assert code == 0, capsys.readouterr().err
+    assert read_json(run.manifest)["pack"] == expected
+    assert sorted(p.name for p in run.pack_dir.iterdir()) == sorted(expected["files"])
+    assert validate_stage(run, "intake") == []
+    assert refs.check_all(run) == []
+
+
+def test_admit_from_triage_refuses_a_bad_pack_and_writes_nothing(tmp_path, capsys):
+    run = _surveyed_and_triaged(tmp_path)
+    pack = copy_toy_pack(tmp_path / "pack")
+    _unknown_file(pack)
+
+    code = cli.main(["intake", "--run", str(run.root), "--pack", str(pack)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "notes.txt" in captured.err
+    assert not run.manifest.exists()
+    assert not run.pack_dir.exists()
+    assert not run.inputs_dir.exists()
+
+
+def test_admit_from_triage_removes_its_pack_copy_when_admission_fails(tmp_path, monkeypatch):
+    """The run goes back to how it was, so the same call can be made again."""
+    run = _surveyed_and_triaged(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(intake, "register", fail)
+    with pytest.raises(OSError, match="the disk is full"):
+        intake.admit_from_triage(run, pack=TOY_PACK)
+    assert not run.manifest.exists()
+    assert not run.pack_dir.exists()
+    assert not run.inputs_dir.exists()
+
+    monkeypatch.undo()
+    assert intake.admit_from_triage(run, pack=TOY_PACK) == []
+    assert read_json(run.manifest)["pack"]["files"].keys() == set(PACK_FILES + OPTIONAL_FILES)
+
+
+def test_admit_from_triage_leaves_a_pack_directory_it_did_not_make(tmp_path):
+    """A 00-pack/ already in the run is refused before anything is written, and kept."""
+    run = _surveyed_and_triaged(tmp_path)
+    run.pack_dir.mkdir()
+    (run.pack_dir / "target.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="00-pack"):
+        intake.admit_from_triage(run, pack=TOY_PACK)
+    assert (run.pack_dir / "target.json").read_text(encoding="utf-8") == "{}"
+    assert not run.manifest.exists()
+    assert not run.inputs_dir.exists()
+
+
+def test_copy_pack_refuses_a_bad_pack_with_a_pack_error(tmp_path):
+    pack = copy_toy_pack(tmp_path / "pack")
+    _unknown_file(pack)
+    run = RunPaths(tmp_path / "run")
+    run.root.mkdir()
+
+    with pytest.raises(PackError, match="notes.txt"):
+        intake.copy_pack(pack, run)
+    assert not run.pack_dir.exists()
+
+
+def test_manifest_pack_file_names_match_the_pack_module():
+    schema = read_json(schema_dir() / "manifest-0.1.json")
+    files = schema["properties"]["pack"]["properties"]["files"]
+    assert files["propertyNames"]["enum"] == list(PACK_FILES + OPTIONAL_FILES)
+    assert files["required"] == list(PACK_FILES)

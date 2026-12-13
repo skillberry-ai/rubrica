@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rubrica import phase
+from rubrica import pack, phase
 from rubrica.artifacts import (
     ArtifactError,
     dict_members,
@@ -38,6 +38,7 @@ from rubrica.artifacts import (
     sha256_of,
     str_members,
 )
+from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.interfaces import (
     TOOL_NAME,
@@ -54,6 +55,7 @@ from rubrica.paths import (
     RunPaths,
     duplicate_id_pairs,
     is_safe_segment,
+    list_dir,
     list_json,
     scenario_case_collision_message,
     stored_name_collisions,
@@ -150,7 +152,9 @@ def _readable_targets(run: RunPaths) -> list[Path]:
     name. tests/unit/test_refs_reconcile_parts.py breaks each of the partials in
     turn.
     """
-    targets = [run.catalogue, run.triage, run.manifest]
+    # The pack copy's target.json after the manifest that records it. It is the
+    # pack's one JSON file; check_pack hashes the modules and parses none of them.
+    targets = [run.catalogue, run.triage, run.manifest, run.pack_target]
     targets += list_json(run.claims_dir)
     targets += [run.subjects]
     targets += list_json(run.contradictions_dir)
@@ -2059,6 +2063,136 @@ def check_inputs(run: RunPaths) -> list[Finding]:
                 )
             )
     return out
+
+
+def check_pack(run: RunPaths) -> list[Finding]:
+    """The run's copy of its target pack, 00-pack/, against the manifest's `pack` field.
+
+    check_inputs' counterpart for the pack. Each file the field records must be
+    in 00-pack/ with the bytes intake hashed, 00-pack/ must hold no other entry
+    but a __pycache__ (Python writes one beside a module it imports), and the
+    copy's target.json must pass pack.target_problems: the checks intake made
+    with read_pack_target, so intake and check-refs cannot disagree about a
+    target. A run with neither the field nor 00-pack/ has no pack, and that is
+    not a finding.
+
+    A target.json that does not parse is check_readable's finding, so it is not
+    checked here. A file in 00-pack/ that cannot be read is a UsageError, exit
+    2, that names it: check_readable parses only target.json, and the modules
+    are only hashed, here.
+    """
+    manifest = _load(run.manifest)
+    if not isinstance(manifest, dict):
+        return []
+    record = manifest.get("pack")
+    entries = list_dir(run.pack_dir)
+    if not isinstance(record, dict):
+        if run.pack_dir.exists():
+            return [
+                Finding(
+                    run.pack_dir,
+                    "refs",
+                    "",
+                    "00-pack/ is in the run, but the manifest has no pack field, so nothing "
+                    "records which pack intake copied there",
+                )
+            ]
+        return []
+    if not run.pack_dir.is_dir():
+        return [
+            Finding(
+                run.pack_dir,
+                "refs",
+                "",
+                "the manifest records a target pack, but the run has no 00-pack/ directory",
+            )
+        ]
+    out: list[Finding] = []
+    recorded = record.get("files")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    known = pack.PACK_FILES + pack.OPTIONAL_FILES
+    for name, digest in recorded.items():
+        # A name outside the pack's files is layer 1's finding (the schema's
+        # propertyNames), and it is never joined into a path here.
+        if name not in known:
+            continue
+        path = run.pack_dir / name
+        if not path.is_file():
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"the manifest records {name} in the run's pack, but 00-pack/ has no such file",
+                )
+            )
+            continue
+        actual = _pack_file_sha256(path)
+        if actual != digest:
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"the copy hashes to {actual} but the manifest records {digest}; the run's "
+                    "pack has changed since intake",
+                )
+            )
+    for path in entries:
+        if path.name not in recorded and path.name != "__pycache__":
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"00-pack/ holds {path.name}, which the manifest's pack field does not "
+                    "record; intake copies only the pack's own files",
+                )
+            )
+    if run.pack_target.is_file():
+        try:
+            target = read_json(run.pack_target)
+        except ArtifactError:
+            return out
+        out += [
+            Finding(
+                run.pack_target,
+                "refs",
+                "",
+                f"{problem}; intake refuses a pack whose target has this problem",
+            )
+            for problem in pack.target_problems(target)
+        ]
+    return out
+
+
+def _pack_file_sha256(path: Path) -> str:
+    """-> the sha256 of one file of the pack copy, or a UsageError that names it."""
+    try:
+        return sha256_of(path)
+    except OSError as exc:
+        reason = exc.strerror or exc
+        raise UsageError(f"cannot read the run's pack copy: {path} ({reason})") from exc
+
+
+def run_pack_target(run: RunPaths) -> dict | None:
+    """-> the run copy's target.json, or None. It never raises.
+
+    The target, when the manifest has a pack field and the copy's target.json
+    passes pack.target_problems. None for a run without a pack, and for a copy
+    whose target.json is missing, cannot be read, does not parse or fails a
+    check: check_readable and check_pack report each of those. It does not
+    compare hashes, because a changed copy is check_pack's finding. A caller
+    that must tell "no pack" from "a pack that is not usable" reads the
+    manifest's pack field itself.
+    """
+    manifest = read_json_or_none(run.manifest, quiet=True)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("pack"), dict):
+        return None
+    target = read_json_or_none(run.pack_target, quiet=True)
+    if not isinstance(target, dict) or pack.target_problems(target):
+        return None
+    return target
 
 
 def check_partials(run: RunPaths) -> list[Finding]:
@@ -5597,6 +5731,7 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_triage(run))
     findings.extend(check_manifest(run))
     findings.extend(check_inputs(run))
+    findings.extend(check_pack(run))
     findings.extend(check_admitted_inputs(run))
     findings.extend(check_limits(run))
     findings.extend(check_subjects(run))

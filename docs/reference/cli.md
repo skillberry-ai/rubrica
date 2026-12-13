@@ -132,8 +132,23 @@ A `--target-name` or `--target-interface` that is not valid UTF-8 is refused
 at exit 2, naming the flag, before the run is minted, so nothing is left on disk.
 
 `--run PATH` path: mints the manifest from the catalogue and triage record at
-that run instead — the five flags above are illegal alongside it, since the
+that run instead. `--runs-dir`, `--target-name`, `--target-interface`,
+`--max-rounds` and `--max-scenarios` are illegal alongside it, since the
 catalogue already carries their equivalents.
+
+`--pack DIR` works on both paths. It names a target pack
+([`artifacts.md`](artifacts.md#the-target-pack)), and intake copies the pack's
+files into the run as `00-pack/` and records the sha256 of each in the
+manifest's `pack` field. `survey` takes no pack, so on the triage path the pack
+comes at admission, with `intake --run`. Intake checks the pack before it
+writes anything, and it imports none of the pack's modules. It makes the checks
+`calibrate` makes before it imports a pack, and one more: the directory holds
+only pack files and, at most, a `__pycache__`, which is not copied. A pack that
+fails a check is exit 2, naming the file at fault: a required file that is
+missing, a `target.json` that is not JSON or that a check refuses, or an entry
+that is not a pack file. On `--input` nothing is minted; on `--run` the run is
+left as it was. A run that already holds a `00-pack/` is exit 2 on
+`--run --pack` too, and the directory is left alone.
 
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on

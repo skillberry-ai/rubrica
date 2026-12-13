@@ -118,6 +118,26 @@
       "$ref": "triage-0.1.json#/$defs/phase",
       "description": "The run's phase declaration, carried from 00-triage.json by intake -- `number` and `deferred_kinds` verbatim, since gate 0 ratified them, plus the `deferred_count` intake adds because it is the stage that knows it exactly and reconcile-seal reads this file and never 00-triage.json. Optional on max_scenario_part_bytes' precedent: requiring it would invalidate every manifest already on disk, which diff-runs, run-summary and gate-brief all read. Absent means no phase was declared and every stage below behaves exactly as it did before phasing."
     },
+    "pack": {
+      "type": "object",
+      "required": ["files"],
+      "additionalProperties": false,
+      "description": "The run's target pack, which intake copies into 00-pack/ when it is given one, on either intake path. `files` maps each file copied to the sha256 of the copy, and refs.check_pack re-hashes each against it. At the top level, not under `target`: reconcile-seal copies `target` into the world model's closed `target` object. Optional, on phase's precedent: absent means the run has no target pack.",
+      "properties": {
+        "files": {
+          "type": "object",
+          "description": "The names are pack.PACK_FILES (required) and pack.OPTIONAL_FILES; tests/unit/test_intake_pack.py holds the two lists equal.",
+          "required": ["target.json", "parse_output.py", "render_output.py"],
+          "propertyNames": {
+            "enum": [
+              "target.json", "parse_output.py", "render_output.py",
+              "render_echo.py", "render_input.py"
+            ]
+          },
+          "additionalProperties": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    },
     "limits": {
       "type": "object",
       "required": ["max_rounds", "max_scenarios"],

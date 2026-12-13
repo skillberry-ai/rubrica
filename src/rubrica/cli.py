@@ -264,6 +264,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_intake_mode = p_intake.add_mutually_exclusive_group(required=True)
     p_intake_mode.add_argument("--input", action="append", metavar="PATH")
     p_intake_mode.add_argument("--run", metavar="PATH")
+    # On both paths, unlike the five below: survey takes no pack, so admission
+    # is where a triage run gets one, and no catalogue field stands in for it.
+    p_intake.add_argument(
+        "--pack", metavar="DIR", help="a target pack to copy into the run as 00-pack/"
+    )
     # These five belong to --input only -- --run's equivalents live in the
     # catalogue that survey already wrote, and mixing the two is the shape
     # that produced findings against an unfixable artifact (manifest.json,
@@ -1127,6 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
                 # Before the illegal-flags check, so a blank --run is named as
                 # the problem rather than the flags beside it.
                 _refuse_blank("--run", args.run)
+                _refuse_blank("--pack", args.pack)
                 illegal = [
                     flag
                     for flag, value in (
@@ -1144,7 +1150,9 @@ def main(argv: list[str] | None = None) -> int:
                         f"{', '.join(illegal)} is illegal alongside --run"
                     )
                 run = _real_run(args.run)
-                findings = admit_from_triage(run)
+                findings = admit_from_triage(
+                    run, pack=Path(args.pack) if args.pack is not None else None
+                )
             except (UsageError, ArtifactError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
@@ -1190,6 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
             # blank --runs-dir would mint the run in the current folder.
             _refuse_blank("--runs-dir", args.runs_dir)
             _refuse_blank("--input", *args.input)
+            _refuse_blank("--pack", args.pack)
             run = intake(
                 inputs=[Path(p) for p in args.input],
                 runs_dir=Path(args.runs_dir),
@@ -1197,6 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_interface=args.target_interface,
                 max_rounds=args.max_rounds if args.max_rounds is not None else 2,
                 max_scenarios=args.max_scenarios if args.max_scenarios is not None else 128,
+                pack=Path(args.pack) if args.pack is not None else None,
             )
         except (UsageError, ArtifactError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)

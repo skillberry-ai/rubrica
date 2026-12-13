@@ -80,6 +80,12 @@ runs/run-20260810-051723/
 ├── decisions.md             # append-only lab notebook
 ├── waivers.json             # human-written waivers of check-refs findings, if any
 ├── 00-inputs/               # byte copies of every registered input
+├── 00-pack/                 # the run's copy of its target pack, when intake was given one
+│   ├── target.json          # the target document, the one file check-refs reads
+│   ├── parse_output.py
+│   ├── render_output.py
+│   ├── render_echo.py       # optional
+│   └── render_input.py      # optional
 ├── 01-claims/
 │   ├── api-json.json        # one file per input artifact
 │   ├── notes-md.json
@@ -127,6 +133,11 @@ record, all before `intake` mints `manifest.json` and `00-inputs/` — the
 numbering in the directory names stays intake's regardless, since intake is
 still what fixes the run's identity. A run that skips the survey/triage path
 (`intake --input`, hand-picked files) simply never writes any of them.
+
+`00-pack/` is there only when `intake` was given a target pack (`--pack`, on
+either path). Intake copies the pack's own files and records the sha256 of each
+in the manifest's `pack` field. `check-refs` re-hashes the copy, and it reads
+only `target.json`, as JSON: no check runs the pack's modules.
 
 The tree names every path `src/rubrica/paths.py`'s `RunPaths` defines, and
 `tests/unit/test_docs_accuracy.py` fails if one is missing. What each file

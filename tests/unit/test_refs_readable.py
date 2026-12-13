@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_readable
+from tests.artifact_graphs import copy_toy_pack
 from tests.builders import minimal_subjects
 from tests.unit.test_refs_states import build_state
 
@@ -57,9 +58,13 @@ def test_every_artifact_kind_layer_two_reads_is_covered(tmp_path):
     list is complete.
     """
     run = build_state(tmp_path, "smoke")
+    # build_state writes no target pack, so the copy is put in by hand. Only
+    # target.json is JSON; the copy's modules are hashed, not parsed.
+    copy_toy_pack(run.pack_dir)
     task = run.task_dir("scn-001")
     for path in (
         run.manifest,
+        run.pack_target,
         run.claims("aap2-api"),
         # The seven reconcile partials, each proved covered individually. Three of
         # them -- entities, goals, gaps -- have no layer-2 checker reading them at
