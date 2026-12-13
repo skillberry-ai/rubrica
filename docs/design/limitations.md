@@ -2776,8 +2776,8 @@ removes an older verdict before it checks that `--pack` and `--task-dir` are
 directories and before it reads the pack or a task file, so a run that stops
 at any of those leaves none. A run refused for the flags themselves (a blank
 flag, any argparse error, or a refused `--out`) stops before the removal and
-keeps it. And the files can change after a run writes its verdict: nothing
-ties a verdict to the files it read.
+keeps an older verdict. And the files can change after a run writes its
+verdict: nothing ties a verdict to the files it read.
 
 It is parked because no run holds an artifact task yet. No stage writes a
 `task.json`, a reference plan or a pack name, so a `calibrate` stage would have
