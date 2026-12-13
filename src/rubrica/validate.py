@@ -113,8 +113,8 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # named constant -- the comment above CONFIG_KINDS records what restating the
     # literal cost the last time.
     "waivers": "waivers-0.1.json",
-    # calibrate's verdict for one artifact task. No stage writes it yet, since
-    # calibrate becomes a stage only in S3, so it is in no STAGE_ARTIFACTS row.
+    # calibrate's verdict for one artifact task. No stage writes it, since
+    # calibrate is not yet a stage, so it is in no STAGE_ARTIFACTS row.
     "calibration": "calibration-0.1.json",
     # An artifact scenario's instance files: its task (task.json) and its two
     # reference graphs (reference_a.json, reference_b.json), which take the place

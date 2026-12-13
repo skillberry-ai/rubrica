@@ -258,17 +258,24 @@ it cannot reach another scenario's seed at all.
 
 **The denominator check.** `denominator.capability_cells`, frozen once by
 `reconcile-seal`, must equal the real number of **drivable** capability ×
-outcome-class pairs the world model declares — the pairs whose capability also
-declares a `binding.tool`, which is what `emit` needs to turn the capability into
-a tool call, and, when the world model carries a `services` list (even `[]`),
-whose `binding.tool` is exactly the name of one of `services[].tools[]`. A world
-model with no `services` key keeps the older rule, any `binding.tool`. A cell on
-a capability with no binding, or bound to something that is not an agent tool
-(an HTTP route, a function), is a scoring target no emitted test could ever hit, so counting it inflates the denominator the whole
-experiment is scored against; `score-seal` accounts for each one as a computed
-`unreachable` hole instead. A miscount here corrupts every coverage percentage
-computed downstream, and nothing else in the pipeline would notice — the numbers
-would simply be confidently wrong from that point on. Now that the count is
+outcome-class pairs the world model declares. Whether a capability's pairs are
+drivable depends on its binding's kind (`refs.binding_is_drivable`). A tool
+binding must declare a `binding.tool`, which is what `emit` needs to turn the
+capability into a tool call. When the world model carries a `services` list
+(even `[]`), that `binding.tool` must also be exactly the name of one of
+`services[].tools[]`. A world model with no `services` key keeps the older
+rule, any `binding.tool`. An artifact binding is drivable when every type in its
+`artifact_types` is an output type of the run's target pack,
+`00-pack/target.json`. A run with no usable pack has no output types, so none
+of its artifact bindings is drivable. A system binding is never drivable. A cell
+on a capability with no binding, bound to something that is not an agent tool
+(an HTTP route, a function), bound to a type that the pack does not write, or
+with a system binding, is a scoring target that the agent cannot drive. So
+counting it inflates the denominator the whole experiment is scored against;
+`score-seal` accounts for each one as a computed `unreachable` hole instead. A
+miscount here corrupts every coverage percentage computed downstream, and
+nothing else in the pipeline would notice — the numbers would simply be
+confidently wrong from that point on. Now that the count is
 arithmetic done by code rather than a claim a prompt made about its own output,
 this check is closer to an identity than it was;
 `docs/design/limitations.md` records what that costs, and what the drivability

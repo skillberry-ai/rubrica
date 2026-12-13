@@ -652,14 +652,17 @@ accounted for. Rounds are numbered from 1, so `--round 0` is a usage error.
 Reads `01-world-model.json` for the worklist on round 1 — every **drivable**
 capability × outcome-class cell and every goal, because round 1 has no coverage
 report and that is the normal shape rather than a missing file. Drivable, not
-declared: a capability with no `binding.tool` cannot be closed by proposing at
-all, since `emit.call_spec` has no tool name to build the call from, so offering
-the cell spends a round on a scenario `emit` will drop. When the world model
-carries a `services` list (even `[]`), a `binding.tool` must also be exactly the
-name of a tool in `services[].tools[]` — no prefix or case folding — or the cell
-is undrivable too: a binding to an HTTP route or a function is a call no agent can
-make. A world model with no `services` key keeps the older any-`binding.tool`
-rule. Goals are not filtered,
+declared, and the rule depends on the binding's kind. A capability with no
+binding, or a tool binding with no `binding.tool`, cannot be closed by proposing
+at all, since `emit.call_spec` has no tool name to build the call from, so
+offering the cell spends a round on a scenario `emit` will drop. When the world
+model carries a `services` list (even `[]`), a `binding.tool` must also be
+exactly the name of a tool in `services[].tools[]` — no prefix or case folding —
+or the cell is undrivable too: a binding to an HTTP route or a function is a
+call no agent can make. A world model with no `services` key keeps the older
+any-`binding.tool` rule. An artifact binding is drivable when every type it
+names is an output type of the run's target pack. A system binding never is.
+Goals are not filtered,
 so a world model with no binding anywhere still has a worklist for as long as it
 declares a goal.
 
@@ -775,18 +778,25 @@ copied through untouched: each hole's `reason` and `justification`, and the
 a second composition, so the two cannot drift.
 
 The hole list is the one place this command adds to what score wrote. The
-capability matrix scores the **drivable** cells only — those whose capability
+capability matrix scores the **drivable** cells only, by the rule for each
+binding kind (`refs.binding_is_drivable`). A tool binding is drivable when it
 declares a `binding.tool`, and, when the world model carries `services`, one that
-names a tool there exactly — so for every other declared cell this command writes
-a computed `unreachable` hole. Its justification says either that the capability
-declares no `binding.tool` and `emit` cannot turn it into a tool call, or that the
-binding names something that is not a tool in `services` (an HTTP route or a
-function, for example). Matrix plus holes therefore still account for
-every cell the world model declares, which is what keeps a narrowed denominator a
-denominator rather than a silent cap. It is computed rather than asked of the
-prompt because binding absence is a fact on disk and not a judgment, and a hole
-score wrote for the same cell wins: `rb-score` may prefer `out_of_scope` there,
-and the copied-through rule above outranks the injection.
+names a tool there exactly. An artifact binding is drivable when every type it
+names is an output type of the run's target pack, `00-pack/target.json`; a run
+with no usable pack has none. A system binding is never drivable. For every
+other declared cell this command writes a computed `unreachable` hole. Its
+justification gives the cause. Either the capability declares no
+`binding.tool` and `emit` cannot turn it into a tool call, or the binding names
+something that is not a tool in `services` (an HTTP route or a function, for
+example). For the other kinds, either the binding names artifact types that the
+target pack does not write as output, or it is a system binding, which the agent
+cannot call. A tool-only run gets the tool texts only, as before. Matrix plus
+holes therefore still account for every cell the world model declares, which is
+what keeps a narrowed denominator a denominator rather than a silent cap. It
+is computed rather than asked of the prompt because binding absence is a fact on
+disk and not a judgment, and a hole score wrote for the same cell wins:
+`rb-score` may prefer `out_of_scope` there, and the copied-through rule above
+outranks the injection.
 
 Required: `--run RUN` and `--round N`, on the same reasoning `propose-batches`
 gives for its own `--round`; rounds are numbered from 1 there too.
@@ -1039,12 +1049,17 @@ input, read coverage per reconcile pass, the implied suite size and one block pe
 service at gate 1; the coverage matrix and the drivability counts at gate 2; the
 verdict tally at gate 3.
 
-Gate 2's **drivability** block splits the world model's capabilities three ways —
-drivable (bound to a tool an agent has), bound but not to an agent tool, and
-unbound — and gives each class in capabilities and in cells, so a reader approving
-the matrix sees how much of it an agent can actually drive rather than finding the
-skew in the emitted suite. It uses the same rule as gate 1's excluded-capability
-block and the coverage denominator, so the three cannot disagree. A world model
+Gate 2's **drivability** block splits the world model's capabilities into
+classes — drivable (bound to a tool an agent has), bound but not to an agent
+tool, and unbound — and gives each class in capabilities and in cells, so a
+reader approving the matrix sees how much of it an agent can actually drive
+rather than finding the skew in the emitted suite. Those classes always print,
+even at zero. The classes for the other binding kinds print only when a
+capability is in them: drivable (bound to a target-pack output type), bound to
+an artifact type that is not a target-pack output type, and system. So a
+tool-only run prints the same rows as before the other kinds existed. It uses
+the same rule as gate 1's excluded-capability block and the coverage
+denominator, so the three cannot disagree. A world model
 that is missing, not JSON, or unreadable prints "not computed" in place of the
 numbers, and the brief still exits 0.
 
@@ -1118,10 +1133,13 @@ or carries no readable rows is named as such rather than omitted, and a run with
 no partial carrying an accounting at all says so instead.
 
 Gate 1 also lists **the capabilities the coverage denominator excludes** — every
-capability declaring no `binding.tool`, or (when the world model carries
-`services`) bound to a name that is not a tool there, with the cells it would have
-added, its `operation`, the inputs whose claims it rests on, and for a bound one
-the name it is bound to. Its timing is what makes it
+capability with no binding or no `binding.tool`, every one (when the world model
+carries `services`) bound to a name that is not a tool there, every one bound to
+artifact types that are not all output types of the run's target pack, and every
+one with a system binding. Each comes with the cells it would have added, its
+`operation`, the inputs whose claims it rests on, and for a bound one what it is
+bound to: the tool name, the artifact types or the system binding's name. Its
+timing is what makes it
 matter, not uniqueness: the same exclusion surfaces twice more, and both are too
 late to act on. `score-seal` writes one `unreachable` hole per undrivable cell into
 the round's coverage document, which a reader meets at gate 2, and `emit` names a
@@ -1156,6 +1174,10 @@ is named, because a reader at this gate is the last person who can act on it: ad
 `binding.tool` and `binding.fixed_args`, or accept the reduced surface and record
 that decision; for a capability bound to a name that is not a tool in
 `services`, point `binding.tool` at the exact name of one, or correct `services`.
+For a capability bound to artifact types, bind it only to output types of the
+run's target pack (`00-pack/target.json`), or correct the pack. A system binding
+is never drivable, so bind the capability to an agent tool or to output types of
+the pack, or accept the reduced surface.
 A world model in which *nothing* is drivable is called out
 separately and loudly, in a fenced banner, which says which of the two causes it
 is — "bound, but not to any tool in services" apart from "declares no
@@ -1164,7 +1186,12 @@ left to close, `propose-batches` prints the same `no closable holes` a genuinely
 converged round prints and exits 0, and gate 1 is the last place a human can tell
 those two apart. The banner states that condition rather than asserting the halt,
 because a goal hole is closable with no binding anywhere — an all-unbound world
-model with goals keeps proposing, against no capability surface at all.
+model with goals keeps proposing, against no capability surface at all. When
+some capability is bound to an artifact type that is not an output type, or has
+a system binding, the banner takes another form. It says that no capability is
+drivable, and gives one line for each class that holds a capability, with its
+count. A tool-only run never gets that form, so its banner is the same as
+before.
 
 Gate 1 closes with one block per **service a simulator would stand in for**: the
 grouping and the `grouping_evidence` cited for it, the service's tools, any
@@ -1276,7 +1303,9 @@ agents, the tasks the reference agent did not pass, and every task's rewards);
 the challenge tally and emitted packages; one line per scenario joined to its
 verdict and package; the coverage progression with both of `latest.json`'s
 matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
-same drivable / bound-but-not-to-an-agent-tool / unbound counts gate 2 shows, in
+same drivability counts gate 2 shows (drivable /
+bound-but-not-to-an-agent-tool / unbound, and a class for another binding kind
+when a capability is in it), in
 capabilities and cells, read from the world model ("not computed" when it cannot
 be read); world-model counts;
 claim utilisation; gaps; contradictions; the manifest's inputs; the objective
@@ -1554,16 +1583,20 @@ folder `RUBRICA_SUITE_DIR` names, or in the installed package data) is exit 2,
 and emit checks it before touching anything, so nothing in `06-suite/` changes.
 
 Each finding names the upstream artifact to change, and an instance with any
-finding gets no package. Against `04-instances/<sid>/expected.json`, a
+finding gets no package. `emit` writes tool tests only. An active scenario that
+names an artifact-bound capability gets one finding against its instance
+directory ("emit does not write artifact tests yet"), before any of the
+instance's files is read. Against `04-instances/<sid>/expected.json`, a
 `tool_called` assertion or a trajectory operation is refused when its capability
 declares no binding (`declares no binding`), or — when the world model carries
 `services` — when its `binding.tool` is not exactly a `services[].tools[].name`
-(`bound to a tool the agent does not have`). The second uses the same rule as the
-coverage denominator, as a backstop for a scenario that claims such a capability
-anyway or a gate-1 hand edit that let one through: a test for an HTTP route or a
-function is one no agent can pass. A world model with no `services` key is not
-held to it, and a `tool_not_called` assertion is not either, since asserting the
-agent never calls a tool it does not have is trivially true rather than wrong.
+(`bound to a tool the agent does not have`). The second uses the coverage
+denominator's rule for a tool binding, as a backstop for a scenario that
+claims such a capability anyway or a gate-1 hand edit that let one through: a
+test for an HTTP route or a function is one no agent can pass. A world model
+with no `services` key is not held to it, and a `tool_not_called` assertion is
+not either, since asserting the agent never calls a tool it does not have is
+trivially true rather than wrong.
 Both are exit `1`, a repairable stage defect.
 
 ```bash

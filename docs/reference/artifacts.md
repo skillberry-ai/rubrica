@@ -1113,8 +1113,10 @@ none of the three rules can give a finding there.
 One round's coverage report against the frozen `denominator`: a
 `capability_matrix` (the **drivable** capability × outcome-class cells — those
 whose capability declares a `binding.tool` that, when the world model carries a
-`services` list, is exactly the name of a tool in it — each `covered` or not, with the
-`scenario_ids` that cover it), a `goal_matrix` (same shape, per goal; a goal's
+`services` list, is exactly the name of a tool in it, and those whose artifact
+binding names only output types of the run's target pack; a system binding is
+never drivable — each `covered` or not, with the `scenario_ids` that cover it),
+a `goal_matrix` (same shape, per goal; a goal's
 row counts only the scenarios of the goal's `hop_unit`, as the
 [`scenarios`](#scenarios) entry says, and `check-refs` reports a row that lists a
 scenario of the other unit), a list of
