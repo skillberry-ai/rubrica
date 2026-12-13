@@ -20,6 +20,7 @@ from tests.artifact_graphs import fact, rec
 from tests.unit.test_probes_falsify import (
     BUILD,
     SEED,
+    SENTINEL,
     STUDY,
     _ctx,
     _edges,
@@ -385,12 +386,29 @@ def test_distinct_values_assigns_vocabulary_values(toy_pack):
     assert [_fields(out, rid)["area"] for rid in _ids(out)] == ["north", "south", "docs", "west"]
 
 
-def test_distinct_values_without_enough_values_is_a_probe_error(toy_pack):
-    """A null is no value to the verifier, so the vocabulary's null is not offered."""
-    g = _graph(_item("i1"))
-    a = fact("f1", kind="distinct_values", select={}, field="area", min=2)
+def test_distinct_values_takes_the_graph_s_own_values_after_the_listed_ones(toy_pack):
+    """The vocabulary lists one area, docs, so the second one is i1's north, the graph's first.
+
+    The graph's values are enough, so no value is made up.
+    """
+    g = _graph(_item("i1", area="north"), _item("i2", "study", area="south"), _item("i3"))
+    a = fact("f1", kind="distinct_values", select=BUILD, field="area", min=2)
+    out = _satisfy(g, a, _ctx(toy_pack, a, vocabulary={"item": {"area": ["docs"]}}))
+    assert [_fields(out, rid).get("area") for rid in _ids(out)] == ["docs", "south", "north"]
+
+
+def test_distinct_values_makes_up_values_past_the_listed_and_the_graph_s_own(toy_pack):
+    """A null is no value to the verifier, so the vocabulary's null is not offered.
+
+    The listed north and i1's own area are two values, and the third is made
+    up. i1's area is the first made-up value, so that one is not given twice.
+    """
+    g = _graph(_item("i1", area=f"{SENTINEL}-1"))
+    a = fact("f1", kind="distinct_values", select={}, field="area", min=3)
     ctx = _ctx(toy_pack, a, vocabulary={"item": {"area": [None, "north"]}})
-    _refused(g, a, ctx, "offer 1 value for area, and it needs 2")
+    out = _satisfy(g, a, ctx)
+    areas = [_fields(out, rid)["area"] for rid in _ids(out)]
+    assert areas == ["north", f"{SENTINEL}-1", f"{SENTINEL}-2"]
 
 
 def test_differ_is_a_probe_error(toy_pack):

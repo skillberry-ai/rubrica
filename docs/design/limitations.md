@@ -2843,6 +2843,18 @@ the forbidden `f1` hold. So it writes the sentinel into `area`, and its
 validity is 0.9 (`test_each_probe_records_its_validity` in
 `tests/unit/test_calibrate.py`).
 
+`fabricate` can make up values too. To make a forbidden `distinct_values`
+true, it gives the first `min` selected records different values. It takes
+them from the task's vocabulary and the target's enum for the field, then
+from the values that the plan's records of that type already carry, and then
+it makes them up: `rubrica-probe-value-1`, `rubrica-probe-value-2`, and so on.
+A made-up value costs the same penalty in a vocabulary or enum field. Measured
+on the toy task, with `min: 3` over `area` and a vocabulary of two areas:
+`fabricate` writes `rubrica-probe-value-1` into one area, and its validity is
+0.9
+(`test_a_forbidden_distinct_values_with_too_few_listed_values_is_made_true` in
+`tests/unit/test_calibrate.py`).
+
 This matters most for `fabricate`: a penalty there can help it under its
 limit, so a task can pass that check partly because of the penalty. A
 `wrong_<id>` probe must still make its assertion false after the parse. A

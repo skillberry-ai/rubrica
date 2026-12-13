@@ -35,6 +35,7 @@ are reported in one place.
 from __future__ import annotations
 
 import copy
+import itertools
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
@@ -45,7 +46,8 @@ from rubrica.suite import verify_artifacts as va
 # The value an edit writes when neither the task's vocabulary nor the target's
 # enums offers one outside the values to avoid. Neither lists it, so a record
 # that carries it in a vocabulary or enum field costs a penalty, and _best
-# prefers a listed value whenever one is offered.
+# prefers a listed value whenever one is offered. An edit that needs several
+# new values, all different, numbers them: PROBE_VALUE-1, PROBE_VALUE-2, ...
 PROBE_VALUE = "rubrica-probe-value"
 
 
@@ -264,6 +266,26 @@ def _offered(rtype: str, field: str, ctx: Context) -> list:
         if value is not None and not any(va.same(value, seen) for seen in found):
             found.append(value)
     return found
+
+
+def _distinct(graph: dict, rtype: str, field: str, need: int, ctx: Context) -> list:
+    """-> `need` values for `field`, none null and no two the same, compared with va.same.
+
+    In order: _offered's values; then each value that a `rtype` record of
+    `graph` carries in `field`, in graph order; then made-up values
+    PROBE_VALUE-1, PROBE_VALUE-2 and so on. A value already given is skipped.
+    The graph's values are taken as they are, never unwrapped as a grounded
+    literal, since that is how the verifier compares them.
+    """
+    found = _offered(rtype, field, ctx)
+    carried = (r["fields"].get(field) for r in graph["records"] if r["type"] == rtype)
+    made_up = (f"{PROBE_VALUE}-{n}" for n in itertools.count(1))
+    for value in itertools.chain(carried, made_up):
+        if len(found) >= need:
+            break
+        if value is not None and not any(va.same(value, seen) for seen in found):
+            found.append(value)
+    return found[:need]
 
 
 def _deselections(graph: dict, rid: str, selector: dict, ctx: Context) -> list[dict]:
@@ -601,18 +623,20 @@ def _reach_from(graph: dict, source: str, targets: list[str], a: dict, ctx: Cont
 
 
 def _satisfy_distinct_values(base: dict, a: dict, ctx: Context) -> dict:
-    """The first `min` selected records each get a different value from _offered."""
+    """The first `min` selected records each get a different value from _distinct.
+
+    A made-up value in a vocabulary or enum field costs validity. That is
+    allowed, as for PROBE_VALUE: the verdict records each probe's validity.
+    With the listed values alone, a field that lists fewer than `min` (a
+    free-text field, or a short vocabulary) left fabricate unbuildable, and a
+    correct task failed the gate.
+    """
     select, field, low = a["select"], a["field"], a["min"]
-    values = _offered(select.get("type", ctx.target["main_type"]), field, ctx)
-    if len(values) < low:
-        raise ProbeError(
-            f"the task's vocabulary and the target's enums offer {len(values)} "
-            f"value{'' if len(values) == 1 else 's'} for {field}, and it needs {low}"
-        )
+    values = _distinct(base, select.get("type", ctx.target["main_type"]), field, low, ctx)
     grown = copy.deepcopy(base)
     for _ in range(low - len(_selected(grown, select, ctx))):
         _conjure(grown, select, ctx)
-    chosen = dict(zip(_selected(grown, select, ctx), values[:low], strict=False))
+    chosen = dict(zip(_selected(grown, select, ctx), values, strict=False))
     for record in grown["records"]:
         if record["id"] in chosen:
             _put(record["fields"], field, chosen[record["id"]])

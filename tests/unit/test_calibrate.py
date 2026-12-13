@@ -370,6 +370,24 @@ def test_a_forbidden_differ_cannot_be_fabricated(toy_pack, tmp_path):
     assert not [c for c in verdict["checks"] if c["check"].startswith("fabricate")]
 
 
+def test_a_forbidden_distinct_values_with_too_few_listed_values_is_made_true(toy_pack, tmp_path):
+    """f2: three areas or more, and the vocabulary lists only two.
+
+    Measured before the probe could make up a value: fabricate was not built,
+    with "offer 2 values for area, and it needs 3". reference_a's own areas
+    are the two listed ones, so the third is made up. It is in no vocabulary,
+    and the verdict records the penalty it costs.
+    """
+    f2 = fact("f2", kind="distinct_values", select={}, field="area", min=3)
+    t = task((R1, R2, R3), (f2,), vocabulary={"item": {"area": ["north", "south"]}})
+    verdict, findings = _calibrate(toy_pack, tmp_path, t=t)
+    assert findings == []
+    fabricate = _probe(verdict, "fabricate")
+    assert fabricate["built"] is True
+    assert fabricate["held_forbidden"] == ["f2"]
+    assert fabricate["validity"] == 0.9
+
+
 def _render_raises(test, says):
     """(old, new) for _edited_pack: the toy renderer raises on an item where `test` is true."""
     return (
