@@ -567,9 +567,10 @@ that objective at all.
 
 The directory that holds everything specific to one target: its
 `target.json`, a parser (`parse_output.py`), a renderer (`render_output.py`),
-and, optionally, `render_echo.py` for the `echo` **probe**. The parser turns
-the files of a run into a **record graph**, and the renderer turns a record
-graph into files. `pack.load_pack` loads it, and `rubrica calibrate --pack`
+and, optionally, `render_echo.py` for the `echo` **probe** and
+`render_input.py`, which turns a seed into the input files the target reads.
+The parser turns the files of a run into a **record graph**, and the renderer
+turns a record graph into files. `pack.load_pack` loads it, and `rubrica calibrate --pack`
 names it. A pack is code that a person reviews, and it runs in-process with
 the caller's rights. Its files and their rules are under "The target pack" in
 `docs/reference/artifacts.md`.

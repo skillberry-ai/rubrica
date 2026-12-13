@@ -1246,6 +1246,7 @@ those files back into a record graph.
 | `parse_output.py` | yes | `parse(files, seed)`: the files of one run to a record graph (`rubrica-graph/v1`). |
 | `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
+| `render_input.py` | no | `render_input(seed)`: the seed to the input files the target reads, in the same `{path: text}` shape. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
 same shape. `parse` must not read the disk: `files` is all it may use.
@@ -1328,6 +1329,40 @@ record of that type. A probe that takes records out of a selection takes the
 last selected record first. So a pack's `parse` should list the records in a
 canonical order: for example, the most typical record of the main type first.
 
+An artifact type in `target.json` may have a `role`: `output` or `input`. A
+type without a `role` is an output type, so a pack written before roles
+existed loads unchanged. The `main_type` must be an output type. The verifier
+ignores `role`, `records` and `values`, since a target's keys are open, so
+`load_pack` checks them itself.
+
+- An **output type** is what the target writes. It takes the keys described
+  under the verifier's inputs above. It may also take `values`: a map from a
+  field to the values that field allows. Each list has at least one value, and
+  each value is a string, a finite number, a boolean or null, with no value
+  twice (`true` and `1` are two values). `values` is for grounding only: it
+  states the values a task may use for a field whose values cost no validity,
+  such as a field the parser derives from a file name. It changes no score. A
+  field may be in `enums` or in `values`, not in both. An output type has no
+  `records`.
+- An **input type** is what a seed holds. Its `records` maps at least one seed
+  collection to the fields of its records, as `{"required": [...],
+  "optional": [...]}` and no other key; `optional` may be left out, and is then
+  empty. An input type has none of the output keys (`required_fields`, `enums`,
+  `vocabulary_fields`, `list_fields` and `values`). Two input types may not
+  declare the same collection.
+
+Part of the toy pack's `artifact_types`, for example:
+
+```json
+"item": {
+  "role": "output",
+  "required_fields": ["name", "kind"],
+  "enums": {"kind": ["build", "study"]},
+  "values": {"extra": [true, false]}
+},
+"brief": {"role": "input", "records": {"areas": {"required": ["name"]}}}
+```
+
 `single_valued_edges` is an optional key of `target.json`: a list of the edge
 kinds of which a record has at most one. The verifier ignores the key, since a
 target's keys are open. When a probe adds an edge of such a kind, it first
@@ -1339,14 +1374,18 @@ a directory it cannot read, a required file that is missing, a pack file that
 is not a regular file (a FIFO, a directory or a device), a `target.json`
 that is not JSON or that the verifier's `target_problems` refuses, a
 `target.json` nested too deeply to parse or to check, a
-`single_valued_edges` that is not a list of edge kinds, a module that raises
-when it is imported or is nested too deeply to compile, or a module that
-lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
+`single_valued_edges` that is not a list of edge kinds, a `role`, `records` or
+`values` that breaks a rule above (`pack.target_extension_problems`), a module
+that raises when it is imported or is nested too deeply to compile, or a module
+that lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
 import counts the same exceptions as a raise in a pack function: every one but
 `KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
 a pack function is a finding. A pack file that is not a regular file is
 refused before it is read or imported, and it is never opened for a blocking
 read, so a FIFO that no process writes to cannot hang the command.
+`pack.read_pack_target` makes the same checks on the directory and on
+`target.json`, and returns the target. It imports no module, so it runs none of
+the pack's code.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
