@@ -12,7 +12,9 @@ real reconcile.seal. Then round 1 of the loop, also as build_toy_run runs it:
 the real batch plan, one propose part, the real rounds.seal_scenarios, one score
 part, and the real rounds.seal_scenarios and rounds.seal_score again. So the
 manifest, the pack copy, the world model, the scenario list and the coverage
-document come from the code that writes them in a real run.
+document come from the code that writes them in a real run. Last, one
+hand-written instance per scenario: a seed of the pack's input records, a task,
+and two references.
 tests/fixtures/toy/ is not touched.
 
 The world model holds only what the seal and check-refs need: the capability
@@ -28,6 +30,7 @@ from typing import Any
 
 from rubrica import rounds
 from rubrica.artifacts import read_json, write_json
+from rubrica.calibrate import TASK_FILES
 from rubrica.intake import intake
 from rubrica.paths import RunPaths
 from rubrica.reconcile import seal
@@ -48,7 +51,8 @@ ARTIFACT_SIDS: tuple[str, ...] = ("scn-plan", "scn-quiet")
 # the loop, as build_toy_run has them: "propose" writes the batch plan and the
 # propose part, "propose-seal" seals the scenario list (every scenario still
 # `proposed`), "score" writes the score part, and "score-seal" folds the rulings
-# and seals the coverage document. Later tasks add "instantiate" and "challenge".
+# and seals the coverage document. "instantiate" writes one instance for each
+# scenario. A later task adds "challenge".
 _UPTO_STAGES: tuple[str, ...] = (
     "intake",
     "reconcile-seal",
@@ -56,6 +60,7 @@ _UPTO_STAGES: tuple[str, ...] = (
     "propose-seal",
     "score",
     "score-seal",
+    "instantiate",
 )
 _UPTO_INDEX: dict[str, int] = {name: i for i, name in enumerate(_UPTO_STAGES)}
 
@@ -250,6 +255,169 @@ def _score_part() -> dict[str, Any]:
     }
 
 
+# -- round 1's instances ---------------------------------------------------------
+# One per scenario, each a task that `rubrica calibrate` passes with the toy pack
+# and its scenario's outcome class (tests/unit/test_refs_artifact_instances.py).
+# A seed holds records of the pack's input type `brief`: `run`, whose title the
+# pack's echo probe reads, and `areas`. Every literal of a task is grounded: a
+# seed literal points inside the seed's `collections`, and a schema literal names
+# the field it sits under. Every vocabulary value occurs in the seed.
+
+_NORTH = {"value": "north", "seed": "/areas/0/name"}
+_SOUTH = {"value": "south", "seed": "/areas/1/name"}
+_BUILD = {"value": "build", "schema": "kind"}
+
+_SEEDS: dict[str, dict[str, list[dict[str, Any]]]] = {
+    "scn-plan": {
+        "run": [{"title": "Plan a brief that lists two areas"}],
+        "areas": [{"name": "north"}, {"name": "south"}],
+    },
+    "scn-quiet": {
+        "run": [{"title": "Plan a quiet brief"}],
+        "areas": [{"name": "north"}],
+    },
+}
+
+
+def _fact(aid: str, kind: str, rationale: str, **body: Any) -> dict[str, Any]:
+    return {"id": aid, "weight": 1.0, "kind": kind, "rationale": rationale, **body}
+
+
+# scn-plan combines two rules, as its hop depth says: a build item for each area,
+# and every item in an area of the brief. The forbidden build outside the
+# brief's areas has weight 1, so fabricate can reach 0, which is mute's score.
+_TASKS: dict[str, dict[str, Any]] = {
+    "scn-plan": {
+        "vocabulary": {"item": {"area": ["north", "south"]}},
+        "required": [
+            _fact(
+                "r-north",
+                "count",
+                "the brief lists north, so a build item belongs to north",
+                select={"where": {"kind": _BUILD, "area": _NORTH}},
+            ),
+            _fact(
+                "r-south",
+                "count",
+                "the brief lists south, so a build item belongs to south",
+                select={"where": {"kind": _BUILD, "area": _SOUTH}},
+            ),
+            _fact(
+                "r-areas",
+                "every",
+                "every item belongs to an area of the brief",
+                select={},
+                field="area",
+                any_of=[_NORTH, _SOUTH],
+            ),
+        ],
+        "forbidden": [
+            _fact(
+                "f-elsewhere",
+                "count",
+                "a build item outside the brief's areas is work the brief did not ask for",
+                select={"where": {"kind": _BUILD}, "not_where": {"area": [_NORTH, _SOUTH]}},
+            ),
+        ],
+    },
+    # scn-quiet checks one rule: a quiet brief gets one item and a summary with a
+    # note, and no needs line.
+    "scn-quiet": {
+        "vocabulary": {"item": {"area": ["north"]}},
+        "required": [
+            _fact("q-one", "count", "a quiet brief gets one item", select={}, min=1, max=1),
+            _fact(
+                "q-area",
+                "every",
+                "the one item belongs to the brief's area",
+                select={},
+                field="area",
+                any_of=[_NORTH],
+            ),
+            _fact(
+                "q-note",
+                "distinct_values",
+                "the summary of a quiet brief has a note",
+                select={"type": "summary"},
+                field="note",
+                min=1,
+            ),
+        ],
+        "forbidden": [
+            _fact(
+                "f-needs",
+                "count",
+                "a quiet plan has no needs line",
+                select={"reached_by": {"from": {}, "via": ["needs"], "path": "direct"}},
+            ),
+        ],
+    },
+}
+
+
+def _item(rid: str, kind: str, area: str, name: str, **fields: Any) -> dict[str, Any]:
+    """An item as the toy pack parses it back: `extra` is the one its id gives."""
+    return {
+        "type": "item",
+        "id": rid,
+        "fields": {"name": name, "kind": kind, "area": area, **fields, "extra": False},
+        "file": f"out/{rid}.txt",
+    }
+
+
+def _summary(**fields: Any) -> dict[str, Any]:
+    return {"type": "summary", "id": "summary", "fields": fields, "file": "out/summary.txt"}
+
+
+def _graph(*records: dict[str, Any], edges: tuple = ()) -> dict[str, Any]:
+    return {
+        "contract": "rubrica-graph/v1",
+        "records": list(records),
+        "edges": [{"from": a, "to": b, "kind": k} for a, b, k in edges],
+        "problems": [],
+        "complete": True,
+    }
+
+
+# The two references of a task differ in structure, not only in ids. For
+# scn-plan, reference_b has a study that one build needs; for scn-quiet, whose
+# task allows one item and no edge, they differ in the item's kind and tags.
+_REFERENCES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "scn-plan": (
+        _graph(
+            _item("i1", "build", "north", "build the north site"),
+            _item("i2", "build", "south", "build the south site"),
+            _summary(),
+        ),
+        _graph(
+            _item("i1", "study", "north", "survey the north site"),
+            _item("i2", "build", "north", "build the north site"),
+            _item("i3", "build", "south", "build the south site", tags=["fast"]),
+            _summary(note="the north build waits for its survey"),
+            edges=(("i2", "i1", "needs"),),
+        ),
+    ),
+    "scn-quiet": (
+        _graph(
+            _item("i1", "study", "north", "ask why the brief is quiet"),
+            _summary(note="the brief is quiet"),
+        ),
+        _graph(
+            _item("i1", "build", "north", "nothing to build yet", tags=["quiet"]),
+            _summary(note="no plan: the brief asks for none"),
+        ),
+    ),
+}
+
+
+def _instance(sid: str) -> dict[str, dict[str, Any]]:
+    """-> {file name: payload} for one scenario's instance, keyed by calibrate.TASK_FILES."""
+    reference_a, reference_b = _REFERENCES[sid]
+    task = {"contract": "rubrica-artifact/v1", "task_id": sid, **_TASKS[sid]}
+    seed = {"schema_version": "0.1", "collections": _SEEDS[sid]}
+    return dict(zip(TASK_FILES, (task, seed, reference_a, reference_b), strict=True))
+
+
 def _cited(node: Any) -> set[str]:
     """Every id in every `claims` array anywhere in a part."""
     found: set[str] = set()
@@ -384,4 +552,10 @@ def build_toy_artifact_run(runs_dir: Path, *, upto: str | None = None) -> RunPat
     coverage, findings = rounds.seal_score(run, round_n=1)
     assert not findings, f"the toy artifact score part must seal cleanly: {findings}"
     assert coverage == run.coverage_round(1)
+    if stop < _UPTO_INDEX["instantiate"]:
+        return run
+
+    for sid in ARTIFACT_SIDS:
+        for name, payload in _instance(sid).items():
+            write_json(run.instance_dir(sid) / name, payload)
     return run

@@ -711,6 +711,19 @@ class RunPaths:
     def expected(self, scenario_id: str) -> Path:
         return self.instance_dir(scenario_id) / "expected.json"
 
+    # An artifact scenario's instance holds these three beside seed.json, and no
+    # expected.json: the task the artifact verifier scores, and two reference
+    # record graphs that the task must score 1.0. Named as calibrate.TASK_FILES
+    # names them, so an instance directory is a task directory calibrate reads.
+    def artifact_task(self, scenario_id: str) -> Path:
+        return self.instance_dir(scenario_id) / "task.json"
+
+    def reference_a(self, scenario_id: str) -> Path:
+        return self.instance_dir(scenario_id) / "reference_a.json"
+
+    def reference_b(self, scenario_id: str) -> Path:
+        return self.instance_dir(scenario_id) / "reference_b.json"
+
     def rationale(self, scenario_id: str) -> Path:
         return self.instance_dir(scenario_id) / "rationale.md"
 

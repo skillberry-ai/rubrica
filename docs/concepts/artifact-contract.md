@@ -110,7 +110,10 @@ runs/run-20260810-051723/
 │   └── latest.json          # the pointer the next round reads
 ├── 04-instances/<scenario-id>/
 │   ├── seed.json            # the world, distractors included
-│   ├── expected.json        # the oracle, derived from that seed
+│   ├── expected.json        # the oracle, derived from that seed (a tool scenario)
+│   ├── task.json            # an artifact scenario's task, in place of expected.json
+│   ├── reference_a.json     # ... and its two reference record graphs
+│   ├── reference_b.json
 │   └── rationale.md         # which near-misses exist, and why
 ├── 05-verdicts/<scenario-id>.json
 ├── 06-suite/<scenario-id>/   # the emitted task package
@@ -138,6 +141,13 @@ still what fixes the run's identity. A run that skips the survey/triage path
 either path). Intake copies the pack's own files and records the sha256 of each
 in the manifest's `pack` field. `check-refs` re-hashes the copy, and it reads
 only `target.json`, as JSON: no check runs the pack's modules.
+
+An instance in `04-instances/` holds one of two file sets, by its scenario's
+binding kind. A scenario whose capabilities are artifact-bound gets
+`task.json`, `reference_a.json` and `reference_b.json` beside its seed, the
+inputs of the artifact verifier. Any other scenario gets `expected.json`.
+`check-refs` reports a file of the other set, and an artifact instance without
+its task or one of its references.
 
 The tree names every path `src/rubrica/paths.py`'s `RunPaths` defines, and
 `tests/unit/test_docs_accuracy.py` fails if one is missing. What each file

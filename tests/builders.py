@@ -890,3 +890,38 @@ def minimal_calibration(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_artifact_task(**over: Any) -> dict[str, Any]:
+    # One required count over the main type: a task the artifact verifier accepts
+    # against the toy pack's target, which has an `item` main type.
+    payload: dict[str, Any] = {
+        "contract": "rubrica-artifact/v1",
+        "task_id": "scn-plan",
+        "vocabulary": {},
+        "required": [{"id": "r1", "weight": 1.0, "kind": "count", "select": {}}],
+        "forbidden": [],
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_record_graph(**over: Any) -> dict[str, Any]:
+    # One item and no edge: a graph the artifact verifier accepts against the toy
+    # pack's target.
+    payload: dict[str, Any] = {
+        "contract": "rubrica-graph/v1",
+        "records": [
+            {
+                "type": "item",
+                "id": "i1",
+                "fields": {"name": "i1", "kind": "build", "extra": False},
+                "file": "out/i1.txt",
+            }
+        ],
+        "edges": [],
+        "problems": [],
+        "complete": True,
+    }
+    payload.update(over)
+    return payload

@@ -87,7 +87,10 @@ def test_toy_pack_target_is_target_plus_its_additions():
     types["item"]["role"] = "output"
     types["item"]["values"] = {"extra": [True, False]}
     types["summary"]["role"] = "output"
-    types["brief"] = {"role": "input", "records": {"areas": {"required": ["name"]}}}
+    types["brief"] = {
+        "role": "input",
+        "records": {"run": {"required": ["title"]}, "areas": {"required": ["name"]}},
+    }
     expected["single_valued_edges"] = ["blocks"]
     assert load_pack(TOY_PACK).target == expected
 
@@ -95,7 +98,10 @@ def test_toy_pack_target_is_target_plus_its_additions():
 def test_output_and_input_helpers():
     toy = read_pack_target(TOY_PACK)
     assert output_types(toy) == {"item", "summary"}
-    assert input_records(toy) == {"areas": {"required": ["name"], "optional": []}}
+    assert input_records(toy) == {
+        "run": {"required": ["title"], "optional": []},
+        "areas": {"required": ["name"], "optional": []},
+    }
     assert allowed_values(toy, "item", "kind") == ["build", "study"]
     extra = allowed_values(toy, "item", "extra")
     # == alone would also accept [1, 0], since True == 1 in Python.

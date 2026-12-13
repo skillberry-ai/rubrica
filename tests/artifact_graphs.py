@@ -36,7 +36,8 @@ TARGET = {
 # target.json is TARGET plus what TARGET's own tests never needed: a list field
 # `tags`; `blocks`, the format's second edge kind, declared single-valued; the
 # role `output` on `item` and `summary`; `values` for `extra` on `item`; and an
-# input type `brief`, whose records are the seed's `areas`.
+# input type `brief`, whose records are the seed's `run` (its title, which the
+# echo probe reads) and its `areas`.
 # tests/unit/test_pack.py holds the file to exactly that.
 TOY_PACK = Path(__file__).parent / "fixtures" / "toy-artifact-pack"
 

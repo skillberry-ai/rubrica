@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "artifact-task-0.1.json",
+  "title": "Artifact task for one artifact scenario (root keys and contract only)",
+  "description": "04-instances/<scenario_id>/task.json: the task the artifact verifier (suite/verify_artifacts.py) scores a record graph against. This schema checks only the root keys and the contract. The rest of a task's rules are the verifier's own (va.task_problems), and check-refs applies them with the run's target pack.",
+  "type": "object",
+  "required": ["contract", "task_id", "required", "forbidden"],
+  "additionalProperties": false,
+  "properties": {
+    "contract": { "const": "rubrica-artifact/v1" },
+    "task_id": { "type": "string", "minLength": 1 },
+    "vocabulary": { "type": "object" },
+    "required": { "type": "array" },
+    "forbidden": { "type": "array" }
+  }
+}

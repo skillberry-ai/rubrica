@@ -62,6 +62,7 @@ from rubrica.paths import (
 )
 from rubrica.seal import _NESTED_READS as _SEAL_READS
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
+from rubrica.suite import verify_artifacts as va
 from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.utilisation import claim_utilisation
 from rubrica.waivers import waived_subjects
@@ -189,8 +190,11 @@ def _readable_targets(run: RunPaths) -> list[Path]:
     for round_n in run.score_part_rounds():
         targets.append(run.score_part(round_n))
     targets += list_json(run.coverage_dir)
+    # Every instance file of either kind: a tool instance's expected.json, and an
+    # artifact instance's task and two references. check_readable skips a file
+    # that is absent, so on a tool run the artifact files add nothing.
     for sid in run.scenario_ids_with_instances():
-        targets += [run.seed(sid), run.expected(sid)]
+        targets += [run.seed(sid), run.expected(sid), *_artifact_instance_files(run, sid)]
     targets += list_json(run.verdicts_dir)
     for sid in run.scenario_ids_with_tasks():
         task = run.task_dir(sid)
@@ -5301,7 +5305,11 @@ def _is_empty(value: Any) -> bool:
 
 
 def _check_seed_conformance(report, world: dict, seed: dict) -> None:
-    """Seed collections, fields, and types against the world model's entities."""
+    """Seed collections, fields, and types against the world model's entities.
+
+    The rule for a tool scenario's seed. An artifact scenario's seed is held to
+    the target pack's input types instead (_check_artifact_seed_conformance).
+    """
     # Every read below is shape-guarded: seed.json is hand-editable at gate 3,
     # and a malformed member has to be a finding, not an exception that hides
     # every other finding in the run behind one [internal] line.
@@ -5353,6 +5361,157 @@ def _check_seed_conformance(report, world: dict, seed: dict) -> None:
                         f"{pointer}/{field}",
                         f"field {field!r} is declared {type_name} but holds {record[field]!r}",
                     )
+
+
+def _check_artifact_seed_conformance(report, records: dict[str, dict], seed: Any) -> None:
+    """Seed collections and fields against the input types of the run's target pack.
+
+    `records` is pack.input_records of the run's target. The tool rule's checks
+    of collections and fields, with these records in place of the world model's
+    entities: a collection that no input type declares, a record without a
+    required field, and a record with a field that is neither required nor
+    optional. A missing optional field is not a finding. There is no type check,
+    since an input type declares only the names of its fields.
+
+    It never raises, so a seed that layer 1 would reject gives what it can.
+    """
+    collections = seed.get("collections") if isinstance(seed, dict) else None
+    if not isinstance(collections, dict):
+        return
+    for name in sorted(set(collections) - set(records)):
+        report(
+            f"/collections/{name}",
+            f"seed declares collection {name!r}, which no input type of the target pack declares",
+        )
+    for name, rows in sorted(collections.items()):
+        fields = records.get(name)
+        if fields is None or not isinstance(rows, list):
+            continue
+        required = set(fields["required"])
+        declared = required | set(fields["optional"])
+        for i, record in enumerate(rows):
+            if not isinstance(record, dict):
+                continue
+            pointer = f"/collections/{name}/{i}"
+            for missing in sorted(required - set(record)):
+                report(pointer, f"record is missing required field {missing!r}")
+            for extra in sorted(set(record) - declared):
+                report(
+                    pointer,
+                    f"record carries undeclared field {extra!r}; the pack's input type for "
+                    f"{name!r} neither requires nor allows it",
+                )
+
+
+def _artifact_instance_files(run: RunPaths, sid: str) -> tuple[Path, Path, Path]:
+    """-> the files an artifact scenario's instance holds beside its seed."""
+    return run.artifact_task(sid), run.reference_a(sid), run.reference_b(sid)
+
+
+def _input_type_records(graph: Any, target: dict) -> list[tuple[str, str]]:
+    """-> (pointer, message) for each record of a reference whose type is an input type.
+
+    va.graph_problems accepts a record of any artifact type the target names,
+    and an input type is one of them. But a reference is a plan the target could
+    write, and the target writes only its output types, so check-refs reports
+    the record itself. It never raises: a shape the verifier refuses is the
+    verifier's finding.
+    """
+    outputs = pack.output_types(target)
+    records = graph.get("records") if isinstance(graph, dict) else None
+    found = []
+    for i, record in enumerate(records if isinstance(records, list) else []):
+        rtype = record.get("type") if isinstance(record, dict) else None
+        if isinstance(rtype, str) and rtype in target["artifact_types"] and rtype not in outputs:
+            found.append(
+                (
+                    f"/records/{i}/type",
+                    f"record {record.get('id')!r} has type {rtype!r}, an input type of the "
+                    "target pack; a reference is a plan the target writes, so its records "
+                    f"have output types only ({', '.join(sorted(outputs))})",
+                )
+            )
+    return found
+
+
+def _check_artifact_instance(
+    out: list[Finding], run: RunPaths, sid: str, target: dict | None
+) -> None:
+    """An artifact scenario's instance: its file set, its seed, its task, its references.
+
+    The file set is checked first and always: seed.json, task.json,
+    reference_a.json and reference_b.json, and no expected.json. A missing seed
+    is layer 1's finding, as it is for a tool instance. The rest needs the run's
+    target pack, so it is skipped when `target` is None: check_pack and
+    check_world_model already report a run whose pack is missing or not usable.
+    A file that is not parseable JSON is check_readable's finding, and is skipped
+    here; one that cannot be read at all still raises, for cli.py's exit 2.
+    """
+    expected = run.expected(sid)
+    if expected.exists():
+        out.append(
+            Finding(
+                expected,
+                "refs",
+                "",
+                f"scenario {sid} is artifact-bound, so its instance holds task.json, "
+                "reference_a.json and reference_b.json beside its seed, not expected.json",
+            )
+        )
+    present = []
+    for path in _artifact_instance_files(run, sid):
+        if path.is_file():
+            present.append(path)
+        else:
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"scenario {sid} is artifact-bound, but its instance has no {path.name}; "
+                    "an artifact instance holds seed.json, task.json, reference_a.json and "
+                    "reference_b.json",
+                )
+            )
+    if target is None:
+        return
+
+    seed_path = run.seed(sid)
+    seed = _read_file(seed_path)
+    if seed is not UNSET:
+
+        def report(pointer: str, message: str) -> None:
+            out.append(Finding(seed_path, "refs", pointer, message))
+
+        _check_artifact_seed_conformance(report, pack.input_records(target), seed)
+    for path in present:
+        payload = _read_file(path)
+        if payload is UNSET:
+            continue
+        if path == run.artifact_task(sid):
+            out.extend(Finding(path, "refs", "", p) for p in va.task_problems(payload, target))
+            continue
+        out.extend(Finding(path, "refs", "", p) for p in va.graph_problems(payload, target))
+        out.extend(
+            Finding(path, "refs", pointer, message)
+            for pointer, message in _input_type_records(payload, target)
+        )
+
+
+def _read_file(path: Path) -> Any:
+    """-> the JSON at `path`, or UNSET when it is not a file or is not parseable JSON.
+
+    UNSET rather than _load's None, so a file that holds JSON `null` still goes
+    to the verifier, which refuses it by name. A path that is not a regular file
+    is not opened, since reading a directory would raise. A file that cannot be
+    read still raises, for cli.py's exit 2.
+    """
+    if not path.is_file():
+        return UNSET
+    try:
+        return read_json(path)
+    except ArtifactError:
+        return UNSET
 
 
 def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
@@ -5536,6 +5695,15 @@ def check_instances(run: RunPaths) -> list[Finding]:
         return []
     by_id = _scenarios_by_id(_load(run.scenarios))
     out: list[Finding] = []
+    # Each instance's kind comes from its scenario, before any of its files is
+    # read, so an artifact instance is never skipped for having no expected.json.
+    # The run's pack target is read only when some instance needs it.
+    kinds = {
+        sid: scenario_binding_kind(world, by_id[sid])
+        for sid in run.scenario_ids_with_instances()
+        if sid in by_id
+    }
+    target = run_pack_target(run) if "artifact" in kinds.values() else None
 
     # A directory name that is not a safe path segment cannot be a scenario id,
     # so no artifact under it can be read. That is a repairable defect in the
@@ -5607,6 +5775,23 @@ def check_instances(run: RunPaths) -> list[Finding]:
                     "or rejected after the fact) should have been instantiated",
                 )
             )
+
+        if kinds[sid] == "artifact":
+            _check_artifact_instance(out, run, sid, target)
+            continue
+        # Every other instance -- tool, system, or a kind check_scenarios already
+        # reports -- is checked as it always was, and holds no artifact file.
+        out.extend(
+            Finding(
+                path,
+                "refs",
+                "",
+                f"scenario {sid} is not artifact-bound, so its instance holds seed.json and "
+                f"expected.json; {path.name} belongs only in an artifact scenario's instance",
+            )
+            for path in _artifact_instance_files(run, sid)
+            if path.exists()
+        )
 
         seed = _load(run.seed(sid))
         expected = _load(run.expected(sid))

@@ -14,11 +14,12 @@ outputs. `adoptions` sits right after `triage`, which folds it in. `waivers` sit
 last, before `superseded/` and the configs. `superseded/` is neither: the
 dispatcher writes it and nothing in the pipeline reads it.
 
-The artifact verifier's inputs sit outside both groups. They have no schema
-under `src/rubrica/schema/`, and no stage reads them: a file does,
+The artifact verifier's inputs sit outside both groups. A file reads them,
 `src/rubrica/suite/verify_artifacts.py`, which checks each document's
 `contract` itself. Their entry follows `suite-expected`, the other verifier's
-input.
+input. In a run, an artifact scenario's instance holds two of the three: a
+task, and two record graphs as its references. Those are the kinds
+`artifact-task` and `reference`, whose entries follow `expected`.
 
 Two entries follow theirs. The target pack is the code that writes and reads
 those documents for one target. `calibration` is the verdict `rubrica
@@ -1142,6 +1143,15 @@ object of arrays of objects — because a seed's real shape comes from the
 world model's entities, which `refs.py` checks it against rather than a
 second copy of the schema.
 
+An artifact scenario's seed is checked against the run's target pack instead:
+its input types (see [the target pack](#the-target-pack)). Each collection must
+be one that an input type declares, and each record must have every required
+field and no field that is neither required nor optional. An optional field may
+be missing. There is no type check, since an input type names its fields only,
+and no invariant is evaluated, since invariants belong to entities. When the
+run's pack is missing or not usable, the seed is not checked, and the pack's
+own finding says why.
+
 **Seed conformance is one-directional.** `check-refs` verifies every
 collection, field, and type a seed *does* declare against the world model
 (seed→world), but never that a seed supplies everything the world model
@@ -1188,6 +1198,60 @@ as "1.2.3" is not one readable number, so none of its parts counts. A sign is
 part of the number unless a letter or digit sits before it, so "job-42" and the
 range "10-40" still satisfy `42` and `40`. Ids and names keep the plain
 letter-or-digit boundary.
+
+Only a scenario that is not artifact-bound has one. `check-refs` reports an
+`expected.json` in an artifact scenario's instance, and `validate --stage
+instantiate` looks for an `expected.json` only in an instance without a
+`task.json`.
+
+## `artifact-task`
+
+- **Schema:** `src/rubrica/schema/artifact-task-0.1.json`
+- **Written by:** no stage yet. It is in `validate.ARTIFACT_SCHEMAS` and in no
+  `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
+- **Read by:** `check-refs`
+- **Path:** `04-instances/<scenario_id>/task.json`
+
+An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
+(`rubrica-artifact/v1`), its vocabulary and its required and forbidden
+assertions. It takes the place of a tool scenario's `expected.json`. An
+artifact scenario is one whose capabilities are all artifact-bound
+(`refs.scenario_binding_kind`), and its instance holds `seed.json`, `task.json`,
+`reference_a.json` and `reference_b.json`. A tool scenario's instance holds
+`seed.json` and `expected.json`. `check-refs` reports each file in an instance
+that belongs to the other kind, and each of `task.json`, `reference_a.json` and
+`reference_b.json` that an artifact instance lacks. A missing `seed.json` or
+`expected.json` is layer 1's finding, as before. `rationale.md` may be in
+either.
+
+The schema checks only the root keys and the `contract`. `check-refs` holds
+the rest to the verifier's own rules, `va.task_problems`, read against the
+run's target pack. Each problem is a finding on `task.json` with the
+verifier's message. When the run's pack is missing or not usable, the task is
+not checked, and the pack's own finding says why.
+
+## `reference`
+
+- **Schema:** `src/rubrica/schema/record-graph-0.1.json`
+- **Written by:** no stage yet. Like `artifact-task`, it is in no
+  `validate.STAGE_ARTIFACTS` entry.
+- **Read by:** `check-refs`
+- **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
+
+A reference plan for an artifact scenario's task: a
+[record graph](#the-artifact-verifiers-inputs) (`rubrica-graph/v1`) of a correct
+output, as the target's parser would give it. `calibrate` requires the task
+to score both references 1.0, so they should differ in structure, not only in
+ids: two references that differ only in ids test one plan twice.
+
+The schema checks only the root keys and the `contract`, and the root is open,
+as the verifier's record graph is. `check-refs` holds the rest to the
+verifier's own rules, `va.graph_problems`, read against the run's target pack,
+with the verifier's message on each finding. It adds one rule of its own: a
+record's `type` must be an output type of the pack. The verifier accepts a
+record of any artifact type the target names, an input type included, but a
+reference is a plan the target writes, and the target writes only its output
+types.
 
 ## `verdict`
 
@@ -1270,7 +1334,10 @@ run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
   whose capability shows in the files an agent writes rather than in its tool
   calls — not itself a pipeline stage
 - **Written by:** no stage yet. A target's parser writes the record graph; the
-  target and task documents are written by hand for now.
+  target and task documents are written by hand for now. In a run, the target
+  is the pack copy's `00-pack/target.json`, and an artifact instance holds a
+  task (`artifact-task`) and two record graphs (`reference`), which `check-refs`
+  checks with the verifier's `task_problems` and `graph_problems`.
 
 Three JSON documents, each carrying its own `contract` string, which the
 verifier checks before it trusts anything else in the file:
@@ -1458,7 +1525,10 @@ Part of the toy pack's `artifact_types`, for example:
   "enums": {"kind": ["build", "study"]},
   "values": {"extra": [true, false]}
 },
-"brief": {"role": "input", "records": {"areas": {"required": ["name"]}}}
+"brief": {
+  "role": "input",
+  "records": {"run": {"required": ["title"]}, "areas": {"required": ["name"]}}
+}
 ```
 
 `single_valued_edges` is an optional key of `target.json`: a list of the edge

@@ -11,7 +11,10 @@
       "values": {"extra": [true, false]}
     },
     "summary": {"role": "output"},
-    "brief": {"role": "input", "records": {"areas": {"required": ["name"]}}}
+    "brief": {
+      "role": "input",
+      "records": {"run": {"required": ["title"]}, "areas": {"required": ["name"]}}
+    }
   },
   "acyclic_edges": ["needs"],
   "single_valued_edges": ["blocks"],

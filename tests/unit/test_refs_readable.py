@@ -157,3 +157,26 @@ def test_every_per_round_loop_artifact_is_covered(tmp_path):
         assert [f.artifact for f in check_readable(run)] == [path], f"not covered: {path}"
         path.write_text(original, encoding="utf-8")
     assert check_readable(run) == []
+
+
+def test_every_artifact_instance_file_is_covered(tmp_path):
+    """The same enumeration guard for an artifact instance's three files beside
+    its seed. The golden fixture has no artifact instance, so the toy artifact
+    run at `instantiate` is the one that reaches them. check_instances reads each
+    one, and treats an unreadable one as absent: a truncated reference_b.json
+    left unnamed here would be reported as a missing file instead."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path, upto="instantiate")
+    assert check_readable(run) == [], "the baseline this state is measured against"
+    for path in (
+        run.seed("scn-plan"),
+        run.artifact_task("scn-plan"),
+        run.reference_a("scn-plan"),
+        run.reference_b("scn-plan"),
+    ):
+        original = path.read_text(encoding="utf-8")
+        path.write_text("{", encoding="utf-8")
+        assert [f.artifact for f in check_readable(run)] == [path], f"not covered: {path}"
+        path.write_text(original, encoding="utf-8")
+    assert check_readable(run) == []
