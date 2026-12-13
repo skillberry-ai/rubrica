@@ -433,6 +433,82 @@ def _spec_scalar(value: object) -> bool:
     return value is None or isinstance(value, str) or _whole(value)
 
 
+# The keys of a picker selection, exactly as app.js's pickSelection builds it.
+_SELECTION_KEYS = frozenset({"include", "exclude", "dirs"})
+
+
+def _selection(value: object) -> bool:
+    """A picker selection: {include: [path], exclude: [path], dirs: {path: true}}.
+
+    One definition for the save and the load, because the page fills the new-run
+    form back in from what was saved: surveyArgs reads `sel.dirs[p]` and
+    `sel.include.filter`, so a selection missing `dirs`, or with a string
+    `include`, broke the form when a run was started again from it.
+    """
+    return (
+        isinstance(value, dict)
+        and set(value) == _SELECTION_KEYS
+        and _strings(value["include"])
+        and _strings(value["exclude"])
+        # The page only ever records a folder as `true`; anything else is not its.
+        and _str_map(value["dirs"], lambda v: v is True)
+    )
+
+
+def _kind(value: object) -> str:
+    """A JSON value's type in the words a request's author used, as server.py words it."""
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "an object"
+    if isinstance(value, str):
+        return "a string"
+    return f"a {type(value).__name__}"
+
+
+def _blank(value: object) -> bool:
+    # Only these: `x or default` also read 0, false and [] as blank, so a
+    # wrong-typed value quietly became the default instead of a refusal.
+    return value is None or (isinstance(value, str) and value == "")
+
+
+def _spec_text(spec: dict, key: str) -> str:
+    """A string field, trimmed; blank is "". Anything else refuses, naming it."""
+    value = spec.get(key)
+    if _blank(value):
+        return ""
+    if not isinstance(value, str):
+        raise ConsoleError(f"{key} is {_kind(value)}, not a string")
+    return value.strip()
+
+
+def _spec_paths(spec: dict, key: str) -> list[str]:
+    """A list of non-empty strings; blank is []. Anything else refuses, naming it.
+
+    `spec.get(key) or []` walked a string one letter at a time, so `"abc"` became
+    `--corpus a --corpus b --corpus c`, and a number item escaped as a 500.
+    """
+    value = spec.get(key)
+    if _blank(value):
+        return []
+    if not isinstance(value, list):
+        raise ConsoleError(f"{key} is {_kind(value)}, not a list of strings")
+    for item in value:
+        if not isinstance(item, str) or not item:
+            raise ConsoleError(f"{key} holds {_kind(item)} {item!r}, not a non-empty string")
+    return list(value)
+
+
+# `rubrica survey --objective`'s choices, and catalogue-0.1.json's enum for it.
+# Checked here too so a wrong one is a refusal naming the field before anything
+# is created, not survey's usage text relayed back as a failed run.
+_OBJECTIVES = ("breadth", "depth")
+
+
 # What a stored spec.json holds and the page reads; a key not listed loads as is.
 _SPEC_SHAPES = {
     "mode": lambda v: isinstance(v, str),
@@ -448,7 +524,7 @@ _SPEC_SHAPES = {
     "inputs": _strings,
     "max_rounds": _spec_scalar,
     "max_scenarios": _spec_scalar,
-    "selection": lambda v: v is None or isinstance(v, dict),
+    "selection": lambda v: v is None or _selection(v),
 }
 
 
@@ -1521,6 +1597,10 @@ class Console:
 
     @staticmethod
     def _note(note: str) -> str:
+        # server.py's `_text` already refuses a non-string note; checked here too
+        # so a caller that skips it gets a refusal, not `.split()`'s AttributeError.
+        if note is not None and not isinstance(note, str):
+            raise ConsoleError(f"note is {_kind(note)}, not a string")
         text = " ".join((note or "").split())
         if not text:
             raise ConsoleError("a note is required: it is what decisions.md records")
@@ -1756,14 +1836,41 @@ class Console:
         takes as a folder to walk or a file to catalogue as named. `intake
         --input`, which skips triage and gate 0, is left to the CLI.
         """
-        mode = spec.get("mode") or "survey"
-        target = (spec.get("target_name") or "").strip()
-        interface = (spec.get("target_interface") or "").strip()
+        # Every field is checked by type before anything is created. POST /api/runs
+        # hands this the raw body, and `x or default` here once turned a number
+        # target into a 500, a string corpus into one seed per letter, and a
+        # malformed selection into a spec.json that broke the form filled from it.
+        mode = _spec_text(spec, "mode") or "survey"
+        target = _spec_text(spec, "target_name")
+        interface = _spec_text(spec, "target_interface")
+        objective = _spec_text(spec, "objective") or "breadth"
+        notes = {key: _spec_text(spec, key) for key in ("objective_note", "scope_note")}
+        corpus = _spec_paths(spec, "corpus")
+        excludes = _spec_paths(spec, "exclude")
+        for key in ("extra_exclude", "seed_files", "inputs"):
+            _spec_paths(spec, key)
+        selection = spec.get("selection")
+        if _blank(selection):
+            selection = None
+        elif not _selection(selection):
+            raise ConsoleError(
+                f"selection is {_kind(selection)} that is not a picker selection: "
+                "an object of exactly include and exclude (lists of paths) and "
+                "dirs (an object of path to true)"
+            )
+        limits = {
+            key: _whole_positive(key, spec[key])
+            for key in ("max_rounds", "max_scenarios")
+            if not _blank(spec.get(key))
+        }
         if not target or not interface:
             raise ConsoleError("a target name and interface are required")
         if mode != "survey":
             raise ConsoleError("the console starts every run with survey; use the CLI for intake")
-        corpus = [c for c in spec.get("corpus") or [] if c]
+        if objective not in _OBJECTIVES:
+            raise ConsoleError(
+                f"objective must be one of {', '.join(_OBJECTIVES)}, not {objective!r}"
+            )
         if not corpus:
             raise ConsoleError("pick at least one file or folder")
         # A seed that is the credentials file, or any folder above it (~/.config,
@@ -1782,7 +1889,6 @@ class Console:
                     f"{c} is or contains the console's credentials file, which a run "
                     "cannot read; pick a folder that does not contain it"
                 )
-        objective = spec.get("objective") or "breadth"
         args: list[str] = [
             "survey",
             "--runs-dir",
@@ -1796,15 +1902,13 @@ class Console:
         ]
         for c in corpus:
             args += ["--corpus", c]
-        for g in spec.get("exclude") or []:
-            if g:
-                args += ["--exclude", g]
-        for key in ("objective_note", "scope_note"):
-            if spec.get(key):
-                args += [f"--{key.replace('_', '-')}", spec[key]]
-        for key in ("max_rounds", "max_scenarios"):
-            if spec.get(key) not in (None, ""):
-                args += [f"--{key.replace('_', '-')}", _whole_positive(key, spec[key])]
+        for g in excludes:
+            args += ["--exclude", g]
+        for key, note in notes.items():
+            if note:
+                args += [f"--{key.replace('_', '-')}", note]
+        for key, value in limits.items():
+            args += [f"--{key.replace('_', '-')}", value]
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         # bandit B603 -- the same list-form `rubrica` call as _cli; the user's target
         # name and input paths arrive as single arguments, never through a shell.
@@ -1821,7 +1925,7 @@ class Console:
             # again later without picking them again. Outside the run, like every
             # console record: the run's own contract says nothing of the console.
             keep = {k: v for k, v in spec.items() if k != "selection"}
-            keep["selection"] = spec.get("selection")
+            keep["selection"] = selection
             state = self._state(name)
             # Atomic, so a crash mid-write cannot leave a cut-short file that
             # run_spec would silently pass over for the derived spec.

@@ -521,6 +521,8 @@ def test_a_wrong_typed_ledger_key_falls_back_to_its_default(
         ("exclude", "trace.json"),
         ("corpus", [1]),
         ("selection", "all"),
+        ("selection", {"include": "x", "exclude": [], "dirs": {}}),
+        ("selection", {"include": ["/a"], "exclude": []}),
         ("max_rounds", True),
         ("objective", ["breadth"]),
     ],
@@ -1240,6 +1242,92 @@ def test_create_run_refuses_an_empty_spec(tmp_path, fake):
         console.create_run({"mode": "survey", "target_name": "t", "target_interface": "mcp"})
 
 
+_GOOD_DIRS = {"include": ["/a"], "exclude": [], "dirs": {"/a": True}}
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "words"),
+    [
+        ("target_name", 5, "target_name is a number"),
+        ("target_interface", ["mcp"], "target_interface is a list"),
+        ("mode", 0, "mode is a number"),
+        ("corpus", [5], "corpus holds a number"),
+        ("corpus", ["ok", ""], "corpus holds a string ''"),
+        ("corpus", "abc", "corpus is a string"),
+        ("exclude", "ab", "exclude is a string"),
+        ("exclude", 0, "exclude is a number"),
+        ("extra_exclude", "ab", "extra_exclude is a string"),
+        ("objective", [], "objective is a list"),
+        ("objective", "wide", "objective must be one of breadth, depth"),
+        ("objective_note", {}, "objective_note is an object"),
+        ("scope_note", False, "scope_note is a boolean"),
+        ("selection", {"include": "x", "exclude": [], "dirs": {}}, "selection is an object"),
+        ("selection", {"include": ["/a"], "exclude": []}, "selection is an object"),
+        ("selection", {**_GOOD_DIRS, "dirs": {"/a": 1}}, "selection is an object"),
+        ("selection", {**_GOOD_DIRS, "more": []}, "selection is an object"),
+        ("selection", ["/a"], "selection is a list"),
+        ("max_rounds", [3], "max_rounds must be a whole number"),
+    ],
+    ids=repr,
+)
+def test_create_run_refuses_a_wrong_typed_field_by_name_and_writes_nothing(
+    tmp_path, fake, monkeypatch, key, value, words
+):
+    # POST /api/runs passes the raw body here, so each field is checked by type
+    # before survey runs: a number target was a 500, a string corpus became one
+    # seed per letter, and a bad selection was saved and broke the form.
+    toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
+    console = _console(tmp_path, tmp_path / "runs", fake)
+    called = []
+    monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **k: called.append(a))
+    spec = {
+        "mode": "survey",
+        "target_name": "toy",
+        "target_interface": "http",
+        "corpus": [str(toy)],
+        key: value,
+    }
+    with pytest.raises(ConsoleError) as err:
+        console.create_run(spec)
+    assert words in str(err.value) and key in str(err.value)
+    assert called == []
+    assert console.list_runs() == []
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
+def test_create_run_trims_strings_and_treats_null_and_empty_as_blank(tmp_path, fake):
+    toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
+    console = _console(tmp_path, tmp_path / "runs", fake)
+    name, _, _ = console.create_run(
+        {
+            "mode": None,
+            "target_name": "  toy ",
+            "target_interface": " http",
+            "objective": "",
+            "objective_note": None,
+            "scope_note": " the api ",
+            "corpus": [str(toy)],
+            "exclude": None,
+            "selection": None,
+            "max_rounds": "",
+        }
+    )
+    request = json.loads(console.run_paths(name).catalogue.read_text())["request"]
+    assert request["target"] == {"name": "toy", "interface": "http"}
+    assert request["objective"] == "breadth"
+    assert request["scope_note"] == "the api"
+    assert "objective_note" not in request
+    assert console.run_spec(name)["selection"] is None
+
+
+@pytest.mark.parametrize("note", [["a"], 5, {"n": 1}], ids=repr)
+def test_a_wrong_typed_note_is_refused_by_name(tmp_path, fake, intake_run, note):
+    # server.py checks a note first; this is the guard for a caller that does not.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    with pytest.raises(ConsoleError, match="note is a"):
+        console.decide(intake_run.root.name, note)
+
+
 def test_a_round_runs_end_to_end_and_records_its_verdict(tmp_path, fake):
     run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
     console = _console(tmp_path, run.root.parent, fake)
@@ -1438,25 +1526,28 @@ def test_a_failed_spec_save_leaves_the_old_spec_and_no_temp_file(
         "target_name": "toy",
         "target_interface": "http",
         "corpus": [str(toy)],
-        "selection": {"include": [str(toy)]},
+        "selection": {"include": [str(toy)], "exclude": [], "dirs": {str(toy): True}},
     }
     name, _, _ = console.create_run(spec)
     home = console._state(name).home
     before = (home / "spec.json").read_bytes()
-    assert json.loads(before)["selection"] == {"include": [str(toy)]}
+    assert json.loads(before)["selection"] == spec["selection"]
 
     # A second create_run that "mints" the same run, so its save lands on the old file.
     done = types.SimpleNamespace(returncode=0, stdout=f"{console.runs_dir / name}\n", stderr="")
     monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **k: done)
     if failure == "unserialisable":
-        again, expected = {**spec, "selection": {"include": object()}}, TypeError
+        # A key create_run does not read is saved as sent, so it can still fail
+        # the save; a bad selection is now refused before survey ever runs.
+        again, expected = {**spec, "other": object()}, TypeError
     else:
 
         def refuse(*_a, **_k):
             raise OSError("disk full")
 
         monkeypatch.setattr("rubrica.artifacts.os.replace", refuse)
-        again, expected = {**spec, "selection": {"include": ["other"]}}, OSError
+        selection = {"include": ["other"], "exclude": [], "dirs": {}}
+        again, expected = {**spec, "selection": selection}, OSError
     with pytest.raises(expected):
         console.create_run(again)
     assert (home / "spec.json").read_bytes() == before

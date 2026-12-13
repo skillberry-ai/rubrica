@@ -118,6 +118,31 @@ def test_a_step_id_with_a_slash_reaches_the_api_as_one_segment(console, run):
     assert b"no open findings" in body
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("target_name", 5),
+        ("corpus", [5]),
+        ("corpus", "abc"),
+        ("exclude", "ab"),
+        ("objective", []),
+        ("selection", {"include": "x", "exclude": [], "dirs": {}}),
+        ("selection", {"include": ["/a"], "exclude": []}),
+    ],
+    ids=repr,
+)
+def test_new_run_with_a_wrong_typed_field_is_a_409_naming_it(console, tmp_path, key, value):
+    # The body reaches create_run as sent, so the refusal is its, by field name.
+    before = console.list_runs()
+    spec = {"mode": "survey", "target_name": "t", "target_interface": "x", "corpus": ["/a"]}
+    with _serving(console) as port:
+        status, _, body = _req(port, "POST", "/api/runs", {**spec, key: value})
+    assert status == 409
+    assert key in json.loads(body)["error"]
+    assert console.list_runs() == before
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
 def _raw_post(port, content_length: str) -> bytes:
     """POST with a hand-written Content-Length, over a bare socket.
 
