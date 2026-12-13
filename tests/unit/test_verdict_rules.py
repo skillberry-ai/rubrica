@@ -61,10 +61,18 @@ def test_verdict_schema_accepts_a_verdict_with_only_minimum_rules_found(tmp_path
     ids=["both", "neither"],
 )
 def test_verdict_schema_needs_exactly_one_of_the_two_counts(tmp_path, payload):
-    """Both counts, or neither, is one finding at the root: the `oneOf` on
-    `required`. With both, a reader could not tell which unit the adversary
-    counted in; with neither, the adversary said nothing about the depth."""
+    """Both counts, or neither, is one finding at the root. With both, a reader
+    could not tell which unit the adversary counted in; with neither, the
+    adversary said nothing about the depth."""
     assert [f.pointer for f in _schema_findings(tmp_path, payload)] == [""]
+
+
+def test_a_tool_verdict_without_its_count_keeps_the_old_message(tmp_path):
+    """A verdict with no count is read as a tool verdict, so it gets the message
+    a tool run got before the rules count existed, word for word: the repair
+    prompt for rb-challenge names the missing field, not the whole verdict."""
+    findings = _schema_findings(tmp_path, _without_the_tool_count(minimal_verdict()))
+    assert [f.message for f in findings] == ["'minimum_tool_calls_found' is a required property"]
 
 
 @pytest.mark.parametrize("bad", [-1, True, "two", 1.5])
@@ -75,7 +83,7 @@ def test_verdict_schema_holds_minimum_rules_found_to_a_non_negative_integer(tmp_
 
 def test_every_existing_verdict_fixture_still_validates(tmp_path):
     """The tool verdicts are unchanged by the new field: `minimum_tool_calls_found`
-    leaves `required` only to join the `oneOf`."""
+    is required unless the verdict has `minimum_rules_found`."""
     assert _schema_findings(tmp_path, minimal_verdict()) == []
     for sid in SIDS:
         assert _schema_findings(tmp_path, toy_verdict(sid)) == [], sid

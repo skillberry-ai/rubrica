@@ -29,7 +29,7 @@
     "minimum_rules_found": {
       "type": "integer",
       "minimum": 0,
-      "description": "The fewest rules a correct output must chain, for a scenario whose capabilities are artifact-bound: the hop depth of such a scenario counts rules, not tool calls. A verdict has this or minimum_tool_calls_found, never both (the oneOf below), and check-refs holds it to the one of its scenario's hop unit."
+      "description": "The fewest rules a correct output must chain, for a scenario whose capabilities are artifact-bound: the hop depth of such a scenario counts rules, not tool calls. A verdict has this or minimum_tool_calls_found, never both: the if/then/else below requires minimum_tool_calls_found unless this is present, and forbids it when this is. check-refs holds the verdict to the one of its scenario's hop unit."
     },
     "verdict": { "enum": ["accept", "re-seed", "reject"] },
     "flags": {
@@ -45,10 +45,9 @@
     },
     "notes": { "type": "string", "minLength": 1 }
   },
-  "oneOf": [
-    { "required": ["minimum_tool_calls_found"] },
-    { "required": ["minimum_rules_found"] }
-  ],
+  "if": { "required": ["minimum_rules_found"] },
+  "then": { "not": { "required": ["minimum_tool_calls_found"] } },
+  "else": { "required": ["minimum_tool_calls_found"] },
   "allOf": [
     {
       "if": {

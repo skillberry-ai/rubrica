@@ -477,8 +477,8 @@ _HOP_UNIT_REASONS = {
 }
 
 # The verdict-0.1.json field that records the fewest hops the adversary needed,
-# for each hop unit. A verdict has exactly one of the two (the schema's oneOf),
-# and check_verdicts holds it to the one of its scenario's unit.
+# for each hop unit. A verdict has exactly one of the two (the schema's
+# if/then/else), and check_verdicts holds it to the one of its scenario's unit.
 MINIMUM_FOUND_FIELDS = {
     "tool_calls": "minimum_tool_calls_found",
     "rules": "minimum_rules_found",

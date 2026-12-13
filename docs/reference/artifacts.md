@@ -1286,8 +1286,9 @@ The count of hops is in the scenario's hop unit, so a verdict has exactly one
 of two fields, and the schema rejects a verdict with both or with neither:
 `minimum_tool_calls_found` (the fewest tool calls) for a tool scenario, and
 `minimum_rules_found` (the fewest rules a correct output must chain) for a
-scenario whose capabilities are all artifact-bound. `check-refs` reads the
-scenario's unit from the world model. A verdict whose count is in the other
+scenario whose capabilities are all artifact-bound. A verdict with neither is
+read as a tool verdict, so its finding is that `minimum_tool_calls_found` is
+missing. `check-refs` reads the scenario's unit from the world model. A verdict whose count is in the other
 unit is one finding at that field, and that count is not compared with the
 hop depth.
 
