@@ -331,9 +331,11 @@ def _guarded(pack: Pack) -> Pack:
     the caller's seed was changed.
 
     The copy is made inside the try, so a copy that fails is a finding on the
-    call too. Only a value the pack made can fail to copy, since the seed and
-    the task files are JSON: for example, a render that gives a generator as a
-    file's text fails when parse's copy is made. Measured when the copy was
+    pack call. The value that fails is almost always one the pack made: for
+    example, a render that gives a generator as a file's text fails when
+    parse's copy is made. The one other case is a seed nested so deep that the
+    copy reaches Python's recursion limit, though json.loads reads it; that
+    seed is then blamed on the pack call too. Measured when the copy was
     outside the try: `rubrica calibrate` printed an [internal] line that sent
     the reader to the task and to `rubrica validate`, and wrote no verdict.
 
@@ -351,7 +353,9 @@ def _guarded(pack: Pack) -> Pack:
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
             try:
-                # In the try: only a pack value can fail to copy, so it is the pack's bug.
+                # In the try: a copy that fails is a finding on the pack call.
+                # Almost always the value is the pack's; the one other case is a
+                # seed nested past Python's recursion limit.
                 own = copy.deepcopy(args)
                 return function(*own)
             except (Exception, SystemExit) as exc:

@@ -2880,8 +2880,9 @@ itself. So a source whose `to` selection has nothing but itself passes with
 no edge. With `from_quantifier: every`, the assertion then holds whatever is
 cut when every source is such a source. With `from_quantifier: some`, it holds
 when one source is, since one source that passes is enough. No cut of edges
-can make it false. This is the case when `to` is empty, and when `to` selects
-only one source: for example, every study reaches all studies, or some item
+can make it false. This is the case when `to` is empty. It is also the case
+when `to` selects one record that `from` picks too and, under `every`, `from`
+picks nothing else: for example, every study reaches all studies, or some item
 reaches all studies, in a plan with one study. The probe then adds one new
 record that `to` picks, and the sources must reach it. When `to` selects only
 a source, the edit works: no old source reaches the new record, and when
