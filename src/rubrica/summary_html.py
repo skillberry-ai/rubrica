@@ -1469,7 +1469,12 @@ _GLOSSARY = (
         "One capability paired with one way it can turn out (an outcome class), such "
         "as success or a specific error. Coverage counts these.",
     ),
-    ("hop depth", "How many tool calls a scenario should need, at least."),
+    (
+        "hop depth",
+        "How many tool calls a scenario should need, at least. A scenario whose "
+        "capabilities are all bound to artifact types counts rules instead: how many "
+        "rules a correct output must combine.",
+    ),
     (
         "hole",
         "A cell or goal no scenario covers yet. An open hole could still be filled; "

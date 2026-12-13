@@ -1829,14 +1829,33 @@ types of the run's target pack is drivable, so its cells are now in the
 denominator, the worklist and the matrix; a system binding never is, and
 `score-seal` accounts for its cells as `unreachable` holes with a text of their
 own. "The drivable rule narrowed to tools listed in `services`" below has the
-rule and the consumers. Three things are still open:
+rule and the consumers. What is still open:
 
 - **The emitter writes tool tests only.** `emit` refuses every active scenario
   that names an artifact-bound capability, with one finding against its instance
   directory ("emit does not write artifact tests yet", exit 1), before it reads
   any of the instance's files. So an artifact run is scored and gated, and ships
-  no artifact test until the artifact emitter exists; it is not built yet. A
-  system binding has no emitter at all.
+  no artifact test until the artifact emitter exists; it is not built yet.
+- **A system binding is recorded, and nothing drives it.** It holds the name of
+  an endpoint or a function, as the claims name it, and nothing else. Its cells
+  are in no denominator and no worklist, `score-seal` gives each one an
+  `unreachable` hole, and no emitter writes a test for one. Nothing can yet
+  choose to test such a capability by calling the endpoint instead of through
+  the agent. That choice waits for an emitter that can drive an endpoint. Until
+  then, a system binding records why a capability is not drivable, and it does
+  nothing more.
+- **No skill writes an artifact run yet.** `rb-reconcile-capabilities` writes
+  tool bindings only. `rb-propose` counts hop depth in tool calls, and
+  `rb-instantiate` writes `seed.json` and `expected.json` only. Two skills
+  mention an artifact-bound capability, and only to limit one value to it:
+  `rb-reconcile-outcomes` says that `exempt` is for such a capability, and
+  `rb-challenge` says that a verdict on a scenario of such capabilities records
+  `minimum_rules_found`. So every artifact binding, artifact scenario and
+  artifact instance that the checks read today was written by hand or by a
+  script, as the toy artifact run in `tests/toy_artifact.py` is. The code
+  stages count such a run, and `check-refs` checks it. The skill changes are
+  parked because each one needs a real dispatch of the changed skill, and the
+  record of that dispatch belongs in the skill's `exercise.md`.
 - **`rb-score`'s prose states the tool rule only.** Its Method and Invariant 1
   describe `binding.tool` and `services`, and say nothing of artifact or system
   bindings. No skill changes with this rule. On an artifact run `score-seal`
@@ -2822,14 +2841,86 @@ a `source` at its top and a `role`, a `path`, an `id`, `references` and
 `derived_fields` on its artifact types, and closing the keys would refuse a
 correct pack.
 
-Both halves are parked until the world model carries artifact types and
-`check-refs` grounds an artifact task. The checks belong there, not in
-`verify_artifacts.py`: the verifier sees only its three inputs and must never
-import rubrica, so it has no world model to ask what a type's fields are, and
-no declared list to tell a descriptive key from a misspelt one. It is
-unreachable through the pipeline today, because no stage writes an artifact
+Both halves were parked until `check-refs` could ground an artifact task. The
+checks belong there, not in `verify_artifacts.py`: the verifier sees only its
+three inputs and must never import rubrica, so it has no world model to ask
+what a type's fields are, and no declared list to tell a descriptive key from a
+misspelt one. `check-refs` now reads the run's pack and grounds every literal
+of an artifact task, but it checks no field name and no edge kind either. A
+misspelt field is caught only by accident: a schema literal under it finds no
+values in the pack for that field, and that is a finding. A seed literal under
+it is not caught. Measured on the toy artifact run (`tests/toy_artifact.py`):
+a `where` whose seed literal sits under `aera` for `area` left `check-refs` at
+exit 0, and one whose schema literal sits under `knid` for `kind` gave one
+finding, `the pack lists no values for item.knid`. Nothing declares every field of a
+type, so the field-name check is still owed, and it needs that list first. It
+is unreachable through the pipeline today, because no stage writes an artifact
 task or a target yet, so a misspelling comes from whoever wrote the file, never
 from a stage.
+
+### A literal that the seed holds only inside a longer text cannot be grounded
+
+`check-refs` grounds a literal of an artifact task in one of two ways. A seed
+literal's pointer must reach a scalar equal to its value. A schema literal's
+value must be one that the pack allows for its field, in the type's `enums` or
+its `values`. A value that the seed holds only inside a longer text, such as a
+team name that occurs only in a strategy's prose, meets neither rule. A pointer
+reaches a whole field, never a part of its text, so it reaches the whole text,
+which is not equal to the value. And a pack lists values for a field only when
+the target's own schema code fixes them, so a free name such as a team's is in
+no list. So the literal is reported as not grounded. A task fact that needs
+such a value cannot pass `check-refs`. It has to be dropped, or rewritten to
+use only values the seed holds as scalars, which changes what the task tests.
+
+Measured on the epic-creator example, which is outside this repository. One
+task translated from epicbench has the forbidden fact "no epic owned by
+NVIDIA". The name occurs only in the prose of the strategy's problem
+statement: it is no scalar of the seed, and no value that the pack allows. The
+example drops the fact. Its task then has one forbidden fact left, and
+`calibrate` refuses it: the `fabricate` probe scores 0.5, above its limit of
+0.35 and above `mute`'s score. The same task passes `calibrate` with the fact.
+
+This matters because a fact the source task tested is lost, and with it some of
+the task's power to tell a wrong output from a right one. It matters most for a
+task translated from an existing benchmark, whose facts were written before
+this rule existed.
+
+It is parked, and the ruling is that a literal that cannot be grounded is fixed
+in the task, never in the check. A rule that grounded a value found inside a
+text would let a task require a fact that the seed states only in prose.
+Whether a word in a sentence names a team is a judgment about meaning, and
+layer 2 does not make judgments about meaning, for the reason "Layer 2 checks
+that an element *references* a resolvable claim, never that the claim
+*supports* it" gives. A literal does ground when the seed holds the value as a
+scalar of its own, in a field that an input type declares.
+
+### `validate --stage instantiate` fails a run whose every instance is an artifact instance
+
+`validate.STAGE_ARTIFACTS` gives the `instantiate` stage two kinds, `seed` and
+`expected`. Layer 1 looks for an `expected.json` only in an instance with no
+`task.json`, since an artifact instance holds a task and two references
+instead. So on a run where every instance is an artifact instance, the list of
+`expected` files is empty, and `validate --stage instantiate` exits 1 with one
+finding: `stage 'instantiate' produced no expected artifact`. Measured on the
+toy artifact run (`tests/toy_artifact.py`, built up to `challenge`): that one
+finding, while `check-refs` exits 0 on the same run. The stage does not check
+`task.json` or the references at layer 1 either: their kinds, `artifact-task`
+and `reference`, are in no `STAGE_ARTIFACTS` row. `check-refs` holds both to
+the verifier's own rules, so their content is checked, but only there.
+
+This matters because the finding is false. The stage did not fail to write
+anything, since an artifact instance has no `expected.json` by design.
+`rb-orchestrate` runs this command after the instantiate fan-out, and it reads
+an exit 1 as a stage defect worth one repair. No re-dispatch can clear this
+finding, so an orchestrated artifact run would stop at this gate. Reasoned, not
+measured: no orchestrated run has held an artifact instance.
+
+It is parked because no stage writes an artifact instance yet, so the pipeline
+cannot reach it: it comes from a run built by hand or by a script. The fix
+belongs with the change that makes `rb-instantiate` write artifact instances.
+That change decides what the stage declares, and so what
+`validate --stage instantiate` must find. A row that asked for a `task.json`
+today would make every tool run's `validate` ask for a file it should not have.
 
 ### `calibrate` is not yet a stage, so gate 3 does not show it and `check-refs` does not require it
 
@@ -2838,6 +2929,19 @@ in `paths.STAGES`, and its `calibration` verdict is in no
 `validate.STAGE_ARTIFACTS` row. So `gate-brief --gate 3` shows no calibration
 result, and `check-refs` does not check that each instance has a verdict. No
 skill invokes the command, and `rb-orchestrate` does not run it.
+
+A run can hold artifact tasks now. `intake --pack` copies a pack into the run
+as `00-pack/`, and an artifact instance holds the files `calibrate` reads,
+under the names it reads (`calibrate.TASK_FILES`). `check-refs` checks each
+artifact instance: its files, its seed, its task and every literal in it. But
+it neither runs `calibrate` nor asks for a verdict, so an instance can pass
+`check-refs` and fail the gate. The entry "A literal that the seed holds only
+inside a longer text cannot be grounded" gives a measured case. A person can
+run the gate on an instance by hand, with the run's `00-pack/` as `--pack` and
+the instance directory as `--task-dir`. Measured on the toy artifact run: both
+instances passed, each verdict was written into its instance directory as
+`calibration.json`, and `check-refs` still exited 0, since it does not read the
+file.
 
 This matters because nothing makes the gate run. An artifact task passes the
 gate only if a person ran `calibrate` on it and read the exit code. A verdict
@@ -2849,11 +2953,13 @@ flag, any argparse error, or a refused `--out`) stops before the removal and
 keeps an older verdict. And the files can change after a run writes its
 verdict: nothing ties a verdict to the files it read.
 
-It is parked because no run holds an artifact task yet. No stage writes a
-`task.json`, a reference plan or a pack name, so a `calibrate` stage would have
-nothing to read. The stage, its place before gate 3, its part of the gate-3
-brief and the `check-refs` check come in one change, together with the first
-stage that writes artifact tasks. It is unreachable through the pipeline today.
+It is parked because no stage writes an artifact task yet. `rb-instantiate`
+writes tool instances only, so every artifact instance in a run today was
+written by hand or by a script, and a `calibrate` stage would have nothing that
+a stage wrote to read. The stage, its place before gate 3, its part of the
+gate-3 brief and the `check-refs` check come in one change, together with the
+first stage that writes artifact tasks. It is unreachable through the pipeline
+today.
 
 ### No method makes a `differ` assertion true
 
@@ -4150,7 +4256,12 @@ adversary that found the more consequential of the two errors had only free-text
 declared depth of 1, recorded in prose, with
 `cap-check-availability/oc-check-no-availability` credited at hop 1 by it.
 `refs.check_verdicts` now requires whichever flag holds, `summary.flags` raises
-one per direction, and the scenario table annotates the row.
+one per direction and per hop unit, and the scenario table annotates the row. A
+verdict on an artifact scenario records `minimum_rules_found` in place of
+`minimum_tool_calls_found`, and the same two verdict flags apply to it. The run
+summary's flags are `difficulty-understated` and `difficulty-overstated` for
+tool calls, and `difficulty-understated-rules` and `difficulty-overstated-rules`
+for rules.
 
 **Why it forces no verdict.** The remedy for an understated depth is an edit to
 `hop_depth` in `02-scenarios.json`, which `rb-propose` owns. `rb-instantiate`

@@ -163,6 +163,79 @@ byte, as long as the pack's own code is deterministic too. A verdict that
 changes then points to a changed input, which is the same promise `emit` makes
 about its suite.
 
+## Why check-refs reads the pack's target and never runs its code
+
+A target pack holds data and code. The data is `target.json`: the artifact
+types, the role of each one, the records of each input type, and the values
+each field allows. The code is the parser and the renderers. `calibrate`
+needs the code, because it turns record graphs into files and files back into
+record graphs. Nothing else in a run needs it. So `calibrate` is the one
+command that imports a pack's modules. `intake --pack` checks a pack with
+`pack.read_pack_target`, which reads the files and `target.json` and imports
+nothing. `check-refs` reads the run's copy, `00-pack/target.json`, as JSON.
+The seal, the loop and the reports read the same file the same way.
+
+There are three reasons.
+
+The first is who runs it. A pack's code runs in the caller's process, with the
+caller's rights, and no timeout limits a call. A person who names a pack to
+`calibrate` has chosen to run that code. `check-refs` is a gate. The
+orchestrator runs it after most stages, and a dispatched stage runs it to check
+its own output. If `check-refs` imported the pack, every one of those calls
+would run target code, and no one would have chosen to run it.
+
+The second is the exit-code contract. `check-refs` must never raise on a
+malformed artifact: a `1` is a stage defect worth one repair, and a `2` is a
+run that cannot be read. A parser that raises, exits or never returns would
+make the gate's answer a fact about the pack's code instead of a fact about the
+run. A parser that never returns would hang the gate.
+
+The third is that the checks need only facts. To check a binding, a seed or a
+literal, `check-refs` must know which types the target writes, what a seed may
+hold, and which values a field allows. All of that is data in `target.json`.
+Data read twice gives the same answer twice, so two runs of `check-refs` over
+the same run give the same findings. That holds without any trust in the
+pack's code. `intake` and `check-refs` also hold the target to the same checks
+(`pack.target_problems`), so the two cannot disagree about a target.
+
+What this costs: `check-refs` cannot check anything that only the code knows.
+It cannot render a reference plan and parse it back, and it cannot tell whether
+a task fails a wrong output. That is `calibrate`'s question, and `calibrate` is
+not yet a stage. [`docs/design/limitations.md`](limitations.md) records what
+follows from that.
+
+## Why `values` changes no score
+
+A literal can be grounded in the pack: its value must be one that the pack
+allows for its field. For most fields, that list is the type's `enums`. An
+enum is also a validity rule: the verifier charges a penalty when a record
+holds a value outside it. Some fields have a fixed set of values, but a value
+outside the set should cost no validity. A field that the parser derives from a
+file name is an example, and so is a boolean that the parser computes. A task
+may still require one of those values, and `check-refs` must know that the
+value is real.
+
+`values` is a second list for those fields, and it is for grounding only.
+`pack.allowed_values` gives a field's `enums` and then its `values`, and only
+`check-refs` calls it, to ground a literal. The verifier does not read
+`values`, and no probe of `calibrate` reads it. So a pack that gains `values`
+scores every output exactly as it did before. Measured on the epic-creator
+pack, which is outside this repository: with an input type and `values` for
+four fields added, `calibrate` gave the same verdict and the same score for
+every probe on each of three tasks.
+
+That is the point of a second list. The parser and the enums decide every
+score, and those scores are what a person checks a pack against. If the list
+that grounds a literal also charged validity, then a value added so that a task
+may require it would move scores that were already checked, and no error would
+show it. With two lists, grounding can grow without moving a score. A field
+may be in `enums` or in `values`, never in both, so each field has one rule.
+
+The values come from the target's own schema code, never from the claims. A
+value that a model took from the claims would let a model widen what a task may
+require, and the grounding rule would then accept it. A person writes the pack
+and reviews it, `values` included.
+
 ## Why gate 0 cannot be triage's own gate
 
 Rubrica has four human gates. Gates 1 through 3 all share a shape: each
