@@ -889,6 +889,13 @@ reads `decisions.md`, and it counts at the end of the note too. A note that is
 not valid UTF-8 is refused at exit 2 too, naming `--note`: it is refused rather
 than repaired, so the line written is always the one given.
 
+`--run` must be a run: a folder holding `manifest.json`, or `00-catalogue.json`
+for a note recorded before `intake` (the console's gate-0 feedback is one). Any
+other folder -- the `runs/` parent, say -- is refused at exit 2 with
+`error: <dir> is not a run directory (no manifest.json or 00-catalogue.json)`
+and nothing is written, so a ruling given the wrong path cannot land in a stray
+`decisions.md` while the real run has no record of it.
+
 Prints the `decisions.md` path.
 
 ```bash
@@ -1230,6 +1237,13 @@ than `claim-utilisation` and `gate-brief` there, on purpose: an unreadable
 reading a human at gate 1 must never be handed. This page has no
 number to be quietly wrong, so it states at the top that it could not read where
 each statement came from and renders the description anyway.
+
+`--run` must be a run, by `decide`'s rule: a folder holding `manifest.json` or
+`00-catalogue.json`. Every artifact the page reads is optional, so on any other
+folder it used to write a page describing nothing there and exit 0; now it exits 2
+with `error: <dir> is not a run directory (no manifest.json or 00-catalogue.json)`
+and writes nothing. `run-summary` keeps rendering an almost-empty folder, which is
+its own documented behaviour above.
 
 Nothing **this page's own prose** names is a stage, a gate, an artifact or
 rubrica itself, and two tests fail the suite rather than let one back in. That

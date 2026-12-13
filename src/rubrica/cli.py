@@ -494,6 +494,31 @@ def _run_dir(raw: str, flag: str = "--run") -> RunPaths:
     return RunPaths(root)
 
 
+def _real_run(raw: str, flag: str = "--run") -> RunPaths:
+    """`_run_dir`, plus proof the folder is a run, for a command that would
+    otherwise write into --run with nothing there to refuse a wrong folder.
+
+    Measured over every subcommand that takes --run, on an empty folder: only
+    three wrote anything there and exited 0 -- decide, target-brief and
+    run-summary. Every other one either reads a required artifact first, so a
+    missing one already refuses, or writes nothing. `decide --run runs/` (the
+    parent, not the run) left a stray decisions.md while the real run had no
+    record of the gate ruling, and target-brief left a page describing no target.
+    run-summary is the third and deliberately does not call this: a page for "not
+    even a manifest" is its documented, tested behaviour (test_summary.py's
+    almost-empty-run case). 00-catalogue.json counts as well as manifest.json
+    because the console's gate-0 feedback calls `decide` before `intake` has
+    minted the manifest. is_file, not exists: a directory under either name is
+    not a run's artifact.
+    """
+    run = _run_dir(raw, flag)
+    if not (run.manifest.is_file() or run.catalogue.is_file()):
+        raise UsageError(
+            f"{run.root} is not a run directory (no manifest.json or 00-catalogue.json)"
+        )
+    return run
+
+
 def _report(findings) -> int:
     """Print every finding; let only the unwaived ones set the exit code.
 
@@ -1126,10 +1151,14 @@ def main(argv: list[str] | None = None) -> int:
             # already exits 0 here, measured, so it is not the foil this contrast
             # wants -- but this page has no number to be quietly wrong, so it
             # banners the missing citations and still exits 0.
-            run = _run_dir(args.run)
             # A blank --output is refused rather than read as "use the default":
             # truthiness would quietly write somewhere the caller did not name.
+            # Checked before the run, so a blank --output is named as the fault
+            # even when --run is also wrong.
             _refuse_blank("--output", args.output)
+            # _real_run, not _run_dir: every artifact the page reads is optional,
+            # so on a folder that is not a run it wrote a page about nothing.
+            run = _real_run(args.run)
             destination = (
                 Path(args.output) if args.output is not None else run.root / "target-brief.html"
             )
@@ -1212,7 +1241,9 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "decide":
-            run = _run_dir(args.run)
+            # Outside the try below on purpose: the shared handler already maps
+            # UsageError to exit 2 with an `error:` line, and nothing is written.
+            run = _real_run(args.run)
             # (UsageError, OSError), matching record-stage above -- not just
             # UsageError. decisions.md being a directory, or the run directory
             # being read-only with no decisions.md yet, raises a bare OSError out

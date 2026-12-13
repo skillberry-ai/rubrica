@@ -1176,6 +1176,25 @@ def test_target_brief_maps_an_unwritable_destination_to_usage(tmp_path, capsys):
     assert str(unwritable) in err
 
 
+@pytest.mark.parametrize("output", [None, "elsewhere.html"])
+def test_target_brief_refuses_a_folder_that_is_not_a_run(tmp_path, capsys, output):
+    """Every artifact the page reads is optional, so `target-brief --run runs/`
+    (the parent, not the run) used to exit 0 and leave a page about nothing.
+    With -o the page would land outside the folder, and it is still refused.
+    """
+    folder = tmp_path / "runs"
+    folder.mkdir()
+    extra = [] if output is None else ["-o", str(tmp_path / output)]
+    assert main(["target-brief", "--run", str(folder), *extra]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.strip() == (
+        f"error: {folder} is not a run directory (no manifest.json or 00-catalogue.json)"
+    )
+    assert list(folder.iterdir()) == []
+    assert not (tmp_path / "elsewhere.html").exists()
+
+
 def test_target_brief_rejects_a_missing_run(tmp_path, capsys):
     missing = tmp_path / "nope"
     assert main(["target-brief", "--run", str(missing)]) == 2
