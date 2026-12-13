@@ -318,6 +318,13 @@ _UNREADABLE_CAVEAT = (
     "tool could not read. Repair `02-scenarios.json` and re-run."
 )
 
+_NO_SUITE_REASON = "no emitted suite to compare; emit must run before compare-gold"
+
+_NO_SUITE_CAVEAT = (
+    "**No recall is reported: {reason}.** This run has no `06-suite/`, so there is nothing "
+    "to compare the authored tasks against, and nothing was written to `measurement/`."
+)
+
 _NO_GOLD_CAVEAT = (
     "There are no gold tasks to compare against, so there is no recall to report. "
     "The novelty section below still stands on its own, and every entry in it is a "
@@ -435,6 +442,8 @@ def compare(run: RunPaths, gold: dict[str, Any]) -> dict[str, Any]:
 
 def caveat(report: dict[str, Any]) -> str:
     """The sentence that must sit beside every recall number."""
+    if report.get("no_suite"):
+        return _NO_SUITE_CAVEAT.format(reason=report["unreadable"])
     if report.get("unreadable"):
         return _UNREADABLE_CAVEAT.format(reason=report["unreadable"])
     denominator = report["gold_denominator"]
@@ -490,6 +499,18 @@ def render(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _has_suite(run: RunPaths) -> bool:
+    """Whether emit has created 06-suite/.
+
+    Path.is_dir() returns False rather than raising on an OSError, so a run
+    directory that cannot be searched reads as "no suite" here; read_run_id in
+    compare_run is what turns that into exit 2. An existing but unreadable
+    06-suite/ returns True and fails later in scenario_ids_with_tasks with the
+    UsageError list_dir raises, so it is exit 2 as it is for sample-for-review.
+    """
+    return run.suite_dir.is_dir()
+
+
 def compare_run(run: RunPaths, gold_path: Path | str) -> tuple[dict[str, Any], list[Finding]]:
     """Write measurement/recall.json and return (report, findings).
 
@@ -497,8 +518,33 @@ def compare_run(run: RunPaths, gold_path: Path | str) -> tuple[dict[str, Any], l
     orchestrator's attention, and so is a `spurious` entry. Neither is a defect in
     an artifact, so both are reported once, aggregated, rather than one finding per
     row -- the point is the shape of the gap, not a list.
+
+    A run with no 06-suite/ writes nothing and returns one finding naming
+    06-suite/. generated_tasks would see an empty suite there and compare would
+    save a durable "Recall: 0.00" plus an /unmatched_gold finding blaming the
+    gold list -- absence read as a measurement, against the wrong artifact.
+    sample-for-review refuses the same case for the same reason.
     """
-    report = compare(run, load_gold(gold_path))
+    gold = load_gold(gold_path)
+    if not _has_suite(run):
+        # read_run_id raises first, so a directory that is not a run stays
+        # exit 2 rather than being told to run emit.
+        report = {
+            "format": "rubrica-recall/1",
+            "run_id": read_run_id(run),
+            "target": gold.get("target"),
+            "gold_denominator": len(gold.get("tasks", [])),
+            "human_confirmation_required": True,
+            "generated_total": None,
+            "matched": [],
+            "unmatched_gold": [],
+            "recall": None,
+            "novel": [],
+            "unreadable": _NO_SUITE_REASON,
+            "no_suite": True,
+        }
+        return report, [Finding(run.suite_dir, "recall", "", _NO_SUITE_REASON)]
+    report = compare(run, gold)
     write_json(run.recall, report)
     run.recall_md.write_text(render(report), encoding="utf-8")
     findings = []

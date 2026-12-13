@@ -38,6 +38,7 @@ from pathlib import Path
 # there is one, and half a module's worth of inconsistent isinstance checks is
 # the defect `_mapping` exists to have fixed.
 from rubrica import phase
+from rubrica.artifacts import is_temp_name
 
 #
 # `drivability_counts` is the three-way drivability split, imported for the same
@@ -1700,13 +1701,20 @@ def smoke(run: RunPaths) -> Smoke | Marker:
 
 
 def orphaned_temp_files(run: RunPaths) -> list[str]:
-    """Names of `*.tmp.*` files left in the run root, sorted.
+    """Names of temp files left in the run root, sorted.
 
     A stage writes its artifact to a temp file and renames it, so one left behind
     is a dispatch that died mid-write. Found by inspection while this was
     designed: `02-scenarios.json.tmp.43146.cb890a5abaf7` was sitting in the
     newest run on disk, and `decisions.md` records an earlier one removed by hand
     after a budget ceiling killed a reconcile pass.
+
+    Both temp shapes count, through `artifacts.is_temp_name`: the Write tool's
+    `*.tmp.*` above, which a prompt stage leaves, and write_json's own
+    `.<name>.<random>.tmp`, which a code stage killed mid-write leaves (the seals
+    and the manifest are all written by write_json). Matching only the first
+    shape made the second invisible here, and the rule lives in artifacts.py so
+    write_json and this scan cannot disagree about it.
 
     The run root only, which is the scope rather than an oversight: every sealed
     artifact lives there, and a stray one level down is already invisible to
@@ -1718,7 +1726,7 @@ def orphaned_temp_files(run: RunPaths) -> list[str]:
     has -- makes `iterdir` raise, and "no strays visible" is the honest answer.
     """
     try:
-        return sorted(p.name for p in run.root.iterdir() if ".tmp." in p.name)
+        return sorted(p.name for p in run.root.iterdir() if is_temp_name(p.name))
     except OSError:
         return []
 
@@ -1927,7 +1935,7 @@ def flags(run: RunPaths) -> list[Flag]:
             Flag(
                 id_="orphaned-temp",
                 headline=f"{len(strays)} orphaned temp file(s)",
-                threshold="any *.tmp.* in the run root",
+                threshold="any *.tmp.* or .*.tmp in the run root",
                 detail=", ".join(strays) + " -- a dispatch died mid-write",
             )
         )

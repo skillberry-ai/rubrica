@@ -370,6 +370,41 @@ def test_decide_on_a_missing_run_directory_is_exit_2(tmp_path):
     assert main(["decide", "--run", str(tmp_path / "nope"), "--note", "x"]) == 2
 
 
+def test_decide_refuses_a_folder_that_is_not_a_run(tmp_path, capsys):
+    """`decide --run runs/` -- the parent, not the run -- used to exit 0 and leave
+    a stray decisions.md there, so the gate ruling never reached the real run.
+    """
+    folder = tmp_path / "runs"
+    folder.mkdir()
+    assert main(["decide", "--run", str(folder), "--note", "human gate 1: ok"]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() == (
+        f"error: {folder} is not a run directory (no manifest.json or 00-catalogue.json)"
+    )
+    assert list(folder.iterdir()) == []
+
+
+def test_decide_refuses_a_directory_named_like_a_run_artifact(tmp_path):
+    """The check asks for the file, not the name: a folder called manifest.json
+    does not make its parent a run."""
+    folder = tmp_path / "runs"
+    (folder / "manifest.json").mkdir(parents=True)
+    assert main(["decide", "--run", str(folder), "--note", "x"]) == 2
+    assert not (folder / "decisions.md").exists()
+
+
+def test_decide_works_on_a_run_that_has_only_its_catalogue(tmp_path):
+    """Before intake there is no manifest.json, and the console's gate-0 feedback
+    still calls decide then, so 00-catalogue.json alone is enough.
+    """
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    assert run.catalogue.exists() and not run.manifest.exists()
+    assert main(["decide", "--run", str(run.root), "--note", "console: gate 0 note"]) == 0
+    assert run.decisions.read_text(encoding="utf-8").rstrip().endswith("console: gate 0 note")
+
+
 def test_decide_refuses_an_empty_note(tmp_path, capsys):
     """A blank entry in the notebook is worse than no entry: it records that a
     decision was made and not what it was.

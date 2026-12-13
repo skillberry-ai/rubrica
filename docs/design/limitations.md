@@ -4043,14 +4043,14 @@ the prose, not the behaviour, and the record of that dispatch is still owed.
 
 ### A phase-1 world model is not comparable to a full one
 
-`stability.diff-runs` compares `model`, `effort` and `skill_sha256` through
-`_STAGE_FIELDS` and does not read `phase`, so it will not object to a comparison
-between a phased run and a full one. The `phase` block on the world model is what makes
-that incomparability *detectable* rather than silent — a reader can see it; the tool
-cannot.
-
-Parked rather than fixed: widening `stability.py` is outside the scope of the design
-that introduced the block, and the block is what a later fix would read.
+Fixed. `stability.comparability` now reads the `phase` block from `manifest.json`, so
+`diff-runs` reports a phased run against a full one, or two runs declaring a different
+phase number or set of deferred kinds, as incomparable, with a reason naming both
+declarations. It reads the manifest rather than the world model because the manifest
+is the artifact every comparable run has, and intake copies the block there verbatim.
+The same fix covers `limits`: a pair that differs in any limit, or has one on a single
+side only, is incomparable with the limit and both values named, since a raised
+`max_scenarios` would otherwise read as nondeterminism.
 
 ### `deferred_kinds` is a kind-level instrument
 

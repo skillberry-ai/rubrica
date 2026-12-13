@@ -18,6 +18,16 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+# mkstemp always creates its file 0600, and os.replace keeps that mode, so every
+# artifact write_json wrote was owner-only -- including tests/expected.json in an
+# emitted package, which a verifier run as another user then could not read while
+# the write_text files beside it were 0644. The mode a plain open() would give is
+# 0o666 less the umask, and the umask can only be read by setting it, so it is read
+# once here and restored on the next line rather than on every write.
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+_FILE_MODE = 0o666 & ~_UMASK
+
 
 class ArtifactError(Exception):
     """Raised when an artifact is missing or is not readable JSON."""
@@ -99,18 +109,53 @@ def canonical_bytes(payload: Any) -> bytes:
     )
 
 
+# The temp-name rule, in one place. write_json builds its temp names from
+# temp_affixes, and run-summary recognises a stray one with is_temp_name, so the
+# two cannot drift: run-summary once matched only the Write tool's `*.tmp.*` shape
+# and could never see a temp file a killed code stage (propose-seal, the world-model
+# seal, the manifest) left behind under write_json's `.<name>.<random>.tmp` (T-215).
+_TEMP_SUFFIX = ".tmp"
+
+
+def temp_affixes(name: str) -> tuple[str, str]:
+    """The (prefix, suffix) write_json hands mkstemp for a file called `name`.
+
+    Leading dot so the temp is hidden from a plain `ls`, and a `.tmp` suffix so
+    `list_json`, which keeps only `.json`, never reads a half-written artifact.
+    """
+    return f".{name}.", _TEMP_SUFFIX
+
+
+def is_temp_name(name: str) -> bool:
+    """True when `name` is the shape of a temp file an interrupted write leaves.
+
+    Two shapes: write_json's own `.<name>.<random>.tmp` (see temp_affixes), and
+    the Write tool's `<name>.tmp.<pid>.<random>`, which a prompt stage leaves
+    when its dispatch dies mid-write.
+    """
+    if ".tmp." in name:
+        return True
+    return name.startswith(".") and name.endswith(_TEMP_SUFFIX) and len(name) > 1 + len(".tmp")
+
+
 def write_json(path: Path | str, payload: Any) -> None:
     """Write `payload` atomically in the canonical artifact format.
 
     Serialization happens before any filesystem mutation, so an unserializable
-    payload leaves the previous content and the directory untouched.
+    payload leaves the previous content and the directory untouched. The file
+    lands with the mode a plain open() would give it (see _FILE_MODE), not
+    mkstemp's 0600.
     """
     path = Path(path)
     body = canonical_bytes(payload).decode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    prefix, suffix = temp_affixes(path.name)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=prefix, suffix=suffix)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            # fchmod on the fd, before the write and the replace, so the file is
+            # never visible at its final path with the wrong mode.
+            os.fchmod(fh.fileno(), _FILE_MODE)
             fh.write(body)
         os.replace(tmp, path)
     except BaseException:

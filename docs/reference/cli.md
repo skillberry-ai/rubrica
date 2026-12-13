@@ -889,6 +889,13 @@ reads `decisions.md`, and it counts at the end of the note too. A note that is
 not valid UTF-8 is refused at exit 2 too, naming `--note`: it is refused rather
 than repaired, so the line written is always the one given.
 
+`--run` must be a run: a folder holding `manifest.json`, or `00-catalogue.json`
+for a note recorded before `intake` (the console's gate-0 feedback is one). Any
+other folder -- the `runs/` parent, say -- is refused at exit 2 with
+`error: <dir> is not a run directory (no manifest.json or 00-catalogue.json)`
+and nothing is written, so a ruling given the wrong path cannot land in a stray
+`decisions.md` while the real run has no record of it.
+
 Prints the `decisions.md` path.
 
 ```bash
@@ -1231,6 +1238,13 @@ reading a human at gate 1 must never be handed. This page has no
 number to be quietly wrong, so it states at the top that it could not read where
 each statement came from and renders the description anyway.
 
+`--run` must be a run, by `decide`'s rule: a folder holding `manifest.json` or
+`00-catalogue.json`. Every artifact the page reads is optional, so on any other
+folder it used to write a page describing nothing there and exit 0; now it exits 2
+with `error: <dir> is not a run directory (no manifest.json or 00-catalogue.json)`
+and writes nothing. `run-summary` keeps rendering an almost-empty folder, which is
+its own documented behaviour above.
+
 Nothing **this page's own prose** names is a stage, a gate, an artifact or
 rubrica itself, and two tests fail the suite rather than let one back in. That
 claim is deliberately about our chrome and not about every string on the page:
@@ -1569,6 +1583,17 @@ partner, and the pairing chosen is the one that matches the **most** gold tasks
 reported unmatched. Among pairings of equal size the larger total overlap wins,
 then the smaller ids, so the same inputs always give the same result.
 
+A run with no `06-suite/` (emit has not run, or the folder was removed) is
+one exit-1 finding naming `06-suite/` — no emitted suite to compare — and
+nothing is written, so an older `recall.json` and `recall.md` stay as they
+were; a recall of 0.00 there would blame the gold list for a suite that does
+not exist. Nothing is printed on stdout but that finding, since no report path
+names a file this call wrote. A `06-suite/` that cannot be read exits 2.
+`emit` creates `06-suite/` only by writing a package into it, so a first emit
+that rejected every scenario leaves no `06-suite/` and gets this same finding;
+a `06-suite/` that exists but is empty (an earlier emit whose packages were
+all later rejected) is a real suite of zero tasks and measures as before.
+
 Task ids in the gold file must be unique: a file that repeats one is refused
 with exit 2, naming the repeated id, and nothing is written.
 
@@ -1592,6 +1617,11 @@ a per-stage `stages` breakdown. Incomparability is reported as data in the
 JSON plus a `warning:` line on stderr — never mixed into stdout, since stdout
 is the findings channel and a JSON document mixed with finding lines would
 break a line-oriented parser.
+
+Two runs are comparable only if their manifests pin the same input bytes, the
+same model, effort and skill hash per stage, the same `limits` (each named with
+both values when they differ, a limit on one side only included) and the same
+`phase` declaration or none on both.
 
 ```bash
 rubrica diff-runs --a runs/run-A --b runs/run-B

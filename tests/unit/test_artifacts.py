@@ -1,6 +1,9 @@
 import json
 import os
 import re
+import stat
+import subprocess
+import sys
 
 import pytest
 
@@ -67,11 +70,70 @@ def test_failed_write_leaves_no_temp_files_behind(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json"]
 
 
+def test_write_json_temp_names_satisfy_is_temp_name(tmp_path, monkeypatch):
+    """T-215: run-summary finds a stray temp through is_temp_name, so the name
+    write_json really hands os.replace must satisfy it -- otherwise a code stage
+    killed mid-write leaves a file nothing reports. Captured from a real write,
+    not rebuilt from temp_affixes, so a change to write_json's naming is caught."""
+    seen: list[str] = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        seen.append(os.path.basename(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(artifacts.os, "replace", spy)
+    for name in ("02-scenarios.json", "manifest.json", "01-world-model.json"):
+        write_json(tmp_path / name, {"v": 1})
+    assert len(seen) == 3
+    for tmp in seen:
+        assert artifacts.is_temp_name(tmp), tmp
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        (".02-scenarios.json.abc123.tmp", True),
+        ("02-scenarios.json.tmp.43146.cb890a5abaf7", True),
+        ("02-scenarios.json", False),
+        (".gitignore", False),
+        (".tmp", False),
+        ("notes.tmp", False),
+    ],
+)
+def test_is_temp_name_recognises_both_shapes(name, expected):
+    assert artifacts.is_temp_name(name) is expected
+
+
 def test_write_overwrites_in_place(tmp_path):
     path = tmp_path / "a.json"
     write_json(path, {"v": 1})
     write_json(path, {"v": 2})
     assert json.loads(path.read_text(encoding="utf-8")) == {"v": 2}
+
+
+@pytest.mark.parametrize(("umask", "mode"), [(0o022, 0o644), (0o077, 0o600)])
+def test_a_written_file_gets_the_umask_mode_not_mkstemps_0600(tmp_path, umask, mode):
+    """mkstemp creates 0600 and os.replace keeps it, so before the fix every artifact
+    was owner-only and a verifier run as another user could not read expected.json.
+    artifacts reads the umask once at import, so the write runs in a fresh
+    interpreter that inherits the umask set here -- the only way to show a
+    different umask yields a different mode without reloading the module."""
+    path = tmp_path / "a.json"
+    script = f"from rubrica.artifacts import write_json; write_json({str(path)!r}, {{'v': 1}})"
+    previous = os.umask(umask)
+    try:
+        subprocess.run([sys.executable, "-c", script], check=True)
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    # Same mode a plain open() gives a sibling under the same umask.
+    previous = os.umask(umask)
+    try:
+        (tmp_path / "plain.txt").write_text("x")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE((tmp_path / "plain.txt").stat().st_mode) == mode
 
 
 def test_append_decision_creates_then_appends(tmp_path):

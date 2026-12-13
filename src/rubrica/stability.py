@@ -8,8 +8,10 @@ whole thing is unstable". That distinction is the only reason to measure it.
 Two disciplines, both load-bearing.
 
 **Comparability is a precondition.** Two runs are comparable only if they read the
-same input bytes and ran each stage under the same model, effort and skill hash. A
-stability number over different inputs measures the inputs.
+same input bytes, ran each stage under the same model, effort and skill hash, ran
+under the same `limits` (every one, by name and value) and declared the same `phase`
+(or none on both sides). A stability number over different inputs measures the
+inputs; one over different limits or phases measures the limit or the phase.
 
 **Every number is reported with its set sizes and its difference.** jaccard's own
 docstring requires it: a bare 1.0 over two runs that emitted nothing reads as
@@ -245,7 +247,106 @@ def comparability(a: RunPaths, b: RunPaths) -> list[str]:
                     f"stage {stage!r} ran with a different {field}: "
                     f"{stages_a[stage].get(field)!r} against {stages_b[stage].get(field)!r}"
                 )
+    reasons.extend(_limit_reasons(a, b))
+    reasons.extend(_phase_reasons(a, b))
     return reasons
+
+
+_ABSENT = "absent"
+
+
+def _manifest_block(run: RunPaths, key: str) -> tuple[bool, Any]:
+    """(present, value) for a top-level manifest key, read after the manifest check."""
+    manifest = _load(run.manifest)
+    if not isinstance(manifest, dict) or key not in manifest:
+        return False, None
+    return True, manifest[key]
+
+
+def _limit_reasons(a: RunPaths, b: RunPaths) -> list[str]:
+    """One reason per limit whose value differs, naming the limit and both values.
+
+    max_rounds bounds the propose/score loop, max_scenarios is the cap rb-propose
+    and check_limits enforce, and max_scenario_part_bytes sets the batch budget --
+    so a pair that differs in any of them, `set-limit` raising one most often,
+    produces scenario and task differences that would otherwise read as
+    nondeterminism. Compared over the union of names, so a limit on one side only
+    is a difference rather than a skipped key: absence must not read as agreement,
+    even where the schema gives the absent limit a default.
+    """
+    reasons: list[str] = []
+    limits: dict[str, dict[str, Any]] = {}
+    for run, label in ((a, "a"), (b, "b")):
+        present, value = _manifest_block(run, "limits")
+        if not isinstance(value, dict):
+            # Named rather than read as `{}`: two runs both missing their limits
+            # would otherwise compare equal on nothing.
+            state = "no limits" if not present else "limits that are not an object"
+            reasons.append(
+                f"run {label} records {state} in manifest.json, so its limits cannot be pinned"
+            )
+            continue
+        limits[label] = value
+    if reasons:
+        return reasons
+    for name in sorted(set(limits["a"]) | set(limits["b"])):
+        in_a, in_b = name in limits["a"], name in limits["b"]
+        if in_a and in_b and limits["a"][name] == limits["b"][name]:
+            continue
+        shown_a = repr(limits["a"][name]) if in_a else _ABSENT
+        shown_b = repr(limits["b"][name]) if in_b else _ABSENT
+        reasons.append(f"limit {name!r} differs: {shown_a} in run a against {shown_b} in run b")
+    return reasons
+
+
+def _phase_key(block: dict[str, Any]) -> tuple[Any, list[str] | Any]:
+    """What a phase declaration pins: its number and its deferred kinds as a set.
+
+    `deferred_count` is left out on purpose: over the same inputs (pinned above)
+    it follows from the kinds, and comparing it would report one difference twice.
+    Kinds are sorted so an order difference in the list is not a phase difference.
+    """
+    kinds = block.get("deferred_kinds")
+    if isinstance(kinds, list) and all(isinstance(kind, str) for kind in kinds):
+        kinds = sorted(set(kinds))
+    return block.get("number"), kinds
+
+
+def _describe_phase(present: bool, block: Any) -> str:
+    if not present:
+        return "no phase"
+    if not isinstance(block, dict):
+        return f"a phase that is not an object ({block!r})"
+    number, kinds = _phase_key(block)
+    return f"phase {number!r} deferring {kinds!r}"
+
+
+def _phase_reasons(a: RunPaths, b: RunPaths) -> list[str]:
+    """A reason when the two runs declared different phases, or one declared none.
+
+    Read from manifest.json and nowhere else: it is the one artifact every run
+    diff-runs can compare has (the check above returns early without it), intake
+    copies the block there verbatim from 00-triage.json, and reconcile-seal carries
+    it on into 01-world-model.json from the manifest -- so the manifest is the
+    source the other two agree with rather than a third opinion. A phased run never
+    read its deferred kinds, so comparing it to a full run measures the phase.
+    """
+    present_a, block_a = _manifest_block(a, "phase")
+    present_b, block_b = _manifest_block(b, "phase")
+    if not present_a and not present_b:
+        return []
+    # A malformed block on either side is a reason even when both are equally
+    # malformed: two identical broken values pin nothing.
+    malformed = (present_a and not isinstance(block_a, dict)) or (
+        present_b and not isinstance(block_b, dict)
+    )
+    if not malformed and present_a and present_b and _phase_key(block_a) == _phase_key(block_b):
+        return []
+    return [
+        f"the two runs declared different phases: {_describe_phase(present_a, block_a)} in "
+        f"run a against {_describe_phase(present_b, block_b)} in run b, so any stability "
+        "number below measures the phase rather than the pipeline"
+    ]
 
 
 def _render_member(member: Any) -> str:
