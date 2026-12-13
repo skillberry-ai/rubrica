@@ -428,6 +428,71 @@ def test_a_repair_whose_checks_now_pass_dispatches_nothing_and_keeps_the_repair(
     assert _status(console, name)["extract"] == pipeline.DONE
 
 
+def _stages(run) -> dict:
+    return json.loads(run.manifest.read_text()).get("stages", {})
+
+
+def test_a_recheck_records_the_dispatch_model_not_the_repair_request(
+    tmp_path, fake, intake_run, reference
+):
+    """T-226: the re-check dispatches nothing, so the repair request's model and effort
+    describe no member; recording them put a model that never ran in manifest.stages."""
+    console, name, bad, _, _, _, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    assert console._state(name).data["dispatched"]["extract"] == {
+        "model": "test-model",
+        "effort": "medium",
+    }
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    shutil.copyfile(reference / "01-world-model.json", intake_run.world_model)
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "extract", other, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert len(_calls(fake)) == calls_before
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+    used = console._state(name).data["used"]["extract"]
+    assert used == {"model": "test-model", "effort": "medium"}
+
+
+def test_a_recheck_with_no_saved_dispatch_records_nothing_and_says_why(
+    tmp_path, fake, intake_run, reference
+):
+    console, name, bad, _, _, _, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    state = console._state(name)
+    # A ledger from before the key: the dispatch's model is unknown.
+    with console._lock:
+        state.data["dispatched"].clear()
+        state.save()
+    assert "extract" not in _stages(intake_run)
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    shutil.copyfile(reference / "01-world-model.json", intake_run.world_model)
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "extract", other, repair=True).id, timeout=60)
+    assert job.status == HALTED, job.message
+    assert "could not be recorded" in job.message and "unknown" in job.message
+    assert len(_calls(fake)) == calls_before
+    assert "extract" not in _stages(intake_run)
+    assert "extract" not in state.data["used"]
+    assert state.data["attempts"]["extract"] == 1
+
+
+def test_a_repair_that_dispatches_records_its_own_model(tmp_path, fake, intake_run, monkeypatch):
+    console, name, bad, _, _ = _failed_extract(tmp_path, fake, intake_run, monkeypatch, "")
+    other = Options(model="other-model", effort="high")
+    repaired = console.wait(console.run_step(name, "extract", other, repair=True).id, timeout=60)
+    assert repaired.status == SUCCEEDED, repaired.message
+    assert [c["member"] for c in _calls(fake) if c["findings"]] == [bad]
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("other-model", "high")
+    state = console._state(name)
+    assert state.data["used"]["extract"] == {"model": "other-model", "effort": "high"}
+    assert state.data["dispatched"]["extract"] == {"model": "other-model", "effort": "high"}
+
+
 def test_a_line_still_unrouted_after_the_recheck_stops_with_the_fresh_findings(
     tmp_path, fake, intake_run, reference
 ):
@@ -611,6 +676,7 @@ def test_a_corrupt_ledger_reads_as_an_empty_ledger(tmp_path, fake, intake_run, t
         "attempts": {},
         "used": {},
         "skills": {},
+        "dispatched": {},
     }
 
 
@@ -622,6 +688,7 @@ _LEDGER_DEFAULTS = {
     "attempts": {},
     "used": {},
     "skills": {},
+    "dispatched": {},
 }
 
 
@@ -642,6 +709,8 @@ _LEDGER_DEFAULTS = {
         ("used", {"extract": {"model": 1, "effort": "low"}}),
         ("skills", {"extract": 7}),
         ("skills", ["x"]),
+        ("dispatched", {"extract": "sonnet"}),
+        ("dispatched", {"extract": {"effort": "high"}}),
     ],
 )
 def test_a_wrong_typed_ledger_key_falls_back_to_its_default(

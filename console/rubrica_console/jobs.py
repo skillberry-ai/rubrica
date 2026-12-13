@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from rubrica import skills
@@ -468,6 +468,7 @@ _LEDGER_SHAPES = {
     "attempts": lambda v: _str_map(v, _whole),
     "used": lambda v: _str_map(v, _model_effort),
     "skills": lambda v: _str_map(v, lambda x: isinstance(x, str)),
+    "dispatched": lambda v: _str_map(v, _model_effort),
 }
 
 
@@ -598,6 +599,10 @@ class _RunState:
             "used": {},
             # stage -> the SKILL.md path its last dispatch's summary named.
             "skills": {},
+            # stage -> the model and effort its last dispatch ran with. A repair's
+            # re-check records from this, never from its own request, which may name
+            # a model no member ran with.
+            "dispatched": {},
         }
         # A missing or corrupt ledger reads as empty, as it always has. A key whose
         # value is the wrong shape falls back to its default on its own: a hand-edited
@@ -1129,9 +1134,18 @@ class Console:
         repair routes from that, so it acts on what is true now.
         """
         state = self._state(job.run)
+        # Nothing is dispatched here, so the request's model and effort describe no
+        # member: record-stage and `used` take what the stage's last dispatch ran with.
+        # With none saved (a ledger from before this key), record nothing rather than
+        # write a model that may never have run.
+        with self._lock:
+            ran = state.data["dispatched"].get(step.stage) if step.stage else None
+        if ran is not None:
+            opts = replace(opts, model=ran["model"], effort=ran["effort"])
+        unrecordable = ran is None and any(op["op"] == "record" for op in step.recipe)
         try:
             for op in step.recipe:
-                if op["op"] == "fanout":
+                if op["op"] == "fanout" or (unrecordable and op["op"] == "record"):
                     continue
                 if job.id in self._cancel:
                     raise _Stop(CANCELLED, "cancelled")
@@ -1146,6 +1160,13 @@ class Console:
             # Read back through state.data["failed"]; the repair sets its own.
             job.findings_file = ""
             return None
+        if unrecordable:
+            job.message = (
+                f"{step.title}'s checks now pass, but the stage could not be recorded: "
+                "the model and effort its dispatch ran with are unknown, so nothing "
+                "was written to manifest.stages and nothing was dispatched"
+            )
+            return HALTED
         with self._lock:
             state.data["failed"].pop(step.id, None)
             if step.stage:
@@ -1498,6 +1519,9 @@ class Console:
         if job.id in self._cancel:
             raise _Stop(CANCELLED, "cancelled")
         self._note_skill(job, stage, keys)
+        with self._lock:
+            state.data["dispatched"][stage] = {"model": opts.model, "effort": opts.effort}
+            state.save()
         # This dispatch's own members only: an earlier round's halted `score` is
         # still in job.members and says nothing about this one.
         failed = [job.members[k] for k in keys if job.members[k].status == HALTED]
