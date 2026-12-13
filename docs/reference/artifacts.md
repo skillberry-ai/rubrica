@@ -1292,9 +1292,12 @@ of two fields, and the schema rejects a verdict with both or with neither:
 `minimum_rules_found` (the fewest rules a correct output must chain) for a
 scenario whose capabilities are all artifact-bound. A verdict with neither is
 read as a tool verdict, so its finding is that `minimum_tool_calls_found` is
-missing. `check-refs` reads the scenario's unit from the world model. A verdict whose count is in the other
-unit is one finding at that field, and that count is not compared with the
-hop depth.
+missing. `check-refs` reads the scenario's unit from the world model. A verdict
+whose count is in the other unit is one finding at that field, and that count
+is not compared with the hop depth. The unit cannot be known when no world model can be read, when the
+scenario is not in `02-scenarios.json`, or when it names a capability the world
+model does not declare. Then the verdict is not held to a unit, and its count
+is compared with the hop depth in its own unit.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the

@@ -165,6 +165,64 @@ def test_check_verdicts_requires_the_field_of_the_unit(tmp_path, build, sid, has
     assert check_all(run) == expected
 
 
+def _without_a_world_model(run) -> None:
+    run.world_model.unlink()
+
+
+def _naming_an_undeclared_capability(run) -> None:
+    doc = read_json(run.scenarios)
+    for scenario in doc["scenarios"]:
+        scenario["capability_refs"].append(
+            {"capability_id": "cap-ghost", "outcome_class_id": "oc-ghost"}
+        )
+    write_json(run.scenarios, doc)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_without_a_world_model, _naming_an_undeclared_capability],
+    ids=["no-world-model", "undeclared-capability"],
+)
+def test_the_unit_check_is_skipped_when_the_unit_cannot_be_known(tmp_path, edit):
+    """With no world model, or a scenario that names a capability the world model
+    does not declare, nothing tells whether the scenario counts rules. The unit
+    check used to fall back to tool calls, and so blamed every good rules
+    verdict, and no finding named the cause. Now it is skipped, and the count is
+    compared with the hop depth in its own unit: scn-plan claims hop depth 2."""
+    run = _artifact_run(tmp_path)
+    edit(run)
+    assert check_verdicts(run) == []
+
+    _edit_verdict(run, "scn-plan", minimum_rules_found=3)
+    assert check_verdicts(run) == [
+        Finding(
+            run.verdict("scn-plan"),
+            "refs",
+            "/minimum_rules_found",
+            "adversary needed 3 rule(s) but the scenario claims hop_depth 2; the "
+            "difficulty_understated flag is required",
+        )
+    ]
+
+
+def test_a_tool_verdict_without_a_world_model_is_checked_as_before(tmp_path):
+    """A tool verdict's count is in tool calls, the unit the check fell back to,
+    so a tool-only run gives the same findings as before. scn-open claims hop
+    depth 1."""
+    run = _tool_run(tmp_path)
+    _edit_verdict(run, "scn-open", minimum_tool_calls_found=2)
+    _without_a_world_model(run)
+    assert check_verdicts(run) == [
+        Finding(
+            run.verdict("scn-open"),
+            "refs",
+            "/minimum_tool_calls_found",
+            "adversary needed 2 call(s) but the scenario claims hop_depth 1; the "
+            "difficulty_understated flag is required",
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("found", "flags", "message"),
     [

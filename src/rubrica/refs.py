@@ -566,6 +566,22 @@ def scenario_hop_unit(world: dict, scenario: dict) -> str:
     return "rules" if scenario_binding_kind(world, scenario) == "artifact" else "tool_calls"
 
 
+def _known_hop_unit(world: dict | None, scenario: dict | None) -> str | None:
+    """-> scenario_hop_unit(world, scenario), or None when the unit cannot be known.
+
+    It cannot be known with no world model, with no scenario, or when the
+    scenario names a capability the world model does not declare: such a
+    capability has no binding to read, so whether every capability is
+    artifact-bound is not known. A capability that is declared but unbound is
+    known not to be artifact-bound. It never raises.
+    """
+    if world is None or not isinstance(scenario, dict):
+        return None
+    if any(cap is None for cap in _named_capabilities(world, scenario)):
+        return None
+    return scenario_hop_unit(world, scenario)
+
+
 def goal_hop_unit(goal: dict) -> str:
     """-> what `goal`'s hop depths count: its `hop_unit`, or "tool_calls".
 
@@ -6284,9 +6300,13 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     are all artifact-bound, `minimum_tool_calls_found` for every other one. A
     verdict whose count is in the other unit is one finding at that count, and
     the count is not compared with the hop depth, because it does not count this
-    scenario's hops. The world model decides the unit. With no world model that
-    can be read, every scenario counts tool calls, as before units existed; the
-    world model's own checks report why it cannot be read.
+    scenario's hops. The world model decides the unit, so the unit cannot be
+    known when no world model can be read, when the scenario is not in
+    02-scenarios.json, or when it names a capability the world model does not
+    declare. Then this check is skipped, since a guessed unit blamed every good
+    verdict in the other one, and the count is compared with the hop depth in
+    its own unit. A tool verdict is therefore checked as it was before units
+    existed.
     """
     if not run.verdicts_dir.is_dir():
         return []
@@ -6295,7 +6315,7 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     by_id = _scenarios_by_id(_load(run.scenarios))
     world = _load(run.world_model)
     if not isinstance(world, dict):
-        world = {}
+        world = None
     instantiated = run.scenario_ids_with_instances()
     out: list[Finding] = []
 
@@ -6334,16 +6354,19 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     "those cannot both be true",
                 )
         scenario = by_id.get(sid, {})
-        unit = scenario_hop_unit(world, scenario)
-        field = MINIMUM_FOUND_FIELDS[unit]
         has = minimum_found_unit(verdict)
-        if has is not None and has != unit:
+        unit = _known_hop_unit(world, by_id.get(sid))
+        if unit is None:
+            unit = has or "tool_calls"
+        elif has is not None and has != unit:
             report(
                 f"/{MINIMUM_FOUND_FIELDS[has]}",
                 f"the hop depth of scenario {sid} counts {unit} ({_HOP_UNIT_REASONS[unit]}), so "
-                f"its verdict records {field}, not {MINIMUM_FOUND_FIELDS[has]}",
+                f"its verdict records {MINIMUM_FOUND_FIELDS[unit]}, not "
+                f"{MINIMUM_FOUND_FIELDS[has]}",
             )
             continue
+        field = MINIMUM_FOUND_FIELDS[unit]
         claimed = scenario.get("hop_depth")
         found = minimum_found(verdict)
         flags = verdict.get("flags", [])
