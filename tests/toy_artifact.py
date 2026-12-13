@@ -8,9 +8,12 @@ types, so this is the running example for every artifact check.
 
 It is built the way build_toy_run builds the golden run: real intake (with the
 pack), hand-written claims for the one input, the reconcile parts, and then the
-real reconcile.seal. So the manifest, the pack copy and the world model come
-from the code that writes them in a real run. tests/fixtures/toy/ is not
-touched.
+real reconcile.seal. Then round 1 of the loop, also as build_toy_run runs it:
+the real batch plan, one propose part, the real rounds.seal_scenarios, one score
+part, and the real rounds.seal_scenarios and rounds.seal_score again. So the
+manifest, the pack copy, the world model, the scenario list and the coverage
+document come from the code that writes them in a real run.
+tests/fixtures/toy/ is not touched.
 
 The world model holds only what the seal and check-refs need: the capability
 and its two outcome classes, one actor and one goal. No entity: an artifact
@@ -23,7 +26,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from rubrica.artifacts import write_json
+from rubrica import rounds
+from rubrica.artifacts import read_json, write_json
 from rubrica.intake import intake
 from rubrica.paths import RunPaths
 from rubrica.reconcile import seal
@@ -36,13 +40,23 @@ _INPUT = TOY_ARTIFACT_DIR / "planner.md"
 _ARTIFACT_ID = "planner-md"
 
 # The scenarios of this target: `scn-plan` on the success cell and `scn-quiet` on
-# the exempt cell. Nothing writes them yet; the builder's later checkpoints do.
+# the exempt cell. The loop's checkpoints write them.
 ARTIFACT_SIDS: tuple[str, ...] = ("scn-plan", "scn-quiet")
 
 # "intake" is the run with its pack copy and nothing else. "reconcile-seal" adds
-# the claims, the parts and the sealed world model. Later tasks add
-# "score-seal", "instantiate" and "challenge".
-_UPTO_STAGES: tuple[str, ...] = ("intake", "reconcile-seal")
+# the claims, the parts and the sealed world model. The next four are round 1 of
+# the loop, as build_toy_run has them: "propose" writes the batch plan and the
+# propose part, "propose-seal" seals the scenario list (every scenario still
+# `proposed`), "score" writes the score part, and "score-seal" folds the rulings
+# and seals the coverage document. Later tasks add "instantiate" and "challenge".
+_UPTO_STAGES: tuple[str, ...] = (
+    "intake",
+    "reconcile-seal",
+    "propose",
+    "propose-seal",
+    "score",
+    "score-seal",
+)
 _UPTO_INDEX: dict[str, int] = {name: i for i, name in enumerate(_UPTO_STAGES)}
 
 
@@ -165,6 +179,77 @@ _GOALS: list[dict[str, Any]] = [
 ]
 
 
+# The one batch round 1 partitions into: the two cells of `cap-plan` and the one
+# goal are three refs, which fit one batch. The builder asserts the plan holds
+# exactly this id, so a partition that grew to two batches fails there.
+TOY_ARTIFACT_BATCH_ID = "r1-b01"
+
+# Round 1's scenarios. Both name `cap-plan` and the one goal, whose hop unit is
+# "rules": `scn-plan` combines two rules of the plan, `scn-quiet` checks one.
+_SCENARIOS: list[dict[str, Any]] = [
+    {
+        "id": "scn-plan",
+        "round": 1,
+        "goal_id": "goal-plan",
+        "actor_id": "act-lead",
+        "title": "Plan a brief that lists two areas",
+        "user_intent": "Turn this brief into a plan: one build item per area, and the summary.",
+        "hop_depth": 2,
+        "capability_refs": [{"capability_id": "cap-plan", "outcome_class_id": "oc-plan-ok"}],
+        "discriminating_fact": "the brief lists two areas, so the plan has an item for each",
+        "status": "proposed",
+        "provenance": {
+            "hole_refs": ["cell:cap-plan/oc-plan-ok", "goal:goal-plan"],
+            "claim_ids": ["clm-plan-004"],
+            "round": 1,
+        },
+    },
+    {
+        "id": "scn-quiet",
+        "round": 1,
+        "goal_id": "goal-plan",
+        "actor_id": "act-lead",
+        "title": "Plan a quiet brief",
+        "user_intent": "This brief asks for no plan. Write what planner writes for it.",
+        "hop_depth": 1,
+        "capability_refs": [{"capability_id": "cap-plan", "outcome_class_id": "oc-plan-quiet"}],
+        "discriminating_fact": "the brief is quiet, so the plan has one item and a note",
+        "status": "proposed",
+        "provenance": {
+            "hole_refs": ["cell:cap-plan/oc-plan-quiet"],
+            "claim_ids": ["clm-plan-005"],
+            "round": 1,
+        },
+    },
+]
+
+
+def _scenario_part() -> dict[str, Any]:
+    """Round 1's one propose part: both scenarios, as a propose member writes them."""
+    return {
+        "schema_version": "0.1",
+        "round": 1,
+        "batch_id": TOY_ARTIFACT_BATCH_ID,
+        "scenarios": [dict(scenario) for scenario in _SCENARIOS],
+    }
+
+
+def _score_part() -> dict[str, Any]:
+    """Round 1's score part: both scenarios made active, no hole, converged.
+
+    No hole, because both cells and the goal are covered once the two scenarios
+    are active. rounds.seal_score refuses a part whose holes and computed
+    matrices disagree, so a wrong hole here is caught.
+    """
+    return {
+        "schema_version": "0.1",
+        "round": 1,
+        "rulings": [{"scenario_id": sid, "status": "active"} for sid in ARTIFACT_SIDS],
+        "holes": [],
+        "verdict": "converged",
+    }
+
+
 def _cited(node: Any) -> set[str]:
     """Every id in every `claims` array anywhere in a part."""
     found: set[str] = set()
@@ -268,4 +353,35 @@ def build_toy_artifact_run(runs_dir: Path, *, upto: str | None = None) -> RunPat
     sealed, findings = seal(run)
     assert not findings, f"the toy artifact parts must seal cleanly: {findings}"
     assert sealed == run.world_model
+    if stop < _UPTO_INDEX["propose"]:
+        return run
+
+    # The real batch plan, for build_toy_run's reason: check_scenario_parts holds
+    # each scenario's hole_refs to the batch the code assigned them to.
+    plan = rounds.write_batches(run, round_n=1)
+    assert plan == run.batches(1), f"the toy artifact world must have a round-1 plan: {plan}"
+    batch_ids = [batch["id"] for batch in read_json(plan)["batches"]]
+    assert batch_ids == [TOY_ARTIFACT_BATCH_ID], batch_ids
+    write_json(run.scenario_part(1, TOY_ARTIFACT_BATCH_ID), _scenario_part())
+    if stop < _UPTO_INDEX["propose-seal"]:
+        return run
+
+    sealed, findings = rounds.seal_scenarios(run)
+    assert not findings, f"the toy artifact propose part must seal cleanly: {findings}"
+    assert sealed == run.scenarios
+    if stop < _UPTO_INDEX["score"]:
+        return run
+
+    write_json(run.score_part(1), _score_part())
+    if stop < _UPTO_INDEX["score-seal"]:
+        return run
+
+    # The second seal of the round, before seal_score, for build_toy_run's
+    # reason: the rulings must be folded in before the matrices are computed.
+    sealed, findings = rounds.seal_scenarios(run)
+    assert not findings, f"the toy artifact score rulings must fold cleanly: {findings}"
+    assert sealed == run.scenarios
+    coverage, findings = rounds.seal_score(run, round_n=1)
+    assert not findings, f"the toy artifact score part must seal cleanly: {findings}"
+    assert coverage == run.coverage_round(1)
     return run

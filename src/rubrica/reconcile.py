@@ -57,7 +57,7 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.parts import read_checked
 from rubrica.paths import RunPaths, list_json
-from rubrica.refs import drivable_cells
+from rubrica.refs import drivable_cells, run_output_types
 
 # (RunPaths attribute, the payload keys inside that partial) in the order the
 # passes run, so a run missing several partials names the earliest pass first --
@@ -258,7 +258,9 @@ def seal(run: RunPaths, *, denominator_version: int = 1) -> tuple[Path | None, l
         "denominator": {
             "version": denominator_version,
             # *Distinct* (capability_id, outcome_class_id) pairs among the
-            # capabilities that declare a tool binding -- the cells this suite can
+            # drivable capabilities (refs.binding_is_drivable: a tool binding the
+            # agent can call, or an artifact binding to output types of the run's
+            # target pack) -- the cells this suite can
             # actually be scored against, not every cell the model declares. A
             # capability with no binding cannot be driven through the target:
             # emit.bindings drops it outright, so a cell on one is a target no
@@ -283,11 +285,15 @@ def seal(run: RunPaths, *, denominator_version: int = 1) -> tuple[Path | None, l
             # binding to a service tool name), so passing `[]` for a missing part
             # would seal a number check_world_model, reading the omitted key, would
             # not recompute.
+            #
+            # run_output_types for the artifact bindings, and for the same reason:
+            # check_world_model recomputes with it, so the seal must count with it.
             "capability_cells": len(
                 drivable_cells(
                     {"capabilities": capabilities}
                     if services is None
-                    else {"capabilities": capabilities, "services": services}
+                    else {"capabilities": capabilities, "services": services},
+                    output_types=run_output_types(run),
                 )
             ),
             "goals": len(parts["goals_part"]["goals"]),

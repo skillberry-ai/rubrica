@@ -35,7 +35,7 @@ docstring wrong.
 
 from __future__ import annotations
 
-from rubrica import summary
+from rubrica import brief, summary
 from rubrica.paths import RunPaths, is_safe_segment
 from rubrica.summary import Malformed, Marker, esc
 
@@ -987,10 +987,14 @@ def _coverage(run: RunPaths):
                 num=("capabilities", "cells"),
             )
         )
+        # "the other two classes" is a tool-only run's table, which always has
+        # three rows. A table with an off-pack or a system row has more rows that
+        # are not drivable, so the count is not named then.
+        others = sum(1 for klass, _, _ in got.drivability if klass not in brief.DRIVABLE_CLASSES)
         parts.append(
             '<p class="note">Read from 01-world-model.json. Only the drivable cells '
-            "can be exercised by an agent; the other two classes are cells the suite "
-            "cannot reach.</p>"
+            f"can be exercised by an agent; the other {'two ' if others == 2 else ''}"
+            "classes are cells the suite cannot reach.</p>"
         )
     else:
         parts.append('<p class="absent">Drivability not computed: no readable world model.</p>')

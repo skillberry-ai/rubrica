@@ -46,7 +46,13 @@ from rubrica.paths import RunPaths, scenario_case_collision_message, segment_key
 # for it: seal_score needs BOTH halves of refs' cell split -- the wide set to know
 # which cells the world model DECLARES, and the narrow one to know which of them a
 # scenario could be driven through.
-from rubrica.refs import OPEN_STATUSES, _cells, drivable_cells
+from rubrica.refs import (
+    OPEN_STATUSES,
+    _cells,
+    binding_kind,
+    drivable_cells,
+    run_output_types,
+)
 
 # The measured maximum scenario on run-20260825-094033 was 1,579 serialized
 # bytes against a 1,162 mean. The estimate rounds up to the max rather than the
@@ -261,7 +267,7 @@ def closable_holes(run: RunPaths) -> list[str]:
     # document exists beside it, and the silent-zero-cells failure _declared_cells
     # documents is worth the same door on every round, not only the first.
     declared = _declared_cells(run, world)
-    drivable = drivable_cells(world)
+    drivable = drivable_cells(world, output_types=run_output_types(run))
     if not run.coverage_latest.exists():
         refs: list[str] = [
             f"cell:{cap_id}/{oc_id}"
@@ -941,7 +947,9 @@ def _live_statuses() -> frozenset[str]:
     return OPEN_STATUSES
 
 
-def capability_matrix(world: dict, scenarios: list[dict]) -> dict:
+def capability_matrix(
+    world: dict, scenarios: list[dict], *, output_types: frozenset[str] = frozenset()
+) -> dict:
     """One cell per capability x outcome-class pair the target can be driven on.
 
     Not every pair the world model *declares* -- that was the rule before the
@@ -978,13 +986,16 @@ def capability_matrix(world: dict, scenarios: list[dict]) -> dict:
 
     Pure, so it cannot refuse a malformed world model -- it has no path to name.
     `_declared_cells` is that door, and `seal_score` calls it first.
+
+    `output_types` is the run's `refs.run_output_types`, which `seal_score`
+    passes: an artifact-bound capability's cells are rows only with it.
     """
     live_statuses = _live_statuses()
     live = {s["id"] for s in scenarios if s.get("status") in live_statuses}
     # Computed once outside the loop rather than re-derived per cell: it is a set
     # comprehension over the whole capability list, and the membership test below
     # is what the narrowing is.
-    drivable = drivable_cells(world)
+    drivable = drivable_cells(world, output_types=output_types)
     cells = []
     for cap in world.get("capabilities", []):
         for oc in cap.get("outcome_classes", []):
@@ -1348,7 +1359,10 @@ def seal_score(run: RunPaths, *, round_n: int) -> tuple[Path | None, list[Findin
     if run.scenarios.exists():
         sealed = _object_or_refuse(run.scenarios, read_json(run.scenarios), ("scenarios",))
         scenarios = _rows_with_string_id(run.scenarios, "scenarios", sealed["scenarios"])
-    cap = capability_matrix(world, scenarios)
+    # Once, and passed to both the matrix and the injected holes below, so the
+    # two cannot disagree about which artifact cells are drivable.
+    output_types = run_output_types(run)
+    cap = capability_matrix(world, scenarios, output_types=output_types)
     goals = goal_matrix(world, scenarios)
 
     # Every declared cell no scenario could be driven through against this target.
@@ -1371,7 +1385,12 @@ def seal_score(run: RunPaths, *, round_n: int) -> tuple[Path | None, list[Findin
     # refs.binding_is_drivable added, measured at 110 of 117 bound capabilities
     # on hermes run-20261110-150134. The first text is kept verbatim from before
     # that narrowing, so a hole an older run wrote still reads the same.
-    undrivable = sorted(_cells(world) - drivable_cells(world))
+    #
+    # And one text each for the two binding kinds that are not tools: an artifact
+    # binding whose types are not all output types of the run's target pack, and
+    # a system binding, which is never drivable. Read off refs.binding_kind, so a
+    # tool-only run gets exactly the two texts above.
+    undrivable = sorted(_cells(world) - drivable_cells(world, output_types=output_types))
     undrivable_refs = {f"cell:{cap_id}/{oc_id}" for cap_id, oc_id in undrivable}
     bound_tool = {
         cap.get("id"): cap["binding"]["tool"]
@@ -1380,8 +1399,23 @@ def seal_score(run: RunPaths, *, round_n: int) -> tuple[Path | None, list[Findin
         and isinstance(cap.get("binding"), dict)
         and cap["binding"].get("tool")
     }
+    other_kind = {
+        cap.get("id"): binding_kind(cap)
+        for cap in world["capabilities"]
+        if isinstance(cap, dict) and binding_kind(cap) in ("artifact", "system")
+    }
 
     def _undrivable_justification(cap_id: str) -> str:
+        if other_kind.get(cap_id) == "artifact":
+            return (
+                f"capability {cap_id!r} is bound to artifact types the target pack does not "
+                "write as output, so no scenario could exercise this row against the target"
+            )
+        if other_kind.get(cap_id) == "system":
+            return (
+                f"capability {cap_id!r} has a system binding: an endpoint or function the agent "
+                "cannot call, so no scenario could exercise this row against the target"
+            )
         if cap_id in bound_tool:
             return (
                 f"capability {cap_id!r} is bound to {bound_tool[cap_id]!r}, which is not a tool "

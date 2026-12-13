@@ -22,6 +22,7 @@ from rubrica.refs import (
     check_all,
     check_world_model,
     drivable_cells,
+    run_output_types,
 )
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.builders import minimal_world_model
@@ -30,6 +31,15 @@ from tests.toy_artifact import build_toy_artifact_run
 TOOL = {"tool": "query_aap2", "fixed_args": {"action": "find_jobs"}}
 ARTIFACT = {"kind": "artifact", "artifact_types": ["item", "summary"]}
 SYSTEM = {"kind": "system", "name": "POST /api/plans"}
+
+
+def _keep_the_count_true(run, world):
+    """Set the sealed count to what the edited world gives, so only the check
+    under test fires. An artifact cell counts only with the run's output types,
+    so the count is taken with them, as check_world_model takes it."""
+    world["denominator"]["capability_cells"] = len(
+        drivable_cells(world, output_types=run_output_types(run))
+    )
 
 
 def _binding_findings(tmp_path, binding):
@@ -158,14 +168,17 @@ OC_QUIET = "/capabilities/0/outcome_classes/1"
     ],
 )
 def test_binding_checks(tmp_path, edit, pointer, words):
-    run = build_toy_artifact_run(tmp_path)
+    # The world model's own state: a later checkpoint's coverage matrix would
+    # also disagree with an edited binding.
+    run = build_toy_artifact_run(tmp_path, upto="reconcile-seal")
     assert check_all(run) == [], "the baseline this case is measured against"
 
     world = read_json(run.world_model)
     edit(world["capabilities"][0])
-    # Kept true, so only the check under test fires: a tool binding is drivable,
-    # and the sealed count would no longer match.
-    world["denominator"]["capability_cells"] = len(drivable_cells(world))
+    # Kept true, so only the check under test fires: an edit can make the
+    # capability drivable or not drivable, and the sealed count would no longer
+    # match.
+    _keep_the_count_true(run, world)
     write_json(run.world_model, world)
 
     findings = check_all(run)
@@ -180,11 +193,16 @@ def test_artifact_binding_without_a_pack_is_a_finding(tmp_path):
     """Two different defects, so two different messages. A run with no `pack`
     field has no pack at all. A run whose pack target fails its check has a pack
     that cannot be used, and check_pack reports why against the copy."""
-    run = build_toy_artifact_run(tmp_path / "no-pack")
+    run = build_toy_artifact_run(tmp_path / "no-pack", upto="reconcile-seal")
     manifest = read_json(run.manifest)
     del manifest["pack"]
     write_json(run.manifest, manifest)
     shutil.rmtree(run.pack_dir)
+    # Without a pack no artifact cell is drivable, so a run sealed without one
+    # counts 0. Kept true, so only the binding finding fires.
+    world = read_json(run.world_model)
+    _keep_the_count_true(run, world)
+    write_json(run.world_model, world)
 
     findings = check_all(run)
     assert [(f.artifact, f.pointer) for f in findings] == [
@@ -192,13 +210,16 @@ def test_artifact_binding_without_a_pack_is_a_finding(tmp_path):
     ], [f.message for f in findings]
     assert "the run has no target pack" in findings[0].message
 
-    run = build_toy_artifact_run(tmp_path / "broken-pack")
+    run = build_toy_artifact_run(tmp_path / "broken-pack", upto="reconcile-seal")
     target = read_json(run.pack_target)
     target["artifact_types"]["summary"]["role"] = "middle"
     write_json(run.pack_target, target)
     manifest = read_json(run.manifest)
     manifest["pack"]["files"]["target.json"] = sha256_of(run.pack_target)
     write_json(run.manifest, manifest)
+    world = read_json(run.world_model)
+    _keep_the_count_true(run, world)
+    write_json(run.world_model, world)
 
     findings = check_all(run)
     assert [f.artifact for f in findings] == [run.pack_target, run.world_model], [
@@ -235,8 +256,10 @@ def _malformed_types(value):
 def test_a_malformed_binding_is_layer_1s_finding_and_never_a_raise(tmp_path, edit):
     """check-refs may run before validate. A shape layer 1 rejects gives no
     finding here, and it never raises."""
-    run = build_toy_artifact_run(tmp_path)
+    run = build_toy_artifact_run(tmp_path, upto="reconcile-seal")
     world = read_json(run.world_model)
     edit(world["capabilities"][0])
+    # A malformed binding is not drivable, so the sealed count is kept true.
+    _keep_the_count_true(run, world)
     write_json(run.world_model, world)
     assert check_world_model(run) == []

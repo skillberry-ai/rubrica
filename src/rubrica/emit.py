@@ -34,7 +34,7 @@ from rubrica.artifacts import read_json_or_none, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import binding_is_drivable, service_tool_names
+from rubrica.refs import binding_is_drivable, binding_kind, service_tool_names
 from rubrica.suite.verify import CONTRACT, DATA_KINDS, DEFAULT_WEIGHTS, TRAJECTORY_KINDS
 
 # Harbor task metadata. Pinned rather than discovered: a suite emitted against
@@ -143,7 +143,9 @@ def to_contract(
 
     # The same rule the coverage denominator uses (refs.binding_is_drivable), not a
     # second copy, so emit can never ship a test for a cell the denominator already
-    # excluded. It is a backstop: a scenario can claim an undrivable capability next
+    # excluded. No `output_types`: this is a question about tool names, and an
+    # artifact test never reaches here, because emit_run refuses it first. It is a
+    # backstop: a scenario can claim an undrivable capability next
     # to a drivable one, or a gate-1 hand edit can let one through, and a test whose
     # tool_called or trajectory names a route like `GET /x` is one no agent can pass
     # (verify.py's call_matches compares tool names exactly). With no `services` key
@@ -371,6 +373,11 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     so repairing the oracle and re-emitting restores the package byte for byte:
     the cost is bounded to one re-run, which is the right trade against shipping
     a test that looks accepted and is not.
+
+    An artifact test -- an active scenario that names an artifact-bound
+    capability -- gets one finding and no package, before any of its instance
+    files is read: emit writes tool tests only, and the artifact emitter is not
+    built yet.
     """
     world = _load(run.world_model)
     if world is None:
@@ -386,6 +393,13 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     # Before the loop below deletes or writes anything: a bad template folder is
     # a setup error (exit 2), and it must leave 06-suite exactly as it was.
     templates = _read_templates()
+    artifact_bound = {
+        cap["id"]
+        for cap in world.get("capabilities", [])
+        if isinstance(cap, dict)
+        and isinstance(cap.get("id"), str)
+        and binding_kind(cap) == "artifact"
+    }
 
     emitted: list[str] = []
     findings: list[Finding] = []
@@ -393,6 +407,37 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     for sid in run.scenario_ids_with_instances():
         scenario = by_id.get(sid)
         if scenario is None or scenario.get("status") != "active":
+            continue
+
+        # An artifact test, refused before any of its files is read. emit writes
+        # tool tests only: an artifact instance has no expected.json, and
+        # call_spec reads binding["tool"], which an artifact binding does not
+        # have. Any artifact-bound capability is enough, so a scenario that mixes
+        # kinds (check-refs' finding) is refused here too rather than half
+        # translated. A finding rather than a silent skip, so the run does not
+        # read as a complete suite; it names the instance, as a missing verdict
+        # does.
+        artifact_cap = next(
+            (
+                ref.get("capability_id")
+                for ref in scenario.get("capability_refs", [])
+                if isinstance(ref, dict)
+                and isinstance(ref.get("capability_id"), str)
+                and ref["capability_id"] in artifact_bound
+            ),
+            None,
+        )
+        if artifact_cap is not None:
+            findings.append(
+                Finding(
+                    run.instance_dir(sid),
+                    "emit",
+                    "",
+                    f"instance {sid} is an artifact test: its scenario names capability "
+                    f"{artifact_cap!r}, which is bound to artifact types; emit does not write "
+                    "artifact tests yet, so this instance gets no package",
+                )
+            )
             continue
 
         verdict = _load(run.verdict(sid))

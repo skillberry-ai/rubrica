@@ -1747,8 +1747,8 @@ which is worth more than the line it costs.
 
 ### `binding` is tool-shaped, so real agent-level behaviour can be neither driven nor counted
 
-`capability.binding` is `{tool, fixed_args}`, and `binding.tool` is the predicate
-`refs.drivable_cells` keys the coverage denominator on — now held to
+A tool binding is `{tool, fixed_args}`, and `binding.tool` is the predicate
+`refs.drivable_cells` keys a tool binding's cells on — now held to
 the tool names in the world model's `services` whenever that key is present (see
 "The drivable rule narrowed to tools listed in `services`" below). Even without
 `services` it is **one notch tighter than `emit.bindings`, not identical to it**,
@@ -1817,6 +1817,36 @@ wants its own design rather than a field added under a denominator fix. The
 narrowing is still the right move meanwhile, because the alternative is scoring
 against cells nothing can drive. What the narrowing must not do is imply those
 cells are junk, which is why they are written down here.
+
+**What has changed since, and what is still open.** A binding now has a `kind`
+(`refs.binding_kind`). Beside the tool binding, whose `kind` is `"tool"` or
+absent, there are two more. An artifact binding,
+`{"kind": "artifact", "artifact_types": [...]}`, is for a target whose output is
+files: the agent drives the capability by writing artifacts of those types. A
+system binding, `{"kind": "system", "name": ...}`, names an endpoint or a
+function the agent cannot call. An artifact binding whose types are all output
+types of the run's target pack is drivable, so its cells are now in the
+denominator, the worklist and the matrix; a system binding never is, and
+`score-seal` accounts for its cells as `unreachable` holes with a text of their
+own. "The drivable rule narrowed to tools listed in `services`" below has the
+rule and the consumers. Three things are still open:
+
+- **The emitter writes tool tests only.** `emit` refuses every active scenario
+  that names an artifact-bound capability, with one finding against its instance
+  directory ("emit does not write artifact tests yet", exit 1), before it reads
+  any of the instance's files. So an artifact run is scored and gated, and ships
+  no artifact test until the artifact emitter exists; it is not built yet. A
+  system binding has no emitter at all.
+- **`rb-score`'s prose states the tool rule only.** Its Method and Invariant 1
+  describe `binding.tool` and `services`, and say nothing of artifact or system
+  bindings. No skill changes with this rule. On an artifact run `score-seal`
+  computes the matrix and the `unreachable` holes in code, so the counts do not
+  rest on that prose. But a score dispatch that follows it may give an uncovered
+  artifact cell an `unreachable` hole of its own, which `score-seal` copies
+  through as score's ruling, and the worklist then leaves that cell out.
+- **The conversational turn is not one of the three kinds.** The agent-level
+  behaviour this entry is about — what the agent says after a tool returns —
+  stays undrivable and parked for the reason above.
 
 **Not the same question as the magnitude, which has no entry of its own.** On
 the same run 10 of the 19 unbound capabilities cite `pyproject-toml` among their
@@ -2630,11 +2660,51 @@ in one place for that reason: `refs.drivable_cells`, through
 `refs.binding_is_drivable`, now also requires a capability's `binding.tool` to be
 exactly the name of one of `services[].tools[]` whenever the world model carries
 a `services` key. Every consumer goes through that function and none keeps its own
-copy — the sealed denominator (`reconcile.seal`, which now passes the services it
-folds in), `refs.check_world_model` and `refs.check_coverage`, the worklist
-(`rounds.closable_holes`), the capability matrix, `score-seal`'s injected
-`unreachable` holes, and gate 1's counts and excluded list. Sizing reads the sealed
-number. Three rulings, by the owner on 2026-11-23:
+copy:
+
+- the sealed denominator (`reconcile.seal`, which now passes the services it
+  folds in) and its recomputation (`refs.check_world_model`);
+- the matrix check (`refs.check_coverage`), and the two functions that tell a run
+  sealed under the older rule apart (`refs.narrowed_cells`,
+  `refs.sealed_before_narrowing`);
+- the worklist (`rounds.closable_holes`), the capability matrix
+  (`rounds.capability_matrix`) and `score-seal`'s injected `unreachable` holes
+  (`rounds.seal_score`);
+- gate 1's counts and excluded list (`brief._excluded_lines`, `brief._cell_counts`),
+  gate 2's drivability block and its "predates the rule" line
+  (`brief.drivability_lines`, `brief._predates_rule_lines`), and the run summary's
+  drivability table (`summary.coverage`), all three through
+  `brief.drivability_counts` and `brief._drivability_class`;
+- `emit.to_contract`'s backstop for a tool binding.
+
+Sizing reads the sealed number.
+
+**The rule has one branch per binding kind.** A tool binding (`kind` `"tool"` or
+absent) follows the rule this entry describes. An artifact binding is drivable when
+its `artifact_types` is not empty and every type in it is an output type of the
+run's target pack — a type with the role `output`, or with no role, in the run's
+copy `00-pack/target.json`. An input type, a type the pack does not have, or a run
+with no usable pack makes it not drivable. A system binding names an endpoint or a
+function the agent cannot call, so it is never drivable. The pack's output types
+come from `refs.run_output_types`. Each consumer above that holds a run calls it
+once and passes the result on as `output_types`; the ones that hold only a world
+model take `output_types` as a keyword whose default is empty. So a call that
+forgets it counts no artifact cell, with no error, and that is why each consumer
+has its own case in `tests/unit/test_drivable_artifacts.py`.
+
+Gate 1, gate 2 and the run summary print the three tool classes always, and each
+of `drivable (bound to a target-pack output type)`, `bound to an artifact type, but
+not to a target-pack output type` and `system (an endpoint or function the agent
+cannot call)` only when a capability is in it; each class is counted on its own,
+never as a difference. `score-seal`'s `unreachable` hole says that an off-pack
+capability is "bound to artifact types the target pack does not write as output",
+and that a system capability has "a system binding: an endpoint or function the
+agent cannot call". A tool-only run gives the same numbers and the same text as
+before, except the header of gate 1's excluded block, which now reads
+"Capabilities excluded from the denominator (not drivable)", since an artifact
+binding can be drivable too.
+
+Three rulings on the tool rule, by the owner on 2026-11-23:
 
 - **No `services` key keeps the older rule** — any `binding.tool` counts. The
   rule applies whenever the key is present, even as `[]`, since a present list is

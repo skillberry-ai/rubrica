@@ -266,3 +266,28 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
     emitted, findings = emit_run(run)
     assert findings == []
     assert _suite_bytes(run) == with_rule
+
+
+def test_an_artifact_capability_beside_the_toy_tools_changes_no_tool_test(tmp_path):
+    """emit refuses an artifact test per scenario, not per run. An artifact-bound
+    capability that no toy scenario names leaves every toy package byte for byte
+    as it was, and gives no finding."""
+    run = build_toy_run(tmp_path / "runs")
+    emitted, findings = emit_run(run)
+    assert findings == []
+    before = _suite_bytes(run)
+
+    world = json.loads(run.world_model.read_text())
+    world["capabilities"].append(
+        {
+            "id": "cap-plan",
+            "operation": "planner.plan",
+            "binding": {"kind": "artifact", "artifact_types": ["item"]},
+            "outcome_classes": [{"id": "oc-plan-ok", "kind": "success"}],
+        }
+    )
+    write_json(run.world_model, world)
+    emitted_after, findings = emit_run(run)
+    assert findings == []
+    assert emitted_after == emitted == sorted(SIDS)
+    assert _suite_bytes(run) == before

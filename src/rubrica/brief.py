@@ -176,8 +176,10 @@ from rubrica.refs import (
     _as_list,
     _cells,
     binding_is_drivable,
+    binding_kind,
     drivable_cells,
     narrowed_cells,
+    run_output_types,
     service_tool_names,
 )
 from rubrica.sizing import implied_size
@@ -237,7 +239,11 @@ CLAIMS_READING_PASSES = tuple(
 # running before this gate is what would have made that fatal rather than merely
 # wrong: derived from A3 and A4, never observed, since no orchestrated run was
 # dispatched against an unbound world model to watch the halt.
-EXCLUDED_HEADER = "Capabilities excluded from the denominator (not bound to an agent tool)"
+#
+# "not drivable" rather than "not bound to an agent tool": an artifact binding to
+# output types of the run's target pack is drivable too, so the header names the
+# rule and not one kind of binding.
+EXCLUDED_HEADER = "Capabilities excluded from the denominator (not drivable)"
 
 # Gate 1's services section header, named for the four above's reason: it is the
 # anchor a reader and a test both scope to, and an unscoped assertion here is
@@ -341,7 +347,9 @@ def _count(value) -> int:
     return value if isinstance(value, int) else 0
 
 
-def _cell_counts(world: dict) -> tuple[int, int] | None:
+def _cell_counts(
+    world: dict, *, output_types: frozenset[str] = frozenset()
+) -> tuple[int, int] | None:
     """(drivable, declared) distinct capability x outcome-class cells, or None.
 
     None means "could not be counted", and the caller says so rather than
@@ -363,47 +371,77 @@ def _cell_counts(world: dict) -> tuple[int, int] | None:
     defect a None here stands for.
     """
     try:
-        return len(drivable_cells(world)), len(_cells(world))
+        return len(drivable_cells(world, output_types=output_types)), len(_cells(world))
     except Exception:  # deliberate, matching _quietly's reasoning
         return None
 
 
-# The three classes a capability falls into once `services` exists, in the order
-# every surface prints them. The labels are the reader's wording, not field names,
-# because gate 2 and the run summary print them as-is.
+# The classes a capability falls into, in the order every surface prints them.
+# The labels are the reader's wording, not field names, because gate 2 and the
+# run summary print them as-is. Three are the classes of a tool binding, which
+# every run had before artifact and system bindings existed; the other three are
+# for those two kinds. Every surface prints the three old classes always and a
+# new one only when a capability is in it, so a tool-only run's text does not
+# change (see `drivability_counts`).
 DRIVABLE = "drivable (bound to an agent tool)"
+ARTIFACT = "drivable (bound to a target-pack output type)"
 OFF_TOOL = "bound, but not to an agent tool"
+OFF_PACK = "bound to an artifact type, but not to a target-pack output type"
+SYSTEM = "system (an endpoint or function the agent cannot call)"
 UNBOUND = "unbound (no binding.tool)"
-DRIVABILITY_CLASSES: tuple[str, ...] = (DRIVABLE, OFF_TOOL, UNBOUND)
+DRIVABILITY_CLASSES: tuple[str, ...] = (DRIVABLE, ARTIFACT, OFF_TOOL, OFF_PACK, SYSTEM, UNBOUND)
+# The classes whose cells are in the denominator.
+DRIVABLE_CLASSES: tuple[str, ...] = (DRIVABLE, ARTIFACT)
+# The classes a tool-only run has, which every surface prints even at zero.
+_TOOL_CLASSES: tuple[str, ...] = (DRIVABLE, OFF_TOOL, UNBOUND)
 
 
-def _drivability_class(cap: dict, tools: set[str] | None) -> str:
+def _drivability_class(
+    cap: dict, tools: set[str] | None, *, output_types: frozenset[str] = frozenset()
+) -> str:
     """Which of `DRIVABILITY_CLASSES` one capability is in.
 
-    The one spelling of the three-way split in this build: gate 1's excluded block,
-    gate 2's drivability lines and the run summary's coverage section all call it,
-    so no two of them can disagree about which capabilities a reader is told are
-    out. The drivable half is `refs.binding_is_drivable`, the same predicate the
+    The one spelling of the split in this build: gate 1's excluded block, gate 2's
+    drivability lines and the run summary's coverage section all call it, so no
+    two of them can disagree about which capabilities a reader is told are out.
+    The drivable half is `refs.binding_is_drivable`, the same predicate the
     denominator and `seal_score`'s injected holes use; the only thing added here
-    is telling the two excluded causes apart, because the actions differ -- an
-    unbound capability needs a tool added, an off-tool one needs its binding
-    pointed at a tool `services` lists.
+    is telling the causes apart, because the actions differ -- an unbound
+    capability needs a tool added, an off-tool one needs its binding pointed at a
+    tool `services` lists, and an off-pack one needs its artifact types to be
+    output types of the run's target pack. A system binding is never drivable.
+
+    `output_types` is the run's `refs.run_output_types`. Without it every
+    artifact binding is off-pack.
     """
-    if binding_is_drivable(cap, tools):
-        return DRIVABLE
+    kind = binding_kind(cap)
+    if binding_is_drivable(cap, tools, output_types=output_types):
+        return ARTIFACT if kind == "artifact" else DRIVABLE
+    if kind == "artifact":
+        return OFF_PACK
+    if kind == "system":
+        return SYSTEM
     if _mapping(cap.get("binding")).get("tool"):
         return OFF_TOOL
     return UNBOUND
 
 
-def drivability_counts(world: dict) -> list[tuple[str, int, int]] | None:
-    """(class, capabilities, cells) for each of `DRIVABILITY_CLASSES`, or None.
+def drivability_counts(
+    world: dict, *, output_types: frozenset[str] = frozenset()
+) -> list[tuple[str, int, int]] | None:
+    """(class, capabilities, cells) for the classes a surface prints, or None.
+
+    The classes are `DRIVABILITY_CLASSES`, in that order: the three a tool-only
+    run has (`DRIVABLE`, `OFF_TOOL`, `UNBOUND`) always, even at zero, and each of
+    the other three only when a capability is in it. So a tool-only run gives
+    the same three rows as before the other kinds existed, and gate 2 and the
+    run summary, which print these rows, print the same text.
 
     Cells are distinct (capability id, outcome-class id) pairs within each class,
     for `drivable_cells`' reason: a repeated id is one cell in the denominator, so
     counting array lengths would print a number no other surface agrees with. So
-    on a well-formed world model the drivable cell count here equals
-    `len(drivable_cells(world))`.
+    on a well-formed world model the drivable cells here (`DRIVABLE` and
+    `ARTIFACT`) add up to `len(drivable_cells(world, output_types=...))`.
 
     None means "could not be counted", for `_cell_counts`' reason. Every read below
     is guarded already (`_dicts`, `_mapping`, `service_tool_names`' per-element
@@ -416,7 +454,7 @@ def drivability_counts(world: dict) -> list[tuple[str, int, int]] | None:
         caps: dict[str, int] = dict.fromkeys(DRIVABILITY_CLASSES, 0)
         cells: dict[str, set[tuple[str, str]]] = {c: set() for c in DRIVABILITY_CLASSES}
         for cap in _dicts(world.get("capabilities")):
-            klass = _drivability_class(cap, tools)
+            klass = _drivability_class(cap, tools, output_types=output_types)
             caps[klass] += 1
             cap_id = cap.get("id")
             if not isinstance(cap_id, str):
@@ -424,13 +462,17 @@ def drivability_counts(world: dict) -> list[tuple[str, int, int]] | None:
             for oc in _dicts(cap.get("outcome_classes")):
                 if isinstance(oc.get("id"), str):
                     cells[klass].add((cap_id, oc["id"]))
-        return [(c, caps[c], len(cells[c])) for c in DRIVABILITY_CLASSES]
+        return [
+            (c, caps[c], len(cells[c]))
+            for c in DRIVABILITY_CLASSES
+            if c in _TOOL_CLASSES or caps[c]
+        ]
     except Exception:  # deliberate, matching _quietly's reasoning
         return None
 
 
-def drivability_lines(world_doc) -> list[str]:
-    """Gate 2's drivability block: the three classes, in capabilities and cells.
+def drivability_lines(world_doc, *, output_types: frozenset[str] = frozenset()) -> list[str]:
+    """Gate 2's drivability block: the classes, in capabilities and cells.
 
     `world_doc` is whatever `_quietly(run.world_model)` returned, so None is "no
     readable world model" and is said rather than rendered as zeros -- three rows
@@ -445,7 +487,7 @@ def drivability_lines(world_doc) -> list[str]:
     if not isinstance(world_doc, dict):
         lines.append("  (no readable world model; not computed)")
         return lines
-    counts = drivability_counts(world_doc)
+    counts = drivability_counts(world_doc, output_types=output_types)
     if counts is None:
         lines.append("  (could not be counted; run `rubrica validate --stage reconcile-seal`)")
         return lines
@@ -508,19 +550,29 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
     #
     # `excluded` goes through refs.binding_is_drivable rather than a local test, so
     # this list and the denominator cannot disagree about who is out. It is split
-    # in two for the banner below, which must never say "0 of N declare
+    # by class for the banner below, which must never say "0 of N declare
     # binding.tool" of a world model where they do: on hermes run-20261110-150134
     # 117 capabilities declared one and 110 of them named an HTTP route or a
     # function rather than a tool in `services`.
     #
-    # Both lists come from `_drivability_class`, the one spelling of the split that
-    # gate 2 and the run summary also read, kept in document order.
+    # The list and the counts come from `_drivability_class`, the one spelling of
+    # the split that gate 2 and the run summary also read, kept in document order.
+    #
+    # Each class is counted directly, never as a difference: with six classes,
+    # "excluded minus unbound" would count every off-pack and system capability as
+    # off-tool too. `run_output_types` once, for the class and the cell count.
+    output_types = run_output_types(run)
     tools = service_tool_names(world)
-    classes = [(cap, _drivability_class(cap, tools)) for cap in capabilities]
-    excluded = [cap for cap, klass in classes if klass != DRIVABLE]
-    unbound = [cap for cap, klass in classes if klass == UNBOUND]
-    off_tool = len(excluded) - len(unbound)
-    drivable = len(capabilities) - len(excluded)
+    classes = [
+        (cap, _drivability_class(cap, tools, output_types=output_types)) for cap in capabilities
+    ]
+    count = {klass: sum(1 for _, k in classes if k == klass) for klass in DRIVABILITY_CLASSES}
+    excluded = [(cap, klass) for cap, klass in classes if klass not in DRIVABLE_CLASSES]
+    drivable = sum(count[klass] for klass in DRIVABLE_CLASSES)
+    off_tool = count[OFF_TOOL]
+    off_pack = count[OFF_PACK]
+    system = count[SYSTEM]
+    unbound = count[UNBOUND]
 
     if not capabilities:
         # Never "all 0 capabilities are drivable", which is what the branch below
@@ -549,6 +601,16 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
         )
         if off_tool:
             lines.append(f"  ({off_tool} of them are bound, but not to any tool in services)")
+        if off_pack:
+            lines.append(
+                f"  ({off_pack} of them are bound to artifact types the target pack does not "
+                "write as output)"
+            )
+        if system:
+            lines.append(
+                f"  ({system} of them are system bindings: an endpoint or function the agent "
+                "cannot call)"
+            )
     else:
         # The loudest thing this brief says, and the volume is the point: gate 1
         # precedes propose, so a reader here is the last person who can act before
@@ -589,7 +651,23 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
         # added, a bound one needs its binding pointed at a tool `services` lists
         # (or `services` corrected). "0 of N declare binding.tool" is printed only
         # when it is true.
-        if not off_tool:
+        #
+        # An off-pack or a system capability is a cause of its own, with its own
+        # action, and the three tool-run sentences cannot say it. So when one is
+        # present the first line says nothing is drivable and one line per class
+        # follows, with the class's own label and its count. A tool-only run never
+        # takes that branch, so its banner is the same as before.
+        if off_pack or system:
+            lines.append(
+                f"  *** NOTHING IS DRIVABLE: 0 of {len(capabilities)} capabilities are "
+                "drivable, by class: ***"
+            )
+            lines.extend(
+                f"  ***   {klass}: {count[klass]} ***"
+                for klass in DRIVABILITY_CLASSES
+                if klass not in DRIVABLE_CLASSES and count[klass]
+            )
+        elif not off_tool:
             lines.append(
                 f"  *** NOTHING IS DRIVABLE: 0 of {len(capabilities)} capabilities declare "
                 "binding.tool. ***"
@@ -605,7 +683,7 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
                 f"  *** NOTHING IS DRIVABLE: {off_tool} of {len(capabilities)} capabilities "
                 "are bound, but not to any tool in services; ***"
             )
-            lines.append(f"  *** the other {len(unbound)} declare no binding.tool at all. ***")
+            lines.append(f"  *** the other {unbound} declare no binding.tool at all. ***")
         lines.append(
             "  *** No cell is drivable, so no scenario can exercise a capability against "
             "the target. ***"
@@ -619,7 +697,7 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
             "coverage. ***"
         )
 
-    counts = _cell_counts(world)
+    counts = _cell_counts(world, output_types=output_types)
     if counts is None:
         lines.append(
             "  (the capability x outcome-class cells could not be counted; run "
@@ -636,7 +714,7 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
         return lines
 
     source = _claim_sources(run)
-    for cap in excluded:
+    for cap, klass in excluded:
         raw_id = cap.get("id")
         # Rendered as an absence rather than as `None`: a row reading "None" reads
         # as an id, and layer 1 is what names a capability with no id.
@@ -660,10 +738,21 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
         )
         lines.append(f"    {operation if isinstance(operation, str) else '(no operation)'}")
         # The bound name is printed for an off-tool capability, because it is the
-        # thing a reader corrects: without it "excluded" reads as "unbound".
-        tool = _mapping(cap.get("binding")).get("tool")
-        if tool:
-            lines.append(f"    bound to {tool!r}, which is not a tool in services")
+        # thing a reader corrects: without it "excluded" reads as "unbound". The
+        # same for an off-pack capability's types and a system binding's name.
+        binding = _mapping(cap.get("binding"))
+        if klass == OFF_PACK:
+            names = ", ".join(repr(name) for name in _as_list(binding.get("artifact_types")))
+            lines.append(
+                f"    bound to artifact types {names or '(none)'}; not every one is an output "
+                "type of the run's target pack"
+            )
+        elif klass == SYSTEM:
+            name = binding.get("name")
+            shown = repr(name) if isinstance(name, str) else "(no name)"
+            lines.append(f"    a system binding to {shown}, which the agent cannot call")
+        elif binding.get("tool"):
+            lines.append(f"    bound to {binding['tool']!r}, which is not a tool in services")
 
     # The action, named where the only person who can still take it is reading.
     # emit.py's late report is the other place that names it, and it names the same
@@ -678,6 +767,16 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
         lines.append(
             "  For a capability bound to something that is not a tool in services, point "
             "binding.tool at the exact name of a tool services lists, or correct services."
+        )
+    if off_pack:
+        lines.append(
+            "  For a capability bound to artifact types, bind it only to output types of the "
+            "run's target pack (00-pack/target.json), or correct the pack."
+        )
+    if system:
+        lines.append(
+            "  A system binding is never drivable: bind the capability to an agent tool or to "
+            "output types of the run's target pack, or accept the reduced surface."
         )
     lines.append(
         "  Re-dispatching a reconcile pass will not add a binding -- "
@@ -1868,27 +1967,32 @@ def _gate_2(run: RunPaths) -> str:
         )
 
     world_doc = _quietly(run.world_model)
-    lines.extend(_predates_rule_lines(capability_matrix, world_doc))
+    # Once, for both blocks below. A report: run_output_types never raises.
+    output_types = run_output_types(run)
+    lines.extend(_predates_rule_lines(capability_matrix, world_doc, output_types=output_types))
 
     # Read from the world model rather than the coverage document, which records
     # covered/total but not why a cell can never be covered.
     lines.append("")
-    lines.extend(drivability_lines(world_doc))
+    lines.extend(drivability_lines(world_doc, output_types=output_types))
 
     return "\n".join(lines) + "\n"
 
 
-def _predates_rule_lines(capability_matrix: dict, world_doc) -> list[str]:
+def _predates_rule_lines(
+    capability_matrix: dict, world_doc, *, output_types: frozenset[str] = frozenset()
+) -> list[str]:
     """One line when the matrix scores cells the current drivable rule excludes.
 
     Specifically the cells bound to a tool not listed in `services`
     (`refs.narrowed_cells`): those are what a run scored before the rule narrowed
     carries, and on the five autotrade runs that predate it this page showed 0
     drivable cells beside a matrix scoring 67 with nothing saying why. A report,
-    so any malformed shape yields no line rather than an error.
+    so any malformed shape yields no line rather than an error. `output_types` is
+    `refs.narrowed_cells`', so the rule is the one every other consumer applies.
     """
     try:
-        narrowed = narrowed_cells(_mapping(world_doc))
+        narrowed = narrowed_cells(_mapping(world_doc), output_types=output_types)
         scored = {
             (c["capability_id"], c["outcome_class_id"])
             for c in _dicts(capability_matrix.get("cells"))

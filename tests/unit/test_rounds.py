@@ -1527,6 +1527,33 @@ def test_capability_matrix_enumerates_only_drivable_cells():
     }
 
 
+def test_capability_matrix_counts_an_artifact_cell_only_with_the_packs_output_types():
+    """An artifact-bound capability's cells are rows when its types are output
+    types of the run's pack, which seal_score passes as `output_types`. Without
+    them (the default) they are not, so the matrix agrees with refs.drivable_cells
+    under either call."""
+    world = {
+        "capabilities": [
+            {
+                "id": "cap-plan",
+                "binding": {"kind": "artifact", "artifact_types": ["item"]},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+            {
+                "id": "cap-system",
+                "binding": {"kind": "system", "name": "POST /api/plans"},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+        ],
+        "goals": [],
+    }
+    assert rounds.capability_matrix(world, [])["total"] == 0
+    matrix = rounds.capability_matrix(world, [], output_types=frozenset({"item"}))
+    assert [(c["capability_id"], c["outcome_class_id"]) for c in matrix["cells"]] == [
+        ("cap-plan", "oc-ok")
+    ]
+
+
 def test_capability_matrix_pct_divides_by_drivable_cells():
     """The arithmetic the whole issue is about: one covered drivable cell out of
     one is 100%, not 50% because an undrivable cell sits beside it.
@@ -2058,6 +2085,53 @@ def test_seal_score_accounts_for_undrivable_cells_as_unreachable_holes(tmp_path)
     } in doc["holes"]
     # And the document is still one layer 1 accepts, since these holes reach it
     # without ever passing through score-part's schema.
+    assert validate_artifact(path, "coverage") == []
+
+
+def test_seal_score_writes_one_justification_per_undrivable_class(tmp_path):
+    """A gate-2 reader acts differently on each cause, so each has its own text:
+    no binding.tool, an artifact binding whose types the run's target pack does
+    not write as output (this run has no pack, so it has no output types), and a
+    system binding, which is never drivable. The text for a tool not listed in
+    services is test_drivable_services.py's."""
+    run = _score_run_with(
+        tmp_path,
+        capabilities=[
+            {"id": "cap-unbound", "outcome_classes": [{"id": "oc-ok"}]},
+            {
+                "id": "cap-artifact",
+                "binding": {"kind": "artifact", "artifact_types": ["item"]},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+            {
+                "id": "cap-system",
+                "binding": {"kind": "system", "name": "POST /api/plans"},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+        ],
+        score_holes=[],
+    )
+
+    path, findings = rounds.seal_score(run, round_n=1)
+
+    assert findings == []
+    doc = read_json(path)
+    why = {h["ref"]: h["justification"] for h in doc["holes"] if h["reason"] == "unreachable"}
+    assert set(why) == {
+        "cell:cap-unbound/oc-ok",
+        "cell:cap-artifact/oc-ok",
+        "cell:cap-system/oc-ok",
+    }
+    assert "declares no binding.tool" in why["cell:cap-unbound/oc-ok"]
+    artifact = why["cell:cap-artifact/oc-ok"]
+    assert "'cap-artifact'" in artifact
+    assert "bound to artifact types the target pack does not write as output" in artifact
+    system = why["cell:cap-system/oc-ok"]
+    assert "'cap-system'" in system
+    assert "a system binding: an endpoint or function the agent cannot call" in system
+    for text in (artifact, system):
+        assert "binding.tool" not in text
+        assert "services" not in text
     assert validate_artifact(path, "coverage") == []
 
 

@@ -41,7 +41,7 @@ from rubrica import phase
 from rubrica.artifacts import is_temp_name
 
 #
-# `drivability_counts` is the three-way drivability split, imported for the same
+# `drivability_counts` is the drivability split, imported for the same
 # reason: gate 1's excluded block and gate 2 already read it from `brief`, and a
 # third copy of the rule is how this page and the gate would come to disagree
 # about which capabilities an agent can drive.
@@ -55,6 +55,11 @@ from rubrica.brief import _dicts, _mapping, _quietly, _strings, drivability_coun
 # drifted. It is also documented total, which is why nothing guards the call.
 from rubrica.intake import admit_sort_key
 from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
+
+# The run's target-pack output types, which `drivability_counts` needs for an
+# artifact binding. The same function gate 1 and gate 2 call, for the reason
+# above.
+from rubrica.refs import run_output_types
 
 # The implied suite size, composed rather than recomputed for `claim_utilisation`'s
 # reason: `gate-brief` reports this same number at gates 1 and 2, and a second
@@ -1128,10 +1133,11 @@ class Coverage:
     # sizing diagnostic's failure modes on a page that composes rather than
     # analyses.
     implied: dict | None
-    # (class, capabilities, cells) per `brief.DRIVABILITY_CLASSES`, read from the
-    # world model. None when there is no readable world model or it could not be
-    # counted -- the page says "not computed" rather than printing three zeros,
-    # which would read as a world model that declares nothing.
+    # (class, capabilities, cells) per `brief.DRIVABILITY_CLASSES` (the three
+    # tool-run classes always, each other class when a capability is in it), read
+    # from the world model. None when there is no readable world model or it could
+    # not be counted -- the page says "not computed" rather than printing three
+    # zeros, which would read as a world model that declares nothing.
     drivability: list[tuple[str, int, int]] | None = None
 
 
@@ -1270,7 +1276,11 @@ def coverage(run: RunPaths) -> Coverage | Marker:
     except Exception:  # deliberate: the non-numeric ceiling measured in the docstring
         implied = None
     world = _quietly(run.world_model)
-    drivability = drivability_counts(world) if isinstance(world, dict) else None
+    drivability = (
+        drivability_counts(world, output_types=run_output_types(run))
+        if isinstance(world, dict)
+        else None
+    )
     return Coverage(
         rounds=rows,
         # `latest`'s, never the last row's. They are the same on a run `score`

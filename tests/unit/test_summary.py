@@ -5824,6 +5824,41 @@ def test_coverage_carries_the_three_drivability_counts(tmp_path):
     assert "Drivability not computed" not in html
 
 
+def test_coverage_carries_a_new_class_only_when_a_capability_is_in_it(tmp_path):
+    """The three tool-run classes always, and an artifact or a system class only
+    when a capability is in it -- the same rows gate 2 prints. The note under the
+    table names "the other two classes" only when that is what the table has."""
+    from rubrica import brief
+    from rubrica.artifacts import read_json, write_json
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "artifact", upto="score-seal")
+    assert summary.coverage(run).drivability == [
+        (brief.DRIVABLE, 0, 0),
+        (brief.ARTIFACT, 1, 2),
+        (brief.OFF_TOOL, 0, 0),
+        (brief.UNBOUND, 0, 0),
+    ]
+    html = summary.run_summary(run)
+    assert brief.ARTIFACT in html
+    assert "the other two classes are cells the suite cannot reach" in html
+
+    run = build_toy_artifact_run(tmp_path / "system", upto="score-seal")
+    world = read_json(run.world_model)
+    world["capabilities"][0]["binding"] = {"kind": "system", "name": "POST /api/plans"}
+    write_json(run.world_model, world)
+    assert summary.coverage(run).drivability == [
+        (brief.DRIVABLE, 0, 0),
+        (brief.OFF_TOOL, 0, 0),
+        (brief.SYSTEM, 1, 2),
+        (brief.UNBOUND, 0, 0),
+    ]
+    html = summary.run_summary(run)
+    assert brief.SYSTEM in html
+    assert "the other two classes" not in html
+    assert "the other classes are cells the suite cannot reach" in html
+
+
 @pytest.mark.parametrize(
     "corrupt",
     ["not json", "[]", None],

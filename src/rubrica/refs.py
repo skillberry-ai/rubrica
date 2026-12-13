@@ -350,7 +350,9 @@ def _cells(world: dict) -> set[tuple[str, str]]:
     }
 
 
-def drivable_cells(world: dict) -> set[tuple[str, str]]:
+def drivable_cells(
+    world: dict, *, output_types: frozenset[str] = frozenset()
+) -> set[tuple[str, str]]:
     """The cells a scenario could actually be driven through the target on.
 
     `_cells` above and this are deliberately two functions, and collapsing them
@@ -390,12 +392,17 @@ def drivable_cells(world: dict) -> set[tuple[str, str]]:
     A set of distinct pairs, for _cells' reason: the seal writes len() of this and
     check_world_model recomputes it, so a sum of per-capability counts would
     diverge the moment an id repeated.
+
+    `output_types` is the run's `run_output_types`, for an artifact binding (see
+    `binding_is_drivable`). A caller that holds a RunPaths computes it once and
+    passes it on. The default is empty, so a caller that does not pass it counts
+    no artifact cell, and a tool-only run gives the same number either way.
     """
     tools = service_tool_names(world)
     return {
         (cap["id"], oc["id"])
         for cap in world.get("capabilities", [])
-        if binding_is_drivable(cap, tools)
+        if binding_is_drivable(cap, tools, output_types=output_types)
         for oc in cap.get("outcome_classes", [])
     }
 
@@ -448,15 +455,33 @@ def binding_kind(cap: dict) -> str | None:
     return kind if kind in BINDING_KINDS else None
 
 
-def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
-    """Whether `cap`'s `binding.tool` names something an agent could call.
+def binding_is_drivable(
+    cap: dict, tools: set[str] | None, *, output_types: frozenset[str] = frozenset()
+) -> bool:
+    """Whether `cap`'s binding names something the agent can drive.
 
-    `tools` is `service_tool_names(world)`. With None (no `services` key) any
-    non-empty `binding.tool` counts, which is the rule every run had before this
-    narrowed. With a set, the name must be in it *exactly* -- no prefix or case
-    folding, because `suite/verify.py`'s `call_matches` compares tool names
-    exactly and rb-reconcile-capabilities is told to copy them exactly, so a
-    folded match would count a cell no emitted test could pass.
+    By the binding's kind (`binding_kind`):
+
+    - An artifact binding is drivable when `artifact_types` is a non-empty list
+      and every type in it is in `output_types`, the output types of the run's
+      target pack (`run_output_types`). The agent drives such a capability by
+      writing those files. An input type is what the target reads, and a type
+      the pack does not have is a name nothing defines, so either one makes the
+      binding not drivable. With no usable pack, `output_types` is empty and no
+      artifact binding is drivable.
+    - A system binding never is: it names an endpoint or a function, and the
+      agent cannot call one.
+    - A tool binding (also when `kind` is absent) follows the rule below, and
+      `output_types` does not change it.
+    - A binding that is not an object, or whose `kind` is not one of the three,
+      is not drivable. Layer 1 rejects both.
+
+    For a tool binding, `tools` is `service_tool_names(world)`. With None (no
+    `services` key) any non-empty `binding.tool` counts, which is the rule every
+    run had before this narrowed. With a set, the name must be in it *exactly* --
+    no prefix or case folding, because `suite/verify.py`'s `call_matches`
+    compares tool names exactly and rb-reconcile-capabilities is told to copy
+    them exactly, so a folded match would count a cell no emitted test could pass.
 
     Measured on hermes run-20261110-150134: 117 capabilities bound, 7 of them to
     one of the 21 tools its services listed (all spelled in full, like
@@ -468,8 +493,20 @@ def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
     excluded list, the injected `unreachable` holes and the denominator cannot
     disagree about which capabilities are out.
     """
-    binding = cap.get("binding")
-    tool = binding.get("tool") if isinstance(binding, dict) else None
+    kind = binding_kind(cap)
+    if kind == "artifact":
+        types = cap["binding"].get("artifact_types")
+        # isinstance before `in`, for the tool rule's reason below: a hand-edited
+        # list member that is not a string (a list) would raise on a frozenset.
+        return (
+            isinstance(types, list)
+            and bool(types)
+            and all(isinstance(name, str) and name in output_types for name in types)
+        )
+    if kind != "tool":
+        return False
+    binding = cap["binding"]
+    tool = binding.get("tool")
     if not tool:
         return False
     # isinstance before `in`: a non-string tool (a hand-edit, a list) would raise
@@ -477,7 +514,9 @@ def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
     return tools is None or (isinstance(tool, str) and tool in tools)
 
 
-def narrowed_cells(world: dict) -> set[tuple[str, str]]:
+def narrowed_cells(
+    world: dict, *, output_types: frozenset[str] = frozenset()
+) -> set[tuple[str, str]]:
     """The cells the older drivable rule counted and the current one does not.
 
     Empty unless the world model has a `services` key: without one,
@@ -493,6 +532,10 @@ def narrowed_cells(world: dict) -> set[tuple[str, str]]:
     The owner ruled (2026-11-23) to keep the strict rule and name the cause and
     the fix rather than grandfather such runs, so this feeds a message, never a
     pass.
+
+    `output_types` goes to both rules. The narrowing is about tool names only,
+    so an artifact cell is drivable under both rules or under neither, and it is
+    never in this set.
     """
     tools = service_tool_names(world)
     if tools is None:
@@ -500,22 +543,25 @@ def narrowed_cells(world: dict) -> set[tuple[str, str]]:
     return {
         (cap["id"], oc["id"])
         for cap in world.get("capabilities", [])
-        if binding_is_drivable(cap, None) and not binding_is_drivable(cap, tools)
+        if binding_is_drivable(cap, None, output_types=output_types)
+        and not binding_is_drivable(cap, tools, output_types=output_types)
         for oc in cap.get("outcome_classes", [])
     }
 
 
-def sealed_before_narrowing(world: dict) -> bool:
+def sealed_before_narrowing(world: dict, *, output_types: frozenset[str] = frozenset()) -> bool:
     """Whether the sealed `capability_cells` is the older rule's count, not today's.
 
     True only when some cell narrowed and the declared number equals the current
     count plus exactly those cells -- i.e. what the any-`binding.tool` rule gives.
     A miscount that happens to differ from both rules stays an ordinary finding.
+    `output_types` is `drivable_cells`', so the artifact cells are in the count.
     """
-    narrowed = narrowed_cells(world)
+    narrowed = narrowed_cells(world, output_types=output_types)
     denominator = world.get("denominator")
     declared = denominator.get("capability_cells") if isinstance(denominator, dict) else None
-    return bool(narrowed) and declared == len(drivable_cells(world)) + len(narrowed)
+    current = len(drivable_cells(world, output_types=output_types))
+    return bool(narrowed) and declared == current + len(narrowed)
 
 
 # The fix, spelled once so the finding and gate-brief cannot drift apart on it.
@@ -2215,6 +2261,21 @@ def run_pack_target(run: RunPaths) -> dict | None:
     return target
 
 
+def run_output_types(run: RunPaths) -> frozenset[str]:
+    """-> the output types of the run's target pack, or frozenset(). It never raises.
+
+    Empty when run_pack_target is None: a run without a pack, or with a pack
+    copy that is not usable. Then no artifact binding is drivable, which is the
+    honest count, and check_world_model reports the cause against the binding.
+
+    Every consumer of the drivable rule that holds a RunPaths calls this once
+    and passes the result on as `output_types`, so the seal, the checks, the
+    loop and the reports cannot disagree about which artifact cells count.
+    """
+    target = run_pack_target(run)
+    return frozenset() if target is None else pack.output_types(target)
+
+
 def check_partials(run: RunPaths) -> list[Finding]:
     """The reconcile partials on disk against the digests the seal recorded.
 
@@ -3068,7 +3129,9 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     # drivable_cells, not _cells: the denominator counts what the suite can be
     # scored against, while _cells stays wide because it resolves references. The
     # seal writes len() of this same function, which is what keeps the field an
-    # identity rather than two spellings that can drift.
+    # identity rather than two spellings that can drift. The seal passes the same
+    # run_output_types too.
+    output_types = run_output_types(run)
     if not _cells_walkable(world):
         # Only when `capabilities` itself is an array: a wrong-shaped one was
         # reported by _array above, and this would be the same defect twice.
@@ -3080,14 +3143,14 @@ def check_world_model(run: RunPaths) -> list[Finding]:
                 "denominator.capability_cells",
             )
     elif denominator_readable and denominator.get("capability_cells") != (
-        actual_cells := len(drivable_cells(world))
+        actual_cells := len(drivable_cells(world, output_types=output_types))
     ):
         # Still one finding, still exit 1, still against this file: when the sealed
         # number is exactly what the older any-`binding.tool` rule gives, the cause
         # is the rule moving under a sealed run, not a stage miscounting, and the
         # finding says so and names the fix (see narrowed_cells).
         cause = ""
-        if sealed_before_narrowing(world):
+        if sealed_before_narrowing(world, output_types=output_types):
             cause = (
                 "; the declared number matches the older drivable rule, so this run was "
                 "sealed before cells bound to a tool not listed in `services` stopped "
@@ -4783,7 +4846,8 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # run-20260827-070444, every one of them fabricated.
     # With capabilities that cannot be walked (check_world_model's finding) both
     # directions are skipped: `seen` stands in for the drivable set.
-    drivable = drivable_cells(world) if walkable else seen
+    output_types = run_output_types(run)
+    drivable = drivable_cells(world, output_types=output_types) if walkable else seen
     for missing in sorted(drivable - seen):
         report("/capability_matrix/cells", f"matrix omits cell {cell_ref(*missing)}")
     # `seen - drivable` rather than `seen - cells`: a matrix row on an undrivable
@@ -4802,8 +4866,8 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # is the same cause, so each points at the one world-model finding that
     # explains it and names the fix, rather than repeating it ~100 times. Not
     # suppressed: each row is still wrong until the run is re-scored.
-    old_seal = walkable and sealed_before_narrowing(world)
-    narrowed = narrowed_cells(world) if old_seal else set()
+    old_seal = walkable and sealed_before_narrowing(world, output_types=output_types)
+    narrowed = narrowed_cells(world, output_types=output_types) if old_seal else set()
     for extra in sorted(seen - drivable):
         if cells is not None and extra in cells:
             pointer_note = (
