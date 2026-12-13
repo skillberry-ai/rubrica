@@ -3385,9 +3385,10 @@ They are not red, and it takes two facts rather than one to see why.
 `tests/unit/test_refusals_live.py` reads them with `read_json` and asserts on
 their content, never against a schema — so `make live` is not quietly broken
 either — and no test anywhere validates a `recorded/` payload. And `check-refs`
-over a bare `recorded/` directory already exits 1: measured on the gap recording,
-every finding a `no such claim`, because a lone world model has no `01-claims/` to
-resolve its citations against. There is no gate whose reading of these two files
+over a bare `recorded/` directory now refuses it with exit 2 before reading
+anything: a lone world model has neither `manifest.json` nor `00-catalogue.json`,
+so the CLI says it is not a run directory (it once exited 1 there, every finding a
+`no such claim`, for want of an `01-claims/` to resolve against). There is no gate whose reading of these two files
 changes.
 
 So the debt is evidential rather than red — two records of what a prompt did at

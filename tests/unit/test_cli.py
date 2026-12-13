@@ -13,6 +13,8 @@ from rubrica.artifacts import read_json, write_json
 from rubrica.cli import main, subcommand_names
 from rubrica.paths import RunPaths
 from tests.builders import (
+    MINIMAL_INPUT_BYTES,
+    MINIMAL_INPUT_NAME,
     minimal_claims,
     minimal_gold,
     minimal_manifest,
@@ -25,7 +27,13 @@ from tests.unit.test_smoke_subprocess import COMPETENT, TOOLLESS
 
 
 def _seeded_run(tmp_path):
+    # A manifest and the input it names, not just claims and a world model: every
+    # --run subcommand now refuses a folder holding neither manifest.json nor
+    # 00-catalogue.json as "not a run" (exit 2), so a seeded run has to be one.
     run = RunPaths(tmp_path / "runs" / "run-1")
+    write_json(run.manifest, minimal_manifest())
+    run.input_file(MINIMAL_INPUT_NAME).parent.mkdir(parents=True, exist_ok=True)
+    run.input_file(MINIMAL_INPUT_NAME).write_bytes(MINIMAL_INPUT_BYTES)
     write_json(run.claims("aap2-api"), minimal_claims())
     write_json(run.world_model, minimal_world_model())
     return run
@@ -1361,6 +1369,10 @@ def _backstop_argv(tmp_path, command: str) -> list[str]:
         ]
     run_root = tmp_path / "run-x"
     run_root.mkdir(exist_ok=True)
+    # A catalogue marker, so the folder passes cli._real_run's "is this a run"
+    # check and the call reaches the function the case monkeypatches. Both
+    # commands run after survey, which is what writes that file.
+    (run_root / "00-catalogue.json").write_text("{}", encoding="utf-8")
     if command == "intake --run":
         return ["intake", "--run", str(run_root)]
     source = tmp_path / "manufactured.json"
@@ -1475,3 +1487,170 @@ def test_a_bad_schema_dir_is_still_a_2_before_any_backstop(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "cannot build the command-line parser" in captured.err
+
+
+# -- a folder that is not a run is refused by every --run subcommand ----------
+
+# Every subcommand that reads an existing run, each with a well-formed argv built
+# around a run folder `r`. run-summary is the one --run command not here: a page
+# for "not even a manifest" is its documented behaviour (test_summary.py). survey
+# and intake --input create a run and take no --run; check-skills reads no run.
+# The loop's three code stages also accept a folder holding 01-world-model.json,
+# which is the one artifact they read, so their refusal names that file too.
+_LOOP_STAGES = {"propose-batches", "propose-seal", "score-seal"}
+
+
+def _not_a_run_argv(command, r, tmp_path):
+    r = str(r)
+    extra = {
+        "intake": [],
+        "adopt-projection": ["--projection", "p", "--file", str(tmp_path / "made.json")],
+        "validate": ["--stage", "extract"],
+        "propose-batches": ["--round", "1"],
+        "score-seal": ["--round", "1"],
+        "smoke": ["--agents", str(tmp_path / "agents.json")],
+        "compare-gold": ["--gold", str(tmp_path / "gold.json")],
+        "record-stage": [
+            "--stage",
+            "extract",
+            "--model",
+            "m",
+            "--effort",
+            "high",
+            "--skill",
+            str(tmp_path / "SKILL.md"),
+        ],
+        "decide": ["--note", "n"],
+        "waive": [
+            "--check",
+            "claim-utilisation",
+            "--subject",
+            "s",
+            "--remedy",
+            "none",
+            "--reason",
+            "r",
+        ],
+        "gate-brief": ["--gate", "1"],
+        "set-limit": ["--max-scenarios", "9", "--reason", "r"],
+    }
+    if command == "diff-runs":
+        return ["diff-runs", "--a", r, "--b", r]
+    return [command, "--run", r, *extra.get(command, [])]
+
+
+_NOT_A_RUN_COMMANDS = [
+    "intake",
+    "adopt-projection",
+    "triage-slices",
+    "triage-seal",
+    "validate",
+    "check-refs",
+    "reconcile-seal",
+    "synthesise-interfaces",
+    "propose-batches",
+    "propose-seal",
+    "score-seal",
+    "dedupe-candidates",
+    "emit",
+    "smoke",
+    "compare-gold",
+    "diff-runs",
+    "sample-for-review",
+    "record-stage",
+    "decide",
+    "waive",
+    "claim-utilisation",
+    "gate-brief",
+    "target-brief",
+    "set-limit",
+]
+
+
+def _not_a_run_line(command, folder):
+    markers = (
+        "manifest.json, 00-catalogue.json or 01-world-model.json"
+        if command in _LOOP_STAGES
+        else "manifest.json or 00-catalogue.json"
+    )
+    return f"error: {folder} is not a run directory (no {markers})"
+
+
+def test_the_not_a_run_table_covers_every_run_reading_subcommand():
+    # A subcommand added later with a --run has to be placed: in the table, or
+    # named here as an exception with its reason in the comment above.
+    exceptions = {"survey", "check-skills", "run-summary"}
+    assert set(_NOT_A_RUN_COMMANDS) | exceptions == set(subcommand_names())
+
+
+def _write_side_files(tmp_path):
+    (tmp_path / "made.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "SKILL.md").write_text("# s\n", encoding="utf-8")
+    _write_gold(tmp_path)
+    _write_roster(tmp_path)
+
+
+@pytest.mark.parametrize("where", ["empty", "parent-of-a-run"])
+@pytest.mark.parametrize("command", _NOT_A_RUN_COMMANDS)
+def test_every_run_subcommand_refuses_a_folder_that_is_not_a_run(tmp_path, capsys, command, where):
+    """Pointed at `runs/` or an empty folder, check-refs used to exit 0 with no
+    output -- the layer-2 gate reporting clean on nothing -- and `validate --stage
+    extract` exited 1 blaming the stage, which would spend the orchestrator's one
+    repair attempt. No stage repair makes a folder a run, so 2 is the answer, with
+    nothing on stdout and nothing written.
+    """
+    side = tmp_path / "side"
+    side.mkdir()
+    _write_side_files(side)
+    if where == "empty":
+        folder = tmp_path / "empty"
+        folder.mkdir()
+    else:
+        run = build_toy_run(tmp_path / "runs", upto="intake")
+        folder = run.root.parent
+    before = sorted(p.relative_to(folder) for p in folder.rglob("*"))
+    assert main(_not_a_run_argv(command, folder, side)) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert _not_a_run_line(command, folder) in err.splitlines()
+    assert sorted(p.relative_to(folder) for p in folder.rglob("*")) == before
+
+
+@pytest.mark.parametrize("command", _NOT_A_RUN_COMMANDS)
+def test_every_run_subcommand_still_reaches_a_real_run(tmp_path, capsys, command):
+    # The other direction: a real toy run is never refused as "not a run". Each
+    # command may still exit 1 or 2 for its own reason (smoke wants an emitted
+    # suite, adopt-projection a real projection), so the assertion is on the
+    # refusal line, which is the only thing this change adds.
+    side = tmp_path / "side"
+    side.mkdir()
+    _write_side_files(side)
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    main(_not_a_run_argv(command, run.root, side))
+    assert "is not a run directory" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command", ["check-refs", "validate", "claim-utilisation", "gate-brief", "diff-runs"]
+)
+def test_the_read_only_run_subcommands_exit_clean_on_a_real_run(tmp_path, capsys, command):
+    side = tmp_path / "side"
+    side.mkdir()
+    _write_side_files(side)
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    assert main(_not_a_run_argv(command, run.root, side)) == 0, capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_check_refs_on_an_unreadable_run_folder_is_a_2(tmp_path, capsys):
+    # is_file reports False through a permission error, so without its own check
+    # this read as "not a run"; it is named as unreadable instead, still a 2.
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    run.root.chmod(0o000)
+    try:
+        assert main(["check-refs", "--run", str(run.root)]) == 2
+    finally:
+        run.root.chmod(0o755)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.strip() == f"error: run directory is unreadable: {run.root}"
