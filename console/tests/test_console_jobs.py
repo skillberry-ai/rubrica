@@ -278,11 +278,23 @@ def test_gate_0_records_a_triage_pass_against_the_skill_it_was_dispatched_with(t
     assert entry["skill_sha256"] == skills.skill_sha256(copy / "rb-triage-objective" / "SKILL.md")
 
 
+def _as_dispatched(console, name: str, stage: str, opts: Options) -> None:
+    """Say a member put on disk by hand came from a dispatch with `opts` and the
+    shipped skill, so a Run may resume the rest (T-228 refuses an unknown one)."""
+    state = console._state(name)
+    skill = console._skill_used(name, stage)
+    with console._lock:
+        state.data["dispatched"][stage] = {"model": opts.model, "effort": opts.effort}
+        state.data["skill_digests"][stage] = hashlib.sha256(skill.read_bytes()).hexdigest()
+        state.save()
+
+
 def test_a_fan_out_runs_only_its_missing_members(tmp_path, fake, intake_run, reference):
     first = json.loads(intake_run.manifest.read_text())["inputs"][0]["artifact_id"]
     intake_run.claims_dir.mkdir(exist_ok=True)
     shutil.copyfile(reference / "01-claims" / f"{first}.json", intake_run.claims(first))
     console = _console(tmp_path, intake_run.root.parent, fake)
+    _as_dispatched(console, intake_run.root.name, "extract", OPTS)
     job = console.wait(console.run_step(intake_run.root.name, "extract", OPTS).id, timeout=60)
     assert job.status == SUCCEEDED, job.message
     assert first not in [c["member"] for c in _calls(fake)]
@@ -326,6 +338,459 @@ def test_findings_fail_the_step_and_repair_sends_each_member_its_own_lines(
     assert bad in repair_calls[0]["findings_text"]
     assert all(bad in ln for ln in repair_calls[0]["findings_text"].splitlines())
     assert _status(console, name)["extract"] == pipeline.DONE
+
+
+def _failed_extract(tmp_path, fake, intake_run, monkeypatch, extra: str):
+    """extract failed on one member's claims, with `extra` added to its findings file."""
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    bad = inputs[0]
+    monkeypatch.setenv("FAKE_BAD", f"extract:{bad}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    job = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert job.status == FAILED
+    findings = Path(console._state(name).data["failed"]["extract"])
+    original = findings.read_text(encoding="utf-8")
+    assert any(bad in ln for ln in original.splitlines())
+    findings.write_text(original + extra + "\n", encoding="utf-8")
+    return console, name, bad, findings, original
+
+
+def _stopped_extract(tmp_path, fake, intake_run, reference):
+    """extract's check-refs failed on one member line and one world-model line, and the
+    repair asked for then stopped on the world-model line (T-224). Built through the real
+    gates, not an edited findings file: one member's claims, already on disk, declare the
+    wrong artifact_id, and a world model is present that cites no claim from another input.
+    """
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    bad, uncited = inputs[0], inputs[1]
+    intake_run.claims_dir.mkdir(exist_ok=True)
+    claims = json.loads((reference / "01-claims" / f"{bad}.json").read_text())
+    claims["artifact_id"] = "wrong"
+    intake_run.claims(bad).write_text(json.dumps(claims), encoding="utf-8")
+    bad_ids = [c["id"] for c in claims["claims"]]
+    uncited_claims = json.loads((reference / "01-claims" / f"{uncited}.json").read_text())
+    world = (reference / "01-world-model.json").read_text()
+    for claim in uncited_claims["claims"]:
+        world = world.replace(f'"{claim["id"]}"', f'"{bad_ids[0]}"')
+    intake_run.world_model.write_text(world, encoding="utf-8")
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    _as_dispatched(console, name, "extract", OPTS)
+    failed = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert failed.status == FAILED, failed.message
+    lines = Path(console._state(name).data["failed"]["extract"]).read_text().splitlines()
+    member_line = next(ln for ln in lines if f"01-claims/{bad}.json" in ln)
+    world_line = next(ln for ln in lines if "01-world-model.json" in ln)
+    assert uncited in world_line and len(lines) == 2
+
+    calls_before = len(_calls(fake))
+    stopped = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert stopped.status == FAILED, stopped.message
+    assert "1 finding line(s) name no member" in stopped.message
+    assert world_line in stopped.message
+    assert "repair was not spent" in stopped.message
+    assert "re-runs the step's checks first" in stopped.message
+    listing = console._state(name).home / "repair" / stopped.id / "unrouted.txt"
+    assert listing.read_text(encoding="utf-8").splitlines() == [world_line]
+    assert len(_calls(fake)) == calls_before
+    assert console._state(name).data["attempts"]["extract"] == 1
+    console._check_runnable(name, pipeline.find(console.steps(name), "extract"), OPTS, repair=True)
+    return console, name, bad, uncited, member_line, world_line, calls_before
+
+
+def test_a_waived_world_model_line_lets_the_repair_route_the_member_line(
+    tmp_path, fake, intake_run, reference
+):
+    """T-225: the repair re-read the findings saved at the first failure, so a waiver
+    made after T-224's stop never reached it and Repair stopped on the same line again."""
+    console, name, bad, uncited, member_line, world_line, _ = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    waived = console.wait(
+        console.waive(name, "claim-utilisation", uncited, "intake", "out of domain").id,
+        timeout=60,
+    )
+    assert waived.status == SUCCEEDED, waived.message
+    repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repaired.status == SUCCEEDED, repaired.message
+    repair_calls = [c for c in _calls(fake) if c["findings"]]
+    assert [c["member"] for c in repair_calls] == [bad]
+    assert repair_calls[0]["findings_text"].splitlines() == [member_line]
+    assert console._state(name).data["attempts"]["extract"] == 2
+    assert _status(console, name)["extract"] == pipeline.DONE
+
+
+def test_a_repair_whose_checks_now_pass_dispatches_nothing_and_keeps_the_repair(
+    tmp_path, fake, intake_run, reference
+):
+    console, name, bad, _, _, _, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    # The owner fixes both artifacts by hand.
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    shutil.copyfile(reference / "01-world-model.json", intake_run.world_model)
+    job = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert "checks now pass" in job.message and "not spent" in job.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    assert "extract" not in state.data["failed"]
+    assert state.data["attempts"]["extract"] == 1
+    assert _status(console, name)["extract"] == pipeline.DONE
+
+
+def _stages(run) -> dict:
+    return json.loads(run.manifest.read_text()).get("stages", {})
+
+
+def test_a_recheck_records_the_dispatch_model_not_the_repair_request(
+    tmp_path, fake, intake_run, reference
+):
+    """T-226: the re-check dispatches nothing, so the repair request's model and effort
+    describe no member; recording them put a model that never ran in manifest.stages."""
+    console, name, bad, _, _, _, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    assert console._state(name).data["dispatched"]["extract"] == {
+        "model": "test-model",
+        "effort": "medium",
+    }
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    shutil.copyfile(reference / "01-world-model.json", intake_run.world_model)
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "extract", other, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert len(_calls(fake)) == calls_before
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+    used = console._state(name).data["used"]["extract"]
+    assert used == {"model": "test-model", "effort": "medium"}
+
+
+def test_a_recheck_with_no_saved_dispatch_records_nothing_and_says_why(
+    tmp_path, fake, intake_run, reference
+):
+    console, name, bad, _, _, _, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    state = console._state(name)
+    # A ledger from before the key: the dispatch's model is unknown.
+    with console._lock:
+        state.data["dispatched"].clear()
+        state.save()
+    assert "extract" not in _stages(intake_run)
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    shutil.copyfile(reference / "01-world-model.json", intake_run.world_model)
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "extract", other, repair=True).id, timeout=60)
+    assert job.status == HALTED, job.message
+    assert "could not be recorded" in job.message and "unknown" in job.message
+    assert len(_calls(fake)) == calls_before
+    assert "extract" not in _stages(intake_run)
+    assert "extract" not in state.data["used"]
+    assert state.data["attempts"]["extract"] == 1
+
+
+OTHER = Options(model="other-model", effort="high")
+
+
+def _partial_extract(tmp_path, fake, intake_run, monkeypatch, opts=OPTS):
+    """extract dispatched with `opts`, one member spent and wrote nothing: a Run of the
+    missing one is what is left. Returns the console, the run name and that member."""
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    missing = inputs[0]
+    monkeypatch.setenv("FAKE_EXIT1_AFTER_SPEND", f"extract:{missing}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    job = console.wait(console.run_step(name, "extract", opts).id, timeout=60)
+    assert job.status == FAILED, job.message
+    monkeypatch.delenv("FAKE_EXIT1_AFTER_SPEND")
+    step = pipeline.find(console.steps(name), "extract")
+    assert step.members_todo == [missing] and step.members_done
+    return console, name, missing
+
+
+def test_a_resume_with_another_model_is_refused_and_the_same_model_resumes(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """T-228: a Run dispatches only the missing members, so a second model finished the
+    fan-out and manifest.stages said the second model for every member."""
+    console, name, missing = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    calls_before = len(_calls(fake))
+    jobs_before = len(console.jobs(name))
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OTHER)
+    message = str(refused.value)
+    assert "other-model" in message and "test-model" in message
+    assert "high" in message and "medium" in message
+    assert "from scratch" in message
+    assert len(_calls(fake)) == calls_before
+    assert len(console.jobs(name)) == jobs_before
+    # Effort alone differing is refused too, naming only the effort.
+    with pytest.raises(ConsoleError, match="effort high") as effort_only:
+        console.run_step(name, "extract", Options(model="test-model", effort="high"))
+    assert "model test-model" not in str(effort_only.value)
+
+    resumed = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert resumed.status == SUCCEEDED, resumed.message
+    assert [c["member"] for c in _calls(fake)[calls_before:]] == [missing]
+    assert all(c["model"] == "test-model" for c in _calls(fake))
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+
+
+def test_a_repair_asking_for_another_model_is_refused_and_keeps_the_repair(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """Was `test_a_repair_that_dispatches_records_its_own_model`, which pinned the mix:
+    one member repaired with other-model recorded other-model for the whole stage."""
+    console, name, bad, findings, _ = _failed_extract(tmp_path, fake, intake_run, monkeypatch, "")
+    calls_before = len(_calls(fake))
+    job = console.wait(console.run_step(name, "extract", OTHER, repair=True).id, timeout=60)
+    assert job.status == HALTED, job.message
+    assert "other-model" in job.message and "test-model" in job.message
+    assert "from scratch" in job.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    # Refused before the attempt was counted: the step's one repair is unspent.
+    assert state.data["attempts"]["extract"] == 1
+    assert "extract" in state.data["failed"]
+    assert state.data["dispatched"]["extract"] == {"model": "test-model", "effort": "medium"}
+    repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repaired.status == SUCCEEDED, repaired.message
+    assert [c["member"] for c in _calls(fake)[calls_before:]] == [bad]
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+
+
+def test_from_scratch_a_stage_may_use_a_new_model(tmp_path, fake, intake_run, monkeypatch):
+    console, name, _ = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    # From scratch: every earlier member is moved aside, so none is left to mix with.
+    shutil.move(intake_run.claims_dir, tmp_path / "set-aside-claims")
+    calls_before = len(_calls(fake))
+    job = console.wait(console.run_step(name, "extract", OTHER).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    fresh = _calls(fake)[calls_before:]
+    assert sorted(c["member"] for c in fresh) == sorted(inputs)
+    assert all(c["model"] == "other-model" for c in fresh)
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("other-model", "high")
+    state = console._state(name)
+    assert state.data["dispatched"]["extract"] == {"model": "other-model", "effort": "high"}
+
+
+def test_a_skill_file_changed_since_the_earlier_members_is_refused(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console, name, _ = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    skill = console._skill_used(name, "extract")
+    then = hashlib.sha256(skill.read_bytes()).hexdigest()
+    assert console._state(name).data["skill_digests"]["extract"] == then
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+    now = hashlib.sha256(skill.read_bytes()).hexdigest()
+    calls_before = len(_calls(fake))
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OPTS)
+    message = str(refused.value)
+    assert then[:12] in message and now[:12] in message and str(skill) in message
+    assert len(_calls(fake)) == calls_before
+
+
+def test_an_old_ledger_with_members_on_disk_refuses_a_resume_as_unknown(
+    tmp_path, fake, intake_run, reference
+):
+    first = json.loads(intake_run.manifest.read_text())["inputs"][0]["artifact_id"]
+    intake_run.claims_dir.mkdir(exist_ok=True)
+    shutil.copyfile(reference / "01-claims" / f"{first}.json", intake_run.claims(first))
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    assert "extract" not in console._state(name).data["dispatched"]
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OPTS)
+    message = str(refused.value)
+    assert "unknown" in message and "from scratch" in message
+    assert _calls(fake) == []
+
+
+def _triage_stages(run) -> dict:
+    return json.loads(run.manifest.read_text())["stages"]
+
+
+def test_a_triage_rule_recheck_with_no_saved_dispatch_saves_no_model_for_gate_0(tmp_path, fake):
+    """T-227: triage-rule has no record op, so T-226's guard missed it: its re-check
+    saved the repair request's model in `used`, and gate 0 recorded that."""
+    run = build_toy_run(tmp_path / "runs", upto="triage-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    state = console._state(name)
+    stale = tmp_path / "old-findings.txt"
+    stale.write_text("[refs] stale line\n", encoding="utf-8")
+    # A ledger from before `dispatched`: triage-rule failed once, model unknown.
+    with console._lock:
+        state.data["failed"]["triage-rule"] = str(stale)
+        state.data["attempts"]["triage-rule"] = 1
+        state.save()
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "triage-rule", other, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert _calls(fake) == []
+    assert "triage-rule" not in state.data["used"]
+    assert "triage-rule's dispatch ran with are unknown" in job.message
+    gate = console.approve_gate(name, 0, "admit what triage chose")
+    assert gate.status == SUCCEEDED, (gate.message, [(e.label, e.exit) for e in gate.entries])
+    assert "triage-rule" not in _triage_stages(run)
+    assert "triage-rule was not recorded in manifest.stages" in gate.message
+    assert "unknown" in gate.message
+
+
+def test_a_triage_rule_recheck_keeps_the_model_its_members_ran_with(tmp_path, fake, monkeypatch):
+    # The module's reference run starts at intake; the triage parts come from this one.
+    reference = build_toy_run(tmp_path / "triage-ref", upto="triage-seal").root
+    monkeypatch.setenv("FAKE_REF", str(reference))
+    run = build_toy_run(tmp_path / "runs", upto="triage-objective")
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    todo = pipeline.find(console.steps(name), "triage-rule").members_todo
+    bad = todo[0]
+    monkeypatch.setenv("FAKE_BAD", f"triage-rule:{bad}")
+    failed = console.wait(console.run_step(name, "triage-rule", OPTS).id, timeout=60)
+    assert failed.status == FAILED, failed.message
+    monkeypatch.delenv("FAKE_BAD")
+    # Fixed by hand, so the repair's re-check passes and nothing is dispatched.
+    shutil.copyfile(reference / "00-dispositions" / f"{bad}.json", run.disposition_part(bad))
+    calls_before = len(_calls(fake))
+    other = Options(model="other-model", effort="high")
+    job = console.wait(console.run_step(name, "triage-rule", other, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    assert state.data["used"]["triage-rule"] == {"model": "test-model", "effort": "medium"}
+    to_gate = console.wait(console.run_to_gate(name, OPTS).id, timeout=120)
+    assert to_gate.status == SUCCEEDED, to_gate.message
+    gate = console.approve_gate(name, 0, "admit what triage chose")
+    assert gate.status == SUCCEEDED, (gate.message, [(e.label, e.exit) for e in gate.entries])
+    recorded = _triage_stages(run)["triage-rule"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+
+
+def test_a_run_that_dispatches_nothing_records_the_last_dispatch_model(tmp_path, fake, intake_run):
+    """A plain Run on a done fan-out sends no member, so the top bar's model ran nothing."""
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    first = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert first.status == SUCCEEDED, first.message
+    calls_before = len(_calls(fake))
+    other = Options(model="other-model", effort="high")
+    again = console.wait(console.run_step(name, "extract", other).id, timeout=60)
+    assert again.status == SUCCEEDED, again.message
+    assert len(_calls(fake)) == calls_before
+    recorded = _stages(intake_run)["extract"]
+    assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+    used = console._state(name).data["used"]["extract"]
+    assert used == {"model": "test-model", "effort": "medium"}
+
+
+def test_a_run_that_dispatches_nothing_does_not_hand_back_a_spent_repair(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    monkeypatch.setenv("FAKE_BAD", f"extract:{inputs[0]}")
+    monkeypatch.setenv("FAKE_BAD_ON_REPAIR", f"extract:{inputs[0]}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    assert console.wait(console.run_step(name, "extract", OPTS).id, timeout=60).status == FAILED
+    repair = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repair.status == HALTED, repair.message
+    state = console._state(name)
+    assert state.data["attempts"]["extract"] == 2
+    calls_before = len(_calls(fake))
+    # Every slice is on disk (the bad one too), so this Run sends no member.
+    again = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert again.status == HALTED and "after its one repair" in again.message, again.message
+    assert len(_calls(fake)) == calls_before
+    assert state.data["attempts"]["extract"] == 2
+    with pytest.raises(ConsoleError, match="already failed its repair"):
+        console.run_step(name, "extract", OPTS, repair=True)
+
+
+def test_a_run_that_dispatches_nothing_still_counts_a_first_attempt(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    """With no count saved (a run made outside the console), a Run that sends no member
+    is still attempt 1, so the one repair after it halts rather than allowing a second."""
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    monkeypatch.setenv("FAKE_BAD", f"extract:{inputs[0]}")
+    monkeypatch.setenv("FAKE_BAD_ON_REPAIR", f"extract:{inputs[0]}")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    assert console.wait(console.run_step(name, "extract", OPTS).id, timeout=60).status == FAILED
+    state = console._state(name)
+    with console._lock:
+        del state.data["attempts"]["extract"]
+        state.save()
+    calls_before = len(_calls(fake))
+    again = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert again.status == FAILED, again.message
+    assert len(_calls(fake)) == calls_before
+    assert state.data["attempts"]["extract"] == 1
+    repair = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repair.status == HALTED, repair.message
+    with pytest.raises(ConsoleError, match="already failed its repair"):
+        console.run_step(name, "extract", OPTS, repair=True)
+
+
+def test_a_line_still_unrouted_after_the_recheck_stops_with_the_fresh_findings(
+    tmp_path, fake, intake_run, reference
+):
+    console, name, bad, _, _, world_line, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    old = console._state(name).data["failed"]["extract"]
+    # Only the member's claims are fixed; the world-model line is still true.
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    stopped = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert stopped.status == FAILED, stopped.message
+    assert "1 finding line(s) name no member" in stopped.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    fresh = state.data["failed"]["extract"]
+    assert fresh != old
+    # What is true now: the fixed member's line is gone from the saved findings.
+    assert Path(fresh).read_text(encoding="utf-8").splitlines() == [world_line]
+    listing = state.home / "repair" / stopped.id / "unrouted.txt"
+    assert listing.read_text(encoding="utf-8").splitlines() == [world_line]
+    assert state.data["attempts"]["extract"] == 1
+
+
+def test_a_waived_line_does_not_block_the_repair(tmp_path, fake, intake_run, monkeypatch):
+    root = intake_run.root
+    waived = f"[waived] [refs] {root}/01-world-model.json: input notes contributes no claim"
+    console, name, bad, _, _ = _failed_extract(tmp_path, fake, intake_run, monkeypatch, waived)
+    repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert repaired.status == SUCCEEDED, repaired.message
+    assert [c["member"] for c in _calls(fake) if c["findings"]] == [bad]
+    assert not (console._state(name).home / "repair" / repaired.id / "unrouted.txt").exists()
+
+
+def test_a_stopped_repair_quotes_the_first_few_unrouted_lines_and_counts_the_rest(tmp_path):
+    root = "/runs/r1"
+    owned = f"[refs] {root}/01-claims/notes.json#/claims/0: no such claim"
+    strays = [f"[refs] {root}/manifest.json#/inputs/{i}: bad input" for i in range(5)]
+    with pytest.raises(_Stop) as stop:
+        _split(tmp_path, root, ["notes"], [owned, *strays])
+    assert stop.value.status == FAILED
+    assert stop.value.spent is False
+    message = stop.value.message
+    assert message.startswith("5 finding line(s) name no member")
+    assert all(s in message for s in strays[:3])
+    assert strays[3] not in message and "and 2 more" in message
+    listing = tmp_path / "home" / "repair" / "j1" / "unrouted.txt"
+    assert listing.read_text(encoding="utf-8").splitlines() == strays
+    # No member file was written: the repair never started.
+    assert not (tmp_path / "home" / "repair" / "j1" / "notes.txt").exists()
 
 
 def test_a_failed_repair_halts_and_offers_no_second_repair(tmp_path, fake, intake_run, monkeypatch):
@@ -460,7 +925,96 @@ def test_a_corrupt_ledger_reads_as_an_empty_ledger(tmp_path, fake, intake_run, t
         "attempts": {},
         "used": {},
         "skills": {},
+        "dispatched": {},
+        "skill_digests": {},
     }
+
+
+_LEDGER_DEFAULTS = {
+    "reseeded": [],
+    "failed": {},
+    "accepted": [],
+    "accepted_findings": [],
+    "attempts": {},
+    "used": {},
+    "skills": {},
+    "dispatched": {},
+    "skill_digests": {},
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("reseeded", 5),
+        ("reseeded", [1]),
+        ("accepted", "extract"),
+        ("accepted_findings", [None]),
+        ("failed", "x"),
+        ("failed", {"extract": 3}),
+        ("attempts", {"extract": True}),
+        ("attempts", {"extract": "2"}),
+        ("attempts", []),
+        ("used", {"extract": "sonnet"}),
+        ("used", {"extract": {"model": "sonnet"}}),
+        ("used", {"extract": {"model": 1, "effort": "low"}}),
+        ("skills", {"extract": 7}),
+        ("skills", ["x"]),
+        ("dispatched", {"extract": "sonnet"}),
+        ("dispatched", {"extract": {"effort": "high"}}),
+        ("skill_digests", {"extract": 7}),
+    ],
+)
+def test_a_wrong_typed_ledger_key_falls_back_to_its_default(
+    tmp_path, fake, intake_run, capsys, key, value
+):
+    # A hand-edited `"reseeded": 5` once made every page of the run a 500, and
+    # `"failed": "x"` silently marked a step "x" failed. The bad key alone falls back;
+    # a good key beside it still loads.
+    name = intake_run.root.name
+    home = tmp_path / "lab" / "console" / name
+    home.mkdir(parents=True)
+    good_key, good_value = ("skills", {"extract": "/s.md"})
+    if key == "skills":
+        good_key, good_value = ("accepted", ["extract"])
+    ledger = home / "ledger.json"
+    ledger.write_text(json.dumps({key: value, good_key: good_value}), encoding="utf-8")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    assert console.ledger_view(name) == {**_LEDGER_DEFAULTS, good_key: good_value}
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("console:")]
+    assert len(err) == 1 and str(ledger) in err[0] and key in err[0], err
+    assert console.steps(name)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("target_name", 5),
+        ("exclude", "trace.json"),
+        ("corpus", [1]),
+        ("selection", "all"),
+        ("selection", {"include": "x", "exclude": [], "dirs": {}}),
+        ("selection", {"include": ["/a"], "exclude": []}),
+        ("max_rounds", True),
+        ("objective", ["breadth"]),
+    ],
+)
+def test_a_wrong_typed_spec_value_is_treated_as_missing(
+    tmp_path, fake, intake_run, capsys, key, value
+):
+    # spec.json goes back to the page as read, so a string `exclude` broke the
+    # new-run form's `.join` and a number `target_name` reached the run card.
+    name = intake_run.root.name
+    home = tmp_path / "lab" / "console" / name
+    home.mkdir(parents=True)
+    stored = {"mode": "survey", "target_interface": "http", "extra": 1, key: value}
+    (home / "spec.json").write_text(json.dumps(stored), encoding="utf-8")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    spec = console.run_spec(name)
+    assert key not in spec
+    assert spec == {"mode": "survey", "target_interface": "http", "extra": 1, "source": "console"}
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("console:")]
+    assert len(err) == 1 and "spec.json" in err[0] and key in err[0], err
 
 
 def test_a_run_with_a_job_going_is_not_deleted(tmp_path, fake, intake_run, monkeypatch):
@@ -511,6 +1065,16 @@ def _record(job_id: str, run: str, **member) -> dict:
         "huge-created",
         "huge-started",
         "huge-cost",
+        # T-191: each of these once loaded and then made the log view a 500.
+        "member-log",
+        "member-status",
+        "member-error",
+        "member-last",
+        "member-turns",
+        "entry-log",
+        "entry-exit",
+        "entry-label",
+        "entry-status",
     ],
 )
 def test_a_bad_job_record_is_skipped_at_startup(
@@ -521,10 +1085,31 @@ def test_a_bad_job_record_is_skipped_at_startup(
     name = intake_run.root.name
     jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
     jobs_dir.mkdir(parents=True)
-    good = _record("good", name)
+    good = _record("good", name, log="good.log", turns=2, error="", last="")
+    good["entries"] = [{"label": "gate", "status": "succeeded", "exit": 0, "log": "gate.log"}]
     (jobs_dir / "good.json").write_text(json.dumps(good), encoding="utf-8")
     bad = _record("bad", name)
-    if case == "no-member-id":
+    member_bad = {
+        "member-log": ("log", 5),
+        "member-status": ("status", ["x"]),
+        "member-error": ("error", 3),
+        "member-last": ("last", {}),
+        "member-turns": ("turns", True),
+    }
+    entry_bad = {
+        "entry-log": ("log", 7),
+        "entry-exit": ("exit", "1"),
+        "entry-label": ("label", 4),
+        "entry-status": ("status", "nope"),
+    }
+    if case in member_bad:
+        key, value = member_bad[case]
+        bad["members"][0][key] = value
+    elif case in entry_bad:
+        key, value = entry_bad[case]
+        bad["entries"] = [{"label": "gate", "status": "succeeded", "exit": 0, "log": "g.log"}]
+        bad["entries"][0][key] = value
+    elif case == "no-member-id":
         del bad["members"][0]["id"]
     elif case == "string-cost":
         bad["members"][0]["cost"] = "x"
@@ -648,6 +1233,145 @@ def test_a_restart_marks_running_jobs_interrupted(tmp_path, fake, intake_run, mo
     assert restarted.job(job.id).status == INTERRUPTED
     console.cancel(job.id)
     console.wait(job.id, timeout=20)
+
+
+def test_a_restart_closes_entries_left_running(tmp_path, fake, intake_run):
+    # The loader once marked the job and its members INTERRUPTED but not its entries,
+    # so a step entry saved as running read "running" forever, on disk too.
+    name = intake_run.root.name
+    jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
+    jobs_dir.mkdir(parents=True)
+    record = _record("j1", name)
+    record["entries"] = [
+        {"label": "done", "status": "succeeded", "exit": 0, "log": ""},
+        {"label": "step: Extract", "status": "running", "exit": None, "log": ""},
+        {"label": "validate", "status": "queued", "exit": None, "log": ""},
+    ]
+    (jobs_dir / "j1.json").write_text(json.dumps(record), encoding="utf-8")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    want = [SUCCEEDED, INTERRUPTED, INTERRUPTED]
+    assert [e.status for e in console.job("j1").entries] == want
+    saved = json.loads((jobs_dir / "j1.json").read_text(encoding="utf-8"))
+    assert [e["status"] for e in saved["entries"]] == want
+
+
+def test_a_restart_closes_entries_on_an_already_ended_job(tmp_path, fake, intake_run):
+    # T-219 closed entries only on jobs still running at startup, so a record saved
+    # before it -- a job already ended, with a step entry left "running" -- kept that
+    # entry running forever (a real one sits in the autotrade lab).
+    name = intake_run.root.name
+    jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
+    jobs_dir.mkdir(parents=True)
+    cases = {"ji": (INTERRUPTED, INTERRUPTED), "jh": (HALTED, HALTED), "js": (SUCCEEDED, HALTED)}
+    for job_id, (status, _) in cases.items():
+        record = _record(job_id, name)
+        record["status"] = status
+        record["members"][0]["status"] = SUCCEEDED
+        record["entries"] = [
+            {"label": "done", "status": "succeeded", "exit": 0, "log": ""},
+            {"label": "step: Reconcile entities", "status": "running", "exit": None, "log": ""},
+        ]
+        (jobs_dir / f"{job_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    # An ended record with nothing open must not be rewritten at all.
+    clean = _record("jc", name)
+    clean["status"] = FAILED
+    clean["members"][0]["status"] = FAILED
+    clean["entries"] = [{"label": "done", "status": "failed", "exit": 1, "log": ""}]
+    clean_text = json.dumps(clean)
+    (jobs_dir / "jc.json").write_text(clean_text, encoding="utf-8")
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+
+    for job_id, (status, closed) in cases.items():
+        job = console.job(job_id)
+        assert job.status == status
+        assert [e.status for e in job.entries] == [SUCCEEDED, closed], job_id
+        saved = json.loads((jobs_dir / f"{job_id}.json").read_text(encoding="utf-8"))
+        assert [e["status"] for e in saved["entries"]] == [SUCCEEDED, closed], job_id
+        assert saved["entries"][0] == {"label": "done", "status": "succeeded", "exit": 0, "log": ""}
+    assert (jobs_dir / "jc.json").read_text(encoding="utf-8") == clean_text
+
+
+def test_close_open_closes_a_member_and_an_entry_in_one_call():
+    # T-229: the one helper behind all three closing sites. Both closers must run
+    # even when the first changed something (`a() or b()` would skip the entries).
+    from rubrica_console.jobs import Entry, Member, _close_open
+
+    job = Job("j", "run", "extract", "Extract", "stage", status=SUCCEEDED)
+    job.members = {"a": Member("a"), "b": Member("b", status=FAILED)}
+    job.entries = [Entry("step"), Entry("done", status=SUCCEEDED)]
+    assert _close_open(job) is True
+    # A success closes its open slices HALTED; a finished one keeps its own status.
+    assert [m.status for m in job.members.values()] == [HALTED, FAILED]
+    assert [e.status for e in job.entries] == [HALTED, SUCCEEDED]
+    # Nothing left open: nothing changes, which is what keeps a record un-resaved.
+    assert _close_open(job) is False
+    # An explicit status wins over the job's own; a failed job closes with FAILED.
+    job.members["c"] = Member("c")
+    job.entries.append(Entry("late"))
+    assert _close_open(job, INTERRUPTED) is True
+    assert job.members["c"].status == job.entries[-1].status == INTERRUPTED
+    failed = Job("f", "run", "extract", "Extract", "stage", status=FAILED)
+    failed.entries = [Entry("step")]
+    assert _close_open(failed) is True
+    assert failed.entries[0].status == FAILED
+
+
+def test_a_fan_out_that_fails_before_its_dispatches_start_closes_its_members(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # `_dispatch_members` adds each member QUEUED before any thread starts, and only a
+    # started thread closes one, so a raise in between once left them "queued" on an
+    # ended job. The second `env_for` raises: two members exist, none has started.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    real = dispatch.env_for
+    calls = []
+
+    def flaky(**kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(**kw)
+
+    monkeypatch.setattr(dispatch, "env_for", flaky)
+    job = console.wait(console.run_step(intake_run.root.name, "extract", OPTS).id, timeout=60)
+    assert job.status == HALTED, job.message
+    assert len(job.members) == 2
+    assert all(m.status not in ("queued", "running") for m in job.members.values())
+    path = tmp_path / "lab" / "console" / intake_run.root.name / "jobs" / f"{job.id}.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [m["status"] for m in saved["members"]] == [HALTED, HALTED]
+
+
+def test_a_human_action_whose_command_will_not_start_closes_its_entry(tmp_path, fake):
+    # `_cli` sets its entry's status only after Popen; a Popen that raised once left
+    # the entry "running" on a job that had ended HALTED.
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    console = _console(tmp_path, run.root.parent, fake)
+    console.rubrica_argv = ["/nonexistent-rubrica"]
+    job = console.decide(run.root.name, "a note")
+    assert job.status == HALTED
+    assert job.entries and [e.status for e in job.entries] == [HALTED]
+
+
+def test_a_chain_whose_recipe_raises_closes_its_step_marker(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    # `_run_recipe` catches only `_Stop`, so any other error skipped the line that
+    # gives the chain's `step: ...` marker its status.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    from rubrica_console.jobs import Entry
+
+    def boom(job, step, opts, *, repair=False):
+        job.entries.append(Entry("earlier", status=SUCCEEDED))
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(console, "_run_recipe", boom)
+    job = _settle(console, console.run_to_gate(intake_run.root.name, OPTS).id)
+    assert job.status == HALTED
+    labels = [(e.label, e.status) for e in job.entries]
+    assert labels[0][0].startswith("step: ") and labels[0][1] == HALTED, labels
+    assert labels[1] == ("earlier", SUCCEEDED)
 
 
 def test_one_job_at_a_time_per_run(tmp_path, fake, intake_run, monkeypatch):
@@ -1129,6 +1853,109 @@ def test_create_run_refuses_an_empty_spec(tmp_path, fake):
         console.create_run({"mode": "survey", "target_name": "t", "target_interface": "mcp"})
 
 
+_GOOD_DIRS = {"include": ["/a"], "exclude": [], "dirs": {"/a": True}}
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "words"),
+    [
+        ("target_name", 5, "target_name is a number"),
+        ("target_interface", ["mcp"], "target_interface is a list"),
+        ("mode", 0, "mode is a number"),
+        ("corpus", [5], "corpus holds a number"),
+        ("corpus", ["ok", ""], "corpus holds a string ''"),
+        ("corpus", "abc", "corpus is a string"),
+        ("exclude", "ab", "exclude is a string"),
+        ("exclude", 0, "exclude is a number"),
+        ("extra_exclude", "ab", "extra_exclude is a string"),
+        ("objective", [], "objective is a list"),
+        ("objective", "wide", "objective must be one of breadth, depth"),
+        ("objective_note", {}, "objective_note is an object"),
+        ("scope_note", False, "scope_note is a boolean"),
+        ("selection", {"include": "x", "exclude": [], "dirs": {}}, "selection is an object"),
+        ("selection", {"include": ["/a"], "exclude": []}, "selection is an object"),
+        ("selection", {**_GOOD_DIRS, "dirs": {"/a": 1}}, "selection is an object"),
+        ("selection", {**_GOOD_DIRS, "more": []}, "selection is an object"),
+        ("selection", ["/a"], "selection is a list"),
+        ("max_rounds", [3], "max_rounds must be a whole number"),
+    ],
+    ids=repr,
+)
+def test_create_run_refuses_a_wrong_typed_field_by_name_and_writes_nothing(
+    tmp_path, fake, monkeypatch, key, value, words
+):
+    # POST /api/runs passes the raw body here, so each field is checked by type
+    # before survey runs: a number target was a 500, a string corpus became one
+    # seed per letter, and a bad selection was saved and broke the form.
+    toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
+    console = _console(tmp_path, tmp_path / "runs", fake)
+    called = []
+    monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **k: called.append(a))
+    spec = {
+        "mode": "survey",
+        "target_name": "toy",
+        "target_interface": "http",
+        "corpus": [str(toy)],
+        key: value,
+    }
+    with pytest.raises(ConsoleError) as err:
+        console.create_run(spec)
+    assert words in str(err.value) and key in str(err.value)
+    assert called == []
+    assert console.list_runs() == []
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
+def test_create_run_trims_strings_and_treats_null_and_empty_as_blank(tmp_path, fake, capsys):
+    toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
+    console = _console(tmp_path, tmp_path / "runs", fake)
+    name, _, _ = console.create_run(
+        {
+            "mode": None,
+            "target_name": "  toy ",
+            "target_interface": " http",
+            "objective": "",
+            "objective_note": None,
+            "scope_note": " the api ",
+            "corpus": [str(toy)],
+            "exclude": None,
+            "selection": None,
+            "max_rounds": "",
+            "unknown": {"not": "checked"},
+        }
+    )
+    request = json.loads(console.run_paths(name).catalogue.read_text())["request"]
+    assert request["target"] == {"name": "toy", "interface": "http"}
+    assert request["objective"] == "breadth"
+    assert request["scope_note"] == "the api"
+    assert "objective_note" not in request
+    # spec.json holds the checked values, not the body: the raw body once stored
+    # nulls and " toy ", and run_spec then warned "ignored" on every read.
+    saved = json.loads((console._state(name).home / "spec.json").read_text())
+    assert saved == {
+        "mode": "survey",
+        "target_name": "toy",
+        "target_interface": "http",
+        "objective": "breadth",
+        "scope_note": "the api",
+        "corpus": [str(toy)],
+    }
+    assert None not in saved.values() and set(saved) <= set(jobs_mod._SPEC_SHAPES)
+    assert all(jobs_mod._SPEC_SHAPES[k](v) for k, v in saved.items())
+    capsys.readouterr()
+    spec = console.run_spec(name)
+    assert capsys.readouterr().err == ""
+    assert spec["source"] == "console" and spec.get("selection") is None
+
+
+@pytest.mark.parametrize("note", [["a"], 5, {"n": 1}], ids=repr)
+def test_a_wrong_typed_note_is_refused_by_name(tmp_path, fake, intake_run, note):
+    # server.py checks a note first; this is the guard for a caller that does not.
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    with pytest.raises(ConsoleError, match="note is a"):
+        console.decide(intake_run.root.name, note)
+
+
 def test_a_round_runs_end_to_end_and_records_its_verdict(tmp_path, fake):
     run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
     console = _console(tmp_path, run.root.parent, fake)
@@ -1155,6 +1982,9 @@ def test_followup_reseeds_once_and_carries_rejects_to_score(tmp_path, fake):
         run.verdict(sid).write_text(json.dumps(doc))
     console = _console(tmp_path, run.root.parent, fake)
     name = run.root.name
+    # T-232: the followup re-dispatches all three, so each is held to its saved model.
+    for stage in ("instantiate", "challenge", "score"):
+        _as_dispatched(console, name, stage, OPTS)
     step = pipeline.find(console.steps(name), "followup")
     assert step.status == pipeline.READY
     assert sorted(step.members_todo) == sorted([reseed, reject])
@@ -1168,6 +1998,432 @@ def test_followup_reseeds_once_and_carries_rejects_to_score(tmp_path, fake):
     # Once is the budget: the ledger remembers the re-seed.
     assert reseed in console.ledger_view(name)["reseeded"]
     assert job.status in (SUCCEEDED, FAILED)
+
+
+def _verdicts_to(run, marks: dict[str, str]) -> None:
+    for sid, verdict in marks.items():
+        doc = json.loads(run.verdict(sid).read_text())
+        doc["verdict"] = verdict
+        run.verdict(sid).write_text(json.dumps(doc))
+
+
+def _record_as(console, run, name: str, stage: str, opts: Options) -> None:
+    """Save `stage` as dispatched with `opts`, and record manifest.stages the same."""
+    from rubrica import cli
+
+    _as_dispatched(console, name, stage, opts)
+    skill = console._skill_used(name, stage)
+    argv = ["record-stage", "--run", str(run.root), "--stage", stage]
+    argv += ["--model", opts.model, "--effort", opts.effort, "--skill", str(skill)]
+    assert cli.main(argv) == 0
+
+
+def _assert_ledger_matches_manifest(console, run, name: str, stages) -> None:
+    dispatched = console._state(name).data["dispatched"]
+    recorded = _stages(run)
+    for stage in stages:
+        ran = dispatched[stage]
+        assert (recorded[stage]["model"], recorded[stage]["effort"]) == (
+            ran["model"],
+            ran["effort"],
+        ), stage
+
+
+_THREE = ("instantiate", "challenge", "score")
+
+
+def _reseed_run(tmp_path, fake):
+    """A finished run whose first instance is marked re-seed, with instantiate and
+    challenge saved as dispatched with OPTS and the shipped skills."""
+    run = build_toy_run(tmp_path / "runs")
+    reseed = run.scenario_ids_with_instances()[0]
+    _verdicts_to(run, {reseed: "re-seed"})
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    for stage in _THREE:
+        _record_as(console, run, name, stage, OPTS)
+    return run, console, name, reseed
+
+
+def test_sends_members_is_the_one_test_for_a_fanout_or_a_followup():
+    """T-233: the plain-Run and chained-step model-mix checks share this test."""
+
+    def step(*recipe):
+        return pipeline.Step("s", "s", pipeline.FANOUT, recipe=list(recipe))
+
+    def follow(reseed, reject):
+        return step({"op": "followup", "reseed": reseed, "reject": reject, "round": 1})
+
+    assert jobs_mod._sends_members(step({"op": "fanout", "stage": "x", "ids": ["a"]}))
+    assert jobs_mod._sends_members(follow(["s1"], []))
+    assert jobs_mod._sends_members(follow([], ["s1"]))
+    assert not jobs_mod._sends_members(step({"op": "fanout", "stage": "x", "ids": []}))
+    assert not jobs_mod._sends_members(follow([], []))
+
+
+def test_a_followup_reseed_with_another_model_is_refused_before_any_dispatch(tmp_path, fake):
+    """T-232: the followup's recipe has no fan-out op, so T-228's check missed it and
+    a re-seed mixed a second model into instantiate and challenge."""
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    jobs_before = len(console.jobs(name))
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "instantiate" in message
+    assert "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    assert _calls(fake) == []
+    assert len(console.jobs(name)) == jobs_before
+    # Only challenge's record differing is refused too, naming challenge.
+    state = console._state(name)
+    with console._lock:
+        state.data["dispatched"]["challenge"] = {"model": "other-model", "effort": "high"}
+        state.save()
+    with pytest.raises(ConsoleError, match="challenge member") as second:
+        console.run_step(name, "followup", OPTS)
+    assert "re-dispatching challenge" in str(second.value)
+    assert _calls(fake) == []
+    _assert_ledger_matches_manifest(console, run, name, ("instantiate", "score"))
+
+
+def test_a_chained_followup_with_another_model_halts_before_any_dispatch(tmp_path, fake):
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    step = pipeline.find(console.steps(name), "followup")
+    job = console._new_job(name, step, OTHER, repair=False)
+    assert console._run_recipe(job, step, OTHER) == HALTED
+    assert "instantiate" in job.message and "other-model" in job.message
+    assert _calls(fake) == []
+
+
+def test_a_followup_reseed_with_the_same_model_keeps_both_stages_on_it(tmp_path, fake):
+    run, console, name, reseed = _reseed_run(tmp_path, fake)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    calls = _calls(fake)
+    assert [c["member"] for c in calls if c["stage"] == "instantiate"] == [reseed]
+    assert [c["member"] for c in calls if c["stage"] == "challenge"] == [reseed]
+    assert all(c["model"] == "test-model" for c in calls), job.message
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+    for stage in ("instantiate", "challenge"):
+        done = console.wait(console.run_step(name, stage, OPTS).id, timeout=120)
+        assert done.status == SUCCEEDED, (stage, done.message)
+        recorded = _stages(run)[stage]
+        assert (recorded["model"], recorded["effort"]) == ("test-model", "medium")
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+
+
+def test_a_followup_reseeding_every_instance_is_still_held_to_the_earlier_model(tmp_path, fake):
+    """With every instance re-seeded no earlier member survives on disk, yet the
+    followup records nothing, so manifest.stages would keep the earlier model while
+    the ledger said the new one. Checking only the surviving members let that through."""
+    run = build_toy_run(tmp_path / "runs")
+    ids = run.scenario_ids_with_instances()
+    _verdicts_to(run, dict.fromkeys(ids, "re-seed"))
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    for stage in _THREE:
+        _record_as(console, run, name, stage, OPTS)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "instantiate" in message and "other-model" in message and "test-model" in message
+    assert _calls(fake) == []
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    calls = _calls(fake)
+    assert sorted(c["member"] for c in calls if c["stage"] == "instantiate") == sorted(ids)
+    assert all(c["model"] == "test-model" for c in calls), job.message
+    _assert_ledger_matches_manifest(console, run, name, _THREE)
+
+
+def test_a_followup_reseed_after_a_skill_change_is_refused(tmp_path, fake):
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    skill = console._skill_used(name, "instantiate")
+    then = hashlib.sha256(skill.read_bytes()).hexdigest()
+    skill.write_text(skill.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+    now = hashlib.sha256(skill.read_bytes()).hexdigest()
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OPTS)
+    message = str(refused.value)
+    assert then[:12] in message and now[:12] in message and str(skill) in message
+    assert "instantiate" in message
+    assert _calls(fake) == []
+
+
+def test_a_reject_only_followup_is_held_to_scores_earlier_model(tmp_path, fake):
+    """A reject re-dispatches score through the same member path, so it is held to
+    the model score ran with (T-232), and instantiate and challenge are not asked."""
+    run = build_toy_run(tmp_path / "runs")
+    reject = run.scenario_ids_with_instances()[1]
+    _verdicts_to(run, {reject: "reject"})
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    _record_as(console, run, name, "score", OPTS)
+    assert "instantiate" not in console._state(name).data["dispatched"]
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "score" in message and "other-model" in message and "test-model" in message
+    # T-236: the way out is the restart from round 1, not this step's outputs, which
+    # the followup has none of -- even in this one-round run.
+    assert "round 1" in message and "03-score/round-N.json" in message
+    assert _OLD_ADVICE not in message
+    assert _calls(fake) == []
+    _assert_ledger_matches_manifest(console, run, name, ("score",))
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    calls = _calls(fake)
+    assert [c["stage"] for c in calls] == ["score"]
+    assert reject in calls[0]["reject"].split() and calls[0]["model"] == "test-model"
+    assert job.status in (SUCCEEDED, FAILED)
+    _assert_ledger_matches_manifest(console, run, name, ("score",))
+
+
+def _put_round_two_part(run) -> None:
+    """Round 2's one part by hand, with the scenario list counted as sealed after it,
+    so round 2's score is ready (the fake cannot write a real round-2 part)."""
+    run.scenario_round_dir(2).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(run.scenario_part(1, "r1-b01"), run.scenario_part(2, "r2-b01"))
+    later = run.scenario_part(2, "r2-b01").stat().st_mtime + 5
+    os.utime(run.scenarios, (later, later))
+
+
+def _round_two(tmp_path, fake, *, proposed: bool):
+    """Round 1 proposed and scored with OPTS, and round 2 open with one batch.
+
+    `proposed` puts round 2's part on disk by hand, so round 2's score is ready.
+    """
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    doc = json.loads(run.coverage_round(1).read_text())
+    doc["verdict"] = "continue"
+    run.coverage_round(1).write_text(json.dumps(doc))
+    manifest = json.loads(run.manifest.read_text())
+    manifest["limits"]["max_rounds"] = 3
+    run.manifest.write_text(json.dumps(manifest))
+    plan = json.loads(run.batches(1).read_text())
+    plan["round"] = 2
+    plan["batches"][0]["id"] = "r2-b01"
+    run.batches(2).write_text(json.dumps(plan))
+    if proposed:
+        _put_round_two_part(run)
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    for stage in ("propose", "score"):
+        _record_as(console, run, name, stage, OPTS)
+    return run, console, name
+
+
+def _saved(console, name, stage):
+    data = console._state(name).data
+    return [data[key].get(stage) for key in ("dispatched", "skill_digests")]
+
+
+def test_round_twos_propose_with_another_model_is_refused_and_keeps_the_saved_model(tmp_path, fake):
+    """T-234: round 2's step counted only its own round's members, so another model
+    passed T-228's check, the saved model was forgotten, and the record overwritten."""
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    step = pipeline.find(console.steps(name), "round-2/propose")
+    assert step.status == pipeline.READY and step.members_done == []
+    saved = _saved(console, name, "propose")
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "round-2/propose", OTHER)
+    message = str(refused.value)
+    assert "round 2" in message and "propose" in message
+    assert "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    # The chained path, which never passes `_check_runnable`, halts before forgetting.
+    job = console._new_job(name, step, OTHER, repair=False)
+    assert console._run_recipe(job, step, OTHER) == HALTED
+    assert "round 2" in job.message and "other-model" in job.message
+    assert _calls(fake) == []
+    assert _saved(console, name, "propose") == saved
+    _assert_ledger_matches_manifest(console, run, name, ("propose", "score"))
+
+
+def test_round_twos_score_with_another_model_is_refused_plain_and_chained(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=True)
+    step = pipeline.find(console.steps(name), "round-2/score")
+    assert step.status in (pipeline.READY, pipeline.FAILED, pipeline.DONE), step.status
+    saved = _saved(console, name, "score")
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "round-2/score", OTHER)
+    message = str(refused.value)
+    assert "round 2" in message and "score" in message
+    assert "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    job = console._new_job(name, step, OTHER, repair=False)
+    assert console._run_recipe(job, step, OTHER) == HALTED
+    assert "round 2" in job.message and "score" in job.message
+    assert "other-model" in job.message and "test-model" in job.message
+    assert _calls(fake) == []
+    assert _saved(console, name, "score") == saved
+    _assert_ledger_matches_manifest(console, run, name, ("propose", "score"))
+
+
+def test_round_two_with_the_earlier_model_runs_and_keeps_its_record(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    # The fake cannot write a real round-2 part, so only the dispatch is asserted:
+    # it went out with the earlier model, and nothing recorded another one.
+    console.wait(console.run_step(name, "round-2/propose", OPTS).id, timeout=120)
+    sent = [c for c in _calls(fake) if c["stage"] == "propose"]
+    assert [c["member"] for c in sent] == ["r2-b01"]
+    assert all(c["model"] == "test-model" for c in sent)
+    _put_round_two_part(run)
+    job = console.wait(console.run_step(name, "round-2/score", OPTS).id, timeout=120)
+    assert [c["model"] for c in _calls(fake) if c["stage"] == "score"] == ["test-model"]
+    assert job.status == SUCCEEDED, job.message
+    for stage in ("propose", "score"):
+        recorded = _stages(run)[stage]
+        assert (recorded["model"], recorded["effort"]) == ("test-model", "medium"), stage
+    _assert_ledger_matches_manifest(console, run, name, ("propose", "score"))
+
+
+def test_propose_from_scratch_in_every_round_still_forgets_the_saved_model(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    shutil.move(run.scenario_parts_dir, tmp_path / "set-aside-scenarios")
+    state = console._state(name)
+    with console._lock:
+        state.data["skills"]["propose"] = str(tmp_path / "stale" / "SKILL.md")
+        state.save()
+    step = pipeline.find(console.steps(name), "round-1/propose")
+    assert step.members_done == [] and step.members_todo == ["r1-b01"]
+    console.wait(console.run_step(name, "round-1/propose", OTHER).id, timeout=120)
+    sent = [c for c in _calls(fake) if c["stage"] == "propose"]
+    assert [c["model"] for c in sent] == ["other-model"]
+    data = console._state(name).data
+    assert data["dispatched"]["propose"] == {"model": "other-model", "effort": "high"}
+    # The stale path saved for the earlier members went with them.
+    assert data["skills"].get("propose") != str(tmp_path / "stale" / "SKILL.md")
+
+
+_OLD_ADVICE = "move its existing outputs aside"
+
+
+def test_round_twos_refusal_names_the_restart_from_round_one_not_this_rounds_outputs(
+    tmp_path, fake
+):
+    """T-235: the refusal said to move this step's outputs aside, but round 1's parts
+    still count, so following it brought the same refusal back."""
+    run, console, name = _round_two(tmp_path, fake, proposed=True)
+    # The old advice, followed: round 2's propose parts moved aside.
+    shutil.move(run.scenario_round_dir(2), tmp_path / "set-aside-round-2")
+    assert run.score_part(1).exists() and run.scenario_part(1, "r1-b01").exists()
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "round-2/propose", OTHER)
+    message = str(refused.value)
+    assert "round 2" in message and "other-model" in message
+    assert _OLD_ADVICE not in message
+    assert "round 1" in message and "02-scenarios/round-N/" in message
+    assert "03-score/" in message
+    # The earlier rounds' values are named as the other way on.
+    assert "Otherwise use test-model at medium effort" in message
+    assert _calls(fake) == []
+
+
+def test_a_single_round_stages_refusal_still_says_run_it_from_scratch(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console, name, _ = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OTHER)
+    message = str(refused.value)
+    assert message.endswith(jobs_mod._FROM_SCRATCH)
+    assert "round 1" not in message
+
+
+def test_following_the_round_one_restart_lets_another_model_run(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    with pytest.raises(ConsoleError):
+        console.run_step(name, "round-2/propose", OTHER)
+    # The new advice, followed: every round's propose and score parts moved aside.
+    shutil.move(run.scenario_parts_dir, tmp_path / "set-aside-scenarios")
+    shutil.move(run.score_parts_dir, tmp_path / "set-aside-score")
+    step = pipeline.find(console.steps(name), "round-1/propose")
+    assert step.members_done == [] and step.members_todo == ["r1-b01"]
+    console.wait(console.run_step(name, "round-1/propose", OTHER).id, timeout=120)
+    sent = [c for c in _calls(fake) if c["stage"] == "propose"]
+    assert [c["model"] for c in sent] == ["other-model"]
+    assert console._state(name).data["dispatched"]["propose"] == {
+        "model": "other-model",
+        "effort": "high",
+    }
+
+
+def _reject_run(tmp_path, fake):
+    """A finished one-round run with one instance marked reject and score saved."""
+    run = build_toy_run(tmp_path / "runs")
+    _verdicts_to(run, {run.scenario_ids_with_instances()[1]: "reject"})
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    _record_as(console, run, name, "score", OPTS)
+    return run, console, name
+
+
+def test_a_followup_rejects_refusal_names_the_restart_from_round_one(tmp_path, fake):
+    """T-236: the reject's refusal said to move the step's outputs aside, but the
+    followup writes none and every round's score part counts, so the advice looped."""
+    run, console, name = _reject_run(tmp_path, fake)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "re-dispatching score" in message and "other-model" in message
+    assert _OLD_ADVICE not in message
+    assert message.endswith(
+        jobs_mod._restart_from_round_one("score", {"model": "test-model", "effort": "medium"})
+    )
+    assert "Otherwise use test-model at medium effort" in message
+    assert _calls(fake) == []
+
+
+def test_the_in_job_reject_recheck_halts_naming_the_restart_from_round_one(tmp_path, fake):
+    run, console, name = _reject_run(tmp_path, fake)
+    step = pipeline.find(console.steps(name), "followup")
+    job = console._new_job(name, step, OTHER, repair=False)
+    op = {"op": "followup", "reseed": [], "reject": [], "round": 1}
+    with pytest.raises(jobs_mod._Stop) as stopped:
+        console._followup(job, run, op, OTHER)
+    assert stopped.value.status == HALTED
+    reason = stopped.value.message
+    assert "re-dispatching score" in reason and "other-model" in reason
+    assert _OLD_ADVICE not in reason
+    assert "round 1" in reason and "Otherwise use test-model at medium effort" in reason
+    assert _calls(fake) == []
+
+
+def test_following_the_reject_advice_clears_the_refusal(tmp_path, fake):
+    run, console, name = _reject_run(tmp_path, fake)
+    step = pipeline.find(console.steps(name), "followup")
+    assert console._dispatch_conflict(name, step, OTHER)
+    # The advice, followed: every round's propose and score parts moved aside.
+    shutil.move(run.scenario_parts_dir, tmp_path / "set-aside-scenarios")
+    shutil.move(run.score_parts_dir, tmp_path / "set-aside-score")
+    assert console._dispatch_conflict(name, step, OTHER) is None
+    assert console._score_conflict(name, step.title, OTHER) is None
+
+
+def test_a_followup_reseeds_refusal_names_the_stage_step_to_run_from_scratch(tmp_path, fake):
+    """T-236: "run the step from scratch" named the followup, which writes nothing;
+    the outputs that count are instantiate's (or challenge's), from its own step."""
+    run, console, name, _ = _reseed_run(tmp_path, fake)
+    steps = console.steps(name)
+    inst = pipeline.find(steps, "instantiate").title
+    chal = pipeline.find(steps, "challenge").title
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "followup", OTHER)
+    message = str(refused.value)
+    assert "re-dispatching instantiate" in message
+    assert _OLD_ADVICE not in message
+    assert f'Run "{inst}" from scratch' in message and "04-instances/" in message
+    assert "Otherwise use test-model at medium effort" in message
+    # Instantiate moved to the other model: challenge is refused, naming its own step.
+    state = console._state(name)
+    with console._lock:
+        state.data["dispatched"]["instantiate"] = {"model": "other-model", "effort": "high"}
+        state.save()
+    with pytest.raises(ConsoleError) as second:
+        console.run_step(name, "followup", OTHER)
+    message = str(second.value)
+    assert "re-dispatching challenge" in message
+    assert f'Run "{chal}" from scratch' in message and "05-verdicts/" in message
+    assert _calls(fake) == []
 
 
 # -- the console's own credentials ---------------------------------------------------
@@ -1311,6 +2567,53 @@ def test_a_run_made_elsewhere_has_its_inputs_read_back(tmp_path, fake):
     survey_run = build_toy_run(tmp_path / "s", upto="triage-seal")
     spec = _console(tmp_path, survey_run.root.parent, fake).run_spec(survey_run.root.name)
     assert spec["mode"] == "survey" and spec["corpus"]
+
+
+@pytest.mark.parametrize("failure", ["unserialisable", "replace"])
+def test_a_failed_spec_save_leaves_the_old_spec_and_no_temp_file(
+    tmp_path, fake, monkeypatch, failure
+):
+    # spec.json was once a plain write_text: a crash mid-write left it cut short, and
+    # run_spec then quietly fell back to the derived spec. It now goes through
+    # write_json, so a failed save keeps the previous file whole and leaves no temp.
+    toy = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "toy"
+    console = _console(tmp_path, tmp_path / "runs", fake)
+    spec = {
+        "mode": "survey",
+        "target_name": "toy",
+        "target_interface": "http",
+        "corpus": [str(toy)],
+        "selection": {"include": [str(toy)], "exclude": [], "dirs": {str(toy): True}},
+    }
+    name, _, _ = console.create_run(spec)
+    home = console._state(name).home
+    before = (home / "spec.json").read_bytes()
+    assert json.loads(before)["selection"] == spec["selection"]
+
+    # A second create_run that "mints" the same run, so its save lands on the old file.
+    done = types.SimpleNamespace(returncode=0, stdout=f"{console.runs_dir / name}\n", stderr="")
+    monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **k: done)
+    if failure == "unserialisable":
+        # Every saved value is checked first, so no request can make one that will
+        # not serialise; the serialiser is made to fail instead.
+        def unserialisable(_payload):
+            raise TypeError("not serialisable")
+
+        monkeypatch.setattr("rubrica.artifacts.canonical_bytes", unserialisable)
+        again, expected = spec, TypeError
+    else:
+
+        def refuse(*_a, **_k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("rubrica.artifacts.os.replace", refuse)
+        selection = {"include": ["other"], "exclude": [], "dirs": {}}
+        again, expected = {**spec, "selection": selection}, OSError
+    with pytest.raises(expected):
+        console.create_run(again)
+    assert (home / "spec.json").read_bytes() == before
+    assert [p.name for p in home.iterdir() if p.name.endswith(".tmp")] == []
+    assert console.run_spec(name)["source"] == "console"
 
 
 def test_the_credentials_file_is_never_a_run_input(tmp_path, fake):

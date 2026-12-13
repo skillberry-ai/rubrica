@@ -983,14 +983,21 @@ function staticDetail(step) {
       const roster = h("input", { id: "smoke-roster", style: "flex:1;min-width:240px", placeholder: "agents roster file (never invented)" });
       actions.append(roster, h("button", { onclick: async () => { const p = await pickOne({ mode: "file", start: STATE.root }); if (p) roster.value = p[0]; } }, "Choose…"));
     }
-    actions.append(h("button", { class: step.status === "done" ? "" : "primary", disabled: !canRun || noModel, onclick: () => runStep(step) },
+    // T-228: members already on disk fix the model and effort for the rest of the
+    // fan-out; the server refuses a different one (409), so the hint says so first.
+    const ran = step.kind === "fanout" && step.members_done.length ? (d.ledger.dispatched || {})[step.stage] : null;
+    const locked = step.kind === "fanout" && step.members_done.length
+      ? (ran ? `Earlier members ran with ${ran.model} at ${ran.effort} effort; the rest must too. To switch, move this step's outputs aside and run it from scratch.`
+        : "Earlier members' model is unknown, so the rest cannot be dispatched; move this step's outputs aside and run it from scratch.")
+      : "";
+    actions.append(h("button", { class: step.status === "done" ? "" : "primary", disabled: !canRun || noModel, title: locked, onclick: () => runStep(step) },
       step.status === "done" ? "Run again" : step.status === "failed" ? "Run again from scratch" : "▸ Run"));
     if (failed) {
       actions.append(h("button", { class: "primary", disabled: busy || !step.calls_model || attempts >= 2, title: attempts >= 2 ? "already repaired once" : step.calls_model ? "re-dispatch with the findings attached" : "a code step's findings name an upstream artifact", onclick: () => runStep(step, true) }, "Repair (one attempt)"));
     }
     actions.append(h("span", { class: "hint" }, noModel ? STATE.prompt_reason
       : busy ? "A job is running in this run." : step.status === "waiting" ? "An earlier step is not done yet."
-      : step.calls_model ? `${dispatchCount(step) || "Some"} dispatch(es) · ${RUN.settings.model}` : "Code only — no model, no cost."));
+      : step.calls_model ? `${dispatchCount(step) || "Some"} dispatch(es) · ${RUN.settings.model}` + (locked && step.members_todo.length ? ` · ${locked}` : "") : "Code only — no model, no cost."));
     out.push(actions);
     // Only once some members ran and the rest did not: a step that never ran
     // has nothing to accept yet.

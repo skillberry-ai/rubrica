@@ -83,6 +83,17 @@ def check_allow_host(name: str) -> str:
     return name.lower()
 
 
+def check_port(port: int) -> int:
+    """A port number, or ValueError if it is outside 0-65535.
+
+    socket.bind raises OverflowError for such a port, which no caller catches as
+    an operator's mistake; a ValueError naming `--port` is.
+    """
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError(f"--port must be between 0 and 65535, got {port!r}")
+    return port
+
+
 def _allowed_host_names(bound: str, allow_hosts) -> frozenset[str]:
     if isinstance(allow_hosts, str):
         # A bare string would iterate as its letters, allowing "b", "o", "x" for "box".
@@ -1020,9 +1031,12 @@ def make_server(
     """A server bound and ready, not yet serving. Port 0 lets the OS pick one.
 
     `allow_hosts` are the extra names (`--allow-host`) a Host header may carry; a
-    malformed one is a ValueError, raised before anything is bound.
+    malformed one is a ValueError, raised before anything is bound, as is a port
+    outside 0-65535.
     """
     allowed = _allowed_host_names(host, allow_hosts)
+    # Re-checked for callers other than cli.main, as --allow-host is.
+    check_port(port)
     handler = type(
         "ConsoleHandler",
         (Handler,),

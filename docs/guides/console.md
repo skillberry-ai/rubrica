@@ -111,7 +111,34 @@ action, and each command's log.
   loop.
 - **Model, effort and cap** in the top bar are passed to each dispatch as
   `RUBRICA_MODEL`, `RUBRICA_EFFORT` and `RUBRICA_BUDGET`, and recorded with
-  `record-stage`. They are remembered per browser.
+  `record-stage`. They are remembered per browser. One exception: once some of a
+  fan-out's members are on disk, the rest of that fan-out must be dispatched with
+  the model, effort and skill file the earlier members used, because
+  `manifest.stages` records one of each per stage. A Run that resumes the missing
+  members, or a repair that re-dispatches some, with a different model or effort,
+  or after the skill file has changed, is refused before anything is dispatched or
+  spent; the message says which value differs and what the earlier members used. A
+  run whose console record predates saving that model is refused the same way, as
+  unknown. This holds across rounds too: a later round's propose and score count
+  every earlier round's parts as members already on disk, so round 2 must use the
+  model, effort and skill round 1 used, and the refusal names the round. Moving
+  only that round's outputs aside does not clear it, because the earlier rounds'
+  parts still count: to switch, move every round's propose parts
+  (`02-scenarios/round-N/`) and score parts (`03-score/round-N.json`) aside and
+  start the loop again from round 1; the refusal says so, and names the values
+  the earlier rounds used as the other way on. For any other step, run it from
+  scratch (see below). The same holds for
+  **Act on re-seed and reject verdicts**: a re-seed re-dispatches instantiate and
+  challenge members (even when every instance is re-seeded, since the follow-up
+  does not re-record those stages), and a reject re-dispatches score, so it must use the model, effort and skill each of those stages used
+  before. Otherwise it is refused up front, naming the stage. That step writes no
+  outputs of its own, so running it from scratch never clears the refusal. For a
+  reject, score's parts in every round count, even in a one-round run: to switch,
+  move every round's `02-scenarios/round-N/` and `03-score/round-N.json` aside and
+  start again from round 1. For a re-seed, move that stage's outputs aside
+  (`04-instances/` for instantiate, `05-verdicts/` for challenge) and run that
+  stage's own step from scratch; the refusal names the step. Either refusal also
+  names the values used before, as the other way on.
 - At most `--max-parallel` dispatches (default 3) run at once, across every run the
   console drives. Three is the cap `rb-orchestrate` uses for the shared gateway.
 - **Cancel** stops a job's running dispatches. Its finished members stay on disk.
@@ -144,13 +171,34 @@ runs and are left alone.
 A check that exits 1 marks the step **failed** and keeps its findings. Then:
 
 - **Repair (one attempt)** re-dispatches the step with the findings attached,
-  word for word, through `RUBRICA_FINDINGS_FILE`. For a fan-out, each member gets
-  only the finding lines that name it. If the repair fails too, the step halts, as
-  `rb-orchestrate` would.
+  word for word, through `RUBRICA_FINDINGS_FILE`. For a fan-out, the repair first
+  re-runs the step's checks as the run stands now, dispatching nothing and spending
+  nothing. If they pass (or every line left is waived or accepted), the job ends
+  succeeded, the step is done, and its one repair is still unspent. If they still
+  fail, those fresh findings replace the saved ones and the repair uses them, so a
+  fix or a `waive` you made since the failure counts. Each member gets only the
+  finding lines that name it. If any finding line names no member (one against
+  `manifest.json` or `01-world-model.json`, say), the repair does not start: the job
+  stops, quotes those lines, lists all of them in `repair/<job id>/unrouted.txt`,
+  and the step keeps its one repair for after you fix or `waive` them and click
+  Repair again. A `[waived] ` line never blocks it. If the repair fails too,
+  the step halts, as `rb-orchestrate` would.
 - **Accept these findings and continue** records your reason in `decisions.md` and
   treats those exact lines as accepted from then on. A later check that prints the
   same line no longer fails; a new line still does.
-- **Run again from scratch** is there when you have fixed something by hand.
+- **Run again from scratch** is there when you have fixed something by hand. It
+  dispatches only the members whose output is missing, so it resumes with the
+  model, effort and skill the earlier members used. For a true fresh start, with a
+  new model, move the step's outputs aside (for extract, `01-claims/`) and then
+  Run it: with no member on disk, the console forgets what the earlier dispatch ran
+  with, dispatches every member, and records the new model. For propose and score
+  in round 2 or later, this round's outputs are not enough: move every round's
+  `02-scenarios/round-N/` and `03-score/round-N.json` aside and start again from
+  round 1, since those stages are recorded once for all rounds. The same restart
+  is how a reject on **Act on re-seed and reject verdicts** gets a new score
+  model. That step has no outputs to move aside, so a re-seed with a new model
+  means running **Build a test instance for each active scenario** (or
+  **Challenge each instance**) from scratch first.
 
 A code step (a seal, for instance) offers no repair: its findings name an
 artifact an earlier stage wrote, which is where the fix belongs.

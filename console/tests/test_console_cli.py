@@ -61,3 +61,54 @@ def test_a_bad_allow_host_is_a_usage_error_before_the_console_starts(
     assert code == 2
     assert out == ""
     assert err.startswith("error: ") and "--allow-host" in err
+
+
+@pytest.mark.parametrize("port", ["70000", "-1"])
+def test_a_port_out_of_range_is_a_usage_error_before_the_lab_is_made(tmp_path, capsys, port):
+    # socket.bind raises OverflowError here, which once escaped as a traceback and
+    # exit 1 after the lab was already created.
+    lab = tmp_path / "lab"
+    code = main(["--runs-dir", str(tmp_path), "--lab", str(lab), "--port", port])
+    out, err = capsys.readouterr()
+    assert code == 2
+    assert out == ""
+    lines = err.splitlines()
+    assert len(lines) == 1, err
+    assert lines[0].startswith("error: ") and "--port" in lines[0]
+    assert "Traceback" not in err
+    assert not lab.exists()
+
+
+def test_make_server_rejects_a_port_out_of_range():
+    from rubrica_console import server
+
+    with pytest.raises(ValueError, match="--port"):
+        server.make_server(object(), "127.0.0.1", 70000)
+
+
+def test_an_unexpected_error_is_one_line_exit_2_and_the_console_is_shut_down(
+    tmp_path, monkeypatch, capsys
+):
+    from rubrica_console import cli
+
+    shut = []
+    real_shutdown = cli.jobs.Console.shutdown
+
+    def spy_shutdown(self):
+        shut.append(True)
+        return real_shutdown(self)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("something nobody planned for")
+
+    monkeypatch.setattr(cli.jobs.Console, "shutdown", spy_shutdown)
+    monkeypatch.setattr(cli.server, "make_server", boom)
+    code = main(["--runs-dir", str(tmp_path), "--lab", str(tmp_path / "lab"), "--port", "0"])
+    out, err = capsys.readouterr()
+    assert code == 2
+    assert out == ""
+    lines = err.splitlines()
+    assert len(lines) == 1, err
+    assert lines[0] == "error: RuntimeError: something nobody planned for"
+    assert "Traceback" not in err
+    assert shut == [True]

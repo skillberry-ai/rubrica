@@ -22,6 +22,7 @@ Rules carried over from `rb-orchestrate`, each enforced here rather than hoped f
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -36,10 +37,11 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from rubrica import skills
+from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica_console import credentials as credentials_mod
 from rubrica_console import dispatch, pipeline
@@ -102,6 +104,9 @@ _SLICE_DIR = re.compile(
 )
 # findings.Finding.__str__: `[waived] ` (optional), then `[<layer>] `, then the path.
 _FINDING_HEAD = re.compile(r"^(?:\[waived\] )?\[[^\]\s]*\] ")
+# How many finding lines that name no member a stopped repair quotes in its message;
+# the rest are counted, and all of them are in repair/<job id>/unrouted.txt.
+_UNROUTED_SHOWN = 3
 
 
 def _named_in(message: str, member: str) -> bool:
@@ -125,7 +130,8 @@ def _finding_owners(line: str, root: Path, members: list[str]) -> list[str]:
     ("input notes has no claims file on disk"), and there the id lives only in the
     message, so the members it names as whole ids own it. Anything else -- a path
     outside the run, outside the slice directories, or a slice that is no member --
-    belongs to nobody, and the caller says so rather than guessing.
+    belongs to nobody, and the caller stops the repair and lists the line rather
+    than guessing an owner or dropping it.
     """
     head = _FINDING_HEAD.match(line)
     if head is None:
@@ -189,13 +195,168 @@ def _whole_positive(key: str, value: object) -> str:
     return str(number)
 
 
-class _Stop(Exception):
-    """Internal: a recipe op ended the job (findings, halt, or cancel)."""
+# Said when a step's checks pass but no dispatch of its stage has a saved model
+# and effort (a ledger from before `dispatched`): `used` is left without it.
+_UNKNOWN_MODEL = (
+    "the model and effort {stage}'s dispatch ran with are unknown, so nothing was "
+    "saved for manifest.stages"
+)
 
-    def __init__(self, status: str, message: str):
+
+def _dispatches_nothing(step: pipeline.Step) -> bool:
+    """True when every model op of `step` is a fan-out with no member left to send."""
+    fanouts = [op for op in step.recipe if op["op"] == "fanout"]
+    others = any(op["op"] in ("dispatch", "followup") for op in step.recipe)
+    return bool(fanouts) and not others and all(not op["ids"] for op in fanouts)
+
+
+def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
+    """The scenario ids a followup step's recipe lists under `key` (reseed or reject)."""
+    return [sid for op in step.recipe if op["op"] == "followup" for sid in op.get(key) or []]
+
+
+def _sends_members(step: pipeline.Step) -> bool:
+    """True when `step` will dispatch members: a fan-out with members left, a
+    round's score (T-234), or a followup's re-seed or reject. The one test every
+    model-mix check uses, so the plain-Run check and the chained-step check cannot
+    drift apart."""
+    if any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _sends_score(step):
+        return True
+    return bool(_followup_ids(step, "reseed") or _followup_ids(step, "reject"))
+
+
+def _sends_score(step: pipeline.Step) -> bool:
+    """True when `step` is a round's score: a `dispatch` op, not a fan-out (T-234)."""
+    return any(op["op"] == "dispatch" and op["stage"] == "score" for op in step.recipe)
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _short(digest: str) -> str:
+    return digest[:12]
+
+
+# The way out of a refused resume, said the same way in every refusal.
+_FROM_SCRATCH = (
+    "To dispatch with something else, run the step from scratch: move its existing "
+    "outputs aside (or delete them), then Run it, so every member is dispatched again "
+    "with one model, effort and skill."
+)
+
+
+def _keep_earlier(ran: dict | None, whose: str) -> str:
+    """The other way on: the values `whose` members used, named when they are known."""
+    if ran:
+        return (
+            f"Otherwise use {ran['model']} at {ran['effort']} effort and the skill file "
+            f"{whose} used."
+        )
+    return f"Otherwise use the model, effort and skill file {whose} used."
+
+
+def _restart_from_round_one(stage: str, ran: dict | None) -> str:
+    """The way out when `stage`'s count holds every round's parts (T-235, T-236).
+
+    `_FROM_SCRATCH` asks to move this step's outputs aside, but a later round's
+    propose or score also counts every earlier round's parts, and the followup's
+    reject re-scores against every round's score part while writing no outputs of
+    its own, so following it brings the same refusal back. Switching means emptying
+    every round and starting over.
+    """
+    return (
+        f"{stage} is recorded once for all rounds, so moving only one round's outputs "
+        "aside does not help: every round's parts still count. To dispatch with "
+        "something else, move every round's propose parts (02-scenarios/round-N/) and "
+        "score parts (03-score/round-N.json) aside, then start the loop again from "
+        f"scratch at round 1. {_keep_earlier(ran, 'the earlier rounds')}"
+    )
+
+
+# Where each stage the followup re-seeds keeps its members' outputs.
+_RESEED_OUTPUTS = {"instantiate": "04-instances/", "challenge": "05-verdicts/"}
+
+
+def _from_scratch_in(stage: str, step_title: str, ran: dict | None) -> str:
+    """The way out when the followup's re-seed is refused for `stage` (T-236).
+
+    The followup writes no outputs of its own, so `_FROM_SCRATCH`'s "run the step
+    from scratch" pointed at a step with nothing to move aside: the members that
+    count are `stage`'s, written by `stage`'s own step, so that is the step to name.
+    """
+    return (
+        f"The followup step writes no outputs of its own, so running it from scratch "
+        f"does not help: the {stage} members on disk were written by the "
+        f'"{step_title}" step. To dispatch {stage} with something else, move '
+        f"{_RESEED_OUTPUTS[stage]} aside (or delete it), then Run "
+        f'"{step_title}" from scratch, so every {stage} member is dispatched again '
+        f"with one model, effort and skill. {_keep_earlier(ran, 'the earlier members')}"
+    )
+
+
+class _Stop(Exception):
+    """Internal: a recipe op ended the job (findings, halt, or cancel).
+
+    `spent` is False for a repair that stopped before it dispatched anything: the
+    step keeps its one repair and its open findings, as if the repair was never asked
+    for. Only _split_findings raises one, when a finding line names no member.
+    """
+
+    def __init__(self, status: str, message: str, *, spent: bool = True):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.spent = spent
+
+
+def _close_entries(job: Job, status: str) -> bool:
+    """Give every entry still queued or running `status`; a finished one keeps its own.
+
+    Entries get their status at the end of the code that added them, so a raise in
+    between (`_cli`'s Popen, a chain's `_run_recipe`) or a console restart once left
+    them reading "running" forever on a job that had ended. Closing them where the
+    job closes covers every raise site at once. Returns whether any entry changed.
+    """
+    changed = False
+    for entry in job.entries:
+        if entry.status in _ACTIVE:
+            entry.status = status
+            changed = True
+    return changed
+
+
+def _close_members(job: Job, status: str) -> bool:
+    """`_close_entries` for members: give each one still queued or running `status`.
+
+    Only a started thread gives a member its final status, and `_dispatch_members`
+    adds every member before any thread starts, so a raise in between
+    (`log.parent.mkdir`, `dispatch.env_for`, `_persist`) once left them "queued" on a
+    job that had ended (the page read "0/3 dispatches finished"). Returns whether
+    any member changed.
+    """
+    changed = False
+    for member in job.members.values():
+        if member.status in _ACTIVE:
+            member.status = status
+            changed = True
+    return changed
+
+
+def _close_open(job: Job, status: str | None = None) -> bool:
+    """Close an ended job's open members and entries; return whether anything changed.
+
+    The one home of the rule three sites once copied by hand, each of which drifted
+    once (T-219, T-220, T-227). `status` defaults to the job's own, or HALTED for a
+    success, since an open step never recorded its own outcome. Both closers run
+    before their results are combined: `a() or b()` would skip the entries whenever
+    a member changed.
+    """
+    if status is None:
+        status = HALTED if job.status == SUCCEEDED else job.status
+    members = _close_members(job, status)
+    entries = _close_entries(job, status)
+    return members or entries
 
 
 @dataclass
@@ -264,7 +425,7 @@ class Job:
         # Records saved by older versions still carry the two findings keys.
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
-        entries = [Entry(**e) for e in data.pop("entries", [])]
+        entries = [_entry(e) for e in data.pop("entries", [])]
         members = {}
         for m in data.pop("members", []):
             member = _member(m)
@@ -362,7 +523,171 @@ def _member(data: object) -> Member:
     exit_code = data.get("exit")
     if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
         raise ValueError(f"member {data['id']} has an exit that is not an integer: {exit_code!r}")
+    # A number `log` once loaded fine and then raised TypeError in `server._log`,
+    # so the job's log view was a 500 (T-191).
+    status = data.get("status", QUEUED)
+    if not isinstance(status, str) or status not in _JOB_STATUSES:
+        raise ValueError(f"member {data['id']} has a status that is not known: {status!r}")
+    for key in ("log", "last", "error"):
+        if key in data and not isinstance(data[key], str):
+            raise ValueError(f"member {data['id']} has a {key} that is not a string: {data[key]!r}")
+    turns = data.get("turns", 0)
+    if isinstance(turns, bool) or not isinstance(turns, int):
+        raise ValueError(f"member {data['id']} has turns that are not an integer: {turns!r}")
     return Member(**data)
+
+
+def _entry(data: dict) -> Entry:
+    """One entry record, or a ValueError naming its first wrong-typed field.
+
+    `Entry(**e)` once took any value, so a number `log` loaded and then made
+    `server._log` raise (T-191). A non-object entry is refused by `_check_job_fields`.
+    """
+    if not isinstance(data.get("label"), str):
+        raise ValueError(f"an entry has a label that is not a string: {data.get('label')!r}")
+    label = data["label"]
+    status = data.get("status", RUNNING)
+    if not isinstance(status, str) or status not in _JOB_STATUSES:
+        raise ValueError(f"entry {label!r} has a status that is not known: {status!r}")
+    if "log" in data and not isinstance(data["log"], str):
+        raise ValueError(f"entry {label!r} has a log that is not a string: {data['log']!r}")
+    exit_code = data.get("exit")
+    if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
+        raise ValueError(f"entry {label!r} has an exit that is not an integer: {exit_code!r}")
+    return Entry(**data)
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _str_map(value: object, ok) -> bool:
+    return isinstance(value, dict) and all(isinstance(k, str) and ok(v) for k, v in value.items())
+
+
+def _whole(value: object) -> bool:
+    # bool is an int to Python, but `true` is never an attempt count.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _model_effort(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(value.get(k), str) for k in ("model", "effort")
+    )
+
+
+# The shape each ledger key's default has, which is what every reader assumes.
+_LEDGER_SHAPES = {
+    "reseeded": _strings,
+    "accepted": _strings,
+    "accepted_findings": _strings,
+    "failed": lambda v: _str_map(v, lambda x: isinstance(x, str)),
+    "attempts": lambda v: _str_map(v, _whole),
+    "used": lambda v: _str_map(v, _model_effort),
+    "skills": lambda v: _str_map(v, lambda x: isinstance(x, str)),
+    "dispatched": lambda v: _str_map(v, _model_effort),
+    "skill_digests": lambda v: _str_map(v, lambda x: isinstance(x, str)),
+}
+
+
+def _spec_scalar(value: object) -> bool:
+    # The form sends limits as strings, a derived spec carries numbers.
+    return value is None or isinstance(value, str) or _whole(value)
+
+
+# The keys of a picker selection, exactly as app.js's pickSelection builds it.
+_SELECTION_KEYS = frozenset({"include", "exclude", "dirs"})
+
+
+def _selection(value: object) -> bool:
+    """A picker selection: {include: [path], exclude: [path], dirs: {path: true}}.
+
+    One definition for the save and the load, because the page fills the new-run
+    form back in from what was saved: surveyArgs reads `sel.dirs[p]` and
+    `sel.include.filter`, so a selection missing `dirs`, or with a string
+    `include`, broke the form when a run was started again from it.
+    """
+    return (
+        isinstance(value, dict)
+        and set(value) == _SELECTION_KEYS
+        and _strings(value["include"])
+        and _strings(value["exclude"])
+        # The page only ever records a folder as `true`; anything else is not its.
+        and _str_map(value["dirs"], lambda v: v is True)
+    )
+
+
+def _kind(value: object) -> str:
+    """A JSON value's type in the words a request's author used, as server.py words it."""
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "an object"
+    if isinstance(value, str):
+        return "a string"
+    return f"a {type(value).__name__}"
+
+
+def _blank(value: object) -> bool:
+    # Only these: `x or default` also read 0, false and [] as blank, so a
+    # wrong-typed value quietly became the default instead of a refusal.
+    return value is None or (isinstance(value, str) and value == "")
+
+
+def _spec_text(spec: dict, key: str) -> str:
+    """A string field, trimmed; blank is "". Anything else refuses, naming it."""
+    value = spec.get(key)
+    if _blank(value):
+        return ""
+    if not isinstance(value, str):
+        raise ConsoleError(f"{key} is {_kind(value)}, not a string")
+    return value.strip()
+
+
+def _spec_paths(spec: dict, key: str) -> list[str]:
+    """A list of non-empty strings; blank is []. Anything else refuses, naming it.
+
+    `spec.get(key) or []` walked a string one letter at a time, so `"abc"` became
+    `--corpus a --corpus b --corpus c`, and a number item escaped as a 500.
+    """
+    value = spec.get(key)
+    if _blank(value):
+        return []
+    if not isinstance(value, list):
+        raise ConsoleError(f"{key} is {_kind(value)}, not a list of strings")
+    for item in value:
+        if not isinstance(item, str) or not item:
+            raise ConsoleError(f"{key} holds {_kind(item)} {item!r}, not a non-empty string")
+    return list(value)
+
+
+# `rubrica survey --objective`'s choices, and catalogue-0.1.json's enum for it.
+# Checked here too so a wrong one is a refusal naming the field before anything
+# is created, not survey's usage text relayed back as a failed run.
+_OBJECTIVES = ("breadth", "depth")
+
+
+# What a stored spec.json holds and the page reads; a key not listed loads as is.
+_SPEC_SHAPES = {
+    "mode": lambda v: isinstance(v, str),
+    "target_name": lambda v: isinstance(v, str),
+    "target_interface": lambda v: isinstance(v, str),
+    "objective": lambda v: isinstance(v, str),
+    "objective_note": lambda v: isinstance(v, str),
+    "scope_note": lambda v: isinstance(v, str),
+    "corpus": _strings,
+    "exclude": _strings,
+    "extra_exclude": _strings,
+    "seed_files": _strings,
+    "inputs": _strings,
+    "max_rounds": _spec_scalar,
+    "max_scenarios": _spec_scalar,
+    "selection": lambda v: v is None or _selection(v),
+}
 
 
 @dataclass
@@ -392,17 +717,35 @@ class _RunState:
             "used": {},
             # stage -> the SKILL.md path its last dispatch's summary named.
             "skills": {},
+            # stage -> the model and effort its last dispatch ran with. A repair's
+            # re-check records from this, never from its own request, which may name
+            # a model no member ran with.
+            "dispatched": {},
+            # stage -> the sha256 of the SKILL.md its last dispatch prompted from. With
+            # `dispatched`, what a later dispatch of the same fan-out must match (T-228).
+            "skill_digests": {},
         }
-        # A missing or corrupt ledger reads as empty, as it always has.
+        # A missing or corrupt ledger reads as empty, as it always has. A key whose
+        # value is the wrong shape falls back to its default on its own: a hand-edited
+        # `"reseeded": 5` once made `ledger()` raise, so every page of the run was a
+        # 500, and `"failed": "x"` silently marked a step named "x" failed.
         loaded = pipeline._quietly(self.ledger_path)
         if isinstance(loaded, dict):
-            self.data.update({k: v for k, v in loaded.items() if k in self.data})
+            for key, value in loaded.items():
+                if key not in self.data:
+                    continue
+                if _LEDGER_SHAPES[key](value):
+                    self.data[key] = value
+                else:
+                    print(
+                        f"console: ignored {key} in ledger {self.ledger_path}: "
+                        f"not the expected shape: {value!r}",
+                        file=sys.stderr,
+                    )
 
     def save(self) -> None:
         # Callers hold Console._lock, so one writer at a time.
-        tmp = self.ledger_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.ledger_path)
+        write_json(self.ledger_path, self.data)
 
     def ledger(self) -> pipeline.Ledger:
         return pipeline.Ledger(
@@ -575,10 +918,17 @@ class Console:
                 job.status = INTERRUPTED
                 job.message = "the console stopped while this job was running"
                 job.ended = job.ended or time.time()
-                for member in job.members.values():
-                    if member.status in _ACTIVE:
-                        member.status = INTERRUPTED
+                _close_open(job, INTERRUPTED)
+                changed = True
+            else:
+                # A record saved before entries were closed with their job (T-219) can
+                # hold an ended job with a step still "running", and nothing else ever
+                # closes it again. `_close_open`'s default is `_save_final`'s rule.
+                changed = _close_open(job)
             self._jobs[job.id] = job
+            # A record with nothing to close is not re-saved, so it stays byte-identical.
+            if not changed:
+                continue
             # Best effort: the in-memory INTERRUPTED mark is what the page and a
             # resume read this session, so a failed save must not stop startup.
             try:
@@ -588,10 +938,11 @@ class Console:
                 print(f"console: could not re-save job record {path}: {note}", file=sys.stderr)
 
     def _persist(self, job: Job) -> None:
-        # Under the lock: fan-out members finish on their own threads, and two of
-        # them saving one record at once raced on the shared temp file (measured:
-        # FileNotFoundError on the second replace), besides serialising a members
-        # dict another thread was still adding to.
+        # Under the lock: fan-out members finish on their own threads, and serialising
+        # a members dict another thread is still adding to is unsafe. Two of them once
+        # raced on a shared fixed `.tmp` name (measured: FileNotFoundError on the
+        # second replace); write_json's unique temp name removes that at the source,
+        # and its `.<name>.json.XXXX.tmp` never matches the loader's `*.json` glob.
         # Defence in depth: the loader already skips such records, but no caller may
         # turn a job id into a path outside the jobs folder.
         if not isinstance(job.id, str) or not _JOB_ID.fullmatch(job.id):
@@ -599,9 +950,7 @@ class Console:
         state = self._state(job.run)
         path = state.jobs_dir / f"{job.id}.json"
         with self._lock:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(job.as_dict(), indent=2), encoding="utf-8")
-            tmp.replace(path)
+            write_json(path, job.as_dict())
 
     def jobs(self, name: str | None = None) -> list[Job]:
         with self._lock:
@@ -735,6 +1084,176 @@ class Console:
                     "this step already failed its repair; rb-orchestrate would halt here. "
                     "Accept the findings, or run it again from scratch"
                 )
+        # A plain Run that sends members is refused here, before a job exists. A
+        # repair is checked in `_run_recipe` instead, after its re-check: one whose
+        # checks now pass dispatches nothing, so the request's model mixes nothing.
+        elif _sends_members(step):
+            conflict = self._dispatch_conflict(name, step, opts)
+            if conflict:
+                raise ConsoleError(conflict)
+
+    def _dispatch_conflict(self, name: str, step: pipeline.Step, opts: Options) -> str | None:
+        """Why running `step` with `opts` would mix a stage's members, or None.
+
+        A fan-out step dispatches members of its own stage. The followup step's recipe
+        is a single `followup` op, yet a re-seed re-dispatches `instantiate` and
+        `challenge` members beside the ones still on disk from those stages' own
+        steps, and a later Run of either records one model for all of them (T-232).
+        A reject re-dispatches `score`, whose earlier rounds' parts, and the round's
+        own part it revises, ran with what `score` was saved with. So the followup is
+        held to the same rule, once per stage it re-dispatches.
+        """
+        if any(op["op"] == "fanout" for op in step.recipe) or _sends_score(step):
+            title = f"{step.title} (round {step.round})" if step.round else step.title
+            done = self._stage_members_on_disk(name, step)
+            # A member from another round means moving this round's outputs aside
+            # cannot clear the refusal, so it names the restart from round 1 (T-235).
+            own = f"round-{step.round}"
+            other_round = step.round is not None and any(
+                m != own and not m.startswith(own + "/") for m in done
+            )
+            return self._resume_conflict(
+                name, step.stage, title, done, opts, other_round=other_round
+            )
+        if _followup_ids(step, "reject"):
+            conflict = self._score_conflict(name, step.title, opts)
+            if conflict:
+                return conflict
+        reseed = set(_followup_ids(step, "reseed"))
+        if not reseed:
+            return None
+        all_steps = self.steps(name)
+        for stage in ("instantiate", "challenge"):
+            own = pipeline.find(all_steps, stage)
+            # Every member on disk counts, the re-seeded ones too. The followup has no
+            # `record` op, so `manifest.stages` keeps the earlier dispatch's model even
+            # when every member is re-seeded; checking only the members it will not
+            # replace let a second model through then, and left the ledger's
+            # `dispatched` saying B beside a manifest saying A.
+            done = own.members_done if own else []
+            # `own` is the step that wrote these members: the way out names it, not
+            # the followup, whose own outputs are none (T-236).
+            conflict = self._resume_conflict(
+                name,
+                stage,
+                f"{step.title} (re-dispatching {stage})",
+                done,
+                opts,
+                reseed_from=own.title if own else stage,
+            )
+            if conflict:
+                return conflict
+        return None
+
+    def _stage_members_on_disk(self, name: str, step: pipeline.Step) -> list[str]:
+        """`step.stage`'s members on disk, across every round for propose and score.
+
+        A round's step lists only its own round's members, yet manifest.stages holds
+        one model per stage for all rounds: counting round N alone let round 2 pass
+        with a second model and overwrite round 1's record (T-234).
+        """
+        if step.round is None or step.stage not in ("propose", "score"):
+            return list(step.members_done)
+        run = self.run_paths(name)
+        if step.stage == "score":
+            # Every round's part, the round's own too, as `_score_conflict` counts.
+            return [f"round-{r}" for r in run.score_part_rounds()]
+        earlier = [
+            f"round-{r}/{b}"
+            for r in run.scenario_part_rounds()
+            if r != step.round
+            for b in run.scenario_part_batch_ids(r)
+        ]
+        return earlier + [f"round-{step.round}/{b}" for b in step.members_done]
+
+    def _score_conflict(self, name: str, title: str, opts: Options) -> str | None:
+        """Why re-scoring for rejects with `opts` would mix `score`'s record, or None."""
+        parts = [f"round-{r}" for r in self.run_paths(name).score_part_rounds()]
+        # Every round's part counts and the followup writes none of its own, so moving
+        # "its outputs" aside cannot clear this: the way out is the restart from round
+        # 1, even in a one-round run (T-236). With no part on disk there is no refusal.
+        return self._resume_conflict(
+            name, "score", f"{title} (re-dispatching score)", parts, opts, other_round=True
+        )
+
+    def _resume_conflict(
+        self,
+        name: str,
+        stage: str | None,
+        title: str,
+        members_done: list[str],
+        opts: Options,
+        *,
+        other_round: bool = False,
+        reseed_from: str | None = None,
+    ) -> str | None:
+        """Why dispatching more of `stage`'s members with `opts` would mix it, or None.
+
+        A Run dispatches only the members whose output is not on disk, and a repair
+        only the members its findings name, so either can finish a fan-out whose other
+        members ran earlier. `manifest.stages` holds one model, effort and skill digest
+        per stage: a second model would be recorded as if every member had used it
+        (T-228). The owner's ruling is to prevent the mix, not to record around it.
+        `members_done` is the stage's members on disk that the dispatch will not replace.
+        """
+        if not stage or not members_done:
+            return None
+        state = self._state(name)
+        with self._lock:
+            ran = state.data["dispatched"].get(stage)
+            saved_digest = state.data["skill_digests"].get(stage)
+        earlier = f"{len(members_done)} {stage} member(s) already on disk"
+        # `other_round` is True for a later round's propose or score whose count holds
+        # another round's parts, and for the followup's reject, which counts every
+        # round's score part: there `_FROM_SCRATCH` would loop back here (T-235,
+        # T-236). `reseed_from` is the title of the step that wrote `stage`'s members
+        # when the followup re-seeds them: the followup has no outputs to move aside.
+        if other_round:
+            way_out = _restart_from_round_one(stage, ran)
+        elif reseed_from is not None:
+            way_out = _from_scratch_in(stage, reseed_from, ran)
+        else:
+            way_out = _FROM_SCRATCH
+        if ran is None:
+            return (
+                f"{title}: {earlier} came from a dispatch whose model and effort are "
+                "unknown (this run's console record predates saving them), so dispatching "
+                f"the rest with {opts.model} at {opts.effort} effort could mix models in "
+                f"one stage. {way_out}"
+            )
+        differs = [
+            f"{key} {getattr(opts, key)} (the earlier members used {ran[key]})"
+            for key in ("model", "effort")
+            if getattr(opts, key) != ran[key]
+        ]
+        if differs:
+            return (
+                f"{title}: this asks for {' and '.join(differs)}; {earlier} ran with "
+                f"{ran['model']} at {ran['effort']} effort, and one stage is recorded with "
+                f"one model and effort. Choose {ran['model']} and {ran['effort']} to go on. "
+                f"{way_out}"
+            )
+        skill = self._skill_used(name, stage)
+        try:
+            now = _digest(skill)
+        except OSError as exc:
+            return (
+                f"{title}: cannot read {skill} to compare it with the skill the "
+                f"earlier members used: {exc}"
+            )
+        if saved_digest is None:
+            return (
+                f"{title}: {earlier} came from a dispatch whose skill file digest is "
+                f"unknown, so whether {skill} (now {_short(now)}) is the one they used "
+                f"cannot be told. {way_out}"
+            )
+        if now != saved_digest:
+            return (
+                f"{title}: {skill} has changed since {earlier} were dispatched "
+                f"(digest {_short(saved_digest)} then, {_short(now)} now), and one stage "
+                f"is recorded with one skill digest. {way_out}"
+            )
+        return None
 
     def run_to_gate(self, name: str, opts: Options) -> Job:
         """Chain steps until a gate, a failure, or the end of the pipeline."""
@@ -841,9 +1360,52 @@ class Console:
         """Run one step's recipe; return the job status it ends in."""
         state = self._state(job.run)
         run = self.run_paths(job.run)
+        if repair and any(op["op"] == "fanout" for op in step.recipe):
+            # The saved findings file is the gate's output at the first failure. A
+            # human told to fix or waive an unrouted line (_split_findings) does that
+            # outside this file, so routing from it would stop on the same line
+            # forever. Re-run the step's own checks first, spending nothing.
+            done = self._recheck(job, run, step, opts)
+            if done is not None:
+                return done
+        if repair or _sends_members(step):
+            # Before the attempt is counted: refused, the repair is still unspent and
+            # the step keeps its open findings. A chain's later steps never pass
+            # `_check_runnable`, so a plain Run is checked here too -- a chained
+            # followup included, before its re-seeds dispatch anything.
+            conflict = self._dispatch_conflict(job.run, step, opts)
+            if conflict:
+                job.message = conflict
+                job.findings_file = state.data["failed"].get(step.id, "") if repair else ""
+                return HALTED
+        if (
+            not repair
+            and step.stage
+            # Fan-outs only, not `_sends_members`: a followup's members are on disk.
+            and any(op["op"] == "fanout" and op["ids"] for op in step.recipe)
+            # Every round's members, not this round's: round 1's parts are still
+            # described by what was saved, so round 2 must not forget it (T-234).
+            and not self._stage_members_on_disk(job.run, step)
+        ):
+            # From scratch: no member of the stage is on disk, so what an earlier
+            # dispatch ran with describes nothing that remains. Forgotten here so a
+            # stale skill path cannot outlive the members it was saved for.
+            with self._lock:
+                for key in ("dispatched", "skills", "skill_digests"):
+                    state.data[key].pop(step.stage, None)
+                state.save()
         with self._lock:
             attempts = state.data["attempts"]
-            attempts[step.id] = attempts.get(step.id, 0) + 1 if repair else 1
+            before = attempts.get(step.id)
+            if repair:
+                attempts[step.id] = attempts.get(step.id, 0) + 1
+            elif not _dispatches_nothing(step) or step.id not in attempts:
+                # A Run that sends no member (every slice already on disk) is not a
+                # fresh start: resetting here would hand back a repair after a failed
+                # one with nothing re-dispatched. With no count yet it still counts as
+                # the first attempt, or the next failed repair would read 1 and allow
+                # a second one.
+                attempts[step.id] = 1
             findings_from = state.data["failed"].get(step.id) if repair else None
             state.save()
         try:
@@ -855,6 +1417,19 @@ class Console:
                 self._op(job, run, step, op, opts, findings_from)
         except _Stop as stop:
             job.message = stop.message
+            if not stop.spent:
+                # The repair stopped before it dispatched anything: give the attempt
+                # back and leave the step's open findings as they were, so the repair
+                # a human asks for after fixing (or waiving) the cause is still the
+                # run's one repair, not a second one.
+                with self._lock:
+                    if before is None:
+                        state.data["attempts"].pop(step.id, None)
+                    else:
+                        state.data["attempts"][step.id] = before
+                    state.save()
+                job.findings_file = findings_from or ""
+                return stop.status
             if stop.status == FAILED:
                 with self._lock:
                     state.data["failed"][step.id] = job.findings_file
@@ -865,9 +1440,74 @@ class Console:
             return stop.status
         with self._lock:
             state.data["failed"].pop(step.id, None)
-            if step.stage:
-                state.data["used"][step.stage] = {"model": opts.model, "effort": opts.effort}
+            # From the stage's last real dispatch, never the request: a Run that sent
+            # no member would otherwise save a model nobody ran with, and gate 0
+            # writes `used` into manifest.stages.
+            ran = state.data["dispatched"].get(step.stage) if step.stage else None
+            if ran is not None:
+                state.data["used"][step.stage] = dict(ran)
             state.save()
+        if step.calls_model and step.stage and ran is None:
+            job.message = _UNKNOWN_MODEL.format(stage=step.stage)
+        return SUCCEEDED
+
+    def _recheck(self, job: Job, run: RunPaths, step: pipeline.Step, opts: Options) -> str | None:
+        """Before a fan-out repair: run the step's ops except the dispatch, as they are now.
+
+        Returns the job's status when the repair is not needed (the checks pass, so
+        the step is done -- its record op included -- with no repair spent) or cannot
+        go on (a halt or cancel, also unspent). Returns None when the checks still
+        report findings: the fresh findings file replaces the saved one, and the
+        repair routes from that, so it acts on what is true now.
+        """
+        state = self._state(job.run)
+        # Nothing is dispatched here, so the request's model and effort describe no
+        # member: record-stage and `used` take what the stage's last dispatch ran with.
+        # With none saved (a ledger from before this key), record nothing rather than
+        # write a model that may never have run.
+        with self._lock:
+            ran = state.data["dispatched"].get(step.stage) if step.stage else None
+        if ran is not None:
+            opts = replace(opts, model=ran["model"], effort=ran["effort"])
+        # Any step with a stage, record op or not: triage-rule has none, yet gate 0
+        # records whatever `used` holds for it.
+        unknown = ran is None and step.stage is not None
+        unrecordable = unknown and any(op["op"] == "record" for op in step.recipe)
+        try:
+            for op in step.recipe:
+                if op["op"] == "fanout" or (unknown and op["op"] == "record"):
+                    continue
+                if job.id in self._cancel:
+                    raise _Stop(CANCELLED, "cancelled")
+                self._op(job, run, step, op, opts, None)
+        except _Stop as stop:
+            if stop.status != FAILED:
+                job.message = stop.message
+                return stop.status
+            with self._lock:
+                state.data["failed"][step.id] = job.findings_file
+                state.save()
+            # Read back through state.data["failed"]; the repair sets its own.
+            job.findings_file = ""
+            return None
+        if unrecordable:
+            job.message = (
+                f"{step.title}'s checks now pass, but the stage could not be recorded: "
+                "the model and effort its dispatch ran with are unknown, so nothing "
+                "was written to manifest.stages and nothing was dispatched"
+            )
+            return HALTED
+        with self._lock:
+            state.data["failed"].pop(step.id, None)
+            if ran is not None:
+                state.data["used"][step.stage] = dict(ran)
+            state.save()
+        job.message = (
+            f"{step.title}'s checks now pass, so nothing was dispatched and the "
+            "step's one repair was not spent"
+        )
+        if unknown:
+            job.message += "; " + _UNKNOWN_MODEL.format(stage=step.stage)
         return SUCCEEDED
 
     def _preflight(self, job: Job) -> None:
@@ -905,6 +1545,17 @@ class Console:
         elif kind == "check-refs":
             self._gate(job, ["check-refs", *rid], "check-refs")
         elif kind == "record":
+            # The model and effort the stage's members ran with, never the request's:
+            # a Run whose slices were all on disk dispatched nothing with them.
+            with self._lock:
+                ran = self._state(job.run).data["dispatched"].get(op["stage"])
+            if ran is None:
+                raise _Stop(
+                    HALTED,
+                    f"{step.title}'s checks pass, but the stage could not be recorded: "
+                    "the model and effort its dispatch ran with are unknown, so nothing "
+                    "was written to manifest.stages",
+                )
             skill = self._skill_used(job.run, op["stage"])
             self._gate(
                 job,
@@ -914,9 +1565,9 @@ class Console:
                     "--stage",
                     op["stage"],
                     "--model",
-                    opts.model,
+                    ran["model"],
                     "--effort",
-                    opts.effort,
+                    ran["effort"],
                     "--skill",
                     str(skill),
                 ],
@@ -984,8 +1635,14 @@ class Console:
         # Recomputed after the re-seeds: a second `re-seed` is now a rejection.
         steps_now = pipeline.steps(run, self._state(job.run).ledger())
         follow = pipeline.find(steps_now, "followup")
-        reject = list(follow.recipe[0].get("reject") or []) if follow else []
+        reject = _followup_ids(follow, "reject") if follow else []
         if reject:
+            # Checked again here, not only up front: a re-seed whose new verdict is
+            # `re-seed` again becomes a reject only now, so the up-front check could
+            # not know this followup would re-score.
+            conflict = self._score_conflict(job.run, "Act on re-seed and reject verdicts", opts)
+            if conflict:
+                raise _Stop(HALTED, conflict)
             r = str(op.get("round") or 1)
             self._dispatch_members(job, run, "score", [None], opts, reject=reject)
             self._gate(job, ["validate", "--stage", "score", *rid], "validate score")
@@ -1001,8 +1658,17 @@ class Console:
         """A fan-out repair goes to the members its findings name, each with its own lines.
 
         A member is named by the artifact path of a finding line -- its own slice in
-        the stage's slice directory -- see _finding_owners. Lines that name no member
-        cannot be routed to one, and the repair says so rather than guessing.
+        the stage's slice directory -- see _finding_owners. If any line that counts
+        toward the gate's failure names no member (a manifest.json finding, say, or
+        one against 01-world-model.json, which no dispatchable stage writes), the
+        repair is not started at all: re-dispatching the members cannot clear that
+        line, so the gate would fail on it again and the run's one repair would be
+        gone without the line ever being shown. The stop says how many such lines
+        there are, quotes the first few, writes all of them to
+        repair/<job id>/unrouted.txt, and leaves the repair unspent. A `[waived] `
+        line does not count toward the exit code, so it never blocks the repair.
+        `findings` is the file _recheck just wrote, not the first failure's, so a fix
+        or waiver made after an earlier stop is already reflected in it.
         """
         try:
             lines = findings.read_text(encoding="utf-8").splitlines()
@@ -1010,17 +1676,33 @@ class Console:
             raise _Stop(HALTED, f"cannot read the findings to repair from: {exc}") from exc
         members = step.members_done + step.members_todo
         routed: dict[str, list[str]] = {}
+        unrouted: list[str] = []
         for line in lines:
-            for owner in _finding_owners(line, root, members):
+            if not line.strip() or line.startswith("[waived] "):
+                continue
+            owners = _finding_owners(line, root, members)
+            if not owners:
+                unrouted.append(line)
+            for owner in owners:
                 routed.setdefault(owner, []).append(line)
-        if not routed:
+        repair_dir = self._state(job.run).home / "repair" / job.id
+        if unrouted:
+            repair_dir.mkdir(parents=True, exist_ok=True)
+            listing = repair_dir / "unrouted.txt"
+            listing.write_text("\n".join(unrouted) + "\n", encoding="utf-8")
+            shown = "; ".join(unrouted[:_UNROUTED_SHOWN])
+            more = len(unrouted) - _UNROUTED_SHOWN
+            tail = f"; and {more} more" if more > 0 else ""
             raise _Stop(
                 FAILED,
-                "the findings name no member of this fan-out, so no member can be "
-                "repaired with them; accept them or fix the upstream artifact",
+                f"{len(unrouted)} finding line(s) name no member of this fan-out, so no "
+                "member can be repaired with them and the repair was not started: the "
+                "run's one repair was not spent. Fix the upstream artifact or `waive` "
+                "them, then Repair again: it re-runs the step's checks first, so it "
+                f"sees the change (all are listed in {listing}): {shown}{tail}",
+                spent=False,
             )
         out: dict[str, Path] = {}
-        repair_dir = self._state(job.run).home / "repair" / job.id
         repair_dir.mkdir(parents=True, exist_ok=True)
         for member, member_lines in routed.items():
             path = repair_dir / f"{member}.txt"
@@ -1155,10 +1837,25 @@ class Console:
             )
             threads.append(t)
         self._persist(job)
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        # Join every thread that did start even if a later start raises, so no member
+        # thread is still writing its status when `_save_final` closes the rest.
+        started = []
+        try:
+            for t in threads:
+                t.start()
+                started.append(t)
+        finally:
+            for t in started:
+                t.join()
+        # Before any stop below: a member that ran may have left output on disk even
+        # when the fan-out then halts or is cancelled, and a later Run resuming the
+        # rest is held to what this one ran with (T-228). Saved only once a process
+        # ran, so a fan-out the console failed before any start leaves no claim.
+        if any(job.members[k].exit is not None for k in keys):
+            with self._lock:
+                state.data["dispatched"][stage] = {"model": opts.model, "effort": opts.effort}
+                state.save()
+            self._note_skill(job, stage, keys)
         # Before fail-fast and the gates: a member the console itself failed has no
         # output for a gate to judge, and the gates would blame the stage for it --
         # spending the run's one repair on a stage that was never at fault. The job
@@ -1179,7 +1876,6 @@ class Console:
             raise _Stop(HALTED, self._failfast.pop(job.id))
         if job.id in self._cancel:
             raise _Stop(CANCELLED, "cancelled")
-        self._note_skill(job, stage, keys)
         # This dispatch's own members only: an earlier round's halted `score` is
         # still in job.members and says nothing about this one.
         failed = [job.members[k] for k in keys if job.members[k].status == HALTED]
@@ -1212,11 +1908,20 @@ class Console:
                 f"{stage}: its dispatches prompted from different skill files "
                 f"({', '.join(sorted(seen))}); one recorded digest cannot describe them",
             )
-        if seen:
-            with self._lock:
-                state = self._state(job.run)
+        with self._lock:
+            state = self._state(job.run)
+            if seen:
                 state.data["skills"][stage] = seen.pop()
-                state.save()
+            # The file record-stage will hash, hashed now: a later dispatch of this
+            # stage's members must find the same bytes there (T-228).
+            skill = self._skill_used(job.run, stage)
+            try:
+                state.data["skill_digests"][stage] = _digest(skill)
+            except OSError:
+                # Unreadable now: a later resume is refused as unknown, never let
+                # through on a digest nobody took.
+                state.data["skill_digests"].pop(stage, None)
+            state.save()
 
     def _skill_used(self, name: str, stage: str) -> Path:
         """The SKILL.md `record-stage` should hash for `stage` in run `name`.
@@ -1406,6 +2111,11 @@ class Console:
         has already set the final status and `ended` in memory, which is what unlocks
         the run; a raise here would kill a worker thread for nothing.
         """
+        # A job that succeeded but left an entry open ended that entry by some path
+        # that never set it (a raise between append and status), so it reads HALTED.
+        # Members the same: every thread `_dispatch_members` started has been joined
+        # by now, so one still open never started and will never close itself.
+        _close_open(job)
         job.message = _with_note(job.message, self._save(job, "this job's record"))
 
     def _human(self, name: str, title: str, commands: list[list[str]]) -> Job:
@@ -1424,6 +2134,10 @@ class Console:
 
     @staticmethod
     def _note(note: str) -> str:
+        # server.py's `_text` already refuses a non-string note; checked here too
+        # so a caller that skips it gets a refusal, not `.split()`'s AttributeError.
+        if note is not None and not isinstance(note, str):
+            raise ConsoleError(f"note is {_kind(note)}, not a string")
         text = " ".join((note or "").split())
         if not text:
             raise ConsoleError("a note is required: it is what decisions.md records")
@@ -1440,6 +2154,7 @@ class Console:
         run = self.run_paths(name)
         rid = ["--run", str(run.root)]
         commands: list[list[str]] = []
+        skipped: list[str] = []
         if gate == 0:
             # Gate 0's approval is what admits the inputs: intake reads the sealed
             # triage record and mints the manifest. Then the triage passes, which
@@ -1447,7 +2162,11 @@ class Console:
             commands.append(["intake", *rid])
             used = self._state(name).data["used"]
             for stage in ("triage-objective", "triage-rule", "triage-audit"):
-                if stage in used:
+                if stage not in used:
+                    # `used` holds only what a real dispatch ran with; recording a
+                    # guess would put a model no member ran with in manifest.stages.
+                    skipped.append(stage)
+                else:
                     skill = self._skill_used(name, stage)
                     commands.append(
                         [
@@ -1464,7 +2183,15 @@ class Console:
                         ]
                     )
         commands.append(["decide", *rid, "--note", f"human gate {gate} (console): {text}"])
-        return self._human(name, f"Approve gate {gate}", commands)
+        job = self._human(name, f"Approve gate {gate}", commands)
+        if skipped and job.status == SUCCEEDED:
+            job.message += "; " + "; ".join(
+                f"{stage} was not recorded in manifest.stages: the model and effort its "
+                "dispatch ran with are unknown"
+                for stage in skipped
+            )
+            self._save_final(job)
+        return job
 
     def gate_feedback(self, name: str, gate: int, note: str) -> Job:
         """Record a human's comments on a gate without approving it.
@@ -1659,14 +2386,42 @@ class Console:
         takes as a folder to walk or a file to catalogue as named. `intake
         --input`, which skips triage and gate 0, is left to the CLI.
         """
-        mode = spec.get("mode") or "survey"
-        target = (spec.get("target_name") or "").strip()
-        interface = (spec.get("target_interface") or "").strip()
+        # Every field is checked by type before anything is created. POST /api/runs
+        # hands this the raw body, and `x or default` here once turned a number
+        # target into a 500, a string corpus into one seed per letter, and a
+        # malformed selection into a spec.json that broke the form filled from it.
+        mode = _spec_text(spec, "mode") or "survey"
+        target = _spec_text(spec, "target_name")
+        interface = _spec_text(spec, "target_interface")
+        objective = _spec_text(spec, "objective") or "breadth"
+        notes = {key: _spec_text(spec, key) for key in ("objective_note", "scope_note")}
+        corpus = _spec_paths(spec, "corpus")
+        excludes = _spec_paths(spec, "exclude")
+        more_paths = {
+            key: _spec_paths(spec, key) for key in ("extra_exclude", "seed_files", "inputs")
+        }
+        selection = spec.get("selection")
+        if _blank(selection):
+            selection = None
+        elif not _selection(selection):
+            raise ConsoleError(
+                f"selection is {_kind(selection)} that is not a picker selection: "
+                "an object of exactly include and exclude (lists of paths) and "
+                "dirs (an object of path to true)"
+            )
+        limits = {
+            key: _whole_positive(key, spec[key])
+            for key in ("max_rounds", "max_scenarios")
+            if not _blank(spec.get(key))
+        }
         if not target or not interface:
             raise ConsoleError("a target name and interface are required")
         if mode != "survey":
             raise ConsoleError("the console starts every run with survey; use the CLI for intake")
-        corpus = [c for c in spec.get("corpus") or [] if c]
+        if objective not in _OBJECTIVES:
+            raise ConsoleError(
+                f"objective must be one of {', '.join(_OBJECTIVES)}, not {objective!r}"
+            )
         if not corpus:
             raise ConsoleError("pick at least one file or folder")
         # A seed that is the credentials file, or any folder above it (~/.config,
@@ -1685,7 +2440,6 @@ class Console:
                     f"{c} is or contains the console's credentials file, which a run "
                     "cannot read; pick a folder that does not contain it"
                 )
-        objective = spec.get("objective") or "breadth"
         args: list[str] = [
             "survey",
             "--runs-dir",
@@ -1699,15 +2453,13 @@ class Console:
         ]
         for c in corpus:
             args += ["--corpus", c]
-        for g in spec.get("exclude") or []:
-            if g:
-                args += ["--exclude", g]
-        for key in ("objective_note", "scope_note"):
-            if spec.get(key):
-                args += [f"--{key.replace('_', '-')}", spec[key]]
-        for key in ("max_rounds", "max_scenarios"):
-            if spec.get(key) not in (None, ""):
-                args += [f"--{key.replace('_', '-')}", _whole_positive(key, spec[key])]
+        for g in excludes:
+            args += ["--exclude", g]
+        for key, note in notes.items():
+            if note:
+                args += [f"--{key.replace('_', '-')}", note]
+        for key, value in limits.items():
+            args += [f"--{key.replace('_', '-')}", value]
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         # bandit B603 -- the same list-form `rubrica` call as _cli; the user's target
         # name and input paths arrive as single arguments, never through a shell.
@@ -1723,10 +2475,34 @@ class Console:
             # Kept beside the run's console records, so the same inputs can be run
             # again later without picking them again. Outside the run, like every
             # console record: the run's own contract says nothing of the console.
-            keep = {k: v for k, v in spec.items() if k != "selection"}
-            keep["selection"] = spec.get("selection")
+            # What is saved is the checked values, not the request body: the raw body
+            # once stored nulls and untrimmed text, so run_spec warned "ignored" on
+            # every read and the form came back with " toy ". Keys are drawn from
+            # _SPEC_SHAPES, the shape run_spec checks on load, so a key create_run
+            # does not know is never saved, and a blank value is left out.
+            checked = {
+                "mode": mode,
+                "target_name": target,
+                "target_interface": interface,
+                "objective": objective,
+                **notes,
+                "corpus": corpus,
+                "exclude": excludes,
+                **more_paths,
+                # A number, as a derived spec carries it; `limits` holds the digits
+                # the command line is given.
+                **{key: int(value) for key, value in limits.items()},
+                "selection": selection,
+            }
+            keep = {
+                key: checked[key]
+                for key in _SPEC_SHAPES
+                if not _blank(checked.get(key)) and checked.get(key) != []
+            }
             state = self._state(name)
-            (state.home / "spec.json").write_text(json.dumps(keep, indent=2), encoding="utf-8")
+            # Atomic, so a crash mid-write cannot leave a cut-short file that
+            # run_spec would silently pass over for the derived spec.
+            write_json(state.home / "spec.json", keep)
         return name, None, output
 
     def run_spec(self, name: str) -> dict:
@@ -1742,6 +2518,17 @@ class Console:
         stored = self._state(name).home / "spec.json"
         stored_spec = pipeline._quietly(stored)
         if isinstance(stored_spec, dict):
+            # A wrong-typed value is treated as missing: a number `target_name` once
+            # reached the run card as is, and a string `exclude` broke the page's
+            # `.join` when it filled the new-run form back in.
+            for key, ok in _SPEC_SHAPES.items():
+                if key in stored_spec and not ok(stored_spec[key]):
+                    print(
+                        f"console: ignored {key} in {stored}: "
+                        f"not the expected shape: {stored_spec[key]!r}",
+                        file=sys.stderr,
+                    )
+                    del stored_spec[key]
             stored_spec["source"] = "console"
             return stored_spec
         spec: dict = {"source": "derived"}
