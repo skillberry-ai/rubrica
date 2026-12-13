@@ -2045,6 +2045,22 @@ def _reseed_run(tmp_path, fake):
     return run, console, name, reseed
 
 
+def test_sends_members_is_the_one_test_for_a_fanout_or_a_followup():
+    """T-233: the plain-Run and chained-step model-mix checks share this test."""
+
+    def step(*recipe):
+        return pipeline.Step("s", "s", pipeline.FANOUT, recipe=list(recipe))
+
+    def follow(reseed, reject):
+        return step({"op": "followup", "reseed": reseed, "reject": reject, "round": 1})
+
+    assert jobs_mod._sends_members(step({"op": "fanout", "stage": "x", "ids": ["a"]}))
+    assert jobs_mod._sends_members(follow(["s1"], []))
+    assert jobs_mod._sends_members(follow([], ["s1"]))
+    assert not jobs_mod._sends_members(step({"op": "fanout", "stage": "x", "ids": []}))
+    assert not jobs_mod._sends_members(follow([], []))
+
+
 def test_a_followup_reseed_with_another_model_is_refused_before_any_dispatch(tmp_path, fake):
     """T-232: the followup's recipe has no fan-out op, so T-228's check missed it and
     a re-seed mixed a second model into instantiate and challenge."""

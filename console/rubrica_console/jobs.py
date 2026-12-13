@@ -215,8 +215,12 @@ def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
     return [sid for op in step.recipe if op["op"] == "followup" for sid in op.get(key) or []]
 
 
-def _followup_sends(step: pipeline.Step) -> bool:
-    """True when a followup step will dispatch members: a re-seed or a reject."""
+def _sends_members(step: pipeline.Step) -> bool:
+    """True when `step` will dispatch members: a fan-out with members left, or a
+    followup's re-seed or reject. The one test every model-mix check uses, so the
+    plain-Run check and the chained-step check cannot drift apart."""
+    if any(op["op"] == "fanout" and op["ids"] for op in step.recipe):
+        return True
     return bool(_followup_ids(step, "reseed") or _followup_ids(step, "reject"))
 
 
@@ -1028,7 +1032,7 @@ class Console:
         # A plain Run that sends members is refused here, before a job exists. A
         # repair is checked in `_run_recipe` instead, after its re-check: one whose
         # checks now pass dispatches nothing, so the request's model mixes nothing.
-        elif any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _followup_sends(step):
+        elif _sends_members(step):
             conflict = self._dispatch_conflict(name, step, opts)
             if conflict:
                 raise ConsoleError(conflict)
@@ -1247,11 +1251,7 @@ class Console:
             done = self._recheck(job, run, step, opts)
             if done is not None:
                 return done
-        if (
-            repair
-            or any(op["op"] == "fanout" and op["ids"] for op in step.recipe)
-            or _followup_sends(step)
-        ):
+        if repair or _sends_members(step):
             # Before the attempt is counted: refused, the repair is still unspent and
             # the step keeps its open findings. A chain's later steps never pass
             # `_check_runnable`, so a plain Run is checked here too -- a chained
@@ -1265,6 +1265,7 @@ class Console:
             not repair
             and step.stage
             and not step.members_done
+            # Fan-outs only, not `_sends_members`: a followup's members are on disk.
             and any(op["op"] == "fanout" and op["ids"] for op in step.recipe)
         ):
             # From scratch: no member of the stage is on disk, so what an earlier
@@ -1515,7 +1516,7 @@ class Console:
         # Recomputed after the re-seeds: a second `re-seed` is now a rejection.
         steps_now = pipeline.steps(run, self._state(job.run).ledger())
         follow = pipeline.find(steps_now, "followup")
-        reject = list(follow.recipe[0].get("reject") or []) if follow else []
+        reject = _followup_ids(follow, "reject") if follow else []
         if reject:
             # Checked again here, not only up front: a re-seed whose new verdict is
             # `re-seed` again becomes a reject only now, so the up-front check could
