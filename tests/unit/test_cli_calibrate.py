@@ -835,5 +835,203 @@ def test_an_older_verdict_that_cannot_be_removed_is_2_naming_it(tmp_path, capsys
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert f"could not remove the older verdict {out}" in captured.err
+    assert f"could not remove {out}: " in captured.err
     assert out.read_bytes() == before
+
+
+def test_an_older_verdict_is_removed_when_the_pack_is_not_a_directory(tmp_path, capsys):
+    """The removal comes before the --pack check, so a mistyped --pack leaves no verdict."""
+    d = _passed_once(tmp_path)
+    assert read_json(d / "calibration.json")["ok"] is True
+    capsys.readouterr()
+    code = _run(tmp_path / "no-pack", d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--pack {tmp_path / 'no-pack'} is not a directory" in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+def test_an_older_verdict_is_removed_when_the_task_dir_does_not_exist(tmp_path, capsys):
+    """An --out outside the task directory, so the removal can reach it."""
+    out = tmp_path / "verdict.json"
+    _passed_once(tmp_path, "--out", str(out))
+    assert read_json(out)["ok"] is True
+    capsys.readouterr()
+    code = _run(TOY_PACK, tmp_path / "no-task", "--out", str(out))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--task-dir {tmp_path / 'no-task'} is not a directory" in captured.err
+    assert not out.exists()
+
+
+def test_a_task_dir_that_is_a_file_is_2_and_names_no_older_verdict(tmp_path, capsys):
+    """The default --out is then under a file, where no older verdict can be.
+
+    So the removal goes on, and the --task-dir check names the real problem.
+    """
+    task_dir = _a_file(tmp_path)
+    code = _run(TOY_PACK, task_dir)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--task-dir {task_dir} is not a directory" in captured.err
+    assert "older verdict" not in captured.err
+    assert "could not remove" not in captured.err
+
+
+def test_a_blank_task_dir_removes_nothing_in_the_current_folder(tmp_path, capsys, monkeypatch):
+    """Blank flags are refused before the removal.
+
+    Path("") is the current folder, so the default --out would be the
+    calibration.json there, which is not this run's to remove.
+    """
+    monkeypatch.chdir(tmp_path)
+    kept = tmp_path / "calibration.json"
+    kept.write_text("keep\n", encoding="utf-8")
+    code = main(["calibrate", "--pack", str(TOY_PACK), "--task-dir", ""])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "--task-dir must not be empty or blank" in captured.err
+    assert kept.read_text(encoding="utf-8") == "keep\n"
+
+
+def test_an_out_in_a_folder_that_cannot_be_searched_is_2_and_claims_no_older_verdict(
+    tmp_path, capsys
+):
+    """No one can tell whether a verdict is there, so the message does not say one is."""
+    if _running_as_root:
+        pytest.skip(_ROOT_SKIP)
+    d = _task_dir(tmp_path)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    out = locked / "verdict.json"
+    locked.chmod(0o600)
+    try:
+        code = _run(TOY_PACK, d, "--out", str(out))
+    finally:
+        locked.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"could not remove {out}: " in captured.err
+    assert "older verdict" not in captured.err
+    assert list(locked.iterdir()) == []
+    assert not (d / "calibration.json").exists()
+
+
+# --- an --out in the pack directory ---------------------------------------------
+# The removal of an older verdict would delete a pack file, so an --out in the
+# pack directory is refused before it, by its path alone. The pack is a copy in
+# each test, so a run that does delete a file never touches the fixture.
+
+
+def _in_pack_absolute(root, name):
+    return str(root / name)
+
+
+def _in_pack_relative(root, name):
+    """Relative to tmp_path, the folder the test runs in."""
+    return f"pack/{name}"
+
+
+def _in_pack_with_dotdot(root, name):
+    return str(root / ".." / "pack" / name)
+
+
+def _in_pack_through_a_link(root, name):
+    """Through a symlink to the pack directory."""
+    link = root.parent / "link-to-pack"
+    link.symlink_to(root)
+    return str(link / name)
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [_in_pack_absolute, _in_pack_relative, _in_pack_with_dotdot, _in_pack_through_a_link],
+)
+def test_an_out_that_names_a_pack_file_is_refused_with_2(tmp_path, capsys, monkeypatch, spell):
+    """The pack file is left byte for byte as it was, and no verdict is written."""
+    root = copy_toy_pack(tmp_path / "pack")
+    d = _task_dir(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = (root / "target.json").read_bytes()
+    out = spell(root, "target.json")
+    code = _run(root, d, "--out", out)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert (root / "target.json").read_bytes() == before
+    assert not (d / "calibration.json").exists()
+
+
+def test_an_out_that_names_a_pack_file_in_another_case_is_refused_with_2(tmp_path, capsys):
+    """Where the file system ignores case, PACK/target.json is a file in the pack."""
+    root = copy_toy_pack(tmp_path / "pack")
+    if not (tmp_path / "PACK").exists():
+        pytest.skip("this file system tells PACK from pack")
+    d = _task_dir(tmp_path)
+    before = (root / "target.json").read_bytes()
+    out = str(tmp_path / "PACK" / "target.json")
+    code = _run(root, d, "--out", out)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert (root / "target.json").read_bytes() == before
+
+
+def test_an_out_that_names_a_new_file_in_the_pack_is_refused_with_2(tmp_path, capsys):
+    """Nothing is written: not the file, and not a verdict anywhere else."""
+    root = copy_toy_pack(tmp_path / "pack")
+    d = _task_dir(tmp_path)
+    before = sorted(path.name for path in root.iterdir())
+    out = root / "new.json"
+    code = _run(root, d, "--out", str(out))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert not out.exists()
+    assert sorted(path.name for path in root.iterdir()) == before
+    assert not (d / "calibration.json").exists()
+
+
+def test_an_out_that_is_the_pack_directory_is_refused_with_2(tmp_path, capsys):
+    root = copy_toy_pack(tmp_path / "pack")
+    d = _task_dir(tmp_path)
+    code = _run(root, d, "--out", str(root))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {root} names the --pack directory {root} or a path in it" in captured.err
+    assert (root / "target.json").is_file()
+
+
+def test_an_out_in_a_pack_that_does_not_exist_is_refused_with_2(tmp_path, capsys):
+    """The check reads only paths, so it does not need the pack to exist."""
+    d = _task_dir(tmp_path)
+    root = tmp_path / "no-pack"
+    out = root / "verdict.json"
+    code = _run(root, d, "--out", str(out))
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--out {out} names the --pack directory {root} or a path in it" in captured.err
+    assert not root.exists()
+
+
+def test_a_default_out_in_the_pack_directory_is_refused_with_2(tmp_path, capsys):
+    """A task directory inside the pack puts the default --out there too."""
+    root = copy_toy_pack(tmp_path / "pack")
+    d = _task_dir(root)
+    code = _run(root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    want = f"the default --out {d / 'calibration.json'} names the --pack directory {root}"
+    assert want in captured.err
+    assert not (d / "calibration.json").exists()

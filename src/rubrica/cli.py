@@ -364,8 +364,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--out",
         default=None,
         metavar="FILE",
-        help="where to write the verdict (default: <task-dir>/calibration.json); an existing "
-        "one must be a regular file, not a symlink",
+        help="where to write the verdict (default: <task-dir>/calibration.json); it must not "
+        "be in the --pack directory, and an existing one must be a regular file, not a symlink",
     )
 
     p_reconcile_seal = parsers["reconcile-seal"]
@@ -673,31 +673,48 @@ CALIBRATION = "calibration.json"
 def _calibrate(args: argparse.Namespace) -> int:
     """-> the exit code of `rubrica calibrate`, with the verdict path and the findings printed.
 
-    Every check that can refuse without running the gate comes first: the two
-    directories, then --out, then the pack, then the four task files. So a 2
-    costs no gate run, and writes nothing, and a 1 from a task file writes no
-    verdict. A verdict is written only when calibrate() ran, and then its path
-    is printed before the findings, on exit 0 and on exit 1 alike.
+    Every check that can refuse without running the gate comes first: the
+    blank flags, then --out, then the two directories, then the pack, then the
+    four task files. So a 2 costs no gate run, and writes nothing, and a 1 from
+    a task file writes no verdict. A verdict is written only when calibrate()
+    ran, and then its path is printed before the findings, on exit 0 and on
+    exit 1 alike.
 
-    An older verdict at --out is removed once --out has passed its checks,
-    before the pack or any task file is read. So a run that stops at the pack
-    or at a task file leaves no verdict to be read as this run's. This is the
-    pattern of suite/verify_artifacts.py's _verify, where a refusal after a
-    scored run was measured leaving the old score 1.0 in place. A removal that
-    fails is a 2 naming the file, since a verdict that cannot be removed must
-    not be trusted.
+    --out is checked by its path alone, so it needs no directory to exist: it
+    must not be a task file, must not be in the --pack directory, and must not
+    be anything but a regular file. Then an older verdict at --out is removed,
+    before the directories are checked and before the pack or any task file is
+    read. So every later refusal, a mistyped --pack included, leaves no verdict
+    to be read as this run's. This is the pattern of suite/verify_artifacts.py's
+    _verify, where a refusal after a scored run was measured leaving the old
+    score 1.0 in place. A parent of --out that does not exist or is a file
+    cannot hold an older verdict, so the run goes on to the checks that name
+    the real problem. Any other failed removal is a 2 naming the file, since a
+    verdict that cannot be removed must not be trusted. That message does not
+    say a verdict is there: when the parent cannot be searched, no one can tell.
     """
-    pack_dir = _directory(args.pack, "--pack")
-    task_dir = _directory(args.task_dir, "--task-dir")
+    # Blank first: Path("") is the current folder, so a blank --task-dir would
+    # make the default --out the calibration.json there, and the removal below
+    # would delete it.
+    _refuse_blank("--pack", args.pack)
+    _refuse_blank("--task-dir", args.task_dir)
     _refuse_blank("--out", args.out)
-    out = Path(args.out) if args.out is not None else task_dir / CALIBRATION
-    _refuse_task_file(args.out, out, task_dir)
+    out = Path(args.out) if args.out is not None else Path(args.task_dir) / CALIBRATION
+    _refuse_task_file(args.out, out, Path(args.task_dir))
+    _refuse_in_pack(args.out, out, args.pack)
     _refuse_irregular(out)
     try:
         out.unlink(missing_ok=True)
+    except NotADirectoryError:
+        # A parent of --out is a file, so no older verdict can be there.
+        # missing_ok covers a parent that does not exist, for the same reason.
+        # The checks below then name the real problem.
+        pass
     except OSError as exc:
-        print(f"error: could not remove the older verdict {out}: {exc}", file=sys.stderr)
+        print(f"error: could not remove {out}: {exc}", file=sys.stderr)
         return USAGE
+    pack_dir = _directory(args.pack, "--pack")
+    task_dir = _directory(args.task_dir, "--task-dir")
     pack = load_pack(pack_dir)
     docs, problems = _read_task(task_dir)
     if problems:
@@ -760,6 +777,40 @@ def _refuse_task_file(raw: str | None, out: Path, task_dir: Path) -> None:
             )
 
 
+def _refuse_in_pack(raw: str | None, out: Path, pack: str) -> None:
+    """Raise a UsageError when `out` is the `pack` directory or a path in it.
+
+    No verdict belongs in a pack, and the removal of an older verdict comes
+    before the pack is read. Measured before this check: `--out
+    <pack>/target.json` deleted target.json, and the run then exited 2 with
+    "has no target.json", which hides the cause. The pattern of
+    suite/verify_artifacts.py's _input_clashes, which refuses an --out that
+    names any input.
+
+    Only paths are compared, so the check works when --pack does not exist:
+    both paths are resolved, every symlink and `..` with them. Where a folder on
+    the way to `out` and the pack both exist, samefile also catches a spelling
+    of the pack that differs only in case, on a file system that ignores case.
+    """
+    target = Path(os.path.realpath(out))
+    root = Path(os.path.realpath(pack))
+    inside = target == root or root in target.parents
+    if not inside:
+        for folder in (target, *target.parents):
+            try:
+                inside = os.path.samefile(folder, pack)
+            except OSError:
+                continue
+            if inside:
+                break
+    if inside:
+        named = f"--out {raw}" if raw is not None else f"the default --out {out}"
+        raise UsageError(
+            f"{named} names the --pack directory {pack} or a path in it, "
+            "so the verdict does not go there"
+        )
+
+
 def _refuse_irregular(out: Path) -> None:
     """Raise a UsageError when `out` exists and is not a regular file.
 
@@ -775,7 +826,9 @@ def _refuse_irregular(out: Path) -> None:
 
     An `out` that lstat cannot read at all (a parent that is a file, or one this
     user cannot search) passes here. The removal of an older verdict, which
-    comes next, then fails on it, and that is a 2 as well.
+    comes next, fails on a parent this user cannot search, and that is a 2 as
+    well. A parent that is a file cannot hold a verdict, so the run goes on, and
+    a later check or the write refuses it, also with a 2.
     """
     try:
         mode = os.lstat(out).st_mode
@@ -1286,9 +1339,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(run.task_dir(sid))
             return _report(findings)
 
-        # No catch of its own but the write's, on emit's model: the shared except
-        # below maps a blank or missing directory, a PackError and an unreadable
-        # task file to 2, and every finding is a 1.
+        # No catch of its own but the removal's and the write's, on emit's model:
+        # the shared except below maps a blank or missing directory, a refused
+        # --out, a PackError and an unreadable task file to 2, and every finding
+        # is a 1.
         if args.command == "calibrate":
             return _calibrate(args)
 

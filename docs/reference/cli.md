@@ -354,27 +354,31 @@ task yet.
 | A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
+| An `--out` that is the `--pack` directory or a path in it, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the pack directory. Nothing is written or removed, so the pack stays as it was. This holds when `--pack` does not exist, and for the default `--out` when the task directory is in the pack: then name an `--out` outside the pack. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
-| An older verdict at `--out` that cannot be removed | 2, naming the file. The gate does not run. |
+| An `--out` that cannot be removed: a file there that this user cannot delete, or a folder on the way that this user cannot search | 2, naming the file. The gate does not run. |
 
-The two directories, `--out`, the pack and the task files are checked before
-the gate runs. Only an `--out` that cannot be written is found after the gate,
-when the verdict is written. All four task files are read before any finding
-is printed, so one repair can fix every file at once. The findings are sorted
-by file, then by pointer, then by layer, and then by message. Each finding is
-printed on one line: every run of whitespace in its message, newlines
-included, becomes one space. A pack's exception text can hold a newline, and
-the verdict keeps that text as it was.
+`--out`, the two directories, the pack and the task files are checked before
+the gate runs, in that order. Only an `--out` that cannot be written is found
+after the gate, when the verdict is written. All four task files are read
+before any finding is printed, so one repair can fix every file at once. The
+findings are sorted by file, then by pointer, then by layer, and then by
+message. Each finding is printed on one line: every run of whitespace in its
+message, newlines included, becomes one space. A pack's exception text can
+hold a newline, and the verdict keeps that text as it was.
 
 The verdict is written to a temporary file beside `--out` and then moved into
 place, so a reader finds a whole verdict or none. A symlink at `--out` is
 refused even when it points to a regular file, so neither the link nor its
-target is changed. Once `--out` passes its checks, an older verdict there is
-removed, before the pack or any task file is read. So a run that stops at the
-pack or at a task file leaves no verdict. A run that is refused for its flags,
-such as a `--pack` that is not a directory, stops before that, and it leaves
-an older verdict in place. So read the exit code, not the file, to learn
-whether this run passed.
+target is changed. `--out` is checked by its path alone, so it needs no
+directory to exist. Once it passes, an older verdict there is removed, before
+`--pack` and `--task-dir` are checked and before the pack or any task file is
+read. So a run that is refused after that, for example for a `--pack` that is
+not a directory, leaves no verdict. Only a run refused for the flags
+themselves stops before the removal and leaves an older verdict in place: a
+blank flag, an `--outcome-class` that is not one of the three, or a refused
+`--out`. So read the exit code, not the file, to learn whether this run
+passed.
 
 The pack is code. `calibrate` runs it in the `calibrate` process, with your
 rights. Name only a pack that a person has reviewed; see
