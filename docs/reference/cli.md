@@ -146,8 +146,9 @@ writes anything, and it imports none of the pack's modules. It makes the checks
 only pack files and, at most, a `__pycache__`, which is not copied. A pack that
 fails a check is exit 2, naming the file at fault: a required file that is
 missing, a pack file that is not a regular file (a FIFO, a directory, or a
-device), a `target.json` that is not JSON or that a check refuses, or an entry
-that is not a pack file. On `--input` nothing is minted; on `--run` the run is
+device), a `target.json` that is not JSON or that a check refuses (one that
+nests too deep for the checks to walk included), or an entry that is not a pack
+file. On `--input` nothing is minted; on `--run` the run is
 left as it was. A run that already holds a `00-pack/` is exit 2 on
 `--run --pack` too, and the directory is left alone. Intake reads each pack file
 as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
@@ -283,6 +284,11 @@ other entry there is named in a finding and never read. It is exit 2 and not a
 finding because intake made `00-pack/` from a pack a person named, and no stage
 writes there, so no re-dispatch can repair it. check-refs refuses such a file
 before it reads it, so a FIFO that no process writes to cannot hang the command.
+
+A `00-pack/target.json`, `task.json` or `reference_*.json` that parses but nests
+too deep for the checks to walk is one finding on that file (`<name> nests
+deeper than the checks can read`), never an exception. `gate-brief` and
+`run-summary` read that `target.json` too, and still exit 0 on such a run.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose

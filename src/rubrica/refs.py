@@ -2415,11 +2415,13 @@ def run_pack_target(run: RunPaths) -> dict | None:
     manifest = read_json_or_none(run.manifest, quiet=True)
     if not isinstance(manifest, dict) or not isinstance(manifest.get("pack"), dict):
         return None
+    # The checks sit inside the catch too, as a backstop: pack.target_problems
+    # never raises, and a target it missed must still not raise out of here.
     try:
         target = _pack_copy_target(run)
+        if not isinstance(target, dict) or pack.target_problems(target):
+            return None
     except Exception:  # deliberate: it never raises, as the docstring says
-        return None
-    if not isinstance(target, dict) or pack.target_problems(target):
         return None
     return target
 
@@ -5813,7 +5815,8 @@ def _check_artifact_instance(
     target pack, so it is skipped when `target` is None: check_pack and
     check_world_model already report a run whose pack is missing or not usable.
     A file that is not parseable JSON is check_readable's finding, and is skipped
-    here; one that cannot be read at all still raises, for cli.py's exit 2.
+    here; one that cannot be read at all still raises, for cli.py's exit 2. One
+    that parses but nests too deep for the checks to walk is one finding on it.
 
     A task that the verifier accepts is then held to check-refs' own rules
     (_artifact_task_problems): its selectors' types, its grounded literals and
@@ -5860,22 +5863,39 @@ def _check_artifact_instance(
         payload = _read_file(path)
         if payload is UNSET:
             continue
-        if path == run.artifact_task(sid):
-            problems = va.task_problems(payload, target)
-            out.extend(Finding(path, "refs", "", p) for p in problems)
-            # check-refs' own rules walk the task, so they wait for a task whose
-            # shape the verifier accepts.
-            if not problems:
-                out.extend(
-                    Finding(path, "refs", pointer, message)
-                    for pointer, message in _artifact_task_problems(payload, seed, target)
-                )
-            continue
-        out.extend(Finding(path, "refs", "", p) for p in va.graph_problems(payload, target))
-        out.extend(
-            Finding(path, "refs", pointer, message)
-            for pointer, message in _input_type_records(payload, target)
-        )
+        # The verifier walks a selector's reached_by and a record's fields
+        # recursively, and so does _task_walk, so a file json.loads still reads
+        # (a list 3,000 deep, a reached_by 1,200 deep) can raise RecursionError.
+        # It is one finding on that file, and the rest of the run is checked.
+        try:
+            if path == run.artifact_task(sid):
+                found = _artifact_task_findings(path, payload, seed, target)
+            else:
+                found = _reference_findings(path, payload, target)
+        except RecursionError:
+            found = [Finding(path, "refs", "", pack.too_deep(path.name))]
+        out.extend(found)
+
+
+def _artifact_task_findings(path: Path, task: Any, seed: Any, target: dict) -> list[Finding]:
+    """-> the findings on an artifact instance's task.json: the verifier's, then check-refs'."""
+    problems = va.task_problems(task, target)
+    if problems:
+        # check-refs' own rules walk the task, so they wait for a task whose
+        # shape the verifier accepts.
+        return [Finding(path, "refs", "", p) for p in problems]
+    return [
+        Finding(path, "refs", pointer, message)
+        for pointer, message in _artifact_task_problems(task, seed, target)
+    ]
+
+
+def _reference_findings(path: Path, graph: Any, target: dict) -> list[Finding]:
+    """-> the findings on one reference: the verifier's, then the output-types rule."""
+    return [Finding(path, "refs", "", p) for p in va.graph_problems(graph, target)] + [
+        Finding(path, "refs", pointer, message)
+        for pointer, message in _input_type_records(graph, target)
+    ]
 
 
 def _read_file(path: Path) -> Any:

@@ -27,6 +27,7 @@ services part: the seal reads it only when it exists.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -594,3 +595,39 @@ def build_toy_artifact_run(runs_dir: Path, *, upto: str | None = None) -> RunPat
     for sid in ARTIFACT_SIDS:
         write_json(run.verdict(sid), toy_artifact_verdict(sid))
     return run
+
+
+# -- hand edits that a check which "never raises" must survive ---------------------
+# Each writes its JSON as text: json.dumps with an indent walks a value in Python,
+# so it would raise RecursionError before the file was written.
+
+# Deep enough that a recursive walk in Python raises RecursionError, and shallow
+# enough that json.loads still reads the file, so the run stays readable.
+DEEP = 3000
+# A reached_by is two objects deep ({"reached_by": {"from": ...}}), so this is
+# 2,400 levels of JSON: the depth the verifier's own test raises RecursionError on.
+DEEP_REACHED_BY = 1200
+_MARK = "__nested_here__"
+
+
+def nest_deeply(path: Path, *keys: str | int, depth: int = DEEP) -> None:
+    """Replace the value at `keys` in the JSON file at `path` with a list `depth` deep."""
+    document = read_json(path)
+    node = document
+    for key in keys[:-1]:
+        node = node[key]
+    node[keys[-1]] = _MARK
+    deep = "[" * depth + "1" + "]" * depth
+    path.write_text(json.dumps(document).replace(f'"{_MARK}"', deep, 1), encoding="utf-8")
+
+
+def nest_reached_by(path: Path, *, depth: int = DEEP_REACHED_BY) -> None:
+    """Nest the first empty selector of the task at `path` `depth` reached_by deep.
+
+    The toy task's `r-areas` has the empty selector, so a task nested this way
+    has the same assertions, and only its shape is too deep to walk.
+    """
+    text = json.dumps(read_json(path))
+    assert '"select": {}' in text, "fixture-cannot-reach: the task has no empty selector"
+    by = '{"reached_by": {"from": ' * depth + "{}" + ', "via": ["needs"]}}' * depth
+    path.write_text(text.replace('"select": {}', f'"select": {by}', 1), encoding="utf-8")

@@ -28,6 +28,7 @@ from rubrica.pack import (
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_artifact
 from tests.artifact_graphs import TARGET, TOY_PACK, copy_toy_pack, graph, item, rec
+from tests.toy_artifact import nest_deeply
 
 SEED = {
     "schema_version": "0.1",
@@ -422,6 +423,23 @@ def test_target_problems_is_what_read_pack_target_refuses(tmp_path, change):
 
 def test_target_problems_does_not_raise_on_a_target_that_is_not_an_object():
     assert target_problems(["not", "a", "target"]) == ["the target is a list, not an object"]
+
+
+def test_target_problems_does_not_raise_on_a_target_nested_too_deep(tmp_path):
+    """The verifier walks `enums` recursively, looking for a non-finite number. A
+    target that json.loads still reads but whose enums nest deeper than Python's
+    recursion limit gets one problem, not a RecursionError: check-refs, the seal
+    and the reports read the run's copy, and intake gives the problem with
+    target.json's path."""
+    root = copy_toy_pack(tmp_path / "pack")
+    nest_deeply(root / "target.json", "artifact_types", "item", "enums", "kind")
+    target = json.loads((root / "target.json").read_text(encoding="utf-8"))
+    assert target_problems(target) == ["target.json nests deeper than the checks can read"]
+    with pytest.raises(PackError) as raised:
+        read_pack_target(root)
+    assert str(raised.value) == (
+        f"{root / 'target.json'}: target.json nests deeper than the checks can read"
+    )
 
 
 @pytest.mark.parametrize("read", [load_pack, read_pack_target])

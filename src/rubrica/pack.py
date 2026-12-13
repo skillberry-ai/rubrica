@@ -183,12 +183,14 @@ def _read_target(path: Path) -> dict:
     """-> target.json, held to target_problems, single_valued_edges and the pack's own keys.
 
     A target.json nested too deeply is a PackError too, whether json.loads
-    cannot read it or the verifier cannot walk it. Measured on Python 3.13
+    cannot read it or the checks cannot walk it. Measured on Python 3.13
     through `rubrica calibrate`, before either catch: a document nested
     100,000 deep made json.loads raise RecursionError, and a list nested
-    2,000 deep in an enum loaded but made target_problems raise it. Each got
-    out of load_pack, and the catch-all printed an [internal] line, exit 1,
-    where a pack that does not load is a 2.
+    2,000 deep in an enum loaded but made the verifier's target_problems raise
+    it. Each got out of load_pack, and the catch-all printed an [internal]
+    line, exit 1, where a pack that does not load is a 2. The first is caught
+    here, around json.loads. The second is the one too_deep problem that
+    target_problems gives, since it never raises.
     """
     data = _read_regular(path)
     try:
@@ -200,15 +202,15 @@ def _read_target(path: Path) -> dict:
         # json decoder raises it, not JSONDecodeError, for a document nested past its
         # limit, and it is no ValueError.
         raise PackError(f"{path} is not parseable JSON: {exc}") from exc
-    try:
-        problems = target_problems(target)
-    except RecursionError as exc:
-        # The verifier walks each enum's values to find a non-finite number, and
-        # json.loads reads a list nested deeper than that walk can go.
-        raise PackError(f"{path} is nested too deeply to check: {exc}") from exc
+    problems = target_problems(target)
     if problems:
         raise PackError(f"{path}: {'; '.join(problems)}")
     return target
+
+
+def too_deep(name: str) -> str:
+    """-> the problem for a JSON file that parses but nests too deep for a check to walk."""
+    return f"{name} nests deeper than the checks can read"
 
 
 def target_problems(target: object) -> list[str]:
@@ -219,7 +221,21 @@ def target_problems(target: object) -> list[str]:
     check and target_extension_problems. The later checks read the target the
     earlier ones accepted. It never raises, so check-refs can hold the run's copy
     of a pack to the same checks that intake made.
+
+    A target that nests deeper than Python's recursion limit gets one problem,
+    too_deep("target.json"). json.loads reads a list 3,000 deep, but the
+    verifier walks `enums` recursively, so such a target raised RecursionError
+    out of check-refs, gate-brief, run-summary and intake. The verifier is not
+    changed: it must stay a file that imports nothing of rubrica's, and its own
+    main() already turns any exception into an exit 2.
     """
+    try:
+        return _target_problems(target)
+    except RecursionError:
+        return [too_deep("target.json")]
+
+
+def _target_problems(target: object) -> list[str]:
     problems = va.target_problems(target)
     if problems:
         return problems

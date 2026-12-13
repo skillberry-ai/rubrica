@@ -21,6 +21,7 @@ from rubrica.pack import OPTIONAL_FILES, PACK_FILES, PackError, read_pack_target
 from rubrica.paths import RunPaths
 from rubrica.validate import schema_dir, validate_stage
 from tests.artifact_graphs import TOY_PACK, copy_toy_pack
+from tests.toy_artifact import nest_deeply
 from tests.unit.test_admit import _surveyed_and_triaged
 from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
 
@@ -116,6 +117,25 @@ def test_intake_refuses_a_bad_pack_and_leaves_no_run(tmp_path, capsys, breakage,
     assert captured.out == ""
     assert captured.err.startswith("error: ")
     assert named in captured.err
+    assert list(runs_dir.iterdir()) == []
+
+
+def test_intake_refuses_a_target_nested_too_deep_by_name(tmp_path, capsys):
+    """Exit 2 with one message on target.json. Measured before: the cli backstop's
+    exit 2, "intake --input raised RecursionError", and a traceback."""
+    pack = copy_toy_pack(tmp_path / "pack")
+    nest_deeply(pack / "target.json", "artifact_types", "item", "enums", "kind")
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+
+    code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(pack)))
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert captured.err == (
+        f"error: {pack / 'target.json'}: target.json nests deeper than the checks can read\n"
+    )
     assert list(runs_dir.iterdir()) == []
 
 

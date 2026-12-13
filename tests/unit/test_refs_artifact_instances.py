@@ -32,7 +32,12 @@ from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_stage
 from tests.builders import minimal_artifact_task, minimal_expected
 from tests.toy import build_toy_run
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    build_toy_artifact_run,
+    nest_deeply,
+    nest_reached_by,
+)
 from tests.unit.test_refs_states import SID, build_state
 
 _running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -178,6 +183,54 @@ def test_a_reference_record_of_an_input_type_is_a_finding(tmp_path):
     ]
     assert "input type" in findings[0].message
     assert "item, summary" in findings[0].message
+
+
+def _deep_task(run):
+    nest_reached_by(run.artifact_task(PLAN))
+    return run.artifact_task(PLAN)
+
+
+def _deep_reference(run):
+    nest_deeply(run.reference_a(PLAN), "records", 0, "fields", "name")
+    return run.reference_a(PLAN)
+
+
+@pytest.mark.parametrize("edit", [_deep_task, _deep_reference], ids=["task", "reference"])
+def test_a_file_nested_too_deep_is_one_finding_that_names_it(tmp_path, capsys, edit):
+    """json.loads reads the file, and the verifier's recursive walk of it (a
+    selector's reached_by, a record's fields) raises RecursionError. That is one
+    finding on the file, and the rest of the run is still checked. Measured
+    before: check-refs exited 1 with one [internal] line, naming no file."""
+    run = _run(tmp_path)
+    path = edit(run)
+    assert _rows(check_all(run)) == [
+        (path, "refs", "", f"{path.name} nests deeper than the checks can read")
+    ]
+    assert main(["check-refs", "--run", str(run.root)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == f"[refs] {path}: {path.name} nests deeper than the checks can read\n"
+    assert "Traceback" not in captured.err
+
+
+def test_a_task_too_deep_for_check_refs_own_walk_is_one_finding(tmp_path, monkeypatch):
+    """A backstop for check-refs' own walk of a task the verifier accepted
+    (_task_walk, which recurses into each reached_by), made to raise here."""
+    run = _run(tmp_path)
+
+    def raising(task, seed, target):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("rubrica.refs._artifact_task_problems", raising)
+    path = run.artifact_task(PLAN)
+    assert _rows(check_all(run)) == [
+        (path, "refs", "", "task.json nests deeper than the checks can read"),
+        (
+            run.artifact_task("scn-quiet"),
+            "refs",
+            "",
+            "task.json nests deeper than the checks can read",
+        ),
+    ]
 
 
 def test_without_a_usable_pack_only_the_pack_is_reported(tmp_path):

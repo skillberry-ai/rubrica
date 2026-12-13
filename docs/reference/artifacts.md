@@ -1241,7 +1241,9 @@ verifier's message. A task that those rules accept must then have every
 literal grounded in the seed or in the pack, as
 [the verifier's inputs](#the-artifact-verifiers-inputs) describe. When the
 run's pack is missing or not usable, the task is not checked, and the pack's
-own finding says why.
+own finding says why. A `task.json` that parses but nests too deep for these
+checks to walk, such as a `reached_by` 1,200 deep, is one finding on it
+(`task.json nests deeper than the checks can read`), not an exception.
 
 ## `reference`
 
@@ -1264,7 +1266,9 @@ with the verifier's message on each finding. It adds one rule of its own: a
 record's `type` must be an output type of the pack. The verifier accepts a
 record of any artifact type the target names, an input type included, but a
 reference is a plan the target writes, and the target writes only its output
-types.
+types. A reference that parses but nests too deep for these checks to walk is
+one finding on it (`reference_a.json nests deeper than the checks can read`),
+not an exception.
 
 ## `verdict`
 
@@ -1594,9 +1598,10 @@ would describe a plan that the target's format cannot write.
 `load_pack` refuses a pack with a `PackError` that names the file at fault:
 a directory it cannot read, a required file that is missing, a pack file that
 is not a regular file (a FIFO, a directory or a device), a `target.json`
-that is not JSON or that the verifier's `target_problems` refuses, a
-`target.json` nested too deeply to parse or to check, a
-`single_valued_edges` that is not a list of edge kinds, a `role`, `records` or
+that is not JSON or is nested too deeply to parse, that nests too deep for
+the checks to walk (`target.json nests deeper than the checks can read`), or
+that the verifier's `target_problems` refuses, a `single_valued_edges` that is
+not a list of edge kinds, a `role`, `records` or
 `values` that breaks a rule above (`pack.target_extension_problems`), a module
 that raises when it is imported or is nested too deeply to compile, or a module
 that lacks one of its functions. `calibrate` exits 2 on each of them. A raise at

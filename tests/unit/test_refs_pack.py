@@ -21,7 +21,7 @@ from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_pack, run_pack_target
 from tests.artifact_graphs import TOY_PACK
-from tests.toy_artifact import build_toy_artifact_run
+from tests.toy_artifact import build_toy_artifact_run, nest_deeply
 from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
 
 NOW = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
@@ -102,6 +102,15 @@ def _bad_contract(run):
     return run.pack_target, "contract"
 
 
+def _too_deep(run):
+    """enums nested deeper than the verifier's recursive walk can read, rehashed."""
+    nest_deeply(run.pack_target, "artifact_types", "item", "enums", "kind")
+    manifest = read_json(run.manifest)
+    manifest["pack"]["files"]["target.json"] = sha256_of(run.pack_target)
+    write_json(run.manifest, manifest)
+    return run.pack_target, "target.json nests deeper than the checks can read"
+
+
 @pytest.mark.parametrize(
     "breakage",
     [
@@ -113,6 +122,7 @@ def _bad_contract(run):
         _bad_role,
         _bad_single_valued_edges,
         _bad_contract,
+        _too_deep,
     ],
 )
 def test_check_pack(tmp_path, breakage):
@@ -239,7 +249,7 @@ def test_run_pack_target(tmp_path):
     broken.pack_target.write_text("{", encoding="utf-8")
     assert run_pack_target(broken) is None
 
-    for breakage in (_bad_role, _bad_single_valued_edges, _bad_contract):
+    for breakage in (_bad_role, _bad_single_valued_edges, _bad_contract, _too_deep):
         failing = _run(tmp_path / breakage.__name__)
         breakage(failing)
         assert run_pack_target(failing) is None, breakage.__name__
@@ -257,3 +267,44 @@ def test_run_pack_target_never_raises(tmp_path):
     assert run_pack_target(run) is None
     run.manifest.unlink()
     assert run_pack_target(run) is None
+
+
+def test_run_pack_target_never_raises_when_the_target_checks_raise(tmp_path, monkeypatch):
+    """A backstop: the checks of the target sit inside the same catch as the read,
+    so a check that raises (here, made to) gives None, not an exception."""
+    run = _run(tmp_path)
+
+    def raising(target):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("rubrica.pack.target_problems", raising)
+    assert run_pack_target(run) is None
+
+
+def test_a_target_nested_too_deep_is_a_finding_and_the_reports_exit_clean(tmp_path, capsys):
+    """check-refs exits 1 with a line on 00-pack/target.json; gate-brief --gate 2
+    and run-summary exit 0 on the readable run. Measured before: each exited 1
+    with one [internal] RecursionError line, and a traceback on stderr."""
+    run = build_toy_artifact_run(tmp_path / "runs")
+    _too_deep(run)
+
+    assert main(["check-refs", "--run", str(run.root)]) == 1
+    captured = capsys.readouterr()
+    assert "[internal]" not in captured.out
+    assert "Traceback" not in captured.err
+    lines = captured.out.splitlines()
+    assert f"[refs] {run.pack_target}: target.json nests deeper than the checks can read; " in (
+        "\n".join(lines)
+    )
+
+    assert main(["gate-brief", "--run", str(run.root), "--gate", "2"]) == 0
+    captured = capsys.readouterr()
+    assert "[internal]" not in captured.out
+    assert "Traceback" not in captured.err
+
+    page = tmp_path / "summary.html"
+    assert main(["run-summary", "--run", str(run.root), "-o", str(page)]) == 0
+    captured = capsys.readouterr()
+    assert "[internal]" not in captured.out
+    assert "Traceback" not in captured.err
+    assert page.is_file()
