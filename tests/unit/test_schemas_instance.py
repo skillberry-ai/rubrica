@@ -9,6 +9,7 @@ from tests.builders import (
     minimal_manifest,
     minimal_scenarios,
     minimal_seed,
+    minimal_suite_expected,
     minimal_verdict,
 )
 from tests.toy import toy_world_model
@@ -174,6 +175,74 @@ def test_the_flags_enum_holds_both_difficulty_directions_and_nothing_else(tmp_pa
         "one ordering would let the contradiction through half the time"
     )
     assert _findings(tmp_path, "verdict", minimal_verdict(flags=["difficulty_understated"] * 2))
+
+
+def _judge_check(**over):
+    entry = {
+        "assertion_index": 1,
+        "decidable": True,
+        "reference_satisfies": True,
+        "blind_answer_satisfies": True,
+        "trap_fails": True,
+        "note": "states OPS-114; the OPS-141 answer fails it",
+    }
+    entry.update(over)
+    return entry
+
+
+def test_a_verdict_may_carry_judge_checks_and_need_not(tmp_path):
+    """Optional, so every verdict written before llm_judge existed stays valid."""
+    assert _findings(tmp_path, "verdict", minimal_verdict()) == []
+    payload = minimal_verdict(judge_checks=[_judge_check()])
+    assert _findings(tmp_path, "verdict", payload) == []
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "assertion_index",
+        "decidable",
+        "reference_satisfies",
+        "blind_answer_satisfies",
+        "trap_fails",
+        "note",
+    ],
+)
+def test_a_judge_check_entry_requires_every_field(tmp_path, missing):
+    """A check left out is not a check passed: an entry without `trap_fails`
+    would let a criterion every answer satisfies through as if it discriminated."""
+    entry = _judge_check()
+    del entry[missing]
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[entry]))
+
+
+def test_a_judge_check_entry_is_closed_and_its_index_non_negative(tmp_path):
+    extra = _judge_check(criterion="restated")
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[extra]))
+    negative = _judge_check(assertion_index=-1)
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[negative]))
+    empty_note = _judge_check(note="")
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=[empty_note]))
+
+
+@pytest.mark.parametrize(
+    "check", ["decidable", "reference_satisfies", "blind_answer_satisfies", "trap_fails"]
+)
+def test_a_failed_judge_check_forbids_accept(tmp_path, check):
+    """The skill's rule, held structurally: one `false` among the four booleans
+    is a criterion that will mis-score agents, so the verdict cannot be `accept`.
+
+    Structural in the same register as the `alternative_answers` condition --
+    it constrains this document's own fields against each other and appeals to
+    no other artifact. Each boolean is tested alone, and the failing entry sits
+    *second* in the array, so a `contains` that only looked at the first item
+    would go red here.
+    """
+    entries = [_judge_check(assertion_index=0), _judge_check(**{check: False})]
+    assert _findings(tmp_path, "verdict", minimal_verdict(judge_checks=entries))
+    for verdict in ("re-seed", "reject"):
+        payload = minimal_verdict(verdict=verdict, judge_checks=entries)
+        assert _findings(tmp_path, "verdict", payload) == [], verdict
 
 
 # -- world model: claims on the three child element defs (the read-coverage variance) --
@@ -379,3 +448,81 @@ def test_the_canonical_created_utc_is_accepted(tmp_path):
     path = tmp_path / "manifest.json"
     write_json(path, minimal_manifest(created_utc="2026-08-06T12:00:00Z"))
     assert validate_artifact(path, "manifest") == []
+
+
+def _judge_expected(**over):
+    judge = {
+        "kind": "llm_judge",
+        "target": "status",
+        "value": "States 401.",
+        "rationale": "r",
+        "grounded_in": {"seed_pointer": "/collections/jobs/0"},
+    }
+    judge.update(over)
+    payload = minimal_expected()
+    payload["assertions"] = [judge, payload["assertions"][1]]
+    return payload
+
+
+def test_an_llm_judge_assertion_validates_with_target_and_grounding(tmp_path):
+    assert _findings(tmp_path, "expected", _judge_expected()) == []
+
+
+def test_an_llm_judge_assertion_without_target_is_rejected(tmp_path):
+    payload = _judge_expected()
+    del payload["assertions"][0]["target"]
+    assert _findings(tmp_path, "expected", payload)
+
+
+def test_an_llm_judge_assertion_with_a_capability_id_is_rejected(tmp_path):
+    assert _findings(tmp_path, "expected", _judge_expected(capability_id="cap-find-jobs"))
+
+
+def test_an_llm_judge_assertion_without_grounding_is_rejected(tmp_path):
+    payload = _judge_expected()
+    del payload["assertions"][0]["grounded_in"]
+    assert _findings(tmp_path, "expected", payload)
+
+
+def test_a_suite_contract_validates_an_llm_judge_assertion_and_a_question(tmp_path):
+    payload = minimal_suite_expected(question="What failed?")
+    payload["assertions"][0] = {
+        "id": "a0",
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "States that job 90420 failed.",
+        "rationale": "r",
+    }
+    assert _findings(tmp_path, "suite-expected", payload) == []
+    payload["question"] = ""
+    assert _findings(tmp_path, "suite-expected", payload)
+
+
+# -- the judging block: one $defs/judging, referenced by three schemas -------------
+_BAD_JUDGING = [
+    {},
+    {"llm_judge": "true"},
+    {"llm_judge": 1},
+    {"llm_judge": True, "extra": 1},
+    [True],
+    True,
+]
+
+
+def _with_judging(kind, block):
+    payload = minimal_expected() if kind == "expected" else toy_world_model()
+    return {**payload, "judging": block}
+
+
+@pytest.mark.parametrize("kind", ["expected", "world-model"])
+@pytest.mark.parametrize("block", [{"llm_judge": True}, {"llm_judge": False}])
+def test_a_well_formed_judging_block_is_valid(tmp_path, kind, block):
+    assert _findings(tmp_path, kind, _with_judging(kind, block)) == []
+
+
+@pytest.mark.parametrize("kind", ["expected", "world-model"])
+@pytest.mark.parametrize("block", _BAD_JUDGING, ids=repr)
+def test_a_malformed_judging_block_is_a_layer_1_finding(tmp_path, kind, block):
+    findings = _findings(tmp_path, kind, _with_judging(kind, block))
+    assert findings, f"{kind} accepted judging={block!r}"
+    assert any("judging" in f.pointer for f in findings), [f.pointer for f in findings]
