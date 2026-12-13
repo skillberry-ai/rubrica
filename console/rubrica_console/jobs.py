@@ -265,7 +265,7 @@ class Job:
         # Records saved by older versions still carry the two findings keys.
         for key in ("cost", "findings", "findings_total"):
             data.pop(key, None)
-        entries = [Entry(**e) for e in data.pop("entries", [])]
+        entries = [_entry(e) for e in data.pop("entries", [])]
         members = {}
         for m in data.pop("members", []):
             member = _member(m)
@@ -363,7 +363,93 @@ def _member(data: object) -> Member:
     exit_code = data.get("exit")
     if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
         raise ValueError(f"member {data['id']} has an exit that is not an integer: {exit_code!r}")
+    # A number `log` once loaded fine and then raised TypeError in `server._log`,
+    # so the job's log view was a 500 (T-191).
+    status = data.get("status", QUEUED)
+    if not isinstance(status, str) or status not in _JOB_STATUSES:
+        raise ValueError(f"member {data['id']} has a status that is not known: {status!r}")
+    for key in ("log", "last", "error"):
+        if key in data and not isinstance(data[key], str):
+            raise ValueError(f"member {data['id']} has a {key} that is not a string: {data[key]!r}")
+    turns = data.get("turns", 0)
+    if isinstance(turns, bool) or not isinstance(turns, int):
+        raise ValueError(f"member {data['id']} has turns that are not an integer: {turns!r}")
     return Member(**data)
+
+
+def _entry(data: dict) -> Entry:
+    """One entry record, or a ValueError naming its first wrong-typed field.
+
+    `Entry(**e)` once took any value, so a number `log` loaded and then made
+    `server._log` raise (T-191). A non-object entry is refused by `_check_job_fields`.
+    """
+    if not isinstance(data.get("label"), str):
+        raise ValueError(f"an entry has a label that is not a string: {data.get('label')!r}")
+    label = data["label"]
+    status = data.get("status", RUNNING)
+    if not isinstance(status, str) or status not in _JOB_STATUSES:
+        raise ValueError(f"entry {label!r} has a status that is not known: {status!r}")
+    if "log" in data and not isinstance(data["log"], str):
+        raise ValueError(f"entry {label!r} has a log that is not a string: {data['log']!r}")
+    exit_code = data.get("exit")
+    if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
+        raise ValueError(f"entry {label!r} has an exit that is not an integer: {exit_code!r}")
+    return Entry(**data)
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _str_map(value: object, ok) -> bool:
+    return isinstance(value, dict) and all(isinstance(k, str) and ok(v) for k, v in value.items())
+
+
+def _whole(value: object) -> bool:
+    # bool is an int to Python, but `true` is never an attempt count.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _model_effort(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(value.get(k), str) for k in ("model", "effort")
+    )
+
+
+# The shape each ledger key's default has, which is what every reader assumes.
+_LEDGER_SHAPES = {
+    "reseeded": _strings,
+    "accepted": _strings,
+    "accepted_findings": _strings,
+    "failed": lambda v: _str_map(v, lambda x: isinstance(x, str)),
+    "attempts": lambda v: _str_map(v, _whole),
+    "used": lambda v: _str_map(v, _model_effort),
+    "skills": lambda v: _str_map(v, lambda x: isinstance(x, str)),
+}
+
+
+def _spec_scalar(value: object) -> bool:
+    # The form sends limits as strings, a derived spec carries numbers.
+    return value is None or isinstance(value, str) or _whole(value)
+
+
+# What a stored spec.json holds and the page reads; a key not listed loads as is.
+_SPEC_SHAPES = {
+    "mode": lambda v: isinstance(v, str),
+    "target_name": lambda v: isinstance(v, str),
+    "target_interface": lambda v: isinstance(v, str),
+    "objective": lambda v: isinstance(v, str),
+    "objective_note": lambda v: isinstance(v, str),
+    "scope_note": lambda v: isinstance(v, str),
+    "corpus": _strings,
+    "exclude": _strings,
+    "extra_exclude": _strings,
+    "seed_files": _strings,
+    "inputs": _strings,
+    "max_rounds": _spec_scalar,
+    "max_scenarios": _spec_scalar,
+    "selection": lambda v: v is None or isinstance(v, dict),
+}
 
 
 @dataclass
@@ -394,10 +480,23 @@ class _RunState:
             # stage -> the SKILL.md path its last dispatch's summary named.
             "skills": {},
         }
-        # A missing or corrupt ledger reads as empty, as it always has.
+        # A missing or corrupt ledger reads as empty, as it always has. A key whose
+        # value is the wrong shape falls back to its default on its own: a hand-edited
+        # `"reseeded": 5` once made `ledger()` raise, so every page of the run was a
+        # 500, and `"failed": "x"` silently marked a step named "x" failed.
         loaded = pipeline._quietly(self.ledger_path)
         if isinstance(loaded, dict):
-            self.data.update({k: v for k, v in loaded.items() if k in self.data})
+            for key, value in loaded.items():
+                if key not in self.data:
+                    continue
+                if _LEDGER_SHAPES[key](value):
+                    self.data[key] = value
+                else:
+                    print(
+                        f"console: ignored {key} in ledger {self.ledger_path}: "
+                        f"not the expected shape: {value!r}",
+                        file=sys.stderr,
+                    )
 
     def save(self) -> None:
         # Callers hold Console._lock, so one writer at a time.
@@ -1742,6 +1841,17 @@ class Console:
         stored = self._state(name).home / "spec.json"
         stored_spec = pipeline._quietly(stored)
         if isinstance(stored_spec, dict):
+            # A wrong-typed value is treated as missing: a number `target_name` once
+            # reached the run card as is, and a string `exclude` broke the page's
+            # `.join` when it filled the new-run form back in.
+            for key, ok in _SPEC_SHAPES.items():
+                if key in stored_spec and not ok(stored_spec[key]):
+                    print(
+                        f"console: ignored {key} in {stored}: "
+                        f"not the expected shape: {stored_spec[key]!r}",
+                        file=sys.stderr,
+                    )
+                    del stored_spec[key]
             stored_spec["source"] = "console"
             return stored_spec
         spec: dict = {"source": "derived"}

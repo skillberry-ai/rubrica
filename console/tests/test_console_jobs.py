@@ -463,6 +463,86 @@ def test_a_corrupt_ledger_reads_as_an_empty_ledger(tmp_path, fake, intake_run, t
     }
 
 
+_LEDGER_DEFAULTS = {
+    "reseeded": [],
+    "failed": {},
+    "accepted": [],
+    "accepted_findings": [],
+    "attempts": {},
+    "used": {},
+    "skills": {},
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("reseeded", 5),
+        ("reseeded", [1]),
+        ("accepted", "extract"),
+        ("accepted_findings", [None]),
+        ("failed", "x"),
+        ("failed", {"extract": 3}),
+        ("attempts", {"extract": True}),
+        ("attempts", {"extract": "2"}),
+        ("attempts", []),
+        ("used", {"extract": "sonnet"}),
+        ("used", {"extract": {"model": "sonnet"}}),
+        ("used", {"extract": {"model": 1, "effort": "low"}}),
+        ("skills", {"extract": 7}),
+        ("skills", ["x"]),
+    ],
+)
+def test_a_wrong_typed_ledger_key_falls_back_to_its_default(
+    tmp_path, fake, intake_run, capsys, key, value
+):
+    # A hand-edited `"reseeded": 5` once made every page of the run a 500, and
+    # `"failed": "x"` silently marked a step "x" failed. The bad key alone falls back;
+    # a good key beside it still loads.
+    name = intake_run.root.name
+    home = tmp_path / "lab" / "console" / name
+    home.mkdir(parents=True)
+    good_key, good_value = ("skills", {"extract": "/s.md"})
+    if key == "skills":
+        good_key, good_value = ("accepted", ["extract"])
+    ledger = home / "ledger.json"
+    ledger.write_text(json.dumps({key: value, good_key: good_value}), encoding="utf-8")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    assert console.ledger_view(name) == {**_LEDGER_DEFAULTS, good_key: good_value}
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("console:")]
+    assert len(err) == 1 and str(ledger) in err[0] and key in err[0], err
+    assert console.steps(name)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("target_name", 5),
+        ("exclude", "trace.json"),
+        ("corpus", [1]),
+        ("selection", "all"),
+        ("max_rounds", True),
+        ("objective", ["breadth"]),
+    ],
+)
+def test_a_wrong_typed_spec_value_is_treated_as_missing(
+    tmp_path, fake, intake_run, capsys, key, value
+):
+    # spec.json goes back to the page as read, so a string `exclude` broke the
+    # new-run form's `.join` and a number `target_name` reached the run card.
+    name = intake_run.root.name
+    home = tmp_path / "lab" / "console" / name
+    home.mkdir(parents=True)
+    stored = {"mode": "survey", "target_interface": "http", "extra": 1, key: value}
+    (home / "spec.json").write_text(json.dumps(stored), encoding="utf-8")
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    spec = console.run_spec(name)
+    assert key not in spec
+    assert spec == {"mode": "survey", "target_interface": "http", "extra": 1, "source": "console"}
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("console:")]
+    assert len(err) == 1 and "spec.json" in err[0] and key in err[0], err
+
+
 def test_a_run_with_a_job_going_is_not_deleted(tmp_path, fake, intake_run, monkeypatch):
     monkeypatch.setenv("FAKE_SLEEP", "30")
     console = _console(tmp_path, intake_run.root.parent, fake)
@@ -511,6 +591,16 @@ def _record(job_id: str, run: str, **member) -> dict:
         "huge-created",
         "huge-started",
         "huge-cost",
+        # T-191: each of these once loaded and then made the log view a 500.
+        "member-log",
+        "member-status",
+        "member-error",
+        "member-last",
+        "member-turns",
+        "entry-log",
+        "entry-exit",
+        "entry-label",
+        "entry-status",
     ],
 )
 def test_a_bad_job_record_is_skipped_at_startup(
@@ -521,10 +611,31 @@ def test_a_bad_job_record_is_skipped_at_startup(
     name = intake_run.root.name
     jobs_dir = tmp_path / "lab" / "console" / name / "jobs"
     jobs_dir.mkdir(parents=True)
-    good = _record("good", name)
+    good = _record("good", name, log="good.log", turns=2, error="", last="")
+    good["entries"] = [{"label": "gate", "status": "succeeded", "exit": 0, "log": "gate.log"}]
     (jobs_dir / "good.json").write_text(json.dumps(good), encoding="utf-8")
     bad = _record("bad", name)
-    if case == "no-member-id":
+    member_bad = {
+        "member-log": ("log", 5),
+        "member-status": ("status", ["x"]),
+        "member-error": ("error", 3),
+        "member-last": ("last", {}),
+        "member-turns": ("turns", True),
+    }
+    entry_bad = {
+        "entry-log": ("log", 7),
+        "entry-exit": ("exit", "1"),
+        "entry-label": ("label", 4),
+        "entry-status": ("status", "nope"),
+    }
+    if case in member_bad:
+        key, value = member_bad[case]
+        bad["members"][0][key] = value
+    elif case in entry_bad:
+        key, value = entry_bad[case]
+        bad["entries"] = [{"label": "gate", "status": "succeeded", "exit": 0, "log": "g.log"}]
+        bad["entries"][0][key] = value
+    elif case == "no-member-id":
         del bad["members"][0]["id"]
     elif case == "string-cost":
         bad["members"][0]["cost"] = "x"
