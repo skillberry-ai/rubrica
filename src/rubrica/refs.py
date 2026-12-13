@@ -22,9 +22,11 @@ ran, so a caller running them out of order gets a traceback, not a finding.
 from __future__ import annotations
 
 import errno
+import json
 import math
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -65,6 +67,10 @@ from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
 from rubrica.suite import verify_artifacts as va
 from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.utilisation import claim_utilisation
+
+# validate.py's RFC 6901 pointer, so a finding's pointer is escaped the way
+# layer 1's are, by the one rule that validate.py and survey.py share.
+from rubrica.validate import _pointer as _json_pointer
 from rubrica.waivers import waived_subjects
 
 _CELL_RE = re.compile(r"\Acell:([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)\Z")
@@ -5434,6 +5440,292 @@ def _input_type_records(graph: Any, target: dict) -> list[tuple[str, str]]:
     return found
 
 
+# -- an artifact task's literals ---------------------------------------------------
+# A literal is a value an assertion compares a record's field with. Each one must
+# say where its value comes from, the seed or the target pack, so a task can never
+# require a value that neither holds: a fact the agent could only guess.
+
+
+@dataclass(frozen=True)
+class _Literal:
+    """One literal of an artifact task, where _literal_sites found it."""
+
+    pointer: str  # JSON pointer into task.json
+    rtype: str  # the selector's artifact type: its `type`, or the target's main_type
+    field: str  # the field the literal sits under
+    value: Any  # as written
+
+
+# The keys of each assertion kind that hold a selector. va.PARAMETERS has every
+# key a kind takes; `any_of` (every) and `of` (all_of) are read on their own.
+_SELECTOR_KEYS: dict[str, tuple[str, ...]] = {
+    "count": ("select",),
+    "every": ("select",),
+    "distinct_values": ("select",),
+    "reach": ("from", "to"),
+    "differ": ("a", "b"),
+    "all_of": (),
+}
+# The selector parts that hold literals, each a map from a field to its values.
+_LITERAL_PARTS = ("where", "not_where", "has", "lacks")
+
+
+def _task_walk(task: dict, main_type: str) -> tuple[list[_Literal], list[tuple[str, dict]]]:
+    """-> the task's literals, and its selectors as (pointer, selector), in document order.
+
+    Only for a task that va.task_problems accepted: the walk trusts its shape.
+    Every object is read in its key order, so when a selector's reached_by comes
+    before its where, the literals of the reached_by come first, as in the file.
+    """
+    literals: list[_Literal] = []
+    selectors: list[tuple[str, dict]] = []
+
+    def site(parts: tuple, rtype: str, field: str, value: Any) -> None:
+        literals.append(_Literal(_json_pointer(parts), rtype, field, value))
+
+    def walk_selector(selector: dict, parts: tuple) -> None:
+        selectors.append((_json_pointer(parts), selector))
+        rtype = selector.get("type", main_type)
+        for part, value in selector.items():
+            if part == "reached_by":
+                walk_selector(value["from"], (*parts, part, "from"))
+            elif part in _LITERAL_PARTS:
+                # A `where` or `not_where` value is a literal or a list of them.
+                # A `has` or `lacks` value is always a list.
+                for field, want in value.items():
+                    if isinstance(want, list):
+                        for k, element in enumerate(want):
+                            site((*parts, part, field, k), rtype, field, element)
+                    else:
+                        site((*parts, part, field), rtype, field, want)
+
+    def walk_assertion(assertion: dict, parts: tuple) -> None:
+        for key, value in assertion.items():
+            if key in _SELECTOR_KEYS[assertion["kind"]]:
+                walk_selector(value, (*parts, key))
+            elif key == "any_of":
+                rtype = assertion["select"].get("type", main_type)
+                for j, element in enumerate(value):
+                    site((*parts, key, j), rtype, assertion["field"], element)
+            elif key == "of":
+                for j, part in enumerate(value):
+                    walk_assertion(part, (*parts, key, j))
+
+    for side, assertions in task.items():
+        if side in ("required", "forbidden"):
+            for i, assertion in enumerate(assertions):
+                walk_assertion(assertion, (side, i))
+    return literals, selectors
+
+
+def _literal_sites(task: dict, main_type: str) -> list[_Literal]:
+    """-> every literal of a task that va.task_problems accepted, in document order.
+
+    The literals are, in every selector: each value of `where` and `not_where`
+    (a literal, or each element of a list), and each element of `has` and
+    `lacks`. The selectors are an assertion's `select`, reach's `from` and `to`,
+    differ's `a` and `b`, and each `reached_by.from` inside any of them. Then
+    each element of an `every` assertion's `any_of`, which is `field` on the
+    type of its `select`. The parts of an `all_of` are read the same way. Counts
+    and weights are never literals.
+    """
+    return _task_walk(task, main_type)[0]
+
+
+def _resolve_in_collections(collections: Any, pointer: Any) -> tuple[bool, Any]:
+    """-> (True, value) where the RFC 6901 `pointer` resolves in `collections`, else (False, None).
+
+    The pointer starts inside the seed's `collections` (the plan's decision 1),
+    so "/areas/0/name" is collections["areas"][0]["name"]. A null resolves, so
+    (True, None) is a null, and (False, None) is a pointer that does not
+    resolve. A pointer that is not a string, or that is not "" and does not start
+    with "/", does not resolve. It never raises, on any `collections`.
+
+    The walk is resolve_pointer's, so a list index follows its one RFC 6901
+    rule. resolve_pointer raises on a pointer that is not a string, or that is
+    not "" and does not start with "/", so each is refused here first.
+    """
+    if not isinstance(pointer, str) or (pointer and not pointer.startswith("/")):
+        return False, None
+    value = resolve_pointer(collections, pointer)
+    return (False, None) if value is UNSET else (True, value)
+
+
+def _json(value: Any) -> str:
+    """`value` as JSON, so a message shows true and null, not Python's True and None."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+_GROUNDED_KEYS = ("value", "seed", "schema")
+_GROUNDED_FORMS = (
+    'a literal in an artifact task is {"value": ..., "seed": <a pointer into the '
+    'seed\'s collections>} or {"value": ..., "schema": <the field it sits under>}'
+)
+
+
+def _grounding_problems(site: _Literal, seed: Any, target: dict) -> list[str]:
+    """-> the problems that keep one literal from being grounded; [] when it is grounded.
+
+    A literal is grounded when it is an object with `value`, a scalar, and
+    exactly one of `seed` and `schema`, and no other key, and:
+
+    - `seed`: the pointer resolves in the seed's `collections` to a scalar
+      equal to `value` by va.same, so a seed's 1 does not ground true;
+    - `schema`: it names the field the literal sits under, and `value` is one
+      of the values that pack.allowed_values gives for that field on the
+      literal's type (its enums, then its values), by va.same.
+
+    A literal of the wrong shape gets one problem for each thing wrong with its
+    shape, and its grounding is not checked. A grounding gets at most one.
+
+    `seed` is the instance's seed.json as read, in any shape, or UNSET when it
+    is missing or does not parse. With UNSET a seed literal's pointer is not
+    checked, since layer 1 or check_readable reports the seed; a schema literal
+    still is. It never raises.
+    """
+    literal = site.value
+    named = f"literal {_json(literal)} for {site.rtype}.{site.field}"
+    if not isinstance(literal, dict):
+        return [f"{named} is not grounded: {_GROUNDED_FORMS}"]
+    problems = []
+    if "value" not in literal:
+        problems.append(f'{named} has no "value"; {_GROUNDED_FORMS}')
+    elif not _is_scalar(literal["value"]):
+        problems.append(
+            f"{named} has the value {_json(literal['value'])}, which is not a string, "
+            "number, boolean or null"
+        )
+    extra = [key for key in literal if key not in _GROUNDED_KEYS]
+    if extra:
+        problems.append(
+            f"{named} has the key{'s' if len(extra) > 1 else ''} "
+            f"{', '.join(_json(key) for key in extra)}; a grounded literal holds only "
+            '"value" and one of "seed" and "schema"'
+        )
+    if "seed" in literal and "schema" in literal:
+        problems.append(
+            f'{named} has both "seed" and "schema"; a grounded literal has exactly one of them'
+        )
+    elif "seed" not in literal and "schema" not in literal:
+        problems.append(f'{named} has neither "seed" nor "schema"; {_GROUNDED_FORMS}')
+    if problems:
+        return problems
+
+    # The shape is right, so a message names the value and not the whole object.
+    value = literal["value"]
+    named = f"literal {_json(value)} for {site.rtype}.{site.field}"
+    if "seed" in literal:
+        if seed is UNSET:
+            return []
+        pointer = literal["seed"]
+        collections = seed.get("collections", UNSET) if isinstance(seed, dict) else UNSET
+        resolved, held = (
+            (False, None) if collections is UNSET else _resolve_in_collections(collections, pointer)
+        )
+        at = f"{named} is grounded at {_json(pointer)}"
+        if not resolved:
+            return [f"{at}, which does not resolve in the seed's collections"]
+        if isinstance(held, (dict, list)):
+            shape = "an object" if isinstance(held, dict) else "a list"
+            return [f"{at}, which holds {shape}, not a scalar"]
+        if not va.same(held, value):
+            return [f"{at}, where the seed holds {_json(held)}, not {_json(value)}"]
+        return []
+
+    # A field name, not a grounded value, so plain equality: site.field is a
+    # string, and nothing that is not a string names it.
+    field = literal["schema"]
+    if field != site.field:
+        return [
+            f"{named} names the schema field {_json(field)}, but it sits under "
+            f"{_json(site.field)}; a schema literal names the field it sits under"
+        ]
+    allowed = pack.allowed_values(target, site.rtype, site.field)
+    if not allowed:
+        return [
+            f"{named} is grounded in the schema, but the pack lists no values for "
+            f"{site.rtype}.{site.field} (in its enums or its values)"
+        ]
+    if not any(va.same(value, option) for option in allowed):
+        return [
+            f"{named} is not one of the values {site.rtype}.{site.field} allows: {_json(allowed)}"
+        ]
+    return []
+
+
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def _seed_scalars(seed: Any) -> list:
+    """-> every scalar in the seed's `collections`, at any depth; [] when it has none.
+
+    Iterative rather than recursive, so a deeply nested seed cannot raise.
+    """
+    collections = seed.get("collections") if isinstance(seed, dict) else None
+    found: list = []
+    todo = [collections] if isinstance(collections, (dict, list)) else []
+    while todo:
+        node = todo.pop()
+        for child in node.values() if isinstance(node, dict) else node:
+            if isinstance(child, (dict, list)):
+                todo.append(child)
+            else:
+                found.append(child)
+    return found
+
+
+def _artifact_task_problems(task: dict, seed: Any, target: dict) -> list[tuple[str, str]]:
+    """-> (pointer, message) for check-refs' own rules on a task that the verifier accepted.
+
+    Three rules, which the verifier does not apply:
+
+    - a selector's `type` is an output type. The verifier accepts any artifact
+      type of the target, but a task selects records that the target writes;
+    - every literal is grounded (_grounding_problems);
+    - each value of the task's `vocabulary` is a value the seed holds: it is
+      equal by va.same to some scalar in the seed's collections, at any depth.
+      The verifier unwraps a grounded literal there (va.literal), so this
+      check compares the value that the verifier compares.
+
+    `seed` is UNSET when seed.json is missing or does not parse. Then the seed
+    literals and the vocabulary are not checked, since layer 1 or check_readable
+    reports the seed.
+    """
+    found: list[tuple[str, str]] = []
+    literals, selectors = _task_walk(task, target["main_type"])
+    outputs = pack.output_types(target)
+    for pointer, selector in selectors:
+        rtype = selector.get("type")
+        if rtype is not None and rtype not in outputs:
+            found.append(
+                (
+                    f"{pointer}/type",
+                    f"selector type {_json(rtype)} is an input type of the target pack; a task "
+                    "selects records that the target writes, so a selector's type is one of "
+                    f"its output types ({', '.join(sorted(outputs))})",
+                )
+            )
+    for site in literals:
+        found += [(site.pointer, problem) for problem in _grounding_problems(site, seed, target)]
+    if seed is UNSET:
+        return found
+    held = _seed_scalars(seed)
+    for rtype, fields in task.get("vocabulary", {}).items():
+        for field, values in fields.items():
+            for i, value in enumerate(values):
+                if not any(va.same(va.literal(value), scalar) for scalar in held):
+                    found.append(
+                        (
+                            _json_pointer(("vocabulary", rtype, field, i)),
+                            f"vocabulary value {_json(value)} for {rtype}.{field} does not "
+                            "occur in the seed; a vocabulary value names a value that the "
+                            "seed holds",
+                        )
+                    )
+    return found
+
+
 def _check_artifact_instance(
     out: list[Finding], run: RunPaths, sid: str, target: dict | None
 ) -> None:
@@ -5446,6 +5738,10 @@ def _check_artifact_instance(
     check_world_model already report a run whose pack is missing or not usable.
     A file that is not parseable JSON is check_readable's finding, and is skipped
     here; one that cannot be read at all still raises, for cli.py's exit 2.
+
+    A task that the verifier accepts is then held to check-refs' own rules
+    (_artifact_task_problems): its selectors' types, its grounded literals and
+    its vocabulary.
     """
     expected = run.expected(sid)
     if expected.exists():
@@ -5489,7 +5785,15 @@ def _check_artifact_instance(
         if payload is UNSET:
             continue
         if path == run.artifact_task(sid):
-            out.extend(Finding(path, "refs", "", p) for p in va.task_problems(payload, target))
+            problems = va.task_problems(payload, target)
+            out.extend(Finding(path, "refs", "", p) for p in problems)
+            # check-refs' own rules walk the task, so they wait for a task whose
+            # shape the verifier accepts.
+            if not problems:
+                out.extend(
+                    Finding(path, "refs", pointer, message)
+                    for pointer, message in _artifact_task_problems(payload, seed, target)
+                )
             continue
         out.extend(Finding(path, "refs", "", p) for p in va.graph_problems(payload, target))
         out.extend(

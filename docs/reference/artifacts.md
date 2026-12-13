@@ -1229,8 +1229,11 @@ so `check-refs` does too, and both check it once the stray file is removed.
 The schema checks only the root keys and the `contract`. `check-refs` holds
 the rest to the verifier's own rules, `va.task_problems`, read against the
 run's target pack. Each problem is a finding on `task.json` with the
-verifier's message. When the run's pack is missing or not usable, the task is
-not checked, and the pack's own finding says why.
+verifier's message. A task that those rules accept must then have every
+literal grounded in the seed or in the pack, as
+[the verifier's inputs](#the-artifact-verifiers-inputs) describe. When the
+run's pack is missing or not usable, the task is not checked, and the pack's
+own finding says why.
 
 ## `reference`
 
@@ -1369,6 +1372,37 @@ or vocabulary fields, or the target is refused. `list_fields` changes those
 two checks only: `where`, `not_where`, and the `every` and `distinct_values`
 kinds still compare a field's whole value, and `has` and `lacks` look inside
 a list whether or not the field is declared.
+
+In a run, every literal of a task must be **grounded**: it says where its
+value comes from, so a task never requires a value that only a guess could
+give. A literal is a value that an assertion compares a field with: each value
+of a selector's `where` and `not_where` (one value, or each element of a
+list), each element of its `has` and `lacks`, and each element of an `every`
+assertion's `any_of`. This holds in every selector, also in each
+`reached_by.from` and in each part of an `all_of`. Counts and weights are not
+literals. A grounded literal is an object with a `value` (a string, a number,
+a boolean or null) and exactly one of two keys, and no other key:
+
+- `{"value": "north", "seed": "/areas/0/name"}`: `seed` is an RFC 6901
+  pointer that starts inside the seed's `collections`, so this one reads
+  `collections["areas"][0]["name"]`. It must resolve to a value equal to
+  `value`, and not to an object or a list;
+- `{"value": "build", "schema": "kind"}`: `schema` names the field the
+  literal sits under. `value` must be one of the values the pack allows for
+  that field on the selector's type (its `type`, or the target's
+  `main_type`): the type's `enums` for the field, or its `values`.
+
+Values are compared as the verifier compares them, so `true` does not equal
+`1`. The verifier scores a grounded literal as its `value` alone. `check-refs`
+applies two more rules to a task: a selector's `type` must be an output type
+of the pack, since a task selects records that the target writes, and each
+value of the task's `vocabulary` must be equal to some value in the seed's
+collections, at any depth. Each problem is a finding on `task.json` at the
+literal's pointer, at the selector's `type`, or at the vocabulary value. These
+rules run only on a task that the verifier's own rules accept. When
+`seed.json` is missing or does not parse, the seed literals and the vocabulary
+are not checked against it, since layer 1 or `check-refs` reports the seed
+itself; the schema literals are still checked.
 
 The score is completion × validity × facts. The selectors, the assertion kinds
 and the formula are stated once, in the verifier's own docstrings.

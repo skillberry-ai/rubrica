@@ -204,10 +204,12 @@ def test_without_a_usable_pack_only_the_pack_is_reported(tmp_path):
             "/collections/notes",
             "seed declares collection 'notes', which no input type of the target pack declares",
         ),
+        # The run's title, which no literal of the task points at: without an
+        # area's name, the task's literals for it would not be grounded either.
         (
-            lambda c: c["areas"][1].pop("name"),
-            "/collections/areas/1",
-            "record is missing required field 'name'",
+            lambda c: c["run"][0].pop("title"),
+            "/collections/run/0",
+            "record is missing required field 'title'",
         ),
         (
             lambda c: c["areas"][0].update(owner="kim"),
