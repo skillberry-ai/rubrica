@@ -347,7 +347,7 @@ task yet.
 | Input | Exit |
 |---|---|
 | All checks pass | 0. stdout is the verdict path. |
-| Any finding from the gate | 1. stdout is the verdict path, then one finding per line. Each finding has the layer `calibrate` and names the file it blames in the task directory. |
+| Any finding from the gate | 1. stdout holds one finding per line, and nothing else. Each finding has the layer `calibrate` and names the file it blames in the task directory. The verdict path goes to stderr. |
 | A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. |
 | `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
 | A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |

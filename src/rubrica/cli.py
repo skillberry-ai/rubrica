@@ -677,8 +677,8 @@ def _calibrate(args: argparse.Namespace) -> int:
     blank flags, then --out, then the two directories, then the pack, then the
     four task files. So a 2 costs no gate run, and writes nothing, and a 1 from
     a task file writes no verdict. A verdict is written only when calibrate()
-    ran, and then its path is printed before the findings, on exit 0 and on
-    exit 1 alike.
+    ran, and then its path is printed: on exit 0 to stdout, where it is the
+    only line, and on exit 1 to stderr, so that stdout holds only the findings.
 
     --out is checked by its path alone, so it needs no directory to exist: it
     must not be a task file, must not be in the --pack directory, and must not
@@ -730,8 +730,13 @@ def _calibrate(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"error: could not write the verdict to {out}: {exc}", file=sys.stderr)
         return USAGE
-    print(out)
-    return _report([_one_line(Finding(task_dir / name, "calibrate", "", m)) for name, m in found])
+    findings = [_one_line(Finding(task_dir / name, "calibrate", "", m)) for name, m in found]
+    # On a 1 the exit-code contract makes stdout the findings alone, one per
+    # line, so the path goes to stderr. Measured before: the path was stdout's
+    # first line on a 1, and a caller that reads each line as a finding would
+    # try to repair the verdict. On a 0 the path is all that stdout holds.
+    print(out, file=sys.stderr if findings else sys.stdout)
+    return _report(findings)
 
 
 def _directory(raw: str, flag: str) -> Path:

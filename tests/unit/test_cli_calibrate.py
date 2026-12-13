@@ -112,15 +112,20 @@ def _mute_permissive(tmp_path):
 
 
 def test_calibrate_exits_1_with_one_finding_per_line(tmp_path, capsys):
+    """stdout holds the findings and nothing else, so the verdict path goes to stderr.
+
+    Measured before: the path was stdout's first line, so a caller that reads
+    every line of a 1 as a finding would try to repair calibration.json.
+    """
     pack, d = _mute_permissive(tmp_path)
     code = _run(pack, d)
     captured = capsys.readouterr()
     assert code == 1, captured
     assert _lines(captured.out) == [
-        str(d / "calibration.json"),
         _finding(d, "task.json", "echo scores 1.000, above the 0.35 limit"),
         _finding(d, "task.json", "mute scores 1.000, above the 0.50 limit"),
     ]
+    assert _lines(captured.err) == [str(d / "calibration.json")]
     assert validate_artifact(d / "calibration.json", "calibration") == []
     assert read_json(d / "calibration.json")["ok"] is False
 
@@ -138,7 +143,6 @@ def test_a_finding_names_the_file_it_blames_in_the_task_directory(tmp_path, caps
     pack, d = _reference_b_below_1(tmp_path)
     assert _run(pack, d) == 1
     assert _lines(capsys.readouterr().out) == [
-        str(d / "calibration.json"),
         _finding(d, "reference_b.json", "reference_b scores 0.333, below 1.0"),
     ]
 
@@ -281,7 +285,6 @@ def test_a_message_with_a_newline_is_printed_on_one_line(tmp_path, capsys):
     assert code == 1, captured
     said = "the pack's render raised ValueError: i1 has no area and no tags"
     assert _lines(captured.out) == [
-        str(d / "calibration.json"),
         _finding(d, "task.json", f"echo: {said}"),
         _finding(d, "task.json", f"mute: {said}"),
     ]
@@ -308,7 +311,6 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
     assert exit_code == 1, captured
     said = f"the pack's render raised SystemExit: {code}"
     assert _lines(captured.out) == [
-        str(d / "calibration.json"),
         _finding(d, "task.json", f"echo: {said}"),
         _finding(d, "task.json", f"mute: {said}"),
     ]
@@ -344,7 +346,6 @@ def test_a_reach_that_cannot_be_made_false_is_a_finding_not_a_pass(tmp_path, cap
         "after the round trip through the pack"
     )
     assert _lines(capsys.readouterr().out) == [
-        str(d / "calibration.json"),
         _finding(d, "task.json", f"wrong_r4: {reason}"),
     ]
     wrong = next(p for p in read_json(d / "calibration.json")["probes"] if p["name"] == "wrong_r4")
@@ -383,20 +384,21 @@ _EXIT_1_CASES = {
 
 @pytest.mark.parametrize("case", list(_EXIT_1_CASES))
 def test_a_1_never_has_empty_stdout(tmp_path, capsys, case):
-    """Every line is the verdict path or a finding that names a file in the task directory."""
+    """Every stdout line is a finding that names a file in the task directory.
+
+    A written verdict is named on stderr, never on stdout.
+    """
     pack, d = _EXIT_1_CASES[case](tmp_path)
     code = _run(pack, d)
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
     assert code == 1
-    assert out.strip()
-    lines = _lines(out)
-    if lines[0] == str(d / "calibration.json"):
-        lines = lines[1:]
-    assert lines
+    assert captured.out.strip()
     named = [f"{d / name}: " for name in TASK_FILES]
-    for line in lines:
+    for line in _lines(captured.out):
         assert line.startswith("["), line
         assert any(f"] {where}" in line for where in named), line
+    verdict = d / "calibration.json"
+    assert (str(verdict) in _lines(captured.err)) is verdict.exists()
 
 
 # --- exit 2 ---------------------------------------------------------------------
