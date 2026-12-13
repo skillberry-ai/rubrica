@@ -442,3 +442,44 @@ def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tm
     assert "scn-001 (cap-other)" in message
     assert "emit does not write artifact tests yet" in message
     assert not run.suite_dir.exists()
+
+
+# -- llm_judge ----------------------------------------------------------------
+
+
+def _judged_expected():
+    expected = minimal_expected()
+    expected["assertions"].append(
+        {
+            "kind": "llm_judge",
+            "target": "answer",
+            "value": "the answer names job 90420 as the failing job",
+            "rationale": "the job id has several natural renderings",
+            "grounded_in": {"seed_pointer": "/collections/jobs/0/job_id"},
+        }
+    )
+    return expected
+
+
+def test_a_judge_assertion_reaches_the_contract_without_its_grounding():
+    contract, problems = to_contract(*_parts(expected=_judged_expected()))
+    assert problems == []
+    assert contract["assertions"][2] == {
+        "id": "a2",
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "the answer names job 90420 as the failing job",
+        "rationale": "the job id has several natural renderings",
+    }
+
+
+def test_a_judge_contract_carries_the_question_verbatim():
+    world, scenario, expected = _parts(expected=_judged_expected())
+    scenario = {**scenario, "user_intent": "Which job failed on prod0?\n\n"}
+    contract, _ = to_contract(world, scenario, expected)
+    assert contract["question"] == "Which job failed on prod0?"
+
+
+def test_a_contract_without_judges_has_no_question_key():
+    contract, _ = to_contract(*_parts())
+    assert "question" not in contract
