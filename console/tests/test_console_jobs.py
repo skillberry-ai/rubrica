@@ -2174,6 +2174,123 @@ def test_a_reject_only_followup_is_held_to_scores_earlier_model(tmp_path, fake):
     _assert_ledger_matches_manifest(console, run, name, ("score",))
 
 
+def _put_round_two_part(run) -> None:
+    """Round 2's one part by hand, with the scenario list counted as sealed after it,
+    so round 2's score is ready (the fake cannot write a real round-2 part)."""
+    run.scenario_round_dir(2).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(run.scenario_part(1, "r1-b01"), run.scenario_part(2, "r2-b01"))
+    later = run.scenario_part(2, "r2-b01").stat().st_mtime + 5
+    os.utime(run.scenarios, (later, later))
+
+
+def _round_two(tmp_path, fake, *, proposed: bool):
+    """Round 1 proposed and scored with OPTS, and round 2 open with one batch.
+
+    `proposed` puts round 2's part on disk by hand, so round 2's score is ready.
+    """
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    doc = json.loads(run.coverage_round(1).read_text())
+    doc["verdict"] = "continue"
+    run.coverage_round(1).write_text(json.dumps(doc))
+    manifest = json.loads(run.manifest.read_text())
+    manifest["limits"]["max_rounds"] = 3
+    run.manifest.write_text(json.dumps(manifest))
+    plan = json.loads(run.batches(1).read_text())
+    plan["round"] = 2
+    plan["batches"][0]["id"] = "r2-b01"
+    run.batches(2).write_text(json.dumps(plan))
+    if proposed:
+        _put_round_two_part(run)
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    for stage in ("propose", "score"):
+        _record_as(console, run, name, stage, OPTS)
+    return run, console, name
+
+
+def _saved(console, name, stage):
+    data = console._state(name).data
+    return [data[key].get(stage) for key in ("dispatched", "skill_digests")]
+
+
+def test_round_twos_propose_with_another_model_is_refused_and_keeps_the_saved_model(tmp_path, fake):
+    """T-234: round 2's step counted only its own round's members, so another model
+    passed T-228's check, the saved model was forgotten, and the record overwritten."""
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    step = pipeline.find(console.steps(name), "round-2/propose")
+    assert step.status == pipeline.READY and step.members_done == []
+    saved = _saved(console, name, "propose")
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "round-2/propose", OTHER)
+    message = str(refused.value)
+    assert "round 2" in message and "propose" in message
+    assert "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    # The chained path, which never passes `_check_runnable`, halts before forgetting.
+    job = console._new_job(name, step, OTHER, repair=False)
+    assert console._run_recipe(job, step, OTHER) == HALTED
+    assert "round 2" in job.message and "other-model" in job.message
+    assert _calls(fake) == []
+    assert _saved(console, name, "propose") == saved
+    _assert_ledger_matches_manifest(console, run, name, ("propose", "score"))
+
+
+def test_round_twos_score_with_another_model_is_refused_plain_and_chained(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=True)
+    step = pipeline.find(console.steps(name), "round-2/score")
+    assert step.status in (pipeline.READY, pipeline.FAILED, pipeline.DONE), step.status
+    saved = _saved(console, name, "score")
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "round-2/score", OTHER)
+    message = str(refused.value)
+    assert "round 2" in message and "score" in message
+    assert "other-model" in message and "test-model" in message
+    assert "from scratch" in message
+    job = console._new_job(name, step, OTHER, repair=False)
+    assert console._run_recipe(job, step, OTHER) == HALTED
+    assert "round 2" in job.message and "score" in job.message
+    assert "other-model" in job.message and "test-model" in job.message
+    assert _calls(fake) == []
+    assert _saved(console, name, "score") == saved
+    _assert_ledger_matches_manifest(console, run, name, ("propose", "score"))
+
+
+def test_round_two_with_the_earlier_model_runs_and_keeps_its_record(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    # The fake cannot write a real round-2 part, so only the dispatch is asserted:
+    # it went out with the earlier model, and nothing recorded another one.
+    console.wait(console.run_step(name, "round-2/propose", OPTS).id, timeout=120)
+    sent = [c for c in _calls(fake) if c["stage"] == "propose"]
+    assert [c["member"] for c in sent] == ["r2-b01"]
+    assert all(c["model"] == "test-model" for c in sent)
+    _put_round_two_part(run)
+    job = console.wait(console.run_step(name, "round-2/score", OPTS).id, timeout=120)
+    assert [c["model"] for c in _calls(fake) if c["stage"] == "score"] == ["test-model"]
+    assert job.status == SUCCEEDED, job.message
+    for stage in ("propose", "score"):
+        recorded = _stages(run)[stage]
+        assert (recorded["model"], recorded["effort"]) == ("test-model", "medium"), stage
+    _assert_ledger_matches_manifest(console, run, name, ("propose", "score"))
+
+
+def test_propose_from_scratch_in_every_round_still_forgets_the_saved_model(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    shutil.move(run.scenario_parts_dir, tmp_path / "set-aside-scenarios")
+    state = console._state(name)
+    with console._lock:
+        state.data["skills"]["propose"] = str(tmp_path / "stale" / "SKILL.md")
+        state.save()
+    step = pipeline.find(console.steps(name), "round-1/propose")
+    assert step.members_done == [] and step.members_todo == ["r1-b01"]
+    console.wait(console.run_step(name, "round-1/propose", OTHER).id, timeout=120)
+    sent = [c for c in _calls(fake) if c["stage"] == "propose"]
+    assert [c["model"] for c in sent] == ["other-model"]
+    data = console._state(name).data
+    assert data["dispatched"]["propose"] == {"model": "other-model", "effort": "high"}
+    # The stale path saved for the earlier members went with them.
+    assert data["skills"].get("propose") != str(tmp_path / "stale" / "SKILL.md")
+
+
 # -- the console's own credentials ---------------------------------------------------
 
 

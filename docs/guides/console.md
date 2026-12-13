@@ -119,7 +119,10 @@ action, and each command's log.
   or after the skill file has changed, is refused before anything is dispatched or
   spent; the message says which value differs and what the earlier members used. A
   run whose console record predates saving that model is refused the same way, as
-  unknown. To switch, run the step from scratch (see below). The same holds for
+  unknown. This holds across rounds too: a later round's propose and score count
+  every earlier round's parts as members already on disk, so round 2 must use the
+  model, effort and skill round 1 used, and the refusal names the round. To switch,
+  run the step from scratch (see below). The same holds for
   **Act on re-seed and reject verdicts**: a re-seed re-dispatches instantiate and
   challenge members (even when every instance is re-seeded, since the follow-up
   does not re-record those stages), and a reject re-dispatches score, so it must use the model, effort and skill each of those stages used

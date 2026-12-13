@@ -216,12 +216,18 @@ def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
 
 
 def _sends_members(step: pipeline.Step) -> bool:
-    """True when `step` will dispatch members: a fan-out with members left, or a
-    followup's re-seed or reject. The one test every model-mix check uses, so the
-    plain-Run check and the chained-step check cannot drift apart."""
-    if any(op["op"] == "fanout" and op["ids"] for op in step.recipe):
+    """True when `step` will dispatch members: a fan-out with members left, a
+    round's score (T-234), or a followup's re-seed or reject. The one test every
+    model-mix check uses, so the plain-Run check and the chained-step check cannot
+    drift apart."""
+    if any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _sends_score(step):
         return True
     return bool(_followup_ids(step, "reseed") or _followup_ids(step, "reject"))
+
+
+def _sends_score(step: pipeline.Step) -> bool:
+    """True when `step` is a round's score: a `dispatch` op, not a fan-out (T-234)."""
+    return any(op["op"] == "dispatch" and op["stage"] == "score" for op in step.recipe)
 
 
 def _digest(path: Path) -> str:
@@ -1048,8 +1054,10 @@ class Console:
         own part it revises, ran with what `score` was saved with. So the followup is
         held to the same rule, once per stage it re-dispatches.
         """
-        if any(op["op"] == "fanout" for op in step.recipe):
-            return self._resume_conflict(name, step.stage, step.title, step.members_done, opts)
+        if any(op["op"] == "fanout" for op in step.recipe) or _sends_score(step):
+            title = f"{step.title} (round {step.round})" if step.round else step.title
+            done = self._stage_members_on_disk(name, step)
+            return self._resume_conflict(name, step.stage, title, done, opts)
         if _followup_ids(step, "reject"):
             conflict = self._score_conflict(name, step.title, opts)
             if conflict:
@@ -1072,6 +1080,27 @@ class Console:
             if conflict:
                 return conflict
         return None
+
+    def _stage_members_on_disk(self, name: str, step: pipeline.Step) -> list[str]:
+        """`step.stage`'s members on disk, across every round for propose and score.
+
+        A round's step lists only its own round's members, yet manifest.stages holds
+        one model per stage for all rounds: counting round N alone let round 2 pass
+        with a second model and overwrite round 1's record (T-234).
+        """
+        if step.round is None or step.stage not in ("propose", "score"):
+            return list(step.members_done)
+        run = self.run_paths(name)
+        if step.stage == "score":
+            # Every round's part, the round's own too, as `_score_conflict` counts.
+            return [f"round-{r}" for r in run.score_part_rounds()]
+        earlier = [
+            f"round-{r}/{b}"
+            for r in run.scenario_part_rounds()
+            if r != step.round
+            for b in run.scenario_part_batch_ids(r)
+        ]
+        return earlier + [f"round-{step.round}/{b}" for b in step.members_done]
 
     def _score_conflict(self, name: str, title: str, opts: Options) -> str | None:
         """Why re-scoring for rejects with `opts` would mix `score`'s record, or None."""
@@ -1264,9 +1293,11 @@ class Console:
         if (
             not repair
             and step.stage
-            and not step.members_done
             # Fan-outs only, not `_sends_members`: a followup's members are on disk.
             and any(op["op"] == "fanout" and op["ids"] for op in step.recipe)
+            # Every round's members, not this round's: round 1's parts are still
+            # described by what was saved, so round 2 must not forget it (T-234).
+            and not self._stage_members_on_disk(job.run, step)
         ):
             # From scratch: no member of the stage is on disk, so what an earlier
             # dispatch ran with describes nothing that remains. Forgotten here so a
