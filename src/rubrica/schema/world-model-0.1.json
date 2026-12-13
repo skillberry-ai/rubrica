@@ -122,7 +122,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "kind": {
-          "description": "exempt is for an artifact-bound capability only, where a correct output writes no artifact of that kind. empty, not_found and error are results of a tool call, so they are not for an artifact-bound capability. check-refs holds both rules, because only it reads the binding beside the class.",
+          "description": "exempt is for an artifact-bound capability only: an exception in the rule applies, so the rule must not be applied (for example, an input below the target's threshold gets one small output instead of a full plan). empty, not_found and error are results of a tool call, so they are not for an artifact-bound capability. check-refs holds both rules, because only it reads the binding beside the class.",
           "enum": ["success", "empty", "not_found", "error", "underspecified", "exempt"]
         },
         "description": { "type": "string", "minLength": 1 },

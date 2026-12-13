@@ -3158,8 +3158,8 @@ def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], Non
                 report(
                     f"/capabilities/{i}/outcome_classes/{k}",
                     f"{named} is exempt, but the capability {_NOT_ARTIFACT_BOUND[kind]}; "
-                    "exempt is for an artifact-bound capability only, where a correct output "
-                    "writes no artifact of that kind",
+                    "exempt is for an artifact-bound capability only, where an exception in "
+                    "the rule applies, so the rule must not be applied",
                 )
             elif oc_kind in _TOOL_OUTCOME_KINDS and kind == "artifact":
                 report(

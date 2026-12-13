@@ -800,8 +800,8 @@ def open_questions(run: RunPaths) -> list[OpenQuestion] | Marker:
 
 
 # `outcome_class.kind` -> the words an owner reads, one label for each kind in the
-# schema's enum. `exempt` is for an artifact-bound capability only: a case where an
-# exception applies, so a correct output does not follow the usual rule.
+# schema's enum. `exempt` is for an artifact-bound capability only: an exception in
+# the rule applies, so the rule must not be applied.
 #
 # No mechanical absence detection anywhere near this table, deliberately. parsec
 # records exactly one outcome class of each of the five kinds the schema had then, for

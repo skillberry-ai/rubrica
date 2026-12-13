@@ -202,8 +202,9 @@ that exists.
    target of a lookup does not exist, what happens on a bad or missing
    argument, and whether any of those is simply never addressed by anything
    you read (`underspecified`, not silence). `exempt` is for an artifact-bound
-   capability only, where a correct output writes no artifact of that kind;
-   never use it on a tool-bound capability.
+   capability only: an exception in the rule applies, so the rule must not be
+   applied (for example, an input below the target's threshold gets one small
+   output instead of a full plan). Never use it on a tool-bound capability.
 
    The quantification is over the capability list, deliberately, and not over
    claims. Measured: "for every capability" produced every outcome-class cell

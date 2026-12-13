@@ -890,13 +890,15 @@ is not usable, is one finding at `/capabilities/<i>/binding` that says which
 of the two it is; `check-refs` reports why a pack's target is not usable
 against `00-pack/`.
 
-**`exempt` is for an artifact-bound capability only,** where a correct output
-writes no artifact of that kind: an exception to the rule applies, so the
-rule is not applied. `empty`, `not_found` and `error` are results of a tool
-call, so they are not for an artifact-bound capability. Layer 1 accepts each
-outcome kind on any capability, because a class does not sit beside its
-binding in `01-outcomes.json`; `check-refs` reports each class that breaks these
-rules, at `/capabilities/<i>/outcome_classes/<k>`.
+**`exempt` is for an artifact-bound capability only:** an exception in the
+rule applies, so the rule must not be applied. For example, an input below the
+target's threshold gets one small output instead of a full plan; the toy
+artifact target's quiet brief gets one item and a summary note. `empty`,
+`not_found` and `error` are results of a tool call, so they are not for an
+artifact-bound capability. Layer 1 accepts each outcome kind on any
+capability, because a class does not sit beside its binding in
+`01-outcomes.json`; `check-refs` reports each class that breaks these rules,
+at `/capabilities/<i>/outcome_classes/<k>`.
 
 Fields worth knowing: `entities[].invariants[].machine` (one of four typed
 forms — `compare`, `count`, `join`, `unique` — evaluated mechanically by
