@@ -387,14 +387,16 @@ def test_distinct_values_assigns_vocabulary_values(toy_pack):
 
 
 def test_distinct_values_takes_the_graph_s_own_values_after_the_listed_ones(toy_pack):
-    """The vocabulary lists one area, docs, so the second one is i1's north, the graph's first.
+    """The vocabulary lists one area, docs, so the second one is south, the study i2's area.
 
-    The graph's values are enough, so no value is made up.
+    The selection is the builds i1 and i3, and neither has an area. The graph's
+    values come from every item, not only the selected ones, so i2's south is
+    used and no value is made up.
     """
-    g = _graph(_item("i1", area="north"), _item("i2", "study", area="south"), _item("i3"))
+    g = _graph(_item("i1"), _item("i2", "study", area="south"), _item("i3"))
     a = fact("f1", kind="distinct_values", select=BUILD, field="area", min=2)
     out = _satisfy(g, a, _ctx(toy_pack, a, vocabulary={"item": {"area": ["docs"]}}))
-    assert [_fields(out, rid).get("area") for rid in _ids(out)] == ["docs", "south", "north"]
+    assert [_fields(out, rid).get("area") for rid in _ids(out)] == ["docs", "south", "south"]
 
 
 def test_distinct_values_makes_up_values_past_the_listed_and_the_graph_s_own(toy_pack):

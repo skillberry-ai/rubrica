@@ -592,17 +592,19 @@ def test_a_broken_pack_is_2(tmp_path, capsys, breakage):
 
 
 @pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
-def test_a_pack_file_that_is_a_fifo_is_2(tmp_path, capsys, name):
+@pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
+def test_a_pack_file_that_is_not_a_regular_file_is_2(tmp_path, capsys, make, name):
     """Refused by name, before it is read or imported: a FIFO nobody writes to would never return.
 
     Measured before: target.json was read with a blocking read_text, and each
     module with importlib's blocking read, so the command hung until a writer
-    came. _writer_for is that writer here, so the test cannot hang.
+    came. _writer_for is that writer here, so the test cannot hang. A directory
+    and a link to a device are refused the same way.
     """
     root = copy_toy_pack(tmp_path / "pack")
     d = _task_dir(tmp_path)
     path = root / name
-    with _as_fifo(path) as blocked:
+    with make(path) as blocked:
         code = _run(root, d)
     captured = capsys.readouterr()
     assert not blocked, "the open of the FIFO blocked until a writer came"
