@@ -132,8 +132,9 @@ def mute(graph: dict, ctx: Context) -> dict:
 
 
 # --- the graph edits -----------------------------------------------------------
-# _drop and _cut return an edited copy. _link and _conjure edit the graph they
-# are given, since they return a verdict and an id; a caller hands them a copy.
+# _drop, _cut and _with_new_record return an edited copy. _link and _conjure
+# edit the graph they are given, since they return a verdict and an id; a caller
+# hands them a copy.
 
 
 def _drop(graph: dict, ids: Iterable[str]) -> dict:
@@ -227,6 +228,13 @@ def _conjure(graph: dict, selector: dict, ctx: Context) -> str:
     if rid not in _selected(graph, selector, ctx):
         raise ProbeError(f"a new {rtype} record made for the selector is not one it picks")
     return rid
+
+
+def _with_new_record(graph: dict, selector: dict, ctx: Context) -> dict:
+    """-> a copy of `graph` with one more record that `selector` picks, made by _conjure."""
+    out = copy.deepcopy(graph)
+    _conjure(out, selector, ctx)
+    return out
 
 
 def _other_values(rtype: str, field: str, excluded: list, ctx: Context) -> list:
@@ -406,26 +414,29 @@ def _falsify_reach(base: dict, a: dict, ctx: Context) -> list[dict]:
     """Cuts of the `via` edges that leave the sources, after a new `to` record when one is needed.
 
     Under to_quantifier `all`, a source must reach every `to` record but
-    itself. So when `to` selects nothing but the source, for every source, the
-    assertion holds with no edge at all, and a cut can make it false only by
-    changing what a selector picks. A new `to` record, which no source reaches
-    yet, is then offered first. With an empty `to` it is the only candidate.
+    itself, so a source whose `to` selection has nothing but itself passes
+    with no edge at all. Under from_quantifier `every` the assertion then holds
+    whatever is cut when every source is such a source, and under `some` when
+    one is, since one source that passes is enough. A cut can then make it
+    false only by changing what a selector picks. So a new `to` record, which
+    no source reaches yet, is offered first. With an empty `to` it is the only
+    candidate. It is built through _attempts, so a ProbeError from _conjure
+    drops that candidate alone, and the cuts are still tried.
     """
     sources = _selected(base, a["from"], ctx)
-    grown = []
+    via = a["via"]
+    kinds = [[kind] for kind in via] + ([via] if len(via) > 1 else [])
+    if a["from_quantifier"] == "every":
+        cuts = [partial(_cut, base, [s], cut) for s in sources for cut in kinds]
+    else:
+        cuts = [partial(_cut, base, sources, cut) for cut in kinds]
     if a["to_quantifier"] == "all":
         targets = set(_selected(base, a["to"], ctx))
-        if all(targets <= {s} for s in sources):
-            added = copy.deepcopy(base)
-            _conjure(added, a["to"], ctx)
-            if not targets:
-                return [added]
-            grown = [added]
-    via = a["via"]
-    cuts = [[kind] for kind in via] + ([via] if len(via) > 1 else [])
-    if a["from_quantifier"] == "every":
-        return grown + [_cut(base, [s], kinds) for s in sources for kinds in cuts]
-    return grown + [_cut(base, sources, kinds) for kinds in cuts]
+        enough = all if a["from_quantifier"] == "every" else any
+        if enough(targets <= {s} for s in sources):
+            added = partial(_with_new_record, base, a["to"], ctx)
+            return _attempts([added] if not targets else [added, *cuts])
+    return [cut() for cut in cuts]
 
 
 def _falsify_differ(base: dict, a: dict, ctx: Context) -> list[dict]:

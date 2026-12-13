@@ -2876,17 +2876,21 @@ a correct task whenever its target lists no other value for a field.
 ### A `reach` with `some` sources, `all` targets and an empty `to` cannot be made false when `from` picks the new record
 
 Under `to_quantifier: all`, a source must reach every `to` record other than
-itself. So when `to` selects nothing but the source, for every source, the
-assertion holds with no edge, and no cut of edges can make it false. This is
-the case when `to` is empty, and when `to` selects only the one source: for
-example, every study reaches all studies, in a plan with one study. The probe
-then adds one new record that `to` picks, and the sources must reach it.
-When `to` selects only the source, the edit works: the old source does not
-reach the new record, and when `from` picks the new record as well, the new
-record does not reach the old one either. Measured with `from_quantifier:
-every` on the toy pack
-(`test_a_reach_whose_to_selects_only_its_source_is_made_false` in
-`tests/unit/test_calibrate.py`). With an empty `to`, the edit fails when
+itself. So a source whose `to` selection has nothing but itself passes with
+no edge. With `from_quantifier: every`, the assertion then holds whatever is
+cut when every source is such a source. With `from_quantifier: some`, it holds
+when one source is, since one source that passes is enough. No cut of edges
+can make it false. This is the case when `to` is empty, and when `to` selects
+only one source: for example, every study reaches all studies, or some item
+reaches all studies, in a plan with one study. The probe then adds one new
+record that `to` picks, and the sources must reach it. When `to` selects only
+a source, the edit works: no old source reaches the new record, and when
+`from` picks the new record as well, the new record does not reach the old
+one either. Measured on the toy pack with `from_quantifier: every`
+(`test_a_reach_whose_to_selects_only_its_source_is_made_false`) and with
+`from_quantifier: some`
+(`test_a_some_reach_that_one_source_holds_with_nothing_to_reach_is_made_false`),
+both in `tests/unit/test_calibrate.py`. With an empty `to`, the edit fails when
 `from` also picks the new record and `from_quantifier` is `some`. The new
 record is then a source itself. A record never has to reach itself, so it
 reaches all of `to`, and the assertion still holds. The probe has no other

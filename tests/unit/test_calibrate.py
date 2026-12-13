@@ -283,6 +283,34 @@ def test_a_reach_whose_to_selects_only_its_source_is_made_false(toy_pack, tmp_pa
     assert wrong["failed_required"] == ["r4"]
 
 
+def test_a_some_reach_that_one_source_holds_with_nothing_to_reach_is_made_false(toy_pack, tmp_path):
+    """r4: some item reaches all studies. reference_a has one study, i2, and `to` is only it.
+
+    Under `some`, one source that passes is enough. i2 must reach every study
+    but itself, which is none, so r4 holds whatever is cut. Measured before the
+    method offered a new `to` record under `some`: wrong_r4 was not built, and
+    the task got the finding "none of the 1 candidate edits has its intended
+    effect". Now the probe adds a study, which no item reaches, and which
+    reaches no study itself.
+    """
+    r4 = fact(
+        "r4",
+        kind="reach",
+        to=STUDY,
+        via=["needs"],
+        path="transitive",
+        from_quantifier="some",
+        to_quantifier="all",
+        **{"from": {}},
+    )
+    verdict, findings = _calibrate(toy_pack, tmp_path, t=_task(required=(R1, R2, R3, r4)))
+    assert findings == []
+    wrong = _probe(verdict, "wrong_r4")
+    assert wrong["built"] is True
+    assert wrong["score"] < 1.0
+    assert wrong["failed_required"] == ["r4"]
+
+
 def test_the_self_check_is_a_backstop(toy_pack, tmp_path, monkeypatch):
     """With falsify and satisfy patched to return their input, no probe edits anything."""
     monkeypatch.setattr(probes, "falsify", lambda graph, assertion, ctx: graph)

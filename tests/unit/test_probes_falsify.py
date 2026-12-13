@@ -392,6 +392,31 @@ def test_reach_all_whose_to_selects_only_its_source_conjures_an_unreached_record
     assert _edges(out) == [("i2", "i1", "needs")]
 
 
+def test_reach_some_whose_one_source_has_nothing_to_reach_conjures_an_unreached_record(
+    toy_pack,
+):
+    """i1 is the one study. Under `some` it alone keeps the reach true, whatever is cut."""
+    g = _graph(_item("i1", "study"), _item("i2"), edges=[("i2", "i1", "needs")])
+    a = _reach({}, STUDY, path="transitive", fq="some", tq="all")
+    out = _falsify(g, a, _ctx(toy_pack, a))
+    assert _ids(out) == ["i1", "i2", "i3"]
+    assert _fields(out, "i3")["kind"] == "study"
+    assert _edges(out) == [("i2", "i1", "needs")]
+
+
+def test_reach_keeps_its_cuts_when_no_new_to_record_can_be_made(tmp_path):
+    """This copy's new_id gives an id in use, so the new study is refused, and the cut is tried.
+
+    Measured before the new record was built through _attempts: the refusal
+    ended the method, and the cut was never tried. Now the error is _best's.
+    """
+    pack = _edited_pack(tmp_path, "render_output.py", 'return f"{prefix}i{n}"', 'return "i1"')
+    g = _graph(_item("i1", "study"), _item("i2"), edges=[("i2", "i1", "needs")])
+    a = _reach(STUDY, STUDY, path="transitive", tq="all")
+    with pytest.raises(ProbeError, match="^none of the 1 candidate edits has its intended effect"):
+        falsify(g, a, _ctx(pack, a))
+
+
 # --- differ, distinct_values, all_of -------------------------------------------
 
 
