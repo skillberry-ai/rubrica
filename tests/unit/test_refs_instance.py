@@ -4,8 +4,12 @@ from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica.refs import UNSET, check_all, check_instances, check_verdicts, resolve_pointer
 from tests.builders import (
+    JUDGING_ON,
+    MINIMAL_INPUT_BYTES,
+    MINIMAL_INPUT_NAME,
     minimal_claims,
     minimal_expected,
+    minimal_manifest,
     minimal_scenarios,
     minimal_seed,
     minimal_verdict,
@@ -634,3 +638,297 @@ def test_check_all_is_clean_on_an_un_challenged_run(tmp_path):
     run = _run(tmp_path)
     assert not run.verdicts_dir.exists()
     assert check_all(run) == []
+
+
+# -- llm_judge grounding --------------------------------------------------
+TOOL_CALLED = minimal_expected()["assertions"][1]
+
+
+def judge_at(pointer):
+    return {
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "the answer names no job outside the failure window",
+        "rationale": "a semantic criterion no substring can express",
+        "grounded_in": {"seed_pointer": pointer},
+    }
+
+
+def _judged(tmp_path, *, expected, verdict=None):
+    """A run that opted in to judging, so its llm_judge instances are legal."""
+    return _run(
+        tmp_path,
+        expected={**expected, "judging": JUDGING_ON},
+        verdict=verdict,
+        world=minimal_world_model(judging=JUDGING_ON),
+    )
+
+
+def _judge_findings(tmp_path, pointer):
+    expected = minimal_expected(assertions=[judge_at(pointer), TOOL_CALLED])
+    return check_instances(_judged(tmp_path, expected=expected))
+
+
+def test_a_judge_grounded_at_a_real_record_is_clean(tmp_path):
+    assert _judge_findings(tmp_path, "/collections/jobs/0") == []
+
+
+def test_a_judge_grounded_one_past_a_collection_is_clean(tmp_path):
+    end = len(minimal_seed()["collections"]["jobs"])
+    assert _judge_findings(tmp_path, f"/collections/jobs/{end}") == []
+
+
+def test_a_judge_grounded_at_a_missing_field_of_a_record_is_clean(tmp_path):
+    assert _judge_findings(tmp_path, "/collections/jobs/0/nofield") == []
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "/collections/nope/0",
+        "/collections/jobs/99",
+        "/collections/nope",
+        "/nope",
+        "/collections/jobs/",
+    ],
+)
+def test_a_judge_grounded_nowhere_in_the_seed_is_reported(tmp_path, pointer):
+    findings = _judge_findings(tmp_path, pointer)
+    assert any(
+        "not an absence inside an existing collection or record" in f.message for f in findings
+    )
+    assert any(f.pointer == "/assertions/0/grounded_in/seed_pointer" for f in findings)
+
+
+def test_a_judge_criterion_is_never_substring_checked(tmp_path):
+    pointer = "/collections/jobs/0/job_id"
+    judge = judge_at(pointer)
+    assert judge["value"] not in str(minimal_seed())
+    assert _judge_findings(tmp_path, pointer) == []
+    equals = {**judge, "kind": "value_equals"}
+    findings = check_instances(
+        _judged(tmp_path, expected=minimal_expected(assertions=[equals, TOOL_CALLED]))
+    )
+    assert any("does not equal" in f.message for f in findings)
+
+
+def test_a_judge_pointer_with_an_empty_last_segment_on_a_record_is_reported(tmp_path):
+    """`/collections/jobs/0/` names the record's "" field, which no seed record has.
+
+    The depth rule alone accepted it as "a missing field of a record": the parent
+    resolves to a dict at depth 3. An empty key is a typo, not a named absence.
+    """
+    findings = _judge_findings(tmp_path, "/collections/jobs/0/")
+    assert [f.pointer for f in findings] == ["/assertions/0/grounded_in/seed_pointer"]
+
+
+def test_a_judge_pointer_at_a_missing_collection_level_key_is_reported(tmp_path):
+    """Depth 2 (`/collections/<missing>`) is a collection that does not exist, not a
+    missing field of a record -- the depth >= 3 floor is what keeps it out."""
+    findings = _judge_findings(tmp_path, "/collections/nope")
+    assert [f.pointer for f in findings] == ["/assertions/0/grounded_in/seed_pointer"]
+
+
+# -- judge_checks ---------------------------------------------------------
+JUDGE = judge_at("/collections/jobs/0")
+
+
+def _check(index, **over):
+    entry = {
+        "assertion_index": index,
+        "decidable": True,
+        "reference_satisfies": True,
+        "blind_answer_satisfies": True,
+        "trap_fails": True,
+        "note": "the reference meets it, the trap does not",
+    }
+    entry.update(over)
+    return entry
+
+
+def _judged_run(tmp_path, assertions, judge_checks=None):
+    verdict = minimal_verdict()
+    if judge_checks is not None:
+        verdict["judge_checks"] = judge_checks
+    expected = minimal_expected(assertions=assertions)
+    return _judged(tmp_path, expected=expected, verdict=verdict)
+
+
+def _judge_check_findings(tmp_path, assertions, judge_checks=None):
+    return [
+        (f.artifact.name, f.pointer, f.message)
+        for f in check_verdicts(_judged_run(tmp_path, assertions, judge_checks))
+    ]
+
+
+def test_one_check_per_judge_assertion_is_clean(tmp_path):
+    assertions = [TOOL_CALLED, JUDGE, {**JUDGE, "value": "the answer names prod0"}]
+    assert _judge_check_findings(tmp_path, assertions, [_check(2), _check(1)]) == []
+
+
+@pytest.mark.parametrize("judge_checks", [None, []])
+def test_no_judge_and_no_checks_is_clean(tmp_path, judge_checks):
+    assert _judge_check_findings(tmp_path, [TOOL_CALLED], judge_checks) == []
+
+
+@pytest.mark.parametrize("judge_checks", [None, []])
+def test_a_judge_assertion_with_no_checks_is_reported(tmp_path, judge_checks):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED, JUDGE], judge_checks)
+    assert findings == [
+        (
+            "scn-001.json",
+            "/judge_checks",
+            "no judge_checks entry for the llm_judge assertion at /assertions/1 of "
+            "expected.json; record exactly one per llm_judge assertion, keyed by its "
+            "0-based assertion_index",
+        )
+    ]
+
+
+def test_one_unchecked_judge_among_two_is_named(tmp_path):
+    assertions = [JUDGE, TOOL_CALLED, JUDGE]
+    findings = _judge_check_findings(tmp_path, assertions, [_check(0)])
+    assert [(p, m.split(";")[0]) for _, p, m in findings] == [
+        (
+            "/judge_checks",
+            "no judge_checks entry for the llm_judge assertion at /assertions/2 of expected.json",
+        )
+    ]
+
+
+def test_a_duplicate_check_is_reported_at_the_second_entry(tmp_path):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED, JUDGE], [_check(1), _check(1)])
+    assert findings == [
+        (
+            "scn-001.json",
+            "/judge_checks/1/assertion_index",
+            "assertion_index 1 is already checked by /judge_checks/0; record exactly one "
+            "entry per llm_judge assertion",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("index", "why"),
+    [
+        (0, "names a tool_called assertion, not an llm_judge one"),
+        (7, "names no assertion: expected.json has 2"),
+    ],
+)
+def test_a_check_not_pointing_at_a_judge_is_reported(tmp_path, index, why):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED, JUDGE], [_check(1), _check(index)])
+    assert findings == [
+        ("scn-001.json", "/judge_checks/1/assertion_index", f"assertion_index {index} {why}")
+    ]
+
+
+def test_checks_without_any_judge_assertion_are_reported(tmp_path):
+    findings = _judge_check_findings(tmp_path, [TOOL_CALLED], [_check(0)])
+    assert findings == [
+        (
+            "scn-001.json",
+            "/judge_checks",
+            "the verdict records judge_checks but expected.json carries no llm_judge "
+            "assertion; omit judge_checks or leave it empty",
+        )
+    ]
+
+
+def test_an_unreadable_expected_skips_the_judge_check_comparison(tmp_path):
+    """check_instances already reports a missing expected.json against that file; a
+    second finding here would blame the verdict for an instance defect."""
+    run = _judged_run(tmp_path, [TOOL_CALLED, JUDGE])
+    run.expected("scn-001").unlink()
+    assert check_verdicts(run) == []
+
+
+def test_a_verdict_with_malformed_checks_does_not_raise(tmp_path):
+    """Nothing orders validate before check-refs, so a non-object entry or a
+    non-integer index must be a finding, not a traceback."""
+    findings = _judge_check_findings(
+        tmp_path, [TOOL_CALLED, JUDGE], [3, {"assertion_index": "1"}, _check(1)]
+    )
+    assert [p for _, p, _ in findings] == [
+        "/judge_checks/0",
+        "/judge_checks/1/assertion_index",
+    ]
+
+
+# -- rb-instantiate Invariant 9: no judge-only instance --------------------------
+def test_an_instance_whose_every_assertion_is_a_judge_is_one_finding_on_expected(tmp_path):
+    """A model call alone must never be the whole oracle: rb-instantiate's Invariant 9
+    requires at least one deterministic assertion. The case a gate can decide
+    without reading prose is the instance whose assertions are all llm_judge."""
+    run = _judged(
+        tmp_path,
+        expected=minimal_expected(assertions=[judge_at("/collections/jobs/0")] * 2),
+    )
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.expected("scn-001"), "/assertions")]
+    assert "llm_judge" in findings[0].message and "Invariant 9" in findings[0].message
+    assert "deterministic assertion" in findings[0].message
+
+
+def test_a_judge_only_instance_exits_1_with_its_line_on_stdout(tmp_path, capsys):
+    from rubrica import cli
+
+    run = _judged(tmp_path, expected=minimal_expected(assertions=[judge_at("/collections/jobs/0")]))
+    # A manifest and the input it names, so the folder is a run: every --run
+    # subcommand refuses one with neither manifest.json nor 00-catalogue.json.
+    write_json(run.manifest, minimal_manifest(judging=JUDGING_ON))
+    run.input_file(MINIMAL_INPUT_NAME).parent.mkdir(parents=True, exist_ok=True)
+    run.input_file(MINIMAL_INPUT_NAME).write_bytes(MINIMAL_INPUT_BYTES)
+    assert cli.main(["check-refs", "--run", str(run.root)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert "expected.json" in lines[0] and "/assertions" in lines[0]
+
+
+def test_a_judge_beside_any_other_assertion_is_not_judge_only(tmp_path):
+    assert _judge_findings(tmp_path, "/collections/jobs/0") == []
+
+
+# -- the judging opt-in ------------------------------------------------------------
+def test_a_judge_in_a_run_with_judging_off_is_one_finding_naming_the_assertion(tmp_path):
+    """Off is the default: a world model with no `judging` block admits no llm_judge,
+    so a grader never calls a model the run did not ask for."""
+    run = _run(tmp_path, expected=minimal_expected(assertions=[TOOL_CALLED, JUDGE]))
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/assertions/1/kind")
+    ]
+    assert "judging off" in findings[0].message
+    assert "deterministic" in findings[0].message
+
+
+def test_an_explicit_false_is_off_too(tmp_path):
+    off = {"llm_judge": False}
+    run = _run(
+        tmp_path,
+        expected=minimal_expected(assertions=[TOOL_CALLED, JUDGE], judging=off),
+        world=minimal_world_model(judging=off),
+    )
+    assert [f.pointer for f in check_instances(run)] == ["/assertions/1/kind"]
+
+
+def test_a_judge_free_instance_with_judging_on_is_clean(tmp_path):
+    """Judging on permits a judge; it never requires one."""
+    run = _judged(tmp_path, expected=minimal_expected())
+    assert check_instances(run) == []
+
+
+@pytest.mark.parametrize(
+    ("in_world", "in_expected"),
+    [(JUDGING_ON, None), (None, JUDGING_ON), (JUDGING_ON, {"llm_judge": False})],
+)
+def test_an_instance_whose_judging_copy_differs_from_the_world_model_is_reported(
+    tmp_path, in_world, in_expected
+):
+    expected = minimal_expected()
+    if in_expected is not None:
+        expected["judging"] = in_expected
+    world = minimal_world_model() if in_world is None else minimal_world_model(judging=in_world)
+    run = _run(tmp_path, expected=expected, world=world)
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.expected("scn-001"), "/judging")]
+    assert "copy the world model's block verbatim" in findings[0].message
