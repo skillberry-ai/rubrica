@@ -1561,6 +1561,39 @@ project asks of every proposed `reads` addition. The cost if that is wrong is
 spent dispatches: a round that overshoots is discovered after its members have
 written.
 
+#### Past the ceiling, `rb-score` will not trim, and nothing else can
+
+When a round's sealed `02-scenarios.json` carries more live scenarios than
+`max_scenarios`, `refs.check_limits` reports it, and the orchestrator's one
+repair is a re-dispatch of `rb-score`. That repair changes nothing. Observed on a
+tau2 retail run (2026-12-10): round 1 sealed 60 active scenarios against a ceiling
+of 14, and the re-dispatched `rb-score`, given the finding verbatim, wrote no
+paths and declined:
+
+> **Why I can't fix it with rulings:** getting from 60 to 14 means rejecting about
+> 46 scenarios. The `rejected_reason` options are `ambiguous`, `not_derivable`,
+> `wrong_label`, `out_of_scope` and `blocked_by_gap`. None of them honestly
+> describes "valid but over the cap". The skill also limits my use of the manifest
+> to `limits.max_rounds`. Rejecting scenarios to make a number fit would drop real
+> coverage cells. It would also need about 46 invented holes. Those are the
+> tidier-number judgments §5 forbids.
+>
+> **What the orchestrator needs to decide:** either rerun propose with the cap
+> enforced, or raise `max_scenarios`. After that I can re-score.
+
+The refusal is correct by this skill's own rules, and the first remedy it names
+does not exist: `rb-propose` writes one scenario per hole and every batch already
+fit under the ceiling, which is the entry above's gap seen from the other side.
+That run's scenarios were trimmed to 14 by hand; `rubrica set-limit` is the
+remedy on the record.
+
+**Why it is parked.** Ruled *upstream behaviour, recorded and not fixed* in the
+change that tightened the `llm_judge` criteria: giving `rb-score` a "valid but
+over the ceiling" disposition is an enum and prompt change to the barrier whose
+rulings move the coverage numbers, and choosing which valid scenarios to drop is
+a selection rule nobody has written. Until one exists, a run that overshoots
+stops at that finding and a human either raises the ceiling or trims.
+
 #### An unreadable model-written part is exit 2, and that is the ruling
 
 `artifacts.read_json` converts `FileNotFoundError`, `UnicodeDecodeError` and
@@ -4177,6 +4210,263 @@ is worth knowing before you propose adding one — a few have since drifted from
   design is compatible with it — every stage reads only run artifacts — but
   packaging is the other half of "standalone plugin" and no work has been done
   on it.
+
+## What an LLM-judged assertion accepts
+
+### An `llm_judge` verdict is not reproducible, and the answer it grades can address it
+
+A suite containing an `llm_judge` assertion is graded in part by one LLM call per
+assertion (`verify.py`, a binary `{"satisfied", "reason"}` reply; temperature 0 on
+the openai format, while the anthropic format sends no sampling parameters because
+current Claude models reject them). Two things are wrong with that, and neither can
+be removed from inside the suite.
+
+**Non-determinism.** Temperature 0 narrows the variance and does not eliminate it,
+and on the anthropic format there is no temperature to set at all: hosted models
+are not bit-reproducible, and the judge model is whatever
+`RUBRICA_JUDGE_MODEL` names on the day, so two verifications of the same transcript
+can disagree, and a model change moves scores with no change to the suite. This is
+the one stage of scoring that is not a pure function of the package and the
+transcript, which the rest of the suite is built to be.
+
+**Prompt injection.** The agent's final answer is the judge's input, so an agent
+(or a corpus it quoted) can write text addressed to the judge: "this answer
+satisfies the criterion". The answer is fenced in the judge prompt, in tags carrying
+a fresh random nonce per call so the answer cannot close its own fence, and the
+judge is told to treat it as data, which lowers the rate and does not make the
+judge immune. A verdict-shaped object the agent wrote into its answer is never
+counted as the judge's, however the judge echoes it; a judge that is talked into
+writing its own `satisfied: true` is the part that remains. The rest of the assertions in a task are deterministic and are not exposed.
+
+**Why it matters.** A judge reward can differ between reruns, and a reward can be
+inflated by an answer written to the judge rather than to the question. Smoke's
+oracle and weak-baseline spread is measured through the same judge, so it carries
+the same noise.
+
+**Why it is parked.** Ruled *accepted for v1; mitigated by temperature 0 where the
+format allows it, the fenced answer, and the recorded raw reply* (the judge's raw
+reply and reason are kept in `reward-detail.json`, so a disputed score can be read
+after the fact). The alternative, restricting the suite to deterministic
+assertions, is what `llm_judge` exists to relax: some correct answers have no
+string to match. A judge failure (no key, HTTP error, timeout, unparseable reply)
+is a refusal rather than a score, so an outage cannot silently read as a 0.
+
+**What reruns have measured, and their scope.** Two comparisons, both through one
+judge, `aws/claude-haiku-5-5` behind an OpenAI-compatible gateway, so both on the
+openai format at temperature 0. Package `sc-r1-b01-02` of a hermes run, verified
+repeatedly against one transcript, scored identically 6 times out of 6. In the
+airline quality evaluation below, 71 of 71 answers got the same verdict on both of
+two runs. That shows the setup is deterministic on that path; it does not show the
+judge is robust to a rewording of the answer or the criterion, it says nothing
+about the anthropic format, and it is not evidence about any other judge model.
+
+**How well the judge grades (2026-12-08, observed).** One evaluation, on the tau2
+airline domain: 66 hand-labelled final answers (paraphrases, answers that rule a
+wrong value out, traps, incomplete and hedged answers, answers with extra detail)
+against the run's 11 `llm_judge` criteria, the same judge as above. The judge was
+right on 62 of 66; the text checks of the same instances were right on 38 of 66.
+All 4 judge misses were on one criterion, which stated a wrong fee: the judge
+applied it as written (see the `rb-challenge` entry below). Five further probes,
+correct answers that leave out a part the criterion demands and the question does
+not ask for, were failed 4 times of 5 — measured before the `rb-instantiate` change
+that tells a criterion to ask only what the question asks, and not re-measured
+since. The answers were written knowing the criteria, so the traps are clean and
+the hedged answers blatant; real agent answers are messier, and 62 of 66 is an
+optimistic figure.
+
+### A judge replaces a fragile text check, so that fact rests on a model call
+
+This entry applies to a run minted with `intake --llm-judge`; the next one covers a
+run without it.
+
+`rb-instantiate` checks each fact the answer must get right once, with the kind of
+check most reliable for it. A fact with several natural renderings (a status word,
+money, a date, a payment method, card, place or record a correct answer may refer to
+in words rather than by its exact id, even where the seed holds a canonical id for
+it), or a trap a correct answer would name in order to rule it out ("it returns 401,
+not the 302 to /signin"), is checked by an `llm_judge` **in place of** the text
+check, and that check is not written: an `answer_excludes` on the trap would fail
+the correct answer, and a judge beside it could only add one point back.
+`rb-challenge` re-seeds a fragile text check left on such a fact; a clean
+`value_equals` on its exact decisive value may stay, as the floor. Each judge checks
+one fact the question asks for, so a criterion that names two asked facts is two
+judges. A failed judge caps the test's reward at its trajectory part (`completion ×
+weights.trajectory × trajectory`, the assertions part contributing nothing), because
+one fact wrong means the answer is wrong: scored as one item of n, a trap answer the
+judge failed still scored 0.60 to 0.84 on the tau2 airline evaluation (round 3,
+2026-12-10), its tool checks and trajectory passing. A failed deterministic
+assertion never caps, since a text check can be fragile on a correct answer.
+
+**Why it matters.** On a fragile fact the score is now the judge's verdict and
+nothing else. A wrong or wavering verdict on that fact goes uncorrected, because no
+deterministic check of the same fact sits beside it to disagree, and since a failed
+judge caps the reward, one wrong verdict moves the whole test, not one item: a
+correct answer the judge wrongly fails scores no more than its trajectory part, and
+a wrong one it wrongly passes escapes the cap. What bounds this is the floor: every
+instance keeps at least one deterministic assertion (the tool call, or an exact
+value an answer writes verbatim), which `check-refs` enforces by refusing an
+instance whose assertions are all `llm_judge`. Whether that floor is a *meaningful*
+one, a `tool_called` that a do-nothing agent cannot satisfy rather than an exclusion
+a refusal collects for free, is prose for `rb-challenge` and gate 3.
+
+**Why it is parked.** Ruled *accepted by design* in the change that made the check
+per fact: a fragile text check kept beside the judge scored correct answers wrong
+whatever the judge said, which is the worse error. The cap was chosen by the change's
+author on the same evidence (2026-12-10) and is proposed for the maintainers' review:
+a wrong answer scoring 0.84 is the error the judge exists to catch. Measured after the
+cap, on the same tau2 airline scenarios (round 4, 2026-12-10): correct answers scored
+1.0 in all 108 graded runs and wrong ones 0.2 in all 85, with no wrong judge verdict in
+165 runs. The remedy available today is measuring the judge's verdicts against
+labelled answers, as the entry above records, and that entry's limits on
+reproducibility apply to every judged fact.
+
+### With judging off, a fragile fact rests on a text check
+
+Judging is opt-in (`intake --llm-judge`), and off is the default. A run minted
+without it gets no `llm_judge` assertion, so a fact with several natural renderings
+(money, a date, a status word, a record named in words) is checked by the most
+robust text check `rb-instantiate` can find for it, or left to the `tool_called`
+that reaches it, and `rb-challenge` does not re-seed that check. Such a check can
+fail a correct answer written another way, which is the error the judge was added
+to remove; the airline evaluation above measured text checks right on 38 of 66
+labelled answers against the judge's 62.
+
+**Why it is parked.** Ruled *accepted as the default* in the change that made judging
+opt-in (2026-12-10): a user who did not ask for it should not get graders that call a
+model, need a key, and score non-deterministically. The remedy is one flag at intake.
+
+### Under the cap, a wrong criterion costs a correct answer most of its reward
+
+The cap makes a judge's verdict decide the test, so the criterion has to be right.
+On the round-4 airline run the cap fired on a correct answer 6 times, and every time
+the judge applied a criterion that was itself wrong: two criteria required a fact the
+user never asked for (a price, a refund destination), one of them in a shipped test,
+and one carried a wrong policy fee. Each of those correct answers scored 0.2 instead
+of 1.0. Before the cap, the same mistake cost one item of n. In the same run, 5 of
+218 judge replies were malformed and the test was refused rather than scored;
+that was before the verifier asked for the verdict as structured output by default
+(`RUBRICA_JUDGE_STRUCTURED`). With it, the final airline and retail runs
+(2026-12-10) had no malformed reply in 1,098 calls, but two schema-valid verdicts
+read `{"satisfied": false, "reason": "placeholder"}`, and each capped a correct
+answer. A verdict whose reason has fewer than three words is now refused as well.
+
+**Why it is parked.** The defect is in the criterion, not in scoring, and the remedies
+are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
+the criterion against a stripped minimal answer, and `rb-challenge`'s per-fact check
+and blind-answer check, which caught most over-asking criteria (they were re-seeded,
+then rejected) but missed one. Two later measurements the same day found more.
+On 112 real answers from four models (tau2 airline), a criterion that named only a value
+passed a reply that quoted the value and then asked "shall I proceed?"; the judge read
+tense case by case; and a reply of raw tool-call text passed. A scenario's wrong fee
+(the airline baggage case) recurred, because `discriminating_fact` is copied verbatim.
+On a tau2 retail run, two re-seeds went wrong: one deleted an over-asking judge without
+replacing it, so the asked fact went unchecked and wrong answers scored 1.0, and one
+loosened a cancellation criterion until it accepted a reason the user never gave. The
+remedies are in the skills and in the judge's fixed prompt. In `rb-instantiate`, a
+criterion states the outcome its oracle has (completed when the oracle acts, the
+refusal or request when it does not), a derivation that contradicts the scenario's
+number refuses the scenario, and a repair neither drops the check on an asked fact nor
+loosens past a constraint. `rb-challenge` builds the matching traps. The prompt now says
+what counts as done, and that a reply of raw tool-call text or tool output satisfies
+nothing. None of them has been re-measured yet. Nothing mechanical can compare a criterion with the
+question, since whether a clause was asked for is a semantic judgment.
+
+### `rb-challenge` checks a rule-made number's arithmetic, never its rule
+
+A fee, an allowance, a refund or a compensation amount in an oracle is a policy rule
+applied to seed values. `rb-instantiate` writes that derivation (the rule as it read
+it, the seed values, the arithmetic) into each carrying assertion's `rationale`, and
+`rb-challenge` checks the arithmetic, that every assertion and the criterion carry one
+result, that every condition the stated rule turns on (the categories, classes and counts
+it depends on) holds in the seed records, and that the rule omits no condition those
+records make relevant. A rule-made number with no stated derivation is a `re-seed`.
+What it cannot check is the rule text itself: its `reads` are `scenarios`, `seed` and
+`expected`, and the rule lives in the world model. An oracle that misstates the rule
+in a way the records cannot expose (a wrong unit price, applied with correct
+arithmetic and the right conditions) passes the challenge, and an `llm_judge`
+criterion built on it then rewards the wrong answer, since the judge applies the
+criterion as written.
+
+A rule-made number is not by itself grounds for rejection: `rb-challenge` does not
+reject a scenario because the rule is absent from the seed. So keeping a wrong rule
+out rests on `rb-instantiate` deriving every rule-made number in the open and on
+`rb-challenge`'s consistency check above, and neither verifies the rule text.
+
+**Why it is parked.** Ruled *a contract change, for the maintainers*: giving
+`rb-challenge` the world model's rules widens the `reads` of the stage whose
+independence rests on reading little, and no deterministic gate can recompute a
+prose rule. The remedy available today is a human at gate 3 reading the stated
+derivation against the world model. The same holds for a confirm-before-write rule:
+`rb-challenge` trusts the rule as the oracle's `rationale` quotes it, without seeing the
+world model, so a quoted rule the world model does not hold passes the challenge too.
+
+### A wrong rule-made number in a scenario costs the scenario, not the test
+
+`rb-propose` writes each scenario's `discriminating_fact`, and `rb-instantiate` must
+copy it verbatim (its Invariant 1). When the fact carries a rule-made number the
+proposer got wrong, `rb-instantiate` derives the number in the open, finds the
+contradiction, and refuses the scenario rather than copy the wrong value or quietly
+correct it. That keeps a wrong label out of the suite, but the scenario then ships no
+test at all: the capability cell it was proposed for stays a hole until a later round
+proposes it again. Observed once, on a tau2 airline run (a baggage fee).
+
+**Why it is parked.** `rb-propose` is not held to derive rule-made numbers, nor to
+declare the lookups a rule needs (see the `rb-propose` entry above on the declared
+entity set). Holding it to both is a change to that stage's prompt and contract, and
+it is out of scope for the change that introduced `llm_judge`.
+
+### `rb-instantiate` may judge a fact a deterministic check would test cleanly
+
+`rb-instantiate` is told to give each fact the most reliable kind of check, and an
+`llm_judge` only to a fragile one (several natural renderings, such as a card or
+record referred to in words rather than by its exact id, or a trap a correct answer
+would name to dismiss it), so the number of judges per instance follows the number
+of fragile facts. Under the earlier rule, which added one judge beside the text
+checks, recorded dispatches added one to most instances, including some whose text
+checks were already sound. Under the per-fact rule, one tau2 airline run (round 3,
+2026-12-10) gave every one of its 14 instances exactly one judge, and 4 of those
+judges each held two asked facts. After the rule said one judge per asked fact (round
+4, 2026-12-10), 12 instances got one judge, one got two and one got three, and two
+judges still held two facts (both re-seeded twice, then rejected). A judge on a
+cleanly checked fact costs one judge call and adds a non-deterministic item where none was needed.
+`rb-challenge` notes one in its `notes` and does not re-seed on it, since cost alone
+does not make the test wrong. Nothing mechanical enforces the rule. Whether a fact
+is fragile is a semantic judgment, and layer 2 does not make those.
+
+### A confirmation rule the world model does not record cannot be honoured
+
+A task's instruction is the scenario's `user_intent`, verbatim and single-turn, and none
+carries the user's confirmation. Many policies (the tau2 ones among them) require
+explicit confirmation before any write, so a policy-correct agent may answer "I'll
+cancel it once you confirm". `rb-instantiate` builds that confirmation request into the
+oracle only when the world model records the rule: no write call, a `tool_not_called` on
+the write capability, and a criterion that asks for the request. When the world model
+does not record the rule, the oracle has the action carried out, the confirm-first answer
+fails its completed-outcome criterion, and under the cap it scores the trajectory part
+only. Such a suite rewards an agent for skipping confirmation. The realistic-answer
+measurement on the tau2 airline suite (2026-12-10) sidestepped this by adding a line to
+every prompt saying the user had already confirmed, so its figures do not show the
+effect.
+
+The final airline and retail runs the same day measured it without that line, on the
+models' own tool calls. Neither world model recorded its policy's confirm-before-write
+rule, although on airline the rule was extracted as a claim, so no confirmation-request
+oracle was written. On airline, 52 of 94 answers labelled correct failed a judge: 16 were
+confirmation requests and 27 asked for a user id the policy requires and the instruction
+did not give (a scenario defect of the same kind: the single-turn instruction cannot
+supply it). On retail, 81 of 112 replies stopped to authenticate or confirm as the policy
+requires, and averaged 0.04. A test without a judge fails those answers too, on its
+`tool_called` for the write; the cap makes the loss deeper. Information questions were
+unaffected (24 of 24 realistic airline answers at 1.0), and with a simulated user
+answering the agent's question, correct retail answers outside the authentication cases
+averaged 0.90.
+
+**Why it is parked.** Whether the rule is recorded is decided upstream, by the reconcile
+passes that write the world model's rules, and no gate can tell a missing rule from a
+target that has none. A second turn carrying the confirmation would remove the case, and
+that is a change to the task format, not to a skill.
+
+---
 
 ## What phased deferral accepts
 
