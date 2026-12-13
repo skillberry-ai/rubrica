@@ -1052,6 +1052,16 @@ def _coverage(run: RunPaths):
     return "\n".join(parts)
 
 
+def _counts_rules(rows) -> bool:
+    """Whether some scenario row counts rules rather than tool calls.
+
+    The scenario table's heading and the glossary's hop depth entry both ask
+    this, so the two cannot disagree. A Marker (no readable scenarios) counts
+    no rules.
+    """
+    return not isinstance(rows, Marker) and any(row.min_found_unit == "rules" for row in rows)
+
+
 def _scenarios(run: RunPaths):
     got = summary.scenarios(run)
     if isinstance(got, Marker):
@@ -1138,11 +1148,7 @@ def _scenarios(run: RunPaths):
         )
     # The column says rules too once any row counts rules, so a heading of tool
     # calls never stands over a count of rules. A tool-only run keeps its heading.
-    found_heading = (
-        "min tool calls or rules"
-        if any(row.min_found_unit == "rules" for row in got)
-        else "min tool calls"
-    )
+    found_heading = "min tool calls or rules" if _counts_rules(got) else "min tool calls"
     return "\n".join(
         [
             f"<p>{esc(len(got))} scenario(s) proposed.</p>",
@@ -1469,12 +1475,7 @@ _GLOSSARY = (
         "One capability paired with one way it can turn out (an outcome class), such "
         "as success or a specific error. Coverage counts these.",
     ),
-    (
-        "hop depth",
-        "How many tool calls a scenario should need, at least. A scenario whose "
-        "capabilities are all bound to artifact types counts rules instead: how many "
-        "rules a correct output must combine.",
-    ),
+    ("hop depth", "How many tool calls a scenario should need, at least."),
     (
         "hole",
         "A cell or goal no scenario covers yet. An open hole could still be filled; "
@@ -1502,8 +1503,20 @@ _GLOSSARY = (
 )
 
 
-def _glossary() -> str:
-    body = "".join(f"<dt>{esc(term)}</dt><dd>{esc(text)}</dd>" for term, text in _GLOSSARY)
+# Added to the hop depth entry only when some scenario counts rules
+# (_counts_rules), so a tool-only run's glossary keeps the text it had.
+_HOP_DEPTH_RULES = (
+    " A scenario whose capabilities are all bound to artifact types counts rules "
+    "instead: how many rules a correct output must combine."
+)
+
+
+def _glossary(*, counts_rules: bool = False) -> str:
+    entries = [
+        (term, text + _HOP_DEPTH_RULES if counts_rules and term == "hop depth" else text)
+        for term, text in _GLOSSARY
+    ]
+    body = "".join(f"<dt>{esc(term)}</dt><dd>{esc(text)}</dd>" for term, text in entries)
     return f'<dl class="glossary">{body}</dl>'
 
 
@@ -1682,7 +1695,7 @@ def render(run: RunPaths) -> str:
         section("Decisions", _decisions(run)),
         section("Run record", _header(run)),
         section("Pipeline progress", _spine(run)),
-        section("Glossary", _glossary()),
+        section("Glossary", _glossary(counts_rules=_counts_rules(summary.scenarios(run)))),
         # Stated once, at the foot, because it is a property of the whole page and
         # of one flag: every link is relative to the run directory, which is
         # correct for the default destination and dead for every `-o` outside it --

@@ -46,14 +46,15 @@ One capability × outcome-class pair, and the unit coverage is counted in. Each
 way for goals. How many cells are *counted* is fixed by
 `denominator.capability_cells` before the first round runs, so "coverage" here
 always means a fraction of a frozen set — never a judgment that enough tests
-exist. **Declared and counted are not the same set.** Only the cells whose
-capability declares a `binding.tool` are drivable through the target — and, when
-the world model carries a `services` list (even `[]`), only those whose
-`binding.tool` is exactly the name of one of `services[].tools[]`; a world model
-with no `services` key keeps the older rule, any `binding.tool`. That is the
-rule for a tool binding. A cell of an artifact-bound capability is drivable when
-every type its binding names is an output type of the run's target pack, and a
-cell of a system-bound one never is (see **binding kind**). Only drivable
+exist. **Declared and counted are not the same set.** Which cells are drivable
+through the target depends on the capability's **binding kind**. For a tool
+binding, only the cells whose capability declares a `binding.tool` are drivable
+— and, when the world model carries a `services` list (even `[]`), only those
+whose `binding.tool` is exactly the name of one of `services[].tools[]`; a world
+model with no `services` key keeps the older rule, any `binding.tool`. A cell
+of an artifact-bound capability is drivable when every type its binding names
+is an output type of the run's target pack. A cell of a system-bound
+capability, or of one with no binding, never is. Only drivable
 cells are scored; the rest are declared, unscored, and accounted for as computed
 `unreachable` holes. A cell that is not covered is recorded as a `hole` either
 way, with a reason for why not.

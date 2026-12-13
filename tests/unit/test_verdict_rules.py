@@ -304,6 +304,25 @@ def test_readers_use_minimum_found_in_the_html_summary(tmp_path):
     assert "minimum_rules_found" not in page
 
 
+def test_the_html_glossary_counts_rules_only_when_a_scenario_does(tmp_path):
+    """The hop depth entry gains its rules sentence on the condition the scenario
+    table's heading uses, so a tool-only run's glossary keeps its old text."""
+    old = "<dt>hop depth</dt><dd>How many tool calls a scenario should need, at least.</dd>"
+
+    page = summary.run_summary(_tool_run_understated(tmp_path / "tool"))
+    assert old in page
+    assert '<th class="num">min tool calls</th>' in page
+
+    page = summary.run_summary(_artifact_run_with_both_flags(tmp_path))
+    assert (
+        "<dt>hop depth</dt><dd>How many tool calls a scenario should need, at least. "
+        "A scenario whose capabilities are all bound to artifact types counts rules "
+        "instead: how many rules a correct output must combine.</dd>"
+    ) in page
+    assert '<th class="num">min tool calls or rules</th>' in page
+    assert old not in page
+
+
 def test_readers_use_minimum_found_in_review(tmp_path):
     """emit writes no package for an artifact scenario yet, so the package review
     samples from is written by hand here. Review reads the verdict beside it."""

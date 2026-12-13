@@ -1133,10 +1133,10 @@ or carries no readable rows is named as such rather than omitted, and a run with
 no partial carrying an accounting at all says so instead.
 
 Gate 1 also lists **the capabilities the coverage denominator excludes** — every
-capability with no binding or no `binding.tool`, every one (when the world model
-carries `services`) bound to a name that is not a tool there, every one bound to
-artifact types that are not all output types of the run's target pack, and every
-one with a system binding. Each comes with the cells it would have added, its
+capability with no binding, or with a tool binding that has no `binding.tool`,
+every one (when the world model carries `services`) bound to a name that is not
+a tool there, every one bound to artifact types that are not all output types
+of the run's target pack, and every one with a system binding. Each comes with the cells it would have added, its
 `operation`, the inputs whose claims it rests on, and for a bound one what it is
 bound to: the tool name, the artifact types or the system binding's name. Its
 timing is what makes it
