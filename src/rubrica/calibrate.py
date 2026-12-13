@@ -330,6 +330,13 @@ def _guarded(pack: Pack) -> Pack:
     and echo raise, so the verdict depended on the order of the probes, and
     the caller's seed was changed.
 
+    The copy is made inside the try, so a copy that fails is a finding on the
+    call too. Only a value the pack made can fail to copy, since the seed and
+    the task files are JSON: for example, a render that gives a generator as a
+    file's text fails when parse's copy is made. Measured when the copy was
+    outside the try: `rubrica calibrate` printed an [internal] line that sent
+    the reader to the task and to `rubrica validate`, and wrote no verdict.
+
     The probes catch only ProbeError, so a _PackRaised goes through them to the
     probe that called the function. A pack function that raises ProbeError
     itself is a pack bug too, and it is reported as one, not as a probe that
@@ -343,9 +350,9 @@ def _guarded(pack: Pack) -> Pack:
 
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
-            # Before the try: a copy that fails is not a bug of the pack.
-            own = copy.deepcopy(args)
             try:
+                # In the try: only a pack value can fail to copy, so it is the pack's bug.
+                own = copy.deepcopy(args)
                 return function(*own)
             except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc

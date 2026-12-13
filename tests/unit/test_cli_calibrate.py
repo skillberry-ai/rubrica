@@ -317,6 +317,26 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
+def test_a_pack_value_that_cannot_be_copied_is_a_finding_on_the_pack_call(tmp_path, capsys):
+    """This copy's render gives a generator as a file's text, a slip of a missing "".join.
+
+    The guarded parse copies what render gave and cannot. Measured when the
+    copy was outside the try: an [internal] line that sent the reader to the
+    task and to validate, and no verdict.
+    """
+    old = "    return files\n"
+    new = '    files["notes.bin"] = (c for c in "x")\n' + old
+    pack = _edited_pack(tmp_path, "render_output.py", old, new)
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    said = "the pack's parse raised TypeError: cannot pickle 'generator' object"
+    probes = ("echo", "reference_a", "reference_b")
+    assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
 def _reach_with_nothing_to_reach(tmp_path):
     """r4: some item reaches all items in area docs, and no item is in area docs.
 
