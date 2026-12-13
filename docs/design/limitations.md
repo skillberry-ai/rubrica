@@ -1835,7 +1835,11 @@ rule and the consumers. What is still open:
   that names an artifact-bound capability, with one finding against its instance
   directory ("emit does not write artifact tests yet", exit 1), before it reads
   any of the instance's files. So an artifact run is scored and gated, and ships
-  no artifact test until the artifact emitter exists; it is not built yet.
+  no artifact test until the artifact emitter exists; it is not built yet. A
+  tool scenario's `expected.json` can still name a capability bound to an
+  artifact type or a system, in a `tool_called` or `tool_not_called` assertion
+  or a trajectory operation. Each such entry is one finding on that file, which
+  names the kind and says that emit drives only tool bindings.
 - **A system binding is recorded, and nothing drives it.** It holds the name of
   an endpoint or a function, as the claims name it, and nothing else. Its cells
   are in no denominator and no worklist, `score-seal` gives each one an

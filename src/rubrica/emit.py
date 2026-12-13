@@ -102,9 +102,33 @@ def bindings(world: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
     Absence is the caller's problem to report, not this function's to paper
     over: a guessed binding is a wrong tool name in the scoring path.
+
+    Tool bindings only (`binding_kind(cap) == "tool"`). An artifact or a system
+    binding has no `tool`, so call_spec could not read one; to_contract reports
+    a capability of another kind by its kind (`_other_kinds`).
     """
     return {
-        cap["id"]: cap["binding"] for cap in world.get("capabilities", []) if cap.get("binding")
+        cap["id"]: cap["binding"]
+        for cap in world.get("capabilities", [])
+        if binding_kind(cap) == "tool"
+    }
+
+
+# How a finding names a binding kind emit cannot drive: binding_kind's values
+# other than "tool".
+_KIND_WORDS = {
+    "artifact": "bound to an artifact type",
+    "system": "bound to a system",
+}
+
+
+def _other_kinds(world: dict[str, Any]) -> dict[str, str]:
+    """Capability id -> its binding kind, for each capability bound to a kind
+    other than a tool: the capabilities `bindings` leaves out on purpose."""
+    return {
+        cap["id"]: kind
+        for cap in world.get("capabilities", [])
+        if (kind := binding_kind(cap)) in _KIND_WORDS
     }
 
 
@@ -136,9 +160,29 @@ def to_contract(
     the verifier checks something it cannot.
     """
     bound = bindings(world)
+    other_kinds = _other_kinds(world)
     problems: list[tuple[str, str]] = []
 
     def unbound(pointer: str, capability_id: str) -> None:
+        # A capability bound to an artifact type or a system is not unbound, and
+        # telling the user to add binding.tool would replace a binding of the
+        # right kind. emit_run refuses a scenario whose capability_refs name an
+        # artifact-bound capability, but an oracle can still name one, or a
+        # system-bound one, that its scenario does not list: check-refs lets
+        # tool_not_called name any declared capability. Every trajectory assertion
+        # and every trajectory operation whose capability has no tool binding
+        # comes here, whatever its kind, so none of them reaches call_spec.
+        kind = other_kinds.get(capability_id)
+        if kind is not None:
+            problems.append(
+                (
+                    pointer,
+                    f"capability {capability_id!r} is {_KIND_WORDS[kind]}, not to a tool, so it "
+                    "cannot be turned into a tool call: emit drives only tool bindings; name a "
+                    "tool-bound capability here, or drop this entry",
+                )
+            )
+            return
         problems.append(
             (
                 pointer,
@@ -149,8 +193,8 @@ def to_contract(
 
     # The same rule the coverage denominator uses (refs.binding_is_drivable), not a
     # second copy, so emit can never ship a test for a cell the denominator already
-    # excluded. No `output_types`: this is a question about tool names, and an
-    # artifact test never reaches here, because emit_run refuses it first. It is a
+    # excluded. No `output_types`: this is a question about tool names, and only a
+    # tool binding reaches here, because `bound` holds nothing else. It is a
     # backstop: a scenario can claim an undrivable capability next
     # to a drivable one, or a gate-1 hand edit can let one through, and a test whose
     # tool_called or trajectory names a route like `GET /x` is one no agent can pass

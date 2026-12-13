@@ -1587,17 +1587,22 @@ finding gets no package. `emit` writes tool tests only. An active scenario that
 names an artifact-bound capability gets one finding against its instance
 directory ("emit does not write artifact tests yet"), before any of the
 instance's files is read. Against `04-instances/<sid>/expected.json`, a
-`tool_called` assertion or a trajectory operation is refused when its capability
-declares no binding (`declares no binding`), or — when the world model carries
-`services` — when its `binding.tool` is not exactly a `services[].tools[].name`
-(`bound to a tool the agent does not have`). The second uses the coverage
+`tool_called` or `tool_not_called` assertion, or a trajectory operation, is
+refused when its capability declares no binding (`declares no binding`), or when
+it is bound to an artifact type or a system (`bound to an artifact type`, `bound
+to a system`), because emit drives only tool bindings. That holds when the
+scenario's `capability_refs` do not name the capability, too: `check-refs` lets
+a `tool_not_called` assertion name any declared capability. A `tool_called`
+assertion or a trajectory operation is also refused when the world model carries
+`services` and its `binding.tool` is not exactly a `services[].tools[].name`
+(`bound to a tool the agent does not have`). This last rule uses the coverage
 denominator's rule for a tool binding, as a backstop for a scenario that
 claims such a capability anyway or a gate-1 hand edit that let one through: a
 test for an HTTP route or a function is one no agent can pass. A world model
 with no `services` key is not held to it, and a `tool_not_called` assertion is
 not either, since asserting the agent never calls a tool it does not have is
 trivially true rather than wrong.
-Both are exit `1`, a repairable stage defect.
+Each is exit `1`, a repairable stage defect.
 
 ```bash
 rubrica emit --run runs/run-20260806-123005
