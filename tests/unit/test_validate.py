@@ -253,6 +253,33 @@ def test_the_world_model_carries_services_optionally_and_still_checks_them(tmp_p
     assert any("signals" in f.message for f in findings), [f.message for f in findings]
 
 
+@pytest.mark.parametrize(
+    "hop_unit,valid", [("tool_calls", True), ("rules", True), ("hops", False), (None, False)]
+)
+def test_a_goal_hop_unit_is_tool_calls_or_rules(tmp_path, hop_unit, valid):
+    """Optional, so every goal written before it still validates: minimal_world_model's
+    goal has none. Present, it names what the goal's hop depths count."""
+    world = minimal_world_model()
+    world["goals"][0]["hop_unit"] = hop_unit
+    path = tmp_path / "wm.json"
+    write_json(path, world)
+    findings = validate_artifact(path, "world-model")
+    if valid:
+        assert findings == []
+    else:
+        assert [f.pointer for f in findings] == ["/goals/0/hop_unit"], findings
+
+
+def test_an_outcome_class_may_be_exempt(tmp_path):
+    """Layer 1 accepts `exempt` on any capability; check-refs holds it to an
+    artifact-bound one, because only check-refs reads the binding beside it."""
+    world = minimal_world_model()
+    world["capabilities"][0]["outcome_classes"][0]["kind"] = "exempt"
+    path = tmp_path / "wm.json"
+    write_json(path, world)
+    assert validate_artifact(path, "world-model") == []
+
+
 def test_claim_without_evidence_is_rejected(tmp_path):
     payload = minimal_claims()
     payload["claims"][0]["evidence"] = []

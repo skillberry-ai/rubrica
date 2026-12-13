@@ -799,11 +799,13 @@ def open_questions(run: RunPaths) -> list[OpenQuestion] | Marker:
     return sorted(out, key=lambda q: q.id)
 
 
-# `outcome_class.kind` -> the words an owner reads. The enum is the schema's five.
+# `outcome_class.kind` -> the words an owner reads, one label for each kind in the
+# schema's enum. `exempt` is for an artifact-bound capability only: a case where an
+# exception applies, so a correct output does not follow the usual rule.
 #
 # No mechanical absence detection anywhere near this table, deliberately. parsec
-# records exactly one outcome class of each of the five kinds for each of its 39
-# capabilities, and absence is expressed *in prose under the semantic kind*:
+# records exactly one outcome class of each of the five kinds the schema had then, for
+# each of its 39 capabilities, and absence is expressed *in prose under the semantic kind*:
 # `oc-qac-empty` is `kind: empty` carrying "No claim addresses what is returned
 # when no cost data exists." So `kind` does not mark absence, no other field does,
 # and the only alternative is string-matching model prose. The labels plus one
@@ -814,6 +816,7 @@ _OUTCOME_LABELS = {
     "not_found": "When it is not found",
     "error": "On error",
     "underspecified": "Not addressed",
+    "exempt": "When the rule does not apply",
 }
 
 

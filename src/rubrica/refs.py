@@ -428,6 +428,26 @@ def service_tool_names(world: dict) -> set[str] | None:
     }
 
 
+# The `kind` values of world-model-0.1.json's `$defs/binding`, in its order.
+BINDING_KINDS = ("tool", "artifact", "system")
+
+
+def binding_kind(cap: dict) -> str | None:
+    """-> the kind of `cap`'s binding: "tool", "artifact" or "system". None when it has none.
+
+    A binding with no `kind` is a tool binding, so every world model written
+    before the key existed reads as it did. None also for a binding that is not
+    an object, or whose `kind` is not one of the three: layer 1 rejects both, and
+    a caller must not count such a binding as any kind. `in` on a tuple compares
+    with `==`, so an unhashable `kind` (a hand-edit, a list) does not raise.
+    """
+    binding = cap.get("binding")
+    if not isinstance(binding, dict):
+        return None
+    kind = binding.get("kind", "tool")
+    return kind if kind in BINDING_KINDS else None
+
+
 def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
     """Whether `cap`'s `binding.tool` names something an agent could call.
 
@@ -3039,6 +3059,8 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             if not _hashable(claim_id) or claim_id not in known_claims:
                 report(f"/contradictions/{i}/{side}", f"no such claim: {claim_id}")
 
+    _check_bindings(run, world, report)
+
     denominator = _object(world, "denominator", report)
     # A wrong-shaped denominator is one finding (_object's), not that plus one
     # "declared ...=None" line per field below.
@@ -3084,6 +3106,104 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             f"{actual_goals}",
         )
     return out
+
+
+# Outcome kinds that are results of a tool call, so they are not for an
+# artifact-bound capability: a file the target writes is not empty, missing or an
+# error the way a tool's reply is.
+_TOOL_OUTCOME_KINDS = ("empty", "not_found", "error")
+
+# How a finding names a binding kind that is not `artifact`.
+_NOT_ARTIFACT_BOUND = {
+    "tool": "is bound to a tool",
+    "system": "has a system binding",
+    None: "has no binding",
+}
+
+
+def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], None]) -> None:
+    """Each capability's outcome classes against its binding kind, and each
+    artifact binding against the run's target pack.
+
+    `exempt` is for an artifact-bound capability only, and `empty`, `not_found`
+    and `error` are not for one. An artifact binding must name only output types
+    of the run's pack: a type the pack does not have is a name nothing defines,
+    and an input type is what the target reads, not what it writes.
+
+    Without a usable pack, an artifact binding gets one finding that says which
+    of two causes it is, and its types are not checked. A run whose manifest has
+    no `pack` field has no pack at all. A run with the field but no usable target
+    has a pack that check_pack reports against 00-pack/. run_pack_target gives
+    None in both cases, so the manifest's field is read here to tell them apart.
+    Nothing reads the pack unless a capability is artifact-bound, so a tool-only
+    run gives the same findings as before.
+
+    Every read is guarded, for the reason check_world_model's guard block gives:
+    layer 1 may not have run, and a malformed binding must give a finding or
+    nothing, never a raise.
+    """
+    artifact_bound: list[tuple[int, dict]] = []
+    for i, capability in enumerate(_as_list(world.get("capabilities"))):
+        if not isinstance(capability, dict):
+            continue
+        kind = binding_kind(capability)
+        if kind == "artifact":
+            artifact_bound.append((i, capability))
+        for k, outcome_class in enumerate(_as_list(capability.get("outcome_classes"))):
+            if not isinstance(outcome_class, dict):
+                continue
+            oc_kind = outcome_class.get("kind")
+            named = f"outcome class {outcome_class.get('id')} of capability {capability.get('id')}"
+            if oc_kind == "exempt" and kind != "artifact":
+                report(
+                    f"/capabilities/{i}/outcome_classes/{k}",
+                    f"{named} is exempt, but the capability {_NOT_ARTIFACT_BOUND[kind]}; "
+                    "exempt is for an artifact-bound capability only, where a correct output "
+                    "writes no artifact of that kind",
+                )
+            elif oc_kind in _TOOL_OUTCOME_KINDS and kind == "artifact":
+                report(
+                    f"/capabilities/{i}/outcome_classes/{k}",
+                    f"{named} is {oc_kind}, but the capability is bound to artifact types; "
+                    f"{oc_kind} is a result of a tool call, and an artifact-bound capability's "
+                    "outcome classes are success, underspecified and exempt",
+                )
+    if not artifact_bound:
+        return
+
+    manifest = _load(run.manifest)
+    has_pack = isinstance(manifest, dict) and isinstance(manifest.get("pack"), dict)
+    target = run_pack_target(run) if has_pack else None
+    for i, capability in artifact_bound:
+        if target is None:
+            cause = (
+                "the run's target pack is not usable (check-refs reports why against 00-pack/)"
+                if has_pack
+                else "the run has no target pack (the manifest has no pack field)"
+            )
+            report(
+                f"/capabilities/{i}/binding",
+                f"capability {capability.get('id')} is bound to artifact types, but {cause}, "
+                "so nothing says which artifact types the target writes",
+            )
+            continue
+        outputs = pack.output_types(target)
+        for j, name in enumerate(_as_list(capability["binding"].get("artifact_types"))):
+            if not isinstance(name, str):
+                continue
+            if name not in target["artifact_types"]:
+                report(
+                    f"/capabilities/{i}/binding/artifact_types/{j}",
+                    f"capability {capability.get('id')} is bound to artifact type {name!r}, "
+                    "which the run's target pack does not have",
+                )
+            elif name not in outputs:
+                report(
+                    f"/capabilities/{i}/binding/artifact_types/{j}",
+                    f"capability {capability.get('id')} is bound to artifact type {name!r}, "
+                    "an input type of the run's target pack; a capability is bound to what "
+                    "the target writes, which is its output types",
+                )
 
 
 # Which claim kinds each reconcile pass is accountable for. Every kind in

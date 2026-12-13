@@ -73,12 +73,46 @@
     },
     "binding": {
       "type": "object",
-      "description": "How this capability is invoked on the target: the tool name a transcript will show, plus the arguments that identify this capability rather than a sibling sharing the tool. Optional in the schema and required by emit, which reports a finding for an accepted scenario whose capability has none.",
-      "required": ["tool", "fixed_args"],
-      "additionalProperties": false,
+      "description": "How this capability is reached on the target, in one of three kinds. A tool binding (kind 'tool', or no kind, so every world model written before kinds existed stays valid) is the tool name a transcript will show, plus the arguments that identify this capability rather than a sibling sharing the tool. An artifact binding names the target pack's artifact types the capability writes. A system binding names an endpoint or an internal function the agent cannot call; it is recorded and never drivable. Each kind is closed to its own keys, in the if/then/else below, so an error names the failing key. Optional in the schema and required by emit, which reports a finding for an accepted scenario whose capability has none.",
       "properties": {
-        "tool": { "type": "string", "minLength": 1 },
-        "fixed_args": { "type": "object" }
+        "kind": { "enum": ["tool", "artifact", "system"] }
+      },
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "artifact" } } },
+      "then": {
+        "required": ["artifact_types"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "const": "artifact" },
+          "artifact_types": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "else": {
+        "if": { "required": ["kind"], "properties": { "kind": { "const": "system" } } },
+        "then": {
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "system" },
+            "name": { "type": "string", "minLength": 1 }
+          }
+        },
+        "else": {
+          "if": { "properties": { "kind": { "const": "tool" } } },
+          "then": {
+            "required": ["tool", "fixed_args"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "const": "tool" },
+              "tool": { "type": "string", "minLength": 1 },
+              "fixed_args": { "type": "object" }
+            }
+          }
+        }
       }
     },
     "outcome_class": {
@@ -88,7 +122,8 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "kind": {
-          "enum": ["success", "empty", "not_found", "error", "underspecified"]
+          "description": "exempt is for an artifact-bound capability only, where a correct output writes no artifact of that kind. empty, not_found and error are results of a tool call, so they are not for an artifact-bound capability. check-refs holds both rules, because only it reads the binding beside the class.",
+          "enum": ["success", "empty", "not_found", "error", "underspecified", "exempt"]
         },
         "description": { "type": "string", "minLength": 1 },
         "claims": { "$ref": "#/$defs/claim_refs" }
@@ -253,6 +288,10 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "type": "integer", "minimum": 1, "maximum": 5 }
+        },
+        "hop_unit": {
+          "description": "What this goal's hop depths count: tool calls (the default, when the key is absent) or, for a goal that artifact-bound capabilities serve, the rules a scenario combines.",
+          "enum": ["tool_calls", "rules"]
         },
         "claims": { "$ref": "#/$defs/claim_refs" }
       }

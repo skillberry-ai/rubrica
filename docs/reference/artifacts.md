@@ -597,8 +597,11 @@ silently.
 Fields worth knowing: `capabilities[].binding` (optional in the schema and
 required by `emit`, which reports a finding for an accepted scenario whose
 capability has none — so a capability without one is a defect deferred, not
-avoided); `inputs_seen[].own_kind_total` (how many `capability`-kind claims the
-named input holds — the one kind this pass is accountable for).
+avoided; it has one of the three kinds the [`world-model`](#world-model) entry
+describes, and this file's gate holds each kind to its own keys, because
+`binding` is the world model's `$defs/binding`); `inputs_seen[].own_kind_total`
+(how many `capability`-kind claims the named input holds — the one kind this
+pass is accountable for).
 
 ## `outcomes-part`
 
@@ -613,11 +616,13 @@ array. Each entry names a `capability_id` from `01-capabilities.json` and the
 outcome classes for it, and `reconcile-seal` folds each entry into its
 capability.
 
-Fields worth knowing: `outcomes[].outcome_classes[].kind` (the same five-value
-enum the world model uses — `success`, `empty`, `not_found`, `error`,
-`underspecified`; `underspecified` is the one that records "nothing addresses
+Fields worth knowing: `outcomes[].outcome_classes[].kind` (the same enum the
+world model uses — `success`, `empty`, `not_found`, `error`, `underspecified`
+and `exempt`; `underspecified` is the one that records "nothing addresses
 this", which is not the same as silence, and dropping it costs the coverage
-denominator a column for every capability the target can be driven on);
+denominator a column for every capability the target can be driven on;
+`exempt` is for an artifact-bound capability only, as the
+[`world-model`](#world-model) entry says);
 `outcomes[].outcome_classes[].claims` (required and non-empty, as on every other
 element — and for an `underspecified` class it is the claims that establish the
 *operation* the class belongs to, since evidence for an outcome nothing states
@@ -663,7 +668,9 @@ because goals are half the frozen denominator: `reconcile-seal` counts them,
 every goal needs a real `actor_id` to resolve.
 
 Fields worth knowing: `goals[].expected_hop_depths` (as in the world model, the
-multi-hop depths a goal is expected to be tested at);
+multi-hop depths a goal is expected to be tested at); `goals[].hop_unit`
+(optional, as in the world model: what those depths count, `tool_calls` or
+`rules`);
 `inputs_seen[].own_kind_total` (how many claims of this pass's two kinds —
 `actor` and `goal` — the named input holds); both element arrays lack `minItems`,
 because a corpus that establishes no actor is a fact for `rb-reconcile-gaps` to
@@ -855,12 +862,51 @@ So every concrete value anywhere downstream of the seal is a prescription
 [`docs/design/limitations.md`](../design/limitations.md) for what this rules
 out checking.
 
+**A capability's `binding` has a `kind`.** There are three:
+
+- `tool`: `{"tool": ..., "fixed_args": {...}}`, the tool name a transcript
+  will show and the arguments that pick this capability out among the ones
+  that share the tool. A binding with no `kind` is a tool binding, so every
+  world model written before kinds existed stays valid.
+- `artifact`: `{"kind": "artifact", "artifact_types": [...]}`, the artifact
+  types of the run's [target pack](#the-target-pack) that the capability
+  writes: at least one, none twice.
+- `system`: `{"kind": "system", "name": ...}`, an HTTP endpoint or an internal
+  function, named as the claims name it, that the agent cannot call. It is
+  recorded, and it is never drivable.
+
+The schema branches on `kind` with `if`/`then`/`else`, and each kind is closed
+to its own keys, so a binding that does not fit its kind gets one error that
+names the failing key. The world model does not copy artifact types: a
+binding names them, and the run's pack copy, `00-pack/target.json`, is their
+one source.
+
+`check-refs` holds an artifact binding to that pack. A type the pack does not
+have, or one of its input types, is a finding at
+`/capabilities/<i>/binding/artifact_types/<j>`: a capability is bound to what
+the target writes, its output types. An artifact binding in a run with no
+target pack (the manifest has no `pack` field), or with a pack whose target
+is not usable, is one finding at `/capabilities/<i>/binding` that says which
+of the two it is; `check-refs` reports why a pack's target is not usable
+against `00-pack/`.
+
+**`exempt` is for an artifact-bound capability only,** where a correct output
+writes no artifact of that kind: an exception to the rule applies, so the
+rule is not applied. `empty`, `not_found` and `error` are results of a tool
+call, so they are not for an artifact-bound capability. Layer 1 accepts each
+outcome kind on any capability, because a class does not sit beside its
+binding in `01-outcomes.json`; `check-refs` reports each class that breaks these
+rules, at `/capabilities/<i>/outcome_classes/<k>`.
+
 Fields worth knowing: `entities[].invariants[].machine` (one of four typed
 forms — `compare`, `count`, `join`, `unique` — evaluated mechanically by
 `check-refs` against a seed; an invariant may instead carry `prose` and no
 `machine`, which no check layer evaluates); `goals[].expected_hop_depths`
 (the multi-hop depths a goal is expected to be tested at, read by `rb-score`'s
-goal matrix).
+goal matrix); `goals[].hop_unit` (optional: what those depths count, either
+`tool_calls`, the default when the key is absent, or `rules`, for a goal that
+artifact-bound capabilities serve, where a hop depth counts the rules a
+scenario combines).
 
 ## The propose/score loop's parts
 
