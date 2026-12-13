@@ -1068,6 +1068,14 @@ class Console:
         """Run one step's recipe; return the job status it ends in."""
         state = self._state(job.run)
         run = self.run_paths(job.run)
+        if repair and any(op["op"] == "fanout" for op in step.recipe):
+            # The saved findings file is the gate's output at the first failure. A
+            # human told to fix or waive an unrouted line (_split_findings) does that
+            # outside this file, so routing from it would stop on the same line
+            # forever. Re-run the step's own checks first, spending nothing.
+            done = self._recheck(job, run, step, opts)
+            if done is not None:
+                return done
         with self._lock:
             attempts = state.data["attempts"]
             before = attempts.get(step.id)
@@ -1109,6 +1117,44 @@ class Console:
             if step.stage:
                 state.data["used"][step.stage] = {"model": opts.model, "effort": opts.effort}
             state.save()
+        return SUCCEEDED
+
+    def _recheck(self, job: Job, run: RunPaths, step: pipeline.Step, opts: Options) -> str | None:
+        """Before a fan-out repair: run the step's ops except the dispatch, as they are now.
+
+        Returns the job's status when the repair is not needed (the checks pass, so
+        the step is done -- its record op included -- with no repair spent) or cannot
+        go on (a halt or cancel, also unspent). Returns None when the checks still
+        report findings: the fresh findings file replaces the saved one, and the
+        repair routes from that, so it acts on what is true now.
+        """
+        state = self._state(job.run)
+        try:
+            for op in step.recipe:
+                if op["op"] == "fanout":
+                    continue
+                if job.id in self._cancel:
+                    raise _Stop(CANCELLED, "cancelled")
+                self._op(job, run, step, op, opts, None)
+        except _Stop as stop:
+            if stop.status != FAILED:
+                job.message = stop.message
+                return stop.status
+            with self._lock:
+                state.data["failed"][step.id] = job.findings_file
+                state.save()
+            # Read back through state.data["failed"]; the repair sets its own.
+            job.findings_file = ""
+            return None
+        with self._lock:
+            state.data["failed"].pop(step.id, None)
+            if step.stage:
+                state.data["used"][step.stage] = {"model": opts.model, "effort": opts.effort}
+            state.save()
+        job.message = (
+            f"{step.title}'s checks now pass, so nothing was dispatched and the "
+            "step's one repair was not spent"
+        )
         return SUCCEEDED
 
     def _preflight(self, job: Job) -> None:
@@ -1251,6 +1297,8 @@ class Console:
         there are, quotes the first few, writes all of them to
         repair/<job id>/unrouted.txt, and leaves the repair unspent. A `[waived] `
         line does not count toward the exit code, so it never blocks the repair.
+        `findings` is the file _recheck just wrote, not the first failure's, so a fix
+        or waiver made after an earlier stop is already reflected in it.
         """
         try:
             lines = findings.read_text(encoding="utf-8").splitlines()
@@ -1280,7 +1328,8 @@ class Console:
                 f"{len(unrouted)} finding line(s) name no member of this fan-out, so no "
                 "member can be repaired with them and the repair was not started: the "
                 "run's one repair was not spent. Fix the upstream artifact or `waive` "
-                f"them first (all are listed in {listing}): {shown}{tail}",
+                "them, then Repair again: it re-runs the step's checks first, so it "
+                f"sees the change (all are listed in {listing}): {shown}{tail}",
                 spent=False,
             )
         out: dict[str, Path] = {}

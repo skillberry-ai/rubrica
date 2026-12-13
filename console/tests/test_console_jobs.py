@@ -344,35 +344,111 @@ def _failed_extract(tmp_path, fake, intake_run, monkeypatch, extra: str):
     return console, name, bad, findings, original
 
 
-def test_a_finding_no_member_owns_stops_the_repair_and_keeps_it_unspent(
-    tmp_path, fake, intake_run, monkeypatch
-):
-    """T-224: an unrouted line was dropped silently, and the repair spent on the rest."""
-    root = intake_run.root
-    stray = f"[refs] {root}/01-world-model.json: input notes contributes no cited claim"
-    console, name, bad, findings, original = _failed_extract(
-        tmp_path, fake, intake_run, monkeypatch, stray
-    )
+def _stopped_extract(tmp_path, fake, intake_run, reference):
+    """extract's check-refs failed on one member line and one world-model line, and the
+    repair asked for then stopped on the world-model line (T-224). Built through the real
+    gates, not an edited findings file: one member's claims, already on disk, declare the
+    wrong artifact_id, and a world model is present that cites no claim from another input.
+    """
+    inputs = [i["artifact_id"] for i in json.loads(intake_run.manifest.read_text())["inputs"]]
+    bad, uncited = inputs[0], inputs[1]
+    intake_run.claims_dir.mkdir(exist_ok=True)
+    claims = json.loads((reference / "01-claims" / f"{bad}.json").read_text())
+    claims["artifact_id"] = "wrong"
+    intake_run.claims(bad).write_text(json.dumps(claims), encoding="utf-8")
+    bad_ids = [c["id"] for c in claims["claims"]]
+    uncited_claims = json.loads((reference / "01-claims" / f"{uncited}.json").read_text())
+    world = (reference / "01-world-model.json").read_text()
+    for claim in uncited_claims["claims"]:
+        world = world.replace(f'"{claim["id"]}"', f'"{bad_ids[0]}"')
+    intake_run.world_model.write_text(world, encoding="utf-8")
+
+    console = _console(tmp_path, intake_run.root.parent, fake)
+    name = intake_run.root.name
+    failed = console.wait(console.run_step(name, "extract", OPTS).id, timeout=60)
+    assert failed.status == FAILED, failed.message
+    lines = Path(console._state(name).data["failed"]["extract"]).read_text().splitlines()
+    member_line = next(ln for ln in lines if f"01-claims/{bad}.json" in ln)
+    world_line = next(ln for ln in lines if "01-world-model.json" in ln)
+    assert uncited in world_line and len(lines) == 2
+
     calls_before = len(_calls(fake))
     stopped = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
     assert stopped.status == FAILED, stopped.message
     assert "1 finding line(s) name no member" in stopped.message
-    assert stray in stopped.message
+    assert world_line in stopped.message
     assert "repair was not spent" in stopped.message
+    assert "re-runs the step's checks first" in stopped.message
     listing = console._state(name).home / "repair" / stopped.id / "unrouted.txt"
-    assert listing.read_text(encoding="utf-8").splitlines() == [stray]
-    # Nothing was dispatched, the open findings are untouched, and the repair is
-    # still the step's one repair: not counted, so a later repair is allowed.
+    assert listing.read_text(encoding="utf-8").splitlines() == [world_line]
     assert len(_calls(fake)) == calls_before
-    state = console._state(name)
-    assert state.data["failed"]["extract"] == str(findings)
-    assert state.data["attempts"]["extract"] == 1
+    assert console._state(name).data["attempts"]["extract"] == 1
     console._check_runnable(name, pipeline.find(console.steps(name), "extract"), OPTS, repair=True)
-    # With the stray line fixed upstream, the repair runs as the first and only one.
-    findings.write_text(original, encoding="utf-8")
+    return console, name, bad, uncited, member_line, world_line, calls_before
+
+
+def test_a_waived_world_model_line_lets_the_repair_route_the_member_line(
+    tmp_path, fake, intake_run, reference
+):
+    """T-225: the repair re-read the findings saved at the first failure, so a waiver
+    made after T-224's stop never reached it and Repair stopped on the same line again."""
+    console, name, bad, uncited, member_line, world_line, _ = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    waived = console.wait(
+        console.waive(name, "claim-utilisation", uncited, "intake", "out of domain").id,
+        timeout=60,
+    )
+    assert waived.status == SUCCEEDED, waived.message
     repaired = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
     assert repaired.status == SUCCEEDED, repaired.message
-    assert [c["member"] for c in _calls(fake) if c["findings"]] == [bad]
+    repair_calls = [c for c in _calls(fake) if c["findings"]]
+    assert [c["member"] for c in repair_calls] == [bad]
+    assert repair_calls[0]["findings_text"].splitlines() == [member_line]
+    assert console._state(name).data["attempts"]["extract"] == 2
+    assert _status(console, name)["extract"] == pipeline.DONE
+
+
+def test_a_repair_whose_checks_now_pass_dispatches_nothing_and_keeps_the_repair(
+    tmp_path, fake, intake_run, reference
+):
+    console, name, bad, _, _, _, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    # The owner fixes both artifacts by hand.
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    shutil.copyfile(reference / "01-world-model.json", intake_run.world_model)
+    job = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert "checks now pass" in job.message and "not spent" in job.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    assert "extract" not in state.data["failed"]
+    assert state.data["attempts"]["extract"] == 1
+    assert _status(console, name)["extract"] == pipeline.DONE
+
+
+def test_a_line_still_unrouted_after_the_recheck_stops_with_the_fresh_findings(
+    tmp_path, fake, intake_run, reference
+):
+    console, name, bad, _, _, world_line, calls_before = _stopped_extract(
+        tmp_path, fake, intake_run, reference
+    )
+    old = console._state(name).data["failed"]["extract"]
+    # Only the member's claims are fixed; the world-model line is still true.
+    shutil.copyfile(reference / "01-claims" / f"{bad}.json", intake_run.claims(bad))
+    stopped = console.wait(console.run_step(name, "extract", OPTS, repair=True).id, timeout=60)
+    assert stopped.status == FAILED, stopped.message
+    assert "1 finding line(s) name no member" in stopped.message
+    assert len(_calls(fake)) == calls_before
+    state = console._state(name)
+    fresh = state.data["failed"]["extract"]
+    assert fresh != old
+    # What is true now: the fixed member's line is gone from the saved findings.
+    assert Path(fresh).read_text(encoding="utf-8").splitlines() == [world_line]
+    listing = state.home / "repair" / stopped.id / "unrouted.txt"
+    assert listing.read_text(encoding="utf-8").splitlines() == [world_line]
+    assert state.data["attempts"]["extract"] == 1
 
 
 def test_a_waived_line_does_not_block_the_repair(tmp_path, fake, intake_run, monkeypatch):
