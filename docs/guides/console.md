@@ -121,8 +121,13 @@ action, and each command's log.
   run whose console record predates saving that model is refused the same way, as
   unknown. This holds across rounds too: a later round's propose and score count
   every earlier round's parts as members already on disk, so round 2 must use the
-  model, effort and skill round 1 used, and the refusal names the round. To switch,
-  run the step from scratch (see below). The same holds for
+  model, effort and skill round 1 used, and the refusal names the round. Moving
+  only that round's outputs aside does not clear it, because the earlier rounds'
+  parts still count: to switch, move every round's propose parts
+  (`02-scenarios/round-N/`) and score parts (`03-score/round-N.json`) aside and
+  start the loop again from round 1; the refusal says so, and names the values
+  the earlier rounds used as the other way on. For any other step, run it from
+  scratch (see below). The same holds for
   **Act on re-seed and reject verdicts**: a re-seed re-dispatches instantiate and
   challenge members (even when every instance is re-seeded, since the follow-up
   does not re-record those stages), and a reject re-dispatches score, so it must use the model, effort and skill each of those stages used
@@ -179,7 +184,10 @@ A check that exits 1 marks the step **failed** and keeps its findings. Then:
   model, effort and skill the earlier members used. For a true fresh start, with a
   new model, move the step's outputs aside (for extract, `01-claims/`) and then
   Run it: with no member on disk, the console forgets what the earlier dispatch ran
-  with, dispatches every member, and records the new model.
+  with, dispatches every member, and records the new model. For propose and score
+  in round 2 or later, this round's outputs are not enough: move every round's
+  `02-scenarios/round-N/` and `03-score/round-N.json` aside and start again from
+  round 1, since those stages are recorded once for all rounds.
 
 A code step (a seal, for instance) offers no repair: its findings name an
 artifact an earlier stage wrote, which is where the fix belongs.

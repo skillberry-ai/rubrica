@@ -246,6 +246,28 @@ _FROM_SCRATCH = (
 )
 
 
+def _restart_from_round_one(stage: str, ran: dict | None) -> str:
+    """The way out when `stage`'s earlier rounds hold members (T-235).
+
+    `_FROM_SCRATCH` asks to move this step's outputs aside, but a later round's
+    propose or score also counts every earlier round's parts, so following it brings
+    the same refusal back. Switching means emptying every round and starting over.
+    """
+    keep = (
+        f"Otherwise use {ran['model']} at {ran['effort']} effort and the skill file "
+        "the earlier rounds used."
+        if ran
+        else "Otherwise use the model, effort and skill file the earlier rounds used."
+    )
+    return (
+        f"{stage} is recorded once for all rounds, so moving only this round's outputs "
+        "aside does not help: the earlier rounds' parts still count. To dispatch with "
+        "something else, move every round's propose parts (02-scenarios/round-N/) and "
+        "score parts (03-score/round-N.json) aside, then start the loop again from "
+        f"scratch at round 1. {keep}"
+    )
+
+
 class _Stop(Exception):
     """Internal: a recipe op ended the job (findings, halt, or cancel).
 
@@ -1057,7 +1079,15 @@ class Console:
         if any(op["op"] == "fanout" for op in step.recipe) or _sends_score(step):
             title = f"{step.title} (round {step.round})" if step.round else step.title
             done = self._stage_members_on_disk(name, step)
-            return self._resume_conflict(name, step.stage, title, done, opts)
+            # A member from another round means moving this round's outputs aside
+            # cannot clear the refusal, so it names the restart from round 1 (T-235).
+            own = f"round-{step.round}"
+            other_round = step.round is not None and any(
+                m != own and not m.startswith(own + "/") for m in done
+            )
+            return self._resume_conflict(
+                name, step.stage, title, done, opts, other_round=other_round
+            )
         if _followup_ids(step, "reject"):
             conflict = self._score_conflict(name, step.title, opts)
             if conflict:
@@ -1108,7 +1138,14 @@ class Console:
         return self._resume_conflict(name, "score", f"{title} (re-dispatching score)", parts, opts)
 
     def _resume_conflict(
-        self, name: str, stage: str | None, title: str, members_done: list[str], opts: Options
+        self,
+        name: str,
+        stage: str | None,
+        title: str,
+        members_done: list[str],
+        opts: Options,
+        *,
+        other_round: bool = False,
     ) -> str | None:
         """Why dispatching more of `stage`'s members with `opts` would mix it, or None.
 
@@ -1126,12 +1163,15 @@ class Console:
             ran = state.data["dispatched"].get(stage)
             saved_digest = state.data["skill_digests"].get(stage)
         earlier = f"{len(members_done)} {stage} member(s) already on disk"
+        # `other_round` is True for a later round's propose or score whose count holds
+        # another round's parts: there `_FROM_SCRATCH` would loop back here (T-235).
+        way_out = _restart_from_round_one(stage, ran) if other_round else _FROM_SCRATCH
         if ran is None:
             return (
                 f"{title}: {earlier} came from a dispatch whose model and effort are "
                 "unknown (this run's console record predates saving them), so dispatching "
                 f"the rest with {opts.model} at {opts.effort} effort could mix models in "
-                f"one stage. {_FROM_SCRATCH}"
+                f"one stage. {way_out}"
             )
         differs = [
             f"{key} {getattr(opts, key)} (the earlier members used {ran[key]})"
@@ -1143,7 +1183,7 @@ class Console:
                 f"{title}: this asks for {' and '.join(differs)}; {earlier} ran with "
                 f"{ran['model']} at {ran['effort']} effort, and one stage is recorded with "
                 f"one model and effort. Choose {ran['model']} and {ran['effort']} to go on. "
-                f"{_FROM_SCRATCH}"
+                f"{way_out}"
             )
         skill = self._skill_used(name, stage)
         try:
@@ -1157,13 +1197,13 @@ class Console:
             return (
                 f"{title}: {earlier} came from a dispatch whose skill file digest is "
                 f"unknown, so whether {skill} (now {_short(now)}) is the one they used "
-                f"cannot be told. {_FROM_SCRATCH}"
+                f"cannot be told. {way_out}"
             )
         if now != saved_digest:
             return (
                 f"{title}: {skill} has changed since {earlier} were dispatched "
                 f"(digest {_short(saved_digest)} then, {_short(now)} now), and one stage "
-                f"is recorded with one skill digest. {_FROM_SCRATCH}"
+                f"is recorded with one skill digest. {way_out}"
             )
         return None
 

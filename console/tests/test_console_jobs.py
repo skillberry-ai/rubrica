@@ -2291,6 +2291,59 @@ def test_propose_from_scratch_in_every_round_still_forgets_the_saved_model(tmp_p
     assert data["skills"].get("propose") != str(tmp_path / "stale" / "SKILL.md")
 
 
+_OLD_ADVICE = "move its existing outputs aside"
+
+
+def test_round_twos_refusal_names_the_restart_from_round_one_not_this_rounds_outputs(
+    tmp_path, fake
+):
+    """T-235: the refusal said to move this step's outputs aside, but round 1's parts
+    still count, so following it brought the same refusal back."""
+    run, console, name = _round_two(tmp_path, fake, proposed=True)
+    # The old advice, followed: round 2's propose parts moved aside.
+    shutil.move(run.scenario_round_dir(2), tmp_path / "set-aside-round-2")
+    assert run.score_part(1).exists() and run.scenario_part(1, "r1-b01").exists()
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "round-2/propose", OTHER)
+    message = str(refused.value)
+    assert "round 2" in message and "other-model" in message
+    assert _OLD_ADVICE not in message
+    assert "round 1" in message and "02-scenarios/round-N/" in message
+    assert "03-score/" in message
+    # The earlier rounds' values are named as the other way on.
+    assert "Otherwise use test-model at medium effort" in message
+    assert _calls(fake) == []
+
+
+def test_a_single_round_stages_refusal_still_says_run_it_from_scratch(
+    tmp_path, fake, intake_run, monkeypatch
+):
+    console, name, _ = _partial_extract(tmp_path, fake, intake_run, monkeypatch)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "extract", OTHER)
+    message = str(refused.value)
+    assert message.endswith(jobs_mod._FROM_SCRATCH)
+    assert "round 1" not in message
+
+
+def test_following_the_round_one_restart_lets_another_model_run(tmp_path, fake):
+    run, console, name = _round_two(tmp_path, fake, proposed=False)
+    with pytest.raises(ConsoleError):
+        console.run_step(name, "round-2/propose", OTHER)
+    # The new advice, followed: every round's propose and score parts moved aside.
+    shutil.move(run.scenario_parts_dir, tmp_path / "set-aside-scenarios")
+    shutil.move(run.score_parts_dir, tmp_path / "set-aside-score")
+    step = pipeline.find(console.steps(name), "round-1/propose")
+    assert step.members_done == [] and step.members_todo == ["r1-b01"]
+    console.wait(console.run_step(name, "round-1/propose", OTHER).id, timeout=120)
+    sent = [c for c in _calls(fake) if c["stage"] == "propose"]
+    assert [c["model"] for c in sent] == ["other-model"]
+    assert console._state(name).data["dispatched"]["propose"] == {
+        "model": "other-model",
+        "effort": "high",
+    }
+
+
 # -- the console's own credentials ---------------------------------------------------
 
 
