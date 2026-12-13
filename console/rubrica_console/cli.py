@@ -129,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         # argparse exits 0 for --help and 2 for a usage error; keep both, and
         # always return an int rather than letting SystemExit escape a caller.
         return CLEAN if exc.code == 0 else USAGE
+    console = None
     try:
         if args.run:
             opened = Path(args.run).resolve()
@@ -143,6 +144,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise FileNotFoundError(f"runs directory does not exist: {runs_dir}")
         if args.max_parallel < 1:
             raise ValueError("--max-parallel must be at least 1")
+        # socket.bind rejects a port outside 0-65535 with OverflowError, which used
+        # to escape as a traceback and exit 1 after the lab was already created.
+        # Checked here so a bad port is a usage error and nothing is made.
+        server.check_port(args.port)
         # Checked here, before the console's lab is touched; make_server checks again
         # for any other caller.
         allow_hosts = [server.check_allow_host(name) for name in args.allow_host]
@@ -167,6 +172,16 @@ def main(argv: list[str] | None = None) -> int:
         # A folder that is not there, a port already taken, a bad number: the
         # operator's to fix, and nothing a retry could change.
         print(f"error: {exc}", file=sys.stderr)
+        if console is not None:
+            console.shutdown()
+        return USAGE
+    except Exception as exc:
+        # Anything unplanned: the guide promises the console never exits 1, which
+        # is what an escaping exception would give. One line, the type named so it
+        # can still be diagnosed, and the Console's workers stopped if it was built.
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        if console is not None:
+            console.shutdown()
         return USAGE
     url = server.url_of(httpd)
     if opened is not None:
