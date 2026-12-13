@@ -757,12 +757,21 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
     # The action, named where the only person who can still take it is reading.
     # emit.py's late report is the other place that names it, and it names the same
     # two fields; this one has to add what does *not* work, because the natural
-    # reading of any finding in this pipeline is "re-dispatch the stage".
-    lines.append(
-        "  Acting on this means editing 01-world-model.json: add binding.tool and "
-        "binding.fixed_args to the capability, or accept the reduced surface and record "
-        "that as a decision (rubrica decide)."
-    )
+    # reading of any finding in this pipeline is "re-dispatch the stage". The two
+    # tool fields are named only when a tool class is out: an off-pack or a system
+    # capability has a binding of its own kind, which adding binding.tool would
+    # replace, and its own action line below.
+    if off_tool or unbound:
+        lines.append(
+            "  Acting on this means editing 01-world-model.json: add binding.tool and "
+            "binding.fixed_args to the capability, or accept the reduced surface and record "
+            "that as a decision (rubrica decide)."
+        )
+    else:
+        lines.append(
+            "  Acting on this means editing 01-world-model.json, or accepting the reduced "
+            "surface and recording that as a decision (rubrica decide)."
+        )
     if off_tool:
         lines.append(
             "  For a capability bound to something that is not a tool in services, point "

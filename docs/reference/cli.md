@@ -1183,7 +1183,11 @@ that decision; for a capability bound to a name that is not a tool in
 For a capability bound to artifact types, bind it only to output types of the
 run's target pack (`00-pack/target.json`), or correct the pack. A system binding
 is never drivable, so bind the capability to an agent tool or to output types of
-the pack, or accept the reduced surface.
+the pack, or accept the reduced surface. The two tool fields are named only when
+an unbound capability, or one bound to a name that is not a tool in `services`,
+is excluded: when every excluded capability is bound to artifact types or to a
+system, the general line says only to edit the world model or record the
+decision.
 A world model in which *nothing* is drivable is called out
 separately and loudly, in a fenced banner, which says which of the two causes it
 is — "bound, but not to any tool in services" apart from "declares no
