@@ -255,12 +255,13 @@ def _other_values(
     The made-up value follows _made_up's rule over the values present: the
     values in `excluded` and the values that `rtype` records of `graph` carry
     in `field`. So it is a number past the largest when they are all numbers,
-    an int when all are ints, and a list of one item for a list field. A
-    string is PROBE_VALUE, or PROBE_VALUE-1, PROBE_VALUE-2, ... when that
-    one is present. It is none of the values present, and none of the values
-    the other sources gave. Measured before: it was always the string
-    PROBE_VALUE, so a render that converts a numeric field raised on it, and
-    a render that joins a list field's items wrote the letters of the string.
+    an int when the largest is an int, and a list of one item for a list
+    field. A string is PROBE_VALUE, or PROBE_VALUE-1, PROBE_VALUE-2, ...
+    when that one is present. It is none of the values present, and none of
+    the values the other sources gave. Measured before: it was always the
+    string PROBE_VALUE, so a render that converts a numeric field raised on
+    it, and a render that joins a list field's items wrote the letters of
+    the string.
     """
     listed = field in ctx.target["artifact_types"][rtype].get("list_fields", [])
     sources = (
@@ -402,7 +403,7 @@ def _made_up(present: list, listed: bool, strings: Iterator[str] | None = None) 
     that converts the field can write it. For a field in `list_fields`
     (`listed`) it is a list of one item, and the item follows the rule below
     for the items present. When every value present is a number, it is a
-    number past the largest (_past), and an int when all of them are ints.
+    number past the largest (_past), an int when the largest is an int.
     Otherwise, and when no value is present, it is `strings`, or
     PROBE_VALUE-1, PROBE_VALUE-2 and so on when that is None. A boolean is
     not a number here, as in va.same.
@@ -415,21 +416,25 @@ def _made_up(present: list, listed: bool, strings: Iterator[str] | None = None) 
         return ([item] for item in _made_up(items, False, strings))
     numbers = [v for v in present if isinstance(v, int | float) and not isinstance(v, bool)]
     if present and len(numbers) == len(present):
-        return _past(max(numbers), all(isinstance(v, int) for v in numbers))
+        return _past(max(numbers))
     return _probe_values() if strings is None else strings
 
 
-def _past(top: float, whole: bool) -> Iterator:
-    """-> numbers that rise from `top`: top + 1, top + 2, ... when `whole`, else floats.
+def _past(top: float) -> Iterator:
+    """-> numbers that rise from `top`: top + 1, top + 2, ... for an int, else floats.
 
-    A float rises by 1, or by the gap to the next float when that gap is
-    larger, so each one is new even past 2**53, where adding 1 changes
-    nothing. When the next float would not be finite, _probe_values follow,
-    so the values never stop being new.
+    An int rises in exact int arithmetic, and it is never made a float: each
+    one is past every value present, floats included, since `top` is the
+    largest, and a float of an int above about 1e308 does not exist. Measured
+    before: float() of an int of 401 digits raised OverflowError, an
+    [internal] line. A float rises by 1, or by the gap to the next float when
+    that gap is larger, so each one is new even past 2**53, where adding 1
+    changes nothing. When the next float would not be finite, _probe_values
+    follow, so the values never stop being new.
     """
-    if whole:
+    if isinstance(top, int):
         yield from (top + n for n in itertools.count(1))
-    value = float(top)
+    value = top
     while math.isfinite(value + max(1.0, math.ulp(value))):
         value += max(1.0, math.ulp(value))
         yield value

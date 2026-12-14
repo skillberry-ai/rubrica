@@ -31,8 +31,9 @@ from rubrica.calibrate import TASK_FILES
 from rubrica.cli import main
 from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
-from tests.artifact_graphs import TOY_PACK, copy_toy_pack, fact
+from tests.artifact_graphs import TOY_PACK, copy_toy_pack, fact, task
 from tests.unit.test_calibrate import (
+    F1,
     R1,
     R2,
     R3,
@@ -1289,6 +1290,24 @@ def test_a_pack_result_of_a_type_its_contract_does_not_allow_is_2(
     assert "Traceback" not in captured.err
     assert "[internal]" not in captured.err
     assert not (d / "calibration.json").exists()
+
+
+def test_a_made_up_number_past_an_int_too_large_for_a_float_is_an_int(tmp_path, capsys):
+    """f2 needs three tags values, and the vocabulary offers an int of 401 digits and 1.5.
+
+    The third value is made up past the largest, the int, so it is an int
+    too. Measured before: float() of that int raised OverflowError, an
+    [internal] line and a traceback, and no verdict. Before made-up values
+    took the field's shape, this task gave exit 0.
+    """
+    f2 = fact("f2", kind="distinct_values", select={}, field="tags", min=3)
+    vocabulary = {"item": {"area": ["north", "south", "docs"], "tags": [10**400, 1.5]}}
+    d = _task_dir(tmp_path, t=task((R1, R2), (F1, f2), vocabulary=vocabulary))
+    code = _run(TOY_PACK, d)
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert "Traceback" not in captured.err
+    assert _lines(captured.out) == [str(d / "calibration.json")]
 
 
 # A copy of the toy pack whose new_id gives a summary draft the one id a summary

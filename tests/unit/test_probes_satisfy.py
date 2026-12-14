@@ -416,20 +416,31 @@ def test_distinct_values_makes_up_values_past_the_listed_and_the_graph_s_own(toy
 def test_distinct_values_makes_up_numbers_past_the_largest_for_a_field_of_numbers(toy_pack):
     """A made-up value takes the shape of the values present, so a render that converts it can.
 
-    Ints give ints, and a float among them gives floats. Measured before: the
-    made-up values were always strings, rubrica-probe-value-1 and on, so a
-    render that converts a numeric field raised on them. A field whose values
-    are not all numbers still gets strings, and a boolean is not a number.
+    The largest value gives the type: an int past an int, a float past a
+    float. Measured before: the made-up values were always strings,
+    rubrica-probe-value-1 and on, so a render that converts a numeric field
+    raised on them. A field whose values are not all numbers still gets
+    strings, and a boolean is not a number.
     """
     ctx = _ctx(toy_pack)
     ints = _graph(_item("i1", size=1), _item("i2", size=7), _item("i3"))
     made = _distinct(ints, "item", "size", 4, ctx)
     assert made == [1, 7, 8, 9]
     assert [type(v) for v in made] == [int] * 4
-    floats = _graph(_item("i1", size=1.5), _item("i2", size=2))
+    floats = _graph(_item("i1", size=2), _item("i2", size=2.5))
     made = _distinct(floats, "item", "size", 3, ctx)
-    assert made == [1.5, 2, 3.0]
+    assert made == [2, 2.5, 3.5]
     assert type(made[2]) is float
+    # The largest decides: an int stays an int, added exactly, even past every float.
+    big = 10**400
+    huge = _graph(_item("i1", size=big), _item("i2", size=1.5))
+    made = _distinct(huge, "item", "size", 3, ctx)
+    assert made == [big, 1.5, big + 1]
+    assert type(made[2]) is int
+    assert (
+        _distinct(_graph(_item("i1", size=1.5), _item("i2", size=2)), "item", "size", 3, ctx)[2]
+        == 3
+    )
     flags = _graph(_item("i1", flag=True), _item("i2", flag=0))
     assert _distinct(flags, "item", "flag", 3, ctx) == [True, 0, f"{SENTINEL}-1"]
 

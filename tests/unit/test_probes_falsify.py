@@ -609,19 +609,22 @@ def test_other_values_take_one_value_from_each_source(toy_pack):
 def test_other_values_make_up_a_value_in_the_shape_of_the_values_present(toy_pack):
     """The made-up value follows _distinct's rule, over the excluded values and the graph's.
 
-    A number past the largest when they are all numbers, an int when all are
-    ints, and a list of one item for a field in list_fields. It is none of
-    the values present, so a string that a record carries is skipped for the
-    next one. Measured before: it was always the string rubrica-probe-value,
-    so a render that converts a numeric field raised on it, and for a list
-    field a bare string replaced the list.
+    A number past the largest when they are all numbers, an int when the
+    largest is an int, and a list of one item for a field in list_fields.
+    It is none of the values present, so a string that a record carries is
+    skipped for the next one. Measured before: it was always the string
+    rubrica-probe-value, so a render that converts a numeric field raised on
+    it, and for a list field a bare string replaced the list.
     """
     ctx = _ctx(toy_pack, vocabulary={})
     sizes = _graph(_item("i1", size=1), _item("i2", size=7))
     made = _other_values("item", "size", [1, 2], ctx, sizes)
     assert made == [8]
     assert type(made[0]) is int
-    assert _other_values("item", "size", [2], ctx, _graph(_item("i1", size=1.5))) == [3.0]
+    assert _other_values("item", "size", [2.5], ctx, _graph(_item("i1", size=1))) == [3.5]
+    # An int past every float, added exactly: a float of it would overflow.
+    big = 10**400
+    assert _other_values("item", "size", [big, 1.5], ctx, sizes) == [big + 1]
     tags = _graph(_item("i1", tags=["x"]), _item("i2", tags=["y"]))
     assert _other_values("item", "tags", ["x"], ctx, tags) == [[SENTINEL]]
     numbered = _graph(_item("i1", tags=[1]), _item("i2", tags=[2, 5]))
