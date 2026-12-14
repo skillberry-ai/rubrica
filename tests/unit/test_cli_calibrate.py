@@ -14,8 +14,10 @@ no prompt fixes them.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -286,6 +288,61 @@ def test_no_depth_of_a_task_file_ends_in_an_internal_line(tmp_path, capsys, name
                 assert any(line.startswith(prefix) for prefix in prefixes), (depth, line)
 
 
+def test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised(tmp_path, capsys):
+    """No pack code runs on a seed the guard cannot copy, so no finding says that a function raised.
+
+    The seed's first area has a name nested `depth` deep. Measured before,
+    from a script: from 500 deep, echo, empty, reference_a and reference_b
+    each gave "the pack's <function> raised RecursionError" against
+    task.json, though the cause is seed.json and no pack code ran. The first
+    depth that fails moves with the caller's stack, so the test finds it,
+    then runs it, the 3 depths after it, and twice it. Near that depth some
+    findings are on task.json: echo copies the seed's area names into its
+    graph, so its result, or the copy of that graph for render, can be the
+    first copy to fail.
+    """
+    runs = itertools.count()
+
+    def run(depth):
+        root = tmp_path / f"run-{next(runs)}"
+        root.mkdir()
+        d = _task_dir(root)
+        text = _deep_text("seed.json", read_json(d / "seed.json"), depth)
+        (d / "seed.json").write_text(text, encoding="utf-8")
+        code = _run(TOY_PACK, d)
+        return code, capsys.readouterr(), d
+
+    low, high = 1, sys.getrecursionlimit()
+    assert run(low)[0] == 0
+    assert run(high)[0] == 1
+    while high - low > 1:
+        mid = (low + high) // 2
+        low, high = (low, mid) if run(mid)[0] == 1 else (mid, high)
+    for depth in [*range(high, high + 4), 2 * high]:
+        code, captured, d = run(depth)
+        assert code == 1, (depth, captured)
+        assert "Traceback" not in captured.err, depth
+        assert captured.out.strip(), depth
+        named = [f"[calibrate] {d / name}: " for name in TASK_FILES]
+        for line in _lines(captured.out):
+            assert any(line.startswith(prefix) for prefix in named), (depth, line)
+            assert " raised " not in line, (depth, line)
+        assert validate_artifact(d / "calibration.json", "calibration") == [], depth
+    # Twice as deep, each probe that runs stops at its first copy of the seed.
+    said = "the seed from seed.json could not be copied to pass to the pack's {}: " + (
+        "RecursionError: maximum recursion depth exceeded"
+    )
+    calls = (
+        ("echo", "echo"),
+        ("empty", "parse"),
+        ("reference_a", "render"),
+        ("reference_b", "render"),
+    )
+    assert _lines(captured.out) == [
+        _finding(d, "seed.json", f"{probe}: {said.format(function)}") for probe, function in calls
+    ]
+
+
 def _not_an_object(name):
     def build(tmp_path):
         d = _task_dir(tmp_path)
@@ -435,10 +492,12 @@ def test_a_pack_value_that_cannot_be_copied_is_a_finding_on_the_pack_call(tmp_pa
     """This copy's render gives a generator as a file's text, a slip of a missing "".join.
 
     The guarded render copies what it returns and cannot, so the finding names
-    render, the function that made the value. Measured when the copy was
-    outside the try: an [internal] line that sent the reader to the task and
-    to validate, and no verdict. Measured when only the arguments were copied:
-    the finding named parse, the function the value was given to.
+    render, the function that made the value. It says that render returned a
+    value that could not be copied, since render itself did not raise.
+    Measured when the copy was outside the try: an [internal] line that sent
+    the reader to the task and to validate, and no verdict. Measured when only
+    the arguments were copied: the finding named parse, the function the value
+    was given to.
     """
     old = "    return files\n"
     new = '    files["notes.bin"] = (c for c in "x")\n' + old
@@ -447,7 +506,10 @@ def test_a_pack_value_that_cannot_be_copied_is_a_finding_on_the_pack_call(tmp_pa
     code = _run(pack.root, d)
     captured = capsys.readouterr()
     assert code == 1, captured
-    said = "the pack's render raised TypeError: cannot pickle 'generator' object"
+    said = (
+        "the pack's render returned a value that could not be copied: "
+        "TypeError: cannot pickle 'generator' object"
+    )
     probes = ("echo", "reference_a", "reference_b")
     assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
     assert validate_artifact(d / "calibration.json", "calibration") == []
@@ -505,7 +567,10 @@ def test_a_pack_result_that_cannot_be_copied_is_a_finding_on_the_function(
     code = _run(pack, d)
     captured = capsys.readouterr()
     assert code == 1, captured
-    said = f"the pack's {function} raised TypeError: cannot pickle 'generator' object"
+    said = (
+        f"the pack's {function} returned a value that could not be copied: "
+        "TypeError: cannot pickle 'generator' object"
+    )
     probes = _UNCOPYABLE_RESULTS[function][3]
     assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
     assert "Traceback" not in captured.err
@@ -553,6 +618,24 @@ def _calibrate_with_a_deep_parse(tmp_path, capsys):
     return run, d
 
 
+def _first_refused_depth(run):
+    """-> the first depth at which the guard refuses the deep parse's result in reference_a.
+
+    Found by bisection, since it moves with the caller's stack.
+    """
+
+    def refused(depth):
+        return "reference_a: the pack's parse " in run(depth)[1].out
+
+    low, high = 1, sys.getrecursionlimit()
+    assert not refused(low)
+    assert refused(high)
+    while high - low > 1:
+        mid = (low + high) // 2
+        low, high = (low, mid) if refused(mid) else (mid, high)
+    return high
+
+
 def test_no_depth_of_a_pack_result_ends_in_an_internal_line(tmp_path, capsys):
     """At every depth a parse result nested too deeply gives findings, a verdict and exit 1.
 
@@ -565,16 +648,7 @@ def test_no_depth_of_a_pack_result_ends_in_an_internal_line(tmp_path, capsys):
     depth from 20 below it to 2 above it, then 100,000.
     """
     run, d = _calibrate_with_a_deep_parse(tmp_path, capsys)
-
-    def refused(depth):
-        return "the pack's parse raised RecursionError" in run(depth)[1].out
-
-    low, high = 1, sys.getrecursionlimit()
-    assert not refused(low)
-    assert refused(high)
-    while high - low > 1:
-        mid = (low + high) // 2
-        low, high = (low, mid) if refused(mid) else (mid, high)
+    high = _first_refused_depth(run)
     named = [f"[calibrate] {d / name}: " for name in TASK_FILES]
     for depth in [*range(high - 20, high + 3), 100_000]:
         code, captured = run(depth)
@@ -583,6 +657,41 @@ def test_no_depth_of_a_pack_result_ends_in_an_internal_line(tmp_path, capsys):
         for line in _lines(captured.out):
             assert any(line.startswith(prefix) for prefix in named), (depth, line)
         assert validate_artifact(d / "calibration.json", "calibration") == [], depth
+
+
+def _one_frame_deeper(call, *args):
+    """-> call(*args), run one stack frame deeper than a direct call."""
+    return call(*args)
+
+
+def test_a_pack_result_too_deep_for_the_next_calls_copy_names_the_argument(tmp_path, capsys):
+    """A parse result the guard's copy takes can be too deep for render's copy of its graph.
+
+    No pack code runs then, so the finding says that the graph could not be
+    copied, and never that render raised. Measured before, under pytest: a
+    parse that puts a list nested 473 deep in each item gave "fabricate: the
+    pack's render raised RecursionError" and the same for the wrong probes.
+    That depth moves with the caller's stack, and in each probe it shows on
+    every other stack depth only. So every depth from 20 below the first one
+    the guard refuses to 2 above it runs twice: once called directly, and
+    once one frame deeper.
+    """
+    run, d = _calibrate_with_a_deep_parse(tmp_path, capsys)
+    high = _first_refused_depth(run)
+    said = "the graph could not be copied to pass to the pack's render: RecursionError: "
+    copied = []
+    for depth in range(high - 20, high + 3):
+        for _, captured in (run(depth), _one_frame_deeper(run, depth)):
+            for line in _lines(captured.out):
+                assert "the pack's render raised" not in line, (depth, line)
+                assert "the pack's new_id raised" not in line, (depth, line)
+                if said in line:
+                    copied.append(line)
+    assert copied
+    probe = r"(fabricate|wrong_r[123])"
+    pattern = re.escape(f"[calibrate] {d / 'task.json'}: ") + probe + re.escape(f": {said}")
+    for line in copied:
+        assert re.fullmatch(pattern + "maximum recursion depth exceeded", line), line
 
 
 def _reference_too_deep_to_copy(tmp_path):

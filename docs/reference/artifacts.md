@@ -1238,9 +1238,16 @@ own copy of every argument, so a function that changes what it is given
 changes nothing that another call reads, and it copies what each call
 returns. A value that cannot be copied is a finding on the call that returns
 it: a `render` that gives a generator as a file's text gives `the pack's
-render raised TypeError: ...`, and a `parse` that puts one in a record's
-fields gives `the pack's parse raised TypeError: ...`. A seed that cannot be
-copied is a finding on the call it is given to.
+render returned a value that could not be copied: TypeError: ...`, and a
+`parse` that puts one in a record's fields gives the same for `parse`. An
+argument that cannot be copied is a finding of its own, since the function
+did not run: it names the argument and the function it was for, and where
+the value came from when that is always the same. A seed nested too deeply
+to copy gives `the seed from seed.json could not be copied to pass to the
+pack's render: RecursionError: ...`, against `seed.json`. A graph that a
+probe built from a value the pack made, and that is too deep for the next
+call's copy, gives `the graph could not be copied to pass to the pack's
+render: ...`.
 
 `render` must follow two rules:
 
@@ -1362,8 +1369,11 @@ A probe must have the effect it was built for, after the parse. A
 `wrong_<id>` that does not make `<id>` false is a finding, and so is a
 `fabricate` that does not make every forbidden assertion true. A probe that
 cannot be built is a finding with its reason, and so is a probe for which a
-pack function raised. So is a probe whose graph holds a value nested too
-deeply to copy or check: the finding names `reference_a.json` or
+pack function raised or returned a value that could not be copied. So is a
+probe for which an argument of a pack call could not be copied: the finding
+names `seed.json` when the argument is the seed. So is a probe whose graph
+holds a value nested too deeply to copy or check. That finding, and one on
+an argument other than the seed, names `reference_a.json` or
 `reference_b.json` for a reference, and `task.json` for any other probe. An
 `echo` graph that the verifier refuses is checked before it is rendered:
 each problem is a finding that names `render_echo.py`. A skipped probe is
@@ -1381,8 +1391,9 @@ at least 0.65 for `fabricate` to reach 0.35. It must be at least 1 for
 
 A finding blames the file a repair would change. A reference that scores
 below 1.0, that the verifier refuses, or that the round trip changes blames
-its own file, `reference_a.json` or `reference_b.json`. Every other finding
-blames `task.json`.
+its own file, `reference_a.json` or `reference_b.json`, and so do the
+findings on a value too deep to copy that are named above. A seed that
+cannot be copied blames `seed.json`. Every other finding blames `task.json`.
 
 ## `report`
 

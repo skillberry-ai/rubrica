@@ -23,7 +23,9 @@ from a set, so a re-run gives the same bytes.
 
 An exception from one of the pack's functions does not stop the run. It is a
 finding against task.json that names the probe and the function, so a pack bug
-that shows only on some graphs is still reported.
+that shows only on some graphs is still reported. A seed that cannot be copied
+to pass to a pack function is a finding against seed.json that says so, since
+no pack code ran.
 """
 
 from __future__ import annotations
@@ -52,6 +54,21 @@ REFUSED = "the pack's parser returned a graph the verifier refuses"
 ECHO_REFUSED = "the pack's echo in render_echo.py returned a graph the verifier refuses"
 NESTED = "the graph holds a value nested too deeply to copy or check"
 TOO_DEEP = "holds a value nested too deeply to check"
+# The arguments of each pack function, in order, as pack.py names them.
+ARGUMENTS = {
+    "parse": ("files", "seed"),
+    "render": ("graph", "seed"),
+    "new_id": ("graph", "record", "seed"),
+    "echo": ("seed",),
+}
+# Where an argument's value comes from, for the arguments where that is always
+# the same. Every caller passes the seed it was given, which is seed.json. parse
+# gets the files that render returned, or {} for the empty probe, which always
+# copies. A graph or a record is built by the probe from a reference, from a
+# pack function's result and from the task's values, so no one source is named.
+ARGUMENT_SOURCES = {"seed": "from seed.json", "files": "that the pack's render returned"}
+RETURNED_UNCOPYABLE = "returned a value that could not be copied"
+SEED = "seed.json"
 
 Finding = tuple[str, str]
 
@@ -208,9 +225,12 @@ class _Gate:
     def _build(self, entry: dict, make: Callable[[], dict], blame: str) -> dict | None:
         """-> the probe's parsed graph, or None, with the reason and the findings recorded.
 
-        A pack function that raises, a probe that cannot be built, and an echo
-        graph the verifier refuses blame task.json. A parsed graph the verifier
-        refuses blames `blame`.
+        A pack function that raises or returns a value that cannot be copied, a
+        probe that cannot be built, and an echo graph the verifier refuses blame
+        task.json. A parsed graph the verifier refuses blames `blame`. An
+        argument that cannot be copied for a pack call blames seed.json when it
+        is the seed, and `blame` otherwise, as a value nested too deeply does in
+        probe: a repair of the seed changes seed.json.
         """
         name = entry["name"]
         try:
@@ -218,6 +238,10 @@ class _Gate:
         except (_PackRaised, probes.ProbeError) as exc:
             entry["reason"] = str(exc)
             self.findings.append((TASK, f"{name}: {exc}"))
+            return None
+        except _CopyFailed as exc:
+            entry["reason"] = str(exc)
+            self.findings.append((SEED if exc.argument == "seed" else blame, f"{name}: {exc}"))
             return None
         except _EchoRefused as exc:
             self._refused(entry, ECHO_REFUSED, exc.problems, TASK)
@@ -337,7 +361,29 @@ class _Gate:
 
 
 class _PackRaised(Exception):
-    """A function of the pack raised. The message names the function and the exception."""
+    """A function of the pack raised, or returned a value that cannot be copied.
+
+    The message names the function and the exception, and it says which of
+    the two happened.
+    """
+
+
+class _CopyFailed(Exception):
+    """An argument of a pack call could not be copied, so the pack function did not run.
+
+    The message names the argument, the function it was for, and where the
+    value came from when that is known. `argument` says which file the
+    finding goes against: a seed is seed.json's.
+    """
+
+    def __init__(self, function: str, argument: str, exc: BaseException) -> None:
+        source = ARGUMENT_SOURCES.get(argument)
+        what = f"the {argument} {source}" if source else f"the {argument}"
+        super().__init__(
+            f"{what} could not be copied to pass to the pack's {function}: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        self.argument = argument
 
 
 class _EchoRefused(Exception):
@@ -358,35 +404,40 @@ def _guarded(pack: Pack) -> Pack:
     and echo raise, so the verdict depended on the order of the probes, and
     the caller's seed was changed.
 
-    What the call returns is copied too, and both copies are made inside the
-    try, so a copy that fails is a finding on a pack call. A value the pack
-    made fails in the copy of what it returned, so the finding names the
-    function that made it: a render that gives a generator as a file's text
-    is a finding on render, and a parse that puts one in a record's fields is
-    a finding on parse. Later code that copies a pack's result, such as
-    mute's copy and round_trip's, copies only what this copy made. Measured
-    when only the arguments were copied: that render was a finding on parse,
-    the function it was given to. That parse got past the guard, and mute's
-    copy of its graph raised TypeError; an echo or a new_id that returned a
-    generator did the same in round_trip's copy. Each of those printed an
-    [internal] line that sent the reader to the task and to `rubrica
-    validate`, and wrote no verdict, as a copy of the arguments outside the
-    try did before.
+    What the call returns is copied too. A value the pack made fails in the
+    copy of what it returned, so the finding names the function that made it,
+    and says that it returned a value that could not be copied: a render that
+    gives a generator as a file's text is a finding on render, and a parse
+    that puts one in a record's fields is a finding on parse. Later code that
+    copies a pack's result, such as mute's copy and round_trip's, copies only
+    what this copy made. Measured when only the arguments were copied: that
+    render was a finding on parse, the function it was given to. That parse
+    got past the guard, and mute's copy of its graph raised TypeError; an echo
+    or a new_id that returned a generator did the same in round_trip's copy.
+    Each of those printed an [internal] line that sent the reader to the task
+    and to `rubrica validate`, and wrote no verdict.
+
+    Each argument is copied on its own, before the function runs, so a copy
+    that fails is a _CopyFailed that names the argument, and never a finding
+    that says the function raised: no pack code ran. A seed nested so deep
+    that the copy reaches Python's recursion limit, though json.loads reads
+    it, is a finding against seed.json. A value one pack call made can also
+    be too deep for the next call's copy of its arguments, when that copy
+    runs deeper in the stack. Measured before the arguments had their own
+    message: a parse result nested 473 deep (under pytest) gave "the pack's
+    render raised RecursionError" in fabricate and the wrong probes, though
+    render never ran. A seed nested 500 deep (from a script) gave the same
+    for echo, parse and render, each against task.json.
 
     A value nested just short of what this copy refuses can still be too deep
-    for a later copy, one that runs deeper in the stack. That is not caught
-    here, since no pack call is running then: _Gate.probe catches it, and it
-    is a finding on the probe.
+    for a later copy outside any pack call, one that runs deeper in the stack.
+    That is not caught here: _Gate.probe catches it, and it is a finding on
+    the probe.
 
-    The copy of the arguments can still fail on a value that is not the
-    pack's: a seed nested so deep that the copy reaches Python's recursion
-    limit, though json.loads reads it. That seed is blamed on the pack call
-    it is given.
-
-    The probes catch only ProbeError, so a _PackRaised goes through them to the
-    probe that called the function. A pack function that raises ProbeError
-    itself is a pack bug too, and it is reported as one, not as a probe that
-    cannot be built.
+    The probes catch only ProbeError, so a _PackRaised or a _CopyFailed goes
+    through them to the probe that called the function. A pack function that
+    raises ProbeError itself is a pack bug too, and it is reported as one, not
+    as a probe that cannot be built.
 
     SystemExit is caught too, though it is not an Exception. Measured before
     it was: a render that called sys.exit(0) made `rubrica calibrate` exit 0
@@ -396,14 +447,25 @@ def _guarded(pack: Pack) -> Pack:
 
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
+            # One memo for all the arguments, so a value two arguments share is
+            # still shared in the copies, as it was when they were one tuple.
+            memo: dict = {}
+            own = []
+            for argument, value in zip(ARGUMENTS[name], args, strict=True):
+                try:
+                    own.append(copy.deepcopy(value, memo))
+                except (Exception, SystemExit) as exc:
+                    raise _CopyFailed(name, argument, exc) from exc
             try:
-                # Both copies in the try: a copy that fails is a finding on the
-                # pack call. A value the pack made fails in the copy of what it
-                # returned, so the function that made it is named.
-                own = copy.deepcopy(args)
-                return copy.deepcopy(function(*own))
+                result = function(*own)
             except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
+            try:
+                return copy.deepcopy(result)
+            except (Exception, SystemExit) as exc:
+                raise _PackRaised(
+                    f"the pack's {name} {RETURNED_UNCOPYABLE}: {type(exc).__name__}: {exc}"
+                ) from exc
 
         return call
 
