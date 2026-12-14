@@ -1236,14 +1236,20 @@ same shape. `parse` must not read the disk: `files` is all it may use.
 new record: its `type` and its `fields`, with no id yet. `calibrate` gives
 each call its own copy of every argument, so a function that changes what it
 is given changes nothing that another call reads, and it copies what each
-call returns. A returned value that cannot be copied is a `PackError` that
-names the module of the call that returns it, and `calibrate` exits 2 with
-no verdict: a `render` that gives a generator as a file's text gives
-`<pack>/render_output.py: render() returned a value that could not be
-copied: TypeError: ...`, and a `parse` that puts one in a record's fields
-gives the same for `parse`. JSON data holds no such value, so only the
-pack's code can make one. A returned value nested too deeply to copy is a
-finding instead, `the pack's echo returned a value that could not be copied:
+call returns. Each function must return the type its row names: `parse` and
+`echo` a record graph, a JSON object; `render` its files, an object whose
+keys and values are strings; and `new_id` a string. A result of another type
+is a `PackError` that names the module and the type, and `calibrate` exits 2
+with no verdict: a `new_id` that returns a list gives
+`<pack>/render_output.py: new_id() returned a value of type list, not an id
+(a string)`. A correct pack never returns one, whatever the task. What a
+graph of the right type holds is the verifier's to check, and a graph it
+refuses is a finding, as said below. A returned value that cannot be copied
+is a `PackError` too: a `parse` that puts a generator in a record's fields
+gives `<pack>/parse_output.py: parse() returned a value that could not be
+copied: TypeError: ...`. JSON data holds no such value, so only the pack's
+code can make one. A returned value nested too deeply to copy is a finding
+instead, `the pack's echo returned a value that could not be copied:
 RecursionError: ...`, since a seed nested too deeply can cause it too. An
 argument that cannot be copied is a finding of its own, since the function
 did not run: it names the argument and the function it was for, and where
@@ -1292,12 +1298,14 @@ cannot hang the command.
 
 `calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
 a pack function returns a value that contains itself, such as a list inside
-itself, or a value that cannot be copied for any reason but its depth, as
-said above. The error names the module that defines the function. JSON data
-has no cycles and no value that cannot be copied, so only the pack's code
-can make one, and no repair of the task can fix it. The rule is the same for
-every defect of the pack: one that only the pack can cause is a 2, and one
-that a task file can also cause is a finding.
+itself, a value that cannot be copied for any reason but its depth, or a
+value of a type the function's contract does not allow, as said above. The
+error names the module that defines the function. JSON data has no cycles
+and no value that cannot be copied, and a correct pack returns the right
+types for any task, so only the pack's code can cause one, and no repair of
+the task can fix it. The rule is the same for every defect of the pack: one
+that only the pack can cause is a 2, and one that a task file can also cause
+is a finding.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

@@ -488,10 +488,11 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
-# Each edit makes one pack function return a generator: in a record's fields
-# for parse and echo, as a file's text for render (a slip of a missing
-# "".join), and as the id for new_id. Only the pack's code can make one: JSON
-# data holds no value that cannot be copied.
+# Each edit makes one pack function return a record graph that holds a
+# generator in a record's fields. Only the pack's code can make one: JSON data
+# holds no value that cannot be copied. A generator as render's text or as
+# new_id's id is a type the contract does not allow, so those two are in
+# _WRONG_TYPES.
 _UNCOPYABLE_RESULTS = {
     "parse": (
         "parse_output.py",
@@ -503,16 +504,6 @@ _UNCOPYABLE_RESULTS = {
         "render_echo.py",
         '        "extra": False,\n',
         '        "extra": False,\n        "gen": (c for c in "x"),\n',
-    ),
-    "render": (
-        "render_output.py",
-        "    return files\n",
-        '    files["notes.bin"] = (c for c in "x")\n    return files\n',
-    ),
-    "new_id": (
-        "render_output.py",
-        '    return f"{prefix}i{n}"\n',
-        '    return (c for c in f"{prefix}i{n}")\n',
     ),
 }
 
@@ -526,11 +517,10 @@ def test_a_pack_result_that_cannot_be_copied_is_2_naming_the_pack_file(tmp_path,
     value that could not be copied, since the function itself did not raise.
     Measured before: exit 1, with "the pack's <function> returned a value
     that could not be copied" against task.json, for echo and both
-    references (parse and render), echo (echo) and fabricate (new_id). Before
-    the guard copied results, each was an [internal] line and a traceback, or,
-    for render, a finding that named parse. A copy that reaches the recursion
-    limit stays a finding, since a seed nested too deeply can cause it too
-    (test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised).
+    references (parse) and for echo (echo). Before the guard copied results,
+    each was an [internal] line and a traceback. A copy that reaches the
+    recursion limit stays a finding, since a seed nested too deeply can cause
+    it too (test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised).
     """
     name, old, new = _UNCOPYABLE_RESULTS[function]
     pack = _edited_pack(tmp_path, name, old, new)
@@ -1090,6 +1080,85 @@ def test_a_pack_result_that_shares_a_value_is_no_cycle(tmp_path, capsys):
     assert _lines(captured.out) == [
         _finding(d, f"{key}.json", f"{key}: {said}") for key in ("reference_a", "reference_b")
     ]
+
+
+# The first line of each pack function, and the module that defines it.
+_HEADS = {
+    "parse": ("parse_output.py", "def parse(files, seed):\n"),
+    "echo": ("render_echo.py", "def echo(seed):\n"),
+    "render": ("render_output.py", "def render(graph, seed):\n"),
+    "new_id": ("render_output.py", "def new_id(graph, record, seed):\n"),
+}
+_NOT_A_GRAPH = "not a record graph (a dict)"
+_NOT_AN_ID = "not an id (a string)"
+# For each pack function, results whose type its contract does not allow: the
+# expression the function returns, and what the error says it returned.
+_WRONG_TYPES = {
+    "parse": [
+        ("None", f"a value of type NoneType, {_NOT_A_GRAPH}"),
+        ("5", f"a value of type int, {_NOT_A_GRAPH}"),
+        ("[]", f"a value of type list, {_NOT_A_GRAPH}"),
+        ("'graph'", f"a value of type str, {_NOT_A_GRAPH}"),
+    ],
+    "echo": [
+        ("None", f"a value of type NoneType, {_NOT_A_GRAPH}"),
+        ("5", f"a value of type int, {_NOT_A_GRAPH}"),
+        ("[]", f"a value of type list, {_NOT_A_GRAPH}"),
+        ("'graph'", f"a value of type str, {_NOT_A_GRAPH}"),
+    ],
+    "render": [
+        ("None", "a value of type NoneType, not its files (a dict of paths to texts)"),
+        ("5", "a value of type int, not its files (a dict of paths to texts)"),
+        ("['out/i1.txt']", "a value of type list, not its files (a dict of paths to texts)"),
+        ("'files'", "a value of type str, not its files (a dict of paths to texts)"),
+        ("{5: 'x'}", "a path of type int, not a string"),
+        ("{'out/i1.txt': None}", "a text of type NoneType for 'out/i1.txt', not a string"),
+        ("{'out/i1.txt': {'name': 'x'}}", "a text of type dict for 'out/i1.txt', not a string"),
+        (
+            "{'notes.bin': (c for c in 'x')}",
+            "a text of type generator for 'notes.bin', not a string",
+        ),
+    ],
+    "new_id": [
+        ("None", f"a value of type NoneType, {_NOT_AN_ID}"),
+        ("5", f"a value of type int, {_NOT_AN_ID}"),
+        ("['i9']", f"a value of type list, {_NOT_AN_ID}"),
+        ("{'id': 'i9'}", f"a value of type dict, {_NOT_AN_ID}"),
+        ("(c for c in 'i9')", f"a value of type generator, {_NOT_AN_ID}"),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("function", "value", "said"),
+    [(function, *case) for function, cases in _WRONG_TYPES.items() for case in cases],
+)
+def test_a_pack_result_of_a_type_its_contract_does_not_allow_is_2(
+    tmp_path, capsys, function, value, said
+):
+    """Only the pack's code can return a type its contract does not allow, so it is a pack error.
+
+    Measured before, for this sweep: a parse that gave no dict was a finding
+    that the verifier refuses the graph, against reference_a.json and
+    reference_b.json, which are correct; an echo that gave no dict was the
+    same finding against task.json; a render that gave no dict of strings
+    was "the pack's parse raised", naming the function it was given to; a
+    new_id that gave None or an int passed the gate with exit 0, and one that
+    gave a list or a dict was an [internal] line and a traceback. A generator
+    as render's text or as new_id's id was the copy error of
+    test_a_pack_result_that_cannot_be_copied_is_2_naming_the_pack_file, exit 2.
+    """
+    name, head = _HEADS[function]
+    pack = _edited_pack(tmp_path, name, head, f"{head}    return {value}\n")
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert _lines(captured.err) == [f"error: {pack.root / name}: {function}() returned {said}"]
+    assert "Traceback" not in captured.err
+    assert "[internal]" not in captured.err
+    assert not (d / "calibration.json").exists()
 
 
 @pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])

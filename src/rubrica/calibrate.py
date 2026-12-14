@@ -29,15 +29,15 @@ no pack code ran.
 
 A defect that only the pack can cause is a PackError, exit 2, as a pack that
 does not load is: no repair of the task can fix it. A pack function that
-returns a value that holds itself is one, since JSON data has no cycles, and
-so is one that returns a value that cannot be copied for any reason but the
-recursion limit, such as a generator. A defect that a task file can also
-cause stays a finding: a result too deep to copy is one, since a seed nested
-too deeply can cause it. An echo graph the
-verifier refuses is one: the seed's reader takes NaN, and the toy pack's
-echo, which is correct, copies it into a field (measured). That finding goes
-against task.json, as every probe that cannot be built does, and its message
-names render_echo.py.
+returns a value that holds itself is one, since JSON data has no cycles. So is
+one that returns a value that cannot be copied for any reason but the
+recursion limit, such as a generator, and one that returns a type its contract
+does not allow, such as a new_id that returns a list. A defect that a task
+file can also cause stays a finding. A result too deep to copy is one, since a
+seed nested too deeply can cause it. An echo graph the verifier refuses is one
+too: the seed's reader takes NaN, and the toy pack's echo, which is correct,
+copies it into a field (measured). That finding goes against task.json, as
+every probe that cannot be built does, and its message names render_echo.py.
 """
 
 from __future__ import annotations
@@ -463,6 +463,20 @@ def _guarded(pack: Pack) -> Pack:
     exit 1, with "the graph holds a value nested too deeply to copy or check"
     against reference_a.json and reference_b.json, which were correct.
 
+    A result of a type the function's contract does not allow is a PackError
+    too, that names the module and the type (_wrong_type): a parse or an
+    echo that returns no dict, a render that returns no dict of strings, and
+    a new_id that returns no string. A correct pack never returns one, for
+    any task. The check comes after the cycle check, which is the more exact
+    message for a list inside itself, and before the copy. Measured before
+    it: a new_id that returned None or 5 passed the gate with exit 0, since
+    the toy render wrote the id into a file name; one that returned a list
+    was an [internal] line and a traceback, "unhashable type: 'list'"; a
+    render that returned no dict of strings was "the pack's parse raised",
+    which names the wrong function; and a parse that returned None was a
+    finding against reference_a.json and reference_b.json, which were
+    correct.
+
     A value nested just short of what this copy refuses can still be too deep
     for a later copy outside any pack call, one that runs deeper in the stack.
     That is not caught here: _Gate.probe catches it, and it is a finding on
@@ -499,6 +513,9 @@ def _guarded(pack: Pack) -> Pack:
                     f"{pack.root / MODULES[name]}: {name}() returned a value that contains "
                     "itself, which JSON data cannot do"
                 )
+            wrong = _wrong_type(name, result)
+            if wrong is not None:
+                raise PackError(f"{pack.root / MODULES[name]}: {name}() returned {wrong}")
             try:
                 return copy.deepcopy(result)
             except RecursionError as exc:
@@ -520,6 +537,35 @@ def _guarded(pack: Pack) -> Pack:
         new_id=guard("new_id", pack.new_id),
         echo=None if pack.echo is None else guard("echo", pack.echo),
     )
+
+
+def _wrong_type(name: str, result: object) -> str | None:
+    """-> what is wrong with the type of what pack function `name` returned, or None.
+
+    The pack contract names one type for each function: a record graph, a
+    dict, from parse and echo; the files, a dict of paths to texts, all of
+    them strings, from render; and an id, a string, from new_id. Only the
+    type is checked here. What a graph holds is the verifier's to check, and
+    a graph it refuses stays a finding: a task file can cause one, as a NaN
+    in the seed does for echo.
+    """
+
+    def kind(value: object) -> str:
+        return type(value).__name__
+
+    if name in ("parse", "echo") and not isinstance(result, dict):
+        return f"a value of type {kind(result)}, not a record graph (a dict)"
+    if name == "new_id" and not isinstance(result, str):
+        return f"a value of type {kind(result)}, not an id (a string)"
+    if name == "render":
+        if not isinstance(result, dict):
+            return f"a value of type {kind(result)}, not its files (a dict of paths to texts)"
+        for path, text in result.items():
+            if not isinstance(path, str):
+                return f"a path of type {kind(path)}, not a string"
+            if not isinstance(text, str):
+                return f"a text of type {kind(text)} for {path!r}, not a string"
+    return None
 
 
 def _holds_itself(value: object) -> bool:
