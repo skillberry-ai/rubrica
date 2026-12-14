@@ -297,10 +297,11 @@ def test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised
     each gave "the pack's <function> raised RecursionError" against
     task.json, though the cause is seed.json and no pack code ran. The first
     depth that fails moves with the caller's stack, so the test finds it,
-    then runs it, the 3 depths after it, and twice it. Near that depth some
-    findings are on task.json: echo copies the seed's area names into its
-    graph, so its result, or the copy of that graph for render, can be the
-    first copy to fail.
+    then runs it, the 3 depths after it, and twice it. Near that depth echo
+    copies the seed's area names into its graph, so its result, or the copy
+    of that graph for render, can be the first copy to fail. That finding
+    goes against seed.json too, as every finding from building echo does:
+    its only input is the seed. Measured before: it went against task.json.
     """
     runs = itertools.count()
 
@@ -324,9 +325,8 @@ def test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised
         assert code == 1, (depth, captured)
         assert "Traceback" not in captured.err, depth
         assert captured.out.strip(), depth
-        named = [f"[calibrate] {d / name}: " for name in TASK_FILES]
         for line in _lines(captured.out):
-            assert any(line.startswith(prefix) for prefix in named), (depth, line)
+            assert line.startswith(f"[calibrate] {d / 'seed.json'}: "), (depth, line)
             assert " raised " not in line, (depth, line)
         assert validate_artifact(d / "calibration.json", "calibration") == [], depth
     # Twice as deep, each probe that runs stops at its first copy of the seed.
@@ -457,7 +457,7 @@ def test_a_message_with_a_newline_is_printed_on_one_line(tmp_path, capsys):
     assert code == 1, captured
     said = "the pack's render raised ValueError: i1 has no area and no tags"
     assert _lines(captured.out) == [
-        _finding(d, "task.json", f"echo: {said}"),
+        _finding(d, "seed.json", f"echo: {said}"),
         _finding(d, "task.json", f"mute: {said}"),
     ]
     mute = next(p for p in read_json(d / "calibration.json")["probes"] if p["name"] == "mute")
@@ -483,7 +483,7 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
     assert exit_code == 1, captured
     said = f"the pack's render raised SystemExit: {code}"
     assert _lines(captured.out) == [
-        _finding(d, "task.json", f"echo: {said}"),
+        _finding(d, "seed.json", f"echo: {said}"),
         _finding(d, "task.json", f"mute: {said}"),
     ]
     assert validate_artifact(d / "calibration.json", "calibration") == []
@@ -696,12 +696,13 @@ def _seed_that_the_echo_copies_as_nan(tmp_path):
     return TOY_PACK, d
 
 
-def test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_task_json(tmp_path, capsys):
+def test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_seed_json(tmp_path, capsys):
     """A refused echo graph can come from the task's own seed, so it is a finding, not a 2.
 
-    The finding goes against task.json, as every probe that cannot be built
-    does, and its message names render_echo.py and the verifier's problem,
-    which shows the seed's value.
+    echo(seed) has only one input, the seed, so the finding goes against
+    seed.json, and its message names render_echo.py and the verifier's
+    problem, which shows the seed's value. Measured before: the finding went
+    against task.json, which holds no cause of it.
     """
     pack, d = _seed_that_the_echo_copies_as_nan(tmp_path)
     code = _run(pack, d)
@@ -711,7 +712,7 @@ def test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_task_json(tmp_pa
         "echo: the pack's echo in render_echo.py returned a graph the verifier refuses: "
         "records[0] (i1): fields.tags[0] is nan, a non-finite number, which cannot be compared"
     )
-    assert _lines(captured.out) == [_finding(d, "task.json", said)]
+    assert _lines(captured.out) == [_finding(d, "seed.json", said)]
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
@@ -1345,7 +1346,7 @@ def test_an_empty_graph_from_parse_or_echo_stays_a_finding(tmp_path, capsys, fun
 
     The line goes by what a correct pack can do: a correct parse or echo can
     return a graph the verifier refuses from task data, as the echo does for
-    a NaN in seed.json (test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_task_json).
+    a NaN in seed.json (test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_seed_json).
     A pin: this was exit 1 before the type check, and it stays so.
     """
     name, head = _HEADS[function]

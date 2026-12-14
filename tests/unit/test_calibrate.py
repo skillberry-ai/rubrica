@@ -394,7 +394,9 @@ def test_an_echo_graph_the_verifier_refuses_is_an_echo_finding(tmp_path):
 
     Measured before the echo graph was checked: the finding was "echo: the
     pack's render raised KeyError: 'records'", which sends a reader to
-    render_output.py and not to render_echo.py.
+    render_output.py and not to render_echo.py. The finding goes against
+    seed.json, as every finding from building echo does: echo(seed) has only
+    one input, the seed.
     """
     root = copy_toy_pack(tmp_path / "pack")
     (root / "render_echo.py").write_text("def echo(seed):\n    return {}\n", encoding="utf-8")
@@ -407,10 +409,59 @@ def test_an_echo_graph_the_verifier_refuses_is_an_echo_finding(tmp_path):
         "record graph problems is not a list",
         "record graph complete is not a boolean",
     ]
-    assert findings == [("task.json", f"echo: {refused}: {problem}") for problem in problems]
+    assert findings == [("seed.json", f"echo: {refused}: {problem}") for problem in problems]
     echo = _probe(verdict, "echo")
     assert echo["built"] is False
     assert echo["reason"] == f"{refused}: {'; '.join(problems)}"
+
+
+# A dict whose copy reaches Python's recursion limit after `copies` more
+# copies. It stands in for a seed value nested just deep enough, which the toy
+# echo copies into its graph: the depth at which a copy fails moves with the
+# stack, so which copy fails first moves too.
+_TOO_DEEP_LATER = """
+
+class _TooDeepLater(dict):
+    def __init__(self, copies):
+        super().__init__()
+        self.copies = copies
+
+    def __deepcopy__(self, memo):
+        if self.copies == 0:
+            raise RecursionError("maximum recursion depth exceeded")
+        return _TooDeepLater(self.copies - 1)
+"""
+_TOO_DEEP = "RecursionError: maximum recursion depth exceeded"
+
+
+@pytest.mark.parametrize(
+    ("copies", "said"),
+    [
+        (0, f"the pack's echo returned a value that could not be copied: {_TOO_DEEP}"),
+        (1, f"the graph holds a value nested too deeply to copy or check: {_TOO_DEEP}"),
+        (2, f"the graph could not be copied to pass to the pack's render: {_TOO_DEEP}"),
+    ],
+)
+def test_a_failed_copy_of_the_echo_graph_is_a_finding_on_seed_json(tmp_path, copies, said):
+    """echo(seed) has only one input, the seed, so the finding goes against seed.json.
+
+    The copies that can fail are the guard's copy of what echo returned,
+    round_trip's copy of that graph, and the guard's copy of it for render.
+    Measured before, with the seed's first area name nested 490 and 491 deep
+    from a script: "the graph could not be copied to pass to the pack's
+    render" and "the pack's echo returned a value that could not be copied",
+    each against task.json, which holds no cause of them.
+    """
+    root = copy_toy_pack(tmp_path / "pack")
+    path = root / "render_echo.py"
+    text = path.read_text(encoding="utf-8")
+    old = '        "extra": False,\n'
+    assert text.count(old) == 1
+    new = f'{old}        "x": _TooDeepLater({copies}),\n'
+    path.write_text(text.replace(old, new) + _TOO_DEEP_LATER, encoding="utf-8")
+    verdict, findings = _calibrate(load_pack(root), tmp_path)
+    assert findings == [("seed.json", f"echo: {said}")]
+    assert _probe(verdict, "echo")["built"] is False
 
 
 def test_a_forbidden_differ_cannot_be_fabricated(toy_pack, tmp_path):
@@ -573,13 +624,16 @@ def _render_raises(test, says):
 
 
 def test_a_pack_render_that_raises_is_a_finding_not_an_exception(tmp_path):
-    """This copy's renderer raises on an item with no area: mute strips it, and echo has none."""
+    """This copy's renderer raises on an item with no area: mute strips it, and echo has none.
+
+    Echo's finding goes against seed.json, the only input of echo's graph.
+    """
     raises = _render_raises('"area" not in record["fields"]', "has no area")
     pack = _edited_pack(tmp_path, "render_output.py", *raises)
     verdict, findings = _calibrate(pack, tmp_path)
     assert findings == [
         ("task.json", "mute: the pack's render raised ValueError: i1 has no area"),
-        ("task.json", "echo: the pack's render raised ValueError: i1 has no area"),
+        ("seed.json", "echo: the pack's render raised ValueError: i1 has no area"),
     ]
     for name in ("mute", "echo"):
         probe = _probe(verdict, name)
@@ -600,12 +654,15 @@ def _render_exits(code):
 
 
 def test_a_pack_render_that_calls_sys_exit_is_a_finding(tmp_path):
-    """SystemExit is not an Exception. Measured before it was caught: it ended the command."""
+    """SystemExit is not an Exception. Measured before it was caught: it ended the command.
+
+    Echo's finding goes against seed.json, the only input of echo's graph.
+    """
     pack = _edited_pack(tmp_path, "render_output.py", *_render_exits(0))
     verdict, findings = _calibrate(pack, tmp_path)
     assert findings == [
         ("task.json", "mute: the pack's render raised SystemExit: 0"),
-        ("task.json", "echo: the pack's render raised SystemExit: 0"),
+        ("seed.json", "echo: the pack's render raised SystemExit: 0"),
     ]
     for name in ("mute", "echo"):
         probe = _probe(verdict, name)

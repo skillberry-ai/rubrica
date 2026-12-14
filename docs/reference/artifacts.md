@@ -1398,25 +1398,24 @@ target's `acyclic_edges`: a cycle sets validity to 0, so the probe would score
 low and test no assertion. Each probe's `validity` is in the verdict, so a
 reader can see a probe that scores low partly because of a validity penalty.
 
-A probe must have the effect it was built for, after the parse. A
-`wrong_<id>` that does not make `<id>` false is a finding, and so is a
-`fabricate` that does not make every forbidden assertion true. A probe that
-cannot be built is a finding with its reason, and so is a probe for which a
-pack function raised or returned a value nested too deeply to copy. So is a
-probe for which an argument of a pack call could not be copied: the finding
-names `seed.json` when the argument is the seed. So is a probe whose graph
-holds a value nested too deeply to copy or check. That finding, and one on
-an argument other than the seed, names `reference_a.json` or
-`reference_b.json` for a reference, and `task.json` for any other probe. An
-`echo` graph that the verifier refuses is checked before it is rendered.
-Each problem is a finding against `task.json`, as for every probe that
-cannot be built, and its message names the pack's echo in `render_echo.py`
-and the verifier's problem. It is a finding, not a pack error, for the
-reason given under [The target pack](#the-target-pack): a correct echo can
-return such a graph from a `NaN` in the seed. A skipped probe is not a
-finding. When `reference_a` does not come back through the pack, `mute`,
-`fabricate` and every `wrong_<id>` are not built. They add no finding of
-their own, because `reference_a`'s finding already says why.
+A probe must have the effect it was built for, after the parse. A `wrong_<id>`
+that does not make `<id>` false is a finding, and so is a `fabricate` that
+does not make every forbidden assertion true. A probe that cannot be built is
+a finding with its reason, and so is a probe for which a pack function raised
+or returned a value nested too deeply to copy. So is a probe for which an
+argument of a pack call could not be copied: the finding names `seed.json`
+when the argument is the seed. So is a probe whose graph holds a value nested
+too deeply to copy or check. That finding, and one on an argument other than
+the seed, names `reference_a.json` or `reference_b.json` for a reference,
+`seed.json` for `echo`, and `task.json` for any other probe. An `echo` graph
+that the verifier refuses is checked before it is rendered. Each problem is a
+finding, and its message names the pack's echo in `render_echo.py` and the
+verifier's problem. It is a finding, not a pack error, for the reason given
+under [The target pack](#the-target-pack): a correct echo can return such a
+graph from a `NaN` in the seed. A skipped probe is not a finding. When
+`reference_a` does not come back through the pack, `mute`, `fabricate` and
+every `wrong_<id>` are not built. They add no finding of their own, because
+`reference_a`'s finding already says why.
 
 **A task needs forbidden assertions whose weights can pull `fabricate` down
 to its limit.** Without them, `fabricate` is `reference_a` itself, and it
@@ -1426,11 +1425,13 @@ weight of the forbidden assertions, and never below 0. So that weight must be
 at least 0.65 for `fabricate` to reach 0.35. It must be at least 1 for
 `fabricate` to reach 0, which `fabricate ≤ mute` needs when `mute` scores 0.
 
-A finding blames the file a repair would change. A reference that scores
-below 1.0, that the verifier refuses, or that the round trip changes blames
-its own file, `reference_a.json` or `reference_b.json`. So does a reference
-probe whose graph is too deep to copy or check, as said above. A seed that
-cannot be copied blames `seed.json`. Every other finding blames `task.json`.
+A finding blames the file a repair would change. A reference that scores below
+1.0, that the verifier refuses, or that the round trip changes blames its own
+file, `reference_a.json` or `reference_b.json`. So does a reference probe
+whose graph is too deep to copy or check, as said above. A seed that cannot be
+copied blames `seed.json`. So does every finding from building `echo`, such as
+a refused `echo` graph or a failed copy of it: `echo` has only one input, the
+seed. Every other finding blames `task.json`.
 
 ## `report`
 

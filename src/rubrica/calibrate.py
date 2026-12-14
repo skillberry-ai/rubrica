@@ -23,9 +23,10 @@ from a set, so a re-run gives the same bytes.
 
 An exception from one of the pack's functions does not stop the run. It is a
 finding against task.json that names the probe and the function, so a pack bug
-that shows only on some graphs is still reported. A seed that cannot be copied
-to pass to a pack function is a finding against seed.json that says so, since
-no pack code ran.
+that shows only on some graphs is still reported. In the echo probe it goes
+against seed.json, as every finding from building echo does: echo(seed) has
+only one input, the seed. A seed that cannot be copied to pass to a pack
+function is a finding against seed.json that says so, since no pack code ran.
 
 A defect that only the pack can cause is a PackError, exit 2, as a pack that
 does not load is: no repair of the task can fix it. The line goes by what a
@@ -39,8 +40,7 @@ correct new_id gives the one id of a record that the target allows only once,
 and the probe refuses it. A graph of the right type that the verifier refuses
 is one too, an empty dict included: the seed's reader takes NaN, and the toy
 pack's echo, which is correct, copies it into a field (measured). A refused
-echo graph goes against task.json, as every probe that cannot be built does,
-and its message names render_echo.py.
+echo graph goes against seed.json, and its message names render_echo.py.
 """
 
 from __future__ import annotations
@@ -162,7 +162,7 @@ class _Gate:
         )
         self.probe("empty", "empty", partial(ctx.pack.parse, {}, ctx.seed))
         self.probe("mute", "mute", partial(probes.mute, base, ctx), skip=no_base)
-        self.probe("echo", "echo", self._echo, skip=self._echo_skip())
+        self.probe("echo", "echo", self._echo, blame=SEED, skip=self._echo_skip())
         self.probe("fabricate", "fabricate", partial(self._fabricate, base), skip=no_base)
         for a in self.task["required"]:
             self.probe(
@@ -212,11 +212,12 @@ class _Gate:
         # reach Python's recursion limit there. round_trip's own copy of a
         # reference is not guarded either. The finding goes against `blame`, as
         # a refused parse does in _build, so in a reference probe it names the
-        # reference's file. That is the right file for a reference nested too
-        # deeply. A pack result that holds itself, such as a list inside itself,
-        # never gets here: the guard stops the run on it with a PackError. Before
-        # that check, the walk in _build's graph_problems followed the cycle to
-        # the limit, and in the two reference probes the pack's bug was filed
+        # reference's file, and in echo seed.json. That is the right file for a
+        # reference nested too deeply, and for a seed value echo copies. A pack
+        # result that holds itself, such as a list inside itself, never gets
+        # here: the guard stops the run on it with a PackError. Before that
+        # check, the walk in _build's graph_problems followed the cycle to the
+        # limit, and in the two reference probes the pack's bug was filed
         # against reference_a.json and reference_b.json (measured).
         # Measured before this catch: a parse result nested one level short of
         # what the guard refuses, and a reference nested 700 deep, were each an
@@ -243,27 +244,32 @@ class _Gate:
         """-> the probe's parsed graph, or None, with the reason and the findings recorded.
 
         A pack function that raises or returns a value nested too deeply to
-        copy, a probe that cannot be built, and an echo graph the verifier
-        refuses blame task.json. A parsed graph the verifier refuses blames
-        `blame`. An argument that cannot be copied for a pack call blames
-        seed.json when it is the seed, and `blame` otherwise, as a value nested
-        too deeply does in probe: a repair of the seed changes seed.json. A
-        PackError from the guard, for a defect only the pack can cause, is not
-        caught here: it stops the run.
+        copy, and a probe that cannot be built, blame task.json. A parsed graph
+        the verifier refuses blames `blame`. An argument that cannot be copied
+        for a pack call blames seed.json when it is the seed, and `blame`
+        otherwise, as a value nested too deeply does in probe: a repair of the
+        seed changes seed.json. Every finding from building the echo probe
+        blames seed.json, and its `blame` is seed.json: echo(seed) has only one
+        input, the seed. Measured before: a NaN in the seed, which the echo
+        copies into its graph, and a seed nested just deep enough for a copy
+        of echo's graph to fail, were findings against task.json. A PackError
+        from the guard, for a defect only the pack can cause, is not caught
+        here: it stops the run.
         """
         name = entry["name"]
+        built_from = SEED if entry["role"] == "echo" else TASK
         try:
             parsed = make()
         except (_PackRaised, probes.ProbeError) as exc:
             entry["reason"] = str(exc)
-            self.findings.append((TASK, f"{name}: {exc}"))
+            self.findings.append((built_from, f"{name}: {exc}"))
             return None
         except _CopyFailed as exc:
             entry["reason"] = str(exc)
             self.findings.append((SEED if exc.argument == "seed" else blame, f"{name}: {exc}"))
             return None
         except _EchoRefused as exc:
-            self._refused(entry, ECHO_REFUSED, exc.problems, TASK)
+            self._refused(entry, ECHO_REFUSED, exc.problems, SEED)
             return None
         problems = va.graph_problems(parsed, self.ctx.target)
         if problems:
