@@ -709,3 +709,36 @@ def test_adding_catalogue_facts_left_the_partition_byte_identical(tmp_path):
         list(s.candidate_ids) for s in expected
     ]
     assert [s.id for s in plan] == [s.id for s in expected]
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        {"candidate_id": "c1", "origin": "container_element", "container": {"candidate_id": "k"}},
+        {"candidate_id": "c2", "origin": "container_element", "container": {"candidate_id": ""}},
+        {"candidate_id": "c3", "origin": "container_element"},
+        {"candidate_id": "c4", "origin": "corpus", "path": "src/a/b.py", "root_index": 0},
+        {"candidate_id": "c5", "origin": "projection", "path": "proj/x.json"},
+        {"candidate_id": "c6", "origin": "corpus", "path": "a.py", "root_index": True},
+        {"candidate_id": "c7"},
+    ],
+    ids=[
+        "container",
+        "container-empty-id",
+        "container-missing",
+        "corpus",
+        "projection",
+        "bool-root-index",
+        "malformed",
+    ],
+)
+def test_top_key_is_group_key_coarsened_only_for_corpus(candidate):
+    """`_top_key` is `_group_key` with the corpus `dirname` dropped, nothing else.
+
+    The two used to be separate copies of the same branches, so a grouping
+    change made in one only would have had the slicer and provenance
+    disagreeing about which candidates belong together.
+    """
+    group = slices._group_key(candidate)
+    expected = group[:2] if group[0] == "corpus" else group
+    assert slices._top_key(candidate) == expected
