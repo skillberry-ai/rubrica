@@ -1161,34 +1161,33 @@ def test_a_pack_result_of_a_type_its_contract_does_not_allow_is_2(
     assert not (d / "calibration.json").exists()
 
 
-# new_id results of the right type that no correct new_id gives, whatever the
-# task: the expression it returns, and what the error says it returned. i1 is
-# in every graph that new_id gets here.
-_BAD_IDS = [
-    ("''", "an empty id"),
-    ("'i1'", "'i1', an id the graph already has"),
-]
+# A copy of the toy pack whose new_id gives a summary draft the one id a summary
+# can have, as the epic-creator pack does for its summary and review records.
+# When the graph already has a summary, that id is in use, and the probe that
+# asked for it refuses it.
+_ONE_SUMMARY_ID = '    if record.get("type") == "summary":\n        return "summary"\n'
+# r4: at most one summary. wrong_r4 asks new_id for a second summary.
+_AT_MOST_ONE_SUMMARY = fact("r4", kind="count", select={"type": "summary"}, min=0, max=1)
 
 
-@pytest.mark.parametrize(("value", "said"), _BAD_IDS)
-def test_a_new_id_that_gives_an_empty_id_or_one_in_use_is_2(tmp_path, capsys, value, said):
-    """A correct new_id gives an id that no record of the graph has, so either is a pack error.
+def test_a_new_id_that_gives_the_one_id_of_a_record_in_use_is_a_finding(tmp_path, capsys):
+    """A correct new_id can give an id in use: the one id of a record the target allows once.
 
-    Measured before: exit 1, with a finding against task.json, "fabricate:
-    f1 cannot be made true: the edit does not make it hold after the round
-    trip" for the empty id, and "the pack's new_id gave 'i1', an id the graph
-    already has" for i1.
+    The probe refuses that id with a ProbeError, as it does any id in use,
+    and the run goes on. Here wrong_r4 has no other edit, so it is one
+    finding, and a verdict is written. Measured with the epic-creator pack:
+    a PackError for that id stopped the run of 6 of 30 real tasks.
     """
     name, head = _HEADS["new_id"]
-    pack = _edited_pack(tmp_path, name, head, f"{head}    return {value}\n")
-    d = _task_dir(tmp_path)
+    pack = _edited_pack(tmp_path, name, head, head + _ONE_SUMMARY_ID)
+    d = _task_dir(tmp_path, t=_task(required=(R1, R2, R3, _AT_MOST_ONE_SUMMARY)))
     code = _run(pack.root, d)
     captured = capsys.readouterr()
-    assert code == 2, captured.out
-    _usage_error(captured)
-    assert _lines(captured.err) == [f"error: {pack.root / name}: new_id() returned {said}"]
-    assert "Traceback" not in captured.err
-    assert not (d / "calibration.json").exists()
+    assert code == 1, captured
+    said = "wrong_r4: r4 cannot be made false: the pack's new_id gave 'summary', an id the graph"
+    assert _lines(captured.out) == [_finding(d, "task.json", f"{said} already has")]
+    assert "error: " not in captured.err
+    assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
 @pytest.mark.parametrize("function", ["parse", "echo"])

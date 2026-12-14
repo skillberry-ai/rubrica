@@ -1242,24 +1242,22 @@ keys and values are strings; and `new_id` a string. A result of another type
 is a `PackError` that names the module and the type, and `calibrate` exits 2
 with no verdict: a `new_id` that returns a list gives
 `<pack>/render_output.py: new_id() returned a value of type list, not an id
-(a string)`. A correct pack never returns one, whatever the task. Nor does a
-correct `new_id` return an empty id or an id the graph already has, so each
-of those is a `PackError` too. What a graph of the right type holds is the
-verifier's to check, as said below. A returned value that cannot be copied
-is a `PackError` too: a `parse` that puts a generator in a record's fields
-gives `<pack>/parse_output.py: parse() returned a value that could not be
-copied: TypeError: ...`. JSON data holds no such value, so only the pack's
-code can make one. A returned value nested too deeply to copy is a finding
-instead, `the pack's echo returned a value that could not be copied:
-RecursionError: ...`, since a seed nested too deeply can cause it too. An
-argument that cannot be copied is a finding of its own, since the function
-did not run: it names the argument and the function it was for, and where
-the value came from when that is always the same. A seed nested too deeply
-to copy gives `the seed from seed.json could not be copied to pass to the
-pack's render: RecursionError: ...`, against `seed.json`. A graph that a
-probe built from a value the pack made, and that is too deep for the next
-call's copy, gives `the graph could not be copied to pass to the pack's
-render: ...`.
+(a string)`. A correct pack never returns one, whatever the task. What a
+graph of the right type holds is the verifier's to check, as said below. A
+returned value that cannot be copied is a `PackError` too: a `parse` that
+puts a generator in a record's fields gives `<pack>/parse_output.py: parse()
+returned a value that could not be copied: TypeError: ...`. JSON data holds
+no such value, so only the pack's code can make one. A returned value nested
+too deeply to copy is a finding instead, `the pack's echo returned a value
+that could not be copied: RecursionError: ...`, since a seed nested too
+deeply can cause it too. An argument that cannot be copied is a finding of
+its own, since the function did not run: it names the argument and the
+function it was for, and where the value came from when that is always the
+same. A seed nested too deeply to copy gives `the seed from seed.json could
+not be copied to pass to the pack's render: RecursionError: ...`, against
+`seed.json`. A graph that a probe built from a value the pack made, and that
+is too deep for the next call's copy, gives `the graph could not be copied
+to pass to the pack's render: ...`.
 
 `render` must follow two rules:
 
@@ -1300,9 +1298,8 @@ cannot hang the command.
 `calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
 a pack function returns a value that contains itself, such as a list inside
 itself, a value that cannot be copied for any reason but its depth, a value
-of a type the function's contract does not allow, or, from `new_id`, an
-empty id or an id the graph already has, as said above. The error names the
-module that defines the function.
+or a value of a type the function's contract does not allow, as said above.
+The error names the module that defines the function.
 
 The line between a pack error and a finding goes by what a correct pack can
 do, whatever the task. A correct pack never returns any of the values above,
@@ -1314,7 +1311,10 @@ type that the verifier refuses is a finding, exit 1, whatever it holds, an
 empty `{}` included. So is a value nested too deeply to copy, since a seed
 nested too deeply can cause one, and so is a pack function that raises: a
 correct `render` can raise on a value that a probe wrote, as one that writes
-a number field with `int()` did on a string.
+a number field with `int()` did on a string. So is an id from `new_id` that
+the graph already has: a correct `new_id` gives it for a record that the
+target allows only once, such as a summary, when the graph has that record.
+The probe refuses the id, and it builds its edit another way when it can.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
