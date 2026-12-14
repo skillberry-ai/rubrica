@@ -905,7 +905,8 @@ def _read_task_file(path: Path) -> object:
     does not say what was wrong.
 
     The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
-    malformed file reads the same here as anywhere else. The one difference is
+    malformed file reads the same here as anywhere else. A file nested too
+    deeply for json.loads is malformed JSON here too. The one difference is
     where a JSON error is placed in a file that holds a CR. read_json decodes
     with newline translation, and this decodes the bytes as they are.
     Measured: for CRLF line ends the line and column agree, and the character
@@ -930,7 +931,11 @@ def _read_task_file(path: Path) -> object:
         raise ArtifactError(f"not UTF-8 text: {path}: {exc}") from exc
     try:
         return json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
+        # RecursionError alongside JSONDecodeError, as in intake._json_or_none:
+        # CPython's json decoder raises it, not JSONDecodeError, for a file nested
+        # past its limit. Measured before this catch: a task file nested 100,000
+        # deep reached the catch-all, an [internal] line naming the task directory.
         raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
 
 
@@ -940,9 +945,18 @@ def _seed_problems(path: Path, seed: dict) -> list[Finding]:
     validate_artifact's checks, run on the document in hand. A `$ref` the
     schemas cannot resolve is an ArtifactError naming the schema directory, as
     there, so a broken schema set is a 2 and not a finding against the seed.
+    So is a schema nested too deeply to read.
     """
     root = schema_dir()
-    validator = _validator_for("seed", root)
+    try:
+        validator = _validator_for("seed", root)
+    except RecursionError as exc:
+        # The validator reads every schema in `root` with read_json, which catches
+        # only JSONDecodeError, and CPython's json decoder raises RecursionError for
+        # a file nested past its limit. Measured before this catch: a seed schema
+        # nested 100,000 deep was an [internal] line, exit 1, where a broken schema
+        # set is a 2.
+        raise ArtifactError(f"a schema in {root} is nested too deeply to read: {exc}") from exc
     try:
         return [
             Finding(path, "schema", _pointer(error.absolute_path), error.message)

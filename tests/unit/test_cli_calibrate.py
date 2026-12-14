@@ -180,6 +180,112 @@ def test_unparseable_task_json_is_1_naming_it(tmp_path, capsys):
     assert not (d / "calibration.json").exists()
 
 
+def _deep_text(name, doc, depth):
+    """-> `doc`, the task file `name`, as JSON text with a list nested `depth` deep in it.
+
+    The list goes where the verifier or the pack reads it: an area in the
+    task's vocabulary, an area's name in the seed, a field of a reference's
+    first record. It is spliced into the text, since json.dumps has a depth
+    limit of its own.
+    """
+    marker = "rubrica-deep-value"
+    if name == "task.json":
+        doc["vocabulary"]["item"]["area"].append(marker)
+    elif name == "seed.json":
+        doc["collections"]["areas"][0]["name"] = marker
+    else:
+        doc["records"][0]["fields"]["deep"] = marker
+    return json.dumps(doc).replace(f'"{marker}"', "[" * depth + "]" * depth)
+
+
+def _too_deep_to_parse(name):
+    """-> a case whose task file `name` is a list nested 100,000 deep: json.loads cannot read it."""
+
+    def build(tmp_path):
+        d = _task_dir(tmp_path)
+        (d / name).write_text("[" * _TOO_DEEP + "]" * _TOO_DEEP, encoding="utf-8")
+        return TOY_PACK, d
+
+    return build
+
+
+def _too_deep_to_check(name):
+    """-> a case whose task file `name` holds a list nested 2,000 deep.
+
+    json.loads reads it, and the verifier's walk of the file cannot.
+    """
+
+    def build(tmp_path):
+        d = _task_dir(tmp_path)
+        doc = read_json(d / name)
+        (d / name).write_text(_deep_text(name, doc, 2000), encoding="utf-8")
+        return TOY_PACK, d
+
+    return build
+
+
+@pytest.mark.parametrize("name", TASK_FILES)
+def test_a_task_file_too_deep_to_parse_is_1_like_one_that_does_not_parse(tmp_path, capsys, name):
+    """json.loads raises RecursionError for it, not JSONDecodeError.
+
+    Measured before the catch in _read_task_file: an [internal] line that
+    named the task directory, and a traceback.
+    """
+    pack, d = _too_deep_to_parse(name)(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    (line,) = _lines(captured.out)
+    assert line.startswith(_finding(d, name, f"malformed JSON in {d / name}: "))
+    assert "Traceback" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+@pytest.mark.parametrize("name", ["task.json", "reference_a.json", "reference_b.json"])
+def test_a_task_file_too_deep_to_check_is_1_naming_it(tmp_path, capsys, name):
+    """The verifier checks it before the gate. Measured before the catch in calibrate():
+    an [internal] line that named the task directory, and a traceback.
+    """
+    pack, d = _too_deep_to_check(name)(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    said = f"{name} holds a value nested too deeply to check: RecursionError: "
+    assert _lines(captured.out) == [
+        _finding(d, name, f"{said}maximum recursion depth exceeded"),
+    ]
+    assert "Traceback" not in captured.err
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
+@pytest.mark.parametrize("name", TASK_FILES)
+def test_no_depth_of_a_task_file_ends_in_an_internal_line(tmp_path, capsys, name):
+    """Each depth is clean, or findings on the task files: never [internal], never a traceback.
+
+    The depths span each limit met on the way: round_trip's copy, the
+    verifier's walk, the guard's copy of the seed, and json.loads itself.
+    """
+    named = [f"[calibrate] {{}}/{task_file}: " for task_file in TASK_FILES]
+    for depth in (300, 600, 900, 1000, 2000, 5000, 9000, _TOO_DEEP):
+        root = tmp_path / f"depth-{depth}"
+        root.mkdir()
+        d = _task_dir(root)
+        if depth == _TOO_DEEP:
+            text = "[" * depth + "]" * depth
+        else:
+            text = _deep_text(name, read_json(d / name), depth)
+        (d / name).write_text(text, encoding="utf-8")
+        code = _run(TOY_PACK, d)
+        captured = capsys.readouterr()
+        assert code in (0, 1), (depth, captured)
+        assert "Traceback" not in captured.err, depth
+        if code == 1:
+            assert captured.out.strip(), depth
+            prefixes = [prefix.format(d) for prefix in named]
+            for line in _lines(captured.out):
+                assert any(line.startswith(prefix) for prefix in prefixes), (depth, line)
+
+
 def _not_an_object(name):
     def build(tmp_path):
         d = _task_dir(tmp_path)
@@ -250,15 +356,21 @@ def _newline_pack(tmp_path):
     return pack.root, _task_dir(tmp_path)
 
 
-@pytest.mark.parametrize("how", ["missing", "unresolvable-ref"])
+@pytest.mark.parametrize("how", ["missing", "unresolvable-ref", "too-deep"])
 def test_an_unusable_seed_schema_is_2_not_a_seed_finding(tmp_path, capsys, monkeypatch, how):
-    """A broken schema set is a misconfigured run, so no repair is sent at a seed that was fine."""
+    """A broken schema set is a misconfigured run, so no repair is sent at a seed that was fine.
+
+    too-deep: a seed schema nested 100,000 deep. Measured before the catch in
+    _seed_problems: an [internal] line, exit 1, and a traceback.
+    """
     d = _task_dir(tmp_path)
     root = tmp_path / f"schemas-{how}"
     shutil.copytree(schema_dir(), root)
     path = root / ARTIFACT_SCHEMAS["seed"]
     if how == "missing":
         path.unlink()
+    elif how == "too-deep":
+        path.write_text("[" * _TOO_DEEP + "]" * _TOO_DEEP, encoding="utf-8")
     else:
         text = path.read_text("utf-8")
         assert '"schema_version": { "const": "0.1" }' in text
@@ -275,6 +387,7 @@ def test_an_unusable_seed_schema_is_2_not_a_seed_finding(tmp_path, capsys, monke
     assert code == 2, captured.out
     _usage_error(captured)
     assert str(root) in captured.err
+    assert "Traceback" not in captured.err
     assert not (d / "calibration.json").exists()
 
 
@@ -548,6 +661,11 @@ _EXIT_1_CASES = {
     "a reference below 1.0": _reference_b_below_1,
     "a missing reference": _missing_reference,
     "an unparseable task.json": _unparseable_task,
+    **{f"{name} too deep to parse": _too_deep_to_parse(name) for name in TASK_FILES},
+    **{
+        f"{name} too deep to check": _too_deep_to_check(name)
+        for name in ("task.json", "reference_a.json", "reference_b.json")
+    },
     **{f"{name} not an object": _not_an_object(name) for name in TASK_FILES},
     "a seed failing its schema": _seed_without_version,
     "a pack message with a newline": _newline_pack,

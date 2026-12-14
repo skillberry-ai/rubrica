@@ -348,8 +348,10 @@ task yet.
 |---|---|
 | All checks pass | 0. stdout is the verdict path. |
 | Any finding from the gate | 1. stdout holds one finding per line, and nothing else. Each finding has the layer `calibrate` and names the file it blames in the task directory. The verdict path goes to stderr. |
-| A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. |
+| A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. A file nested too deeply for the JSON reader does not parse. |
+| `task.json` or a reference that parses but holds a value nested too deeply for the verifier to check | 1, naming the file. A verdict is written, and it has no probes. |
 | `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
+| A schema in the schema directory that is missing, nested too deeply to read, or has a `$ref` that cannot be resolved | 2, naming the schema directory. |
 | A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
 | A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |

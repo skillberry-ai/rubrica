@@ -51,6 +51,7 @@ NUMBERS = ("score", "completion", "validity", "facts")
 REFUSED = "the pack's parser returned a graph the verifier refuses"
 ECHO_REFUSED = "the pack's echo in render_echo.py returned a graph the verifier refuses"
 NESTED = "the graph holds a value nested too deeply to copy or check"
+TOO_DEEP = "holds a value nested too deeply to check"
 
 Finding = tuple[str, str]
 
@@ -62,7 +63,8 @@ def calibrate(
 
     `references` maps "reference_a" and "reference_b" to record graphs. When
     the verifier refuses the task, or either reference, the verdict has no
-    probes. Every probe is scored with the task, the verifier cannot score a
+    probes, and so it has when one holds a value nested too deeply for the
+    verifier to check. Every probe is scored with the task, the verifier cannot score a
     reference it refuses, and mute, fabricate and each wrong probe are built
     from reference_a. empty and echo are built from no reference, and they
     are not scored on their own either: the task fails in any case.
@@ -76,12 +78,12 @@ def calibrate(
         "checks": [],
         "ok": False,
     }
-    findings = [(TASK, problem) for problem in va.task_problems(task, pack.target)]
+    findings = _checked(TASK, partial(va.task_problems, task, pack.target))
     if findings:
         return verdict, findings
     for key in REFERENCES:
-        problems = va.graph_problems(references[key], pack.target)
-        findings += [(f"{key}.json", problem) for problem in problems]
+        check = partial(va.graph_problems, references[key], pack.target)
+        findings += _checked(f"{key}.json", check)
     if findings:
         return verdict, findings
     gate = _Gate(pack, task, seed, outcome_class)
@@ -455,6 +457,22 @@ def _changed(before: dict, after: dict) -> list[str]:
 
 def _edge(edge: dict) -> tuple[str, str, str]:
     return edge["from"], edge["kind"], edge["to"]
+
+
+def _checked(name: str, check: Callable[[], list[str]]) -> list[Finding]:
+    """-> a finding against the task file `name` for each problem `check` reports.
+
+    A file the verifier cannot walk is one finding against that file. json.loads
+    reads a list nested 2,000 deep, but the verifier's walk of the values, which
+    looks for a non-finite number, reaches Python's recursion limit on it.
+    Measured before this catch, through `rubrica calibrate`: a task.json,
+    reference_a.json or reference_b.json holding such a list was an [internal]
+    line that named the task directory, and a traceback.
+    """
+    try:
+        return [(name, problem) for problem in check()]
+    except RecursionError as exc:
+        return [(name, f"{name} {TOO_DEEP}: {type(exc).__name__}: {exc}")]
 
 
 def _task_id(task: object) -> str | None:
