@@ -1244,20 +1244,22 @@ with no verdict: a `new_id` that returns a list gives
 `<pack>/render_output.py: new_id() returned a value of type list, not an id
 (a string)`. A correct pack never returns one, whatever the task. What a
 graph of the right type holds is the verifier's to check, as said below. A
-returned value that cannot be copied is a `PackError` too: a `parse` that
-puts a generator in a record's fields gives `<pack>/parse_output.py: parse()
-returned a value that could not be copied: TypeError: ...`. JSON data holds
-no such value, so only the pack's code can make one. A returned value nested
-too deeply to copy is a finding instead, `the pack's echo returned a value
-that could not be copied: RecursionError: ...`, since a seed nested too
-deeply can cause it too. An argument that cannot be copied is a finding of
-its own, since the function did not run: it names the argument and the
-function it was for, and where the value came from when that is always the
-same. A seed nested too deeply to copy gives `the seed from seed.json could
-not be copied to pass to the pack's render: RecursionError: ...`, against
-`seed.json`. A graph that a probe built from a value the pack made, and that
-is too deep for the next call's copy, gives `the graph could not be copied
-to pass to the pack's render: ...`.
+returned value that holds, anywhere inside it, a value that JSON data cannot
+hold is a `PackError` too: a `parse` that puts a set in a record's fields
+gives `<pack>/parse_output.py: parse() returned a set at
+records[0].fields.s, not a JSON value`. A NaN and a tuple are not refused,
+since JSON data can hold both. No task file is read into such a value, so
+only the pack's code can make one. A returned value nested too deeply to
+copy is a finding instead, `the pack's echo returned a value that could not
+be copied: RecursionError: ...`, since a seed nested too deeply can cause it
+too. An argument that cannot be copied is a finding of its own, since the
+function did not run: it names the argument and the function it was for, and
+where the value came from when that is always the same. A seed nested too
+deeply to copy gives `the seed from seed.json could not be copied to pass to
+the pack's render: RecursionError: ...`, against `seed.json`. A graph that a
+probe built from a value the pack made, and that is too deep for the next
+call's copy, gives `the graph could not be copied to pass to the pack's
+render: ...`.
 
 `render` must follow two rules:
 
@@ -1297,9 +1299,9 @@ cannot hang the command.
 
 `calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
 a pack function returns a value that contains itself, such as a list inside
-itself, a value that cannot be copied for any reason but its depth, a value
-or a value of a type the function's contract does not allow, as said above.
-The error names the module that defines the function.
+itself, a value that JSON data cannot hold, anywhere inside it, or a value
+of a type the function's contract does not allow, as said above. The error
+names the module that defines the function.
 
 The line between a pack error and a finding goes by what a correct pack can
 do, whatever the task. A correct pack never returns any of the values above,

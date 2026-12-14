@@ -358,7 +358,7 @@ task yet.
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
 | A pack file (`target.json` or one of the `.py` modules) that is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is refused before it is read or imported, and it is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | A pack function that returns a value that contains itself, such as a list inside itself | 2, naming the module that defines the function. No verdict is written. JSON data has no cycles, so only the pack's code can make one. |
-| A pack function that returns a value that cannot be copied, such as a generator | 2, naming the module that defines the function. No verdict is written. JSON data holds no such value, so only the pack's code can make one. A value nested too deeply to copy is a finding instead, since a seed nested too deeply can cause it too. |
+| A pack function that returns a value that holds, anywhere inside it, a value JSON data cannot hold: a set, bytes, a generator, or an object such as `pandas.NA` | 2, naming the module that defines the function and the value's place, such as `records[0].fields.x`. No verdict is written. No task file is read into such a value, so only the pack's code can make one. A NaN and a tuple are not refused. A value nested too deeply to copy is a finding, since a seed nested too deeply can cause it too. |
 | A pack function that returns a type its contract does not allow: a `parse` or `echo` that returns no object, a `render` that returns no object of strings, a `new_id` that returns no string | 2, naming the module that defines the function and the type it returned. No verdict is written. A correct pack returns the right types for any task. |
 | A `parse` or `echo` that returns a graph of the right type that the verifier refuses, an empty `{}` included | 1, a finding. A correct `parse` or `echo` can return such a graph from the task's data: a correct `echo` that copies a `NaN` from `seed.json` into a field does. The line between a 2 and a 1 goes by what a correct pack can do, whatever the task (see [The target pack](artifacts.md#the-target-pack)). |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
@@ -368,14 +368,14 @@ task yet.
 
 The blank flags, `--out`, the two directories, the pack and the task files are
 checked before the gate runs, in that order. A pack function that returns a
-value that contains itself, cannot be copied, or is of a type its contract
-does not allow is found while the gate runs, and an `--out` that cannot be
-written after it, when the verdict is written. All four task files are read
-before any finding is printed, so one repair can fix every file at once. The
-findings are sorted by file, then by pointer, then by layer, and then by
-message. Each finding is printed on one line: every run of whitespace in its
-message, newlines included, becomes one space. A pack's exception text can
-hold a newline, and the verdict keeps that text as it was.
+value that contains itself, a value JSON data cannot hold, or a type its
+contract does not allow is found while the gate runs, and an `--out` that
+cannot be written after it, when the verdict is written. All four task files
+are read before any finding is printed, so one repair can fix every file at
+once. The findings are sorted by file, then by pointer, then by layer, and
+then by message. Each finding is printed on one line: every run of whitespace
+in its message, newlines included, becomes one space. A pack's exception text
+can hold a newline, and the verdict keeps that text as it was.
 
 The verdict is written to a temporary file beside `--out` and then moved into
 place, so a reader finds a whole verdict or none. A symlink at `--out` is

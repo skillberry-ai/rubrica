@@ -498,14 +498,20 @@ _UNCOPYABLE_RESULTS = {
         "parse_output.py",
         '            fields["extra"] = rid.startswith("x-")\n',
         '            fields["extra"] = rid.startswith("x-")\n'
-        '            fields["gen"] = (c for c in "x")\n',
+        '            fields["gen"] = _Uncopyable()\n',
     ),
     "echo": (
         "render_echo.py",
         '        "extra": False,\n',
-        '        "extra": False,\n        "gen": (c for c in "x"),\n',
+        '        "extra": False,\n        "gen": _Uncopyable(),\n',
     ),
 }
+# A dict whose own copy fails: JSON can hold a dict, so only the copy finds it.
+_UNCOPYABLE_SOURCE = (
+    "\n\nclass _Uncopyable(dict):\n"
+    "    def __deepcopy__(self, memo):\n"
+    '        raise TypeError("cannot copy this dict")\n'
+)
 
 
 @pytest.mark.parametrize("function", list(_UNCOPYABLE_RESULTS))
@@ -515,15 +521,18 @@ def test_a_pack_result_that_cannot_be_copied_is_2_naming_the_pack_file(tmp_path,
     The guarded call copies what the function returns, so the error names the
     function that made the value and its module, and says that it returned a
     value that could not be copied, since the function itself did not raise.
-    Measured before: exit 1, with "the pack's <function> returned a value
-    that could not be copied" against task.json, for echo and both
-    references (parse) and for echo (echo). Before the guard copied results,
-    each was an [internal] line and a traceback. A copy that reaches the
-    recursion limit stays a finding, since a seed nested too deeply can cause
-    it too (test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised).
+    A value that JSON cannot hold, such as a generator, is refused before the
+    copy (test_a_value_json_cannot_hold_inside_a_pack_result_is_2_naming_its_place),
+    so here it is a dict whose own copy fails. Measured before the guard
+    copied results: a generator in the fields was an [internal] line and a
+    traceback. A copy that reaches the recursion limit stays a finding, since
+    a seed nested too deeply can cause it too
+    (test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised).
     """
     name, old, new = _UNCOPYABLE_RESULTS[function]
     pack = _edited_pack(tmp_path, name, old, new)
+    path = pack.root / name
+    path.write_text(path.read_text(encoding="utf-8") + _UNCOPYABLE_SOURCE, encoding="utf-8")
     d = _task_dir(tmp_path)
     code = _run(pack.root, d)
     captured = capsys.readouterr()
@@ -531,7 +540,7 @@ def test_a_pack_result_that_cannot_be_copied_is_2_naming_the_pack_file(tmp_path,
     _usage_error(captured)
     said = (
         f"{pack.root / name}: {function}() returned a value that could not be copied: "
-        "TypeError: cannot pickle 'generator' object"
+        "TypeError: cannot copy this dict"
     )
     assert _lines(captured.err) == [f"error: {said}"]
     assert "Traceback" not in captured.err
@@ -1082,6 +1091,132 @@ def test_a_pack_result_that_shares_a_value_is_no_cycle(tmp_path, capsys):
     ]
 
 
+# An object as pandas.NA is: == gives itself, and bool() of it raises.
+_AMBIGUOUS_SOURCE = (
+    "\n\nclass _Ambiguous:\n"
+    "    def __eq__(self, other):\n"
+    "        return self\n\n"
+    "    def __bool__(self):\n"
+    '        raise TypeError("boolean value of NA is ambiguous")\n\n'
+    "    __hash__ = object.__hash__\n"
+)
+# For each value that JSON cannot hold: the expression, and its type's name.
+_NOT_JSON = [
+    ("_Ambiguous()", "_Ambiguous"),
+    ("{1, 2}", "set"),
+    ("b'x'", "bytes"),
+    ("(c for c in 'x')", "generator"),
+]
+# Where each edit puts `x` in a record's fields: in each item for parse, and
+# in the one item for echo.
+_FIELD_X = {
+    "parse": ("parse_output.py", _ITEM_FIELDS, _ITEM_FIELDS + '            fields["x"] = VALUE\n'),
+    "echo": (
+        "render_echo.py",
+        '        "extra": False,\n',
+        '        "extra": False,\n        "x": VALUE,\n',
+    ),
+}
+
+
+def _with_field_x(tmp_path, function, value):
+    """-> a toy pack copy whose `function` puts `value` in a record's fields as `x`."""
+    name, old, new = _FIELD_X[function]
+    pack = _edited_pack(tmp_path, name, old, new.replace("VALUE", value))
+    path = pack.root / name
+    path.write_text(path.read_text(encoding="utf-8") + _AMBIGUOUS_SOURCE, encoding="utf-8")
+    return pack, name
+
+
+@pytest.mark.parametrize("function", list(_FIELD_X))
+@pytest.mark.parametrize(("value", "kind"), _NOT_JSON)
+def test_a_value_json_cannot_hold_inside_a_pack_result_is_2_naming_its_place(
+    tmp_path, capsys, function, value, kind
+):
+    """No task file is read into such a value, so only the pack's code can make one.
+
+    Measured before, with each value at fields.x of each item: the object
+    that acts as pandas.NA was an [internal] line and a traceback from parse,
+    and exit 0 from echo; a set or bytes from parse were round-trip findings
+    against reference_a.json and reference_b.json, which are correct; a
+    generator was a copy error.
+    """
+    pack, name = _with_field_x(tmp_path, function, f"[{{'y': {value}}}]")
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    said = f"{function}() returned a {kind} at records[0].fields.x[0].y, not a JSON value"
+    assert _lines(captured.err) == [f"error: {pack.root / name}: {said}"]
+    assert "Traceback" not in captured.err
+    assert "[internal]" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+@pytest.mark.parametrize("function", list(_FIELD_X))
+def test_a_key_that_is_not_a_string_inside_a_pack_result_is_2(tmp_path, capsys, function):
+    pack, name = _with_field_x(tmp_path, function, "[{1: 'a'}]")
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    said = f"{function}() returned a key of type int at records[0].fields.x[0], not a string"
+    assert _lines(captured.err) == [f"error: {pack.root / name}: {said}"]
+    assert not (d / "calibration.json").exists()
+
+
+def test_a_value_json_cannot_hold_in_a_field_the_round_trip_compares_is_2(tmp_path, capsys):
+    """The object that acts as pandas.NA, as an item's name, which the round trip compares.
+
+    Measured before: an [internal] line and a traceback, "calibrate raised
+    TypeError: boolean value of NA is ambiguous", from the round trip's
+    compare of the reference with its parse, and no verdict.
+    """
+    old = '            fields["extra"] = rid.startswith("x-")\n'
+    new = old + '            fields["name"] = _Ambiguous()\n'
+    pack = _edited_pack(tmp_path, "parse_output.py", old, new)
+    path = pack.root / "parse_output.py"
+    path.write_text(path.read_text(encoding="utf-8") + _AMBIGUOUS_SOURCE, encoding="utf-8")
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    said = "parse() returned a _Ambiguous at records[0].fields.name, not a JSON value"
+    assert _lines(captured.err) == [f"error: {path}: {said}"]
+    assert "Traceback" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+# A NaN and a tuple, each in `x`: JSON data can hold both, since the seed's
+# reader takes NaN, and a tuple is written as a list. The exit each one gives.
+_JSON_AFTER_ALL = [
+    ("parse", "[{'y': float('nan')}]", 1),
+    ("echo", "[{'y': float('nan')}]", 1),
+    ("parse", "({'y': 1},)", 1),
+    ("echo", "({'y': 1},)", 0),
+]
+
+
+@pytest.mark.parametrize(("function", "value", "exit_code"), _JSON_AFTER_ALL)
+def test_a_nan_or_a_tuple_inside_a_pack_result_is_no_pack_error(
+    tmp_path, capsys, function, value, exit_code
+):
+    """Neither is a pack error. A NaN deep in the fields is the verifier's to refuse, a finding.
+
+    The toy pack writes `x` to no file, so parse's round trip of a reference
+    loses it, a finding, and echo's graph is not compared with a reference.
+    """
+    pack, _ = _with_field_x(tmp_path, function, value)
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == exit_code, captured
+    assert bool(captured.out.strip()) is True
+    assert "error: " not in captured.err
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
 # The first line of each pack function, and the module that defines it.
 _HEADS = {
     "parse": ("parse_output.py", "def parse(files, seed):\n"),
@@ -1111,20 +1246,15 @@ _WRONG_TYPES = {
         ("5", "a value of type int, not its files (a dict of paths to texts)"),
         ("['out/i1.txt']", "a value of type list, not its files (a dict of paths to texts)"),
         ("'files'", "a value of type str, not its files (a dict of paths to texts)"),
-        ("{5: 'x'}", "a path of type int, not a string"),
+        ("{5: 'x'}", "a key of type int, not a string"),
         ("{'out/i1.txt': None}", "a text of type NoneType for 'out/i1.txt', not a string"),
         ("{'out/i1.txt': {'name': 'x'}}", "a text of type dict for 'out/i1.txt', not a string"),
-        (
-            "{'notes.bin': (c for c in 'x')}",
-            "a text of type generator for 'notes.bin', not a string",
-        ),
     ],
     "new_id": [
         ("None", f"a value of type NoneType, {_NOT_AN_ID}"),
         ("5", f"a value of type int, {_NOT_AN_ID}"),
         ("['i9']", f"a value of type list, {_NOT_AN_ID}"),
         ("{'id': 'i9'}", f"a value of type dict, {_NOT_AN_ID}"),
-        ("(c for c in 'i9')", f"a value of type generator, {_NOT_AN_ID}"),
     ],
 }
 

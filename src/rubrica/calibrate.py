@@ -30,17 +30,17 @@ no pack code ran.
 A defect that only the pack can cause is a PackError, exit 2, as a pack that
 does not load is: no repair of the task can fix it. The line goes by what a
 correct pack can do, whatever the task. A correct pack never returns a value
-that holds itself (JSON data has no cycles), a value that cannot be copied for
-any reason but the recursion limit, such as a generator, or a type its
-contract does not allow, such as a new_id that returns a list. A defect that a
-task file can also cause stays a finding. A result too deep to copy is one,
-since a seed nested too deeply can cause it. So is a new_id that gives an id
-in use: a correct new_id gives the one id of a record that the target allows
-only once, and the probe refuses it. A graph of the right type that the
-verifier refuses is one too, an empty dict included: the seed's reader takes
-NaN, and the toy pack's echo, which is correct, copies it into a field
-(measured). A refused echo graph goes against task.json, as every probe that
-cannot be built does, and its message names render_echo.py.
+that holds, anywhere inside it, a value that JSON data cannot hold, such as a
+set or a generator, a value that holds itself, or a type its contract does not
+allow, such as a new_id that returns a list. A defect that a task file can
+also cause stays a finding. A result too deep to copy is one, since a seed
+nested too deeply can cause it. So is a new_id that gives an id in use: a
+correct new_id gives the one id of a record that the target allows only once,
+and the probe refuses it. A graph of the right type that the verifier refuses
+is one too, an empty dict included: the seed's reader takes NaN, and the toy
+pack's echo, which is correct, copies it into a field (measured). A refused
+echo graph goes against task.json, as every probe that cannot be built does,
+and its message names render_echo.py.
 """
 
 from __future__ import annotations
@@ -423,28 +423,6 @@ def _guarded(pack: Pack) -> Pack:
     and echo raise, so the verdict depended on the order of the probes, and
     the caller's seed was changed.
 
-    What the call returns is copied too, so later code that copies a pack's
-    result, such as mute's copy and round_trip's, copies only what this copy
-    made. A value the pack made fails in the copy of what it returned, so the
-    error names the function that made it, and says that it returned a value
-    that could not be copied. A copy that fails for any reason but the
-    recursion limit is a PackError that names the function's module: a
-    render that gives a generator as a file's text, for example, or a parse
-    that puts one in a record's fields. JSON data holds no such value, so
-    only the pack's code can make one, and `rubrica calibrate` exits 2 and
-    writes no verdict, as for a result that holds itself. Measured before:
-    each was a finding on the function against task.json, exit 1. A copy
-    that reaches the recursion limit is a finding on the function instead (a
-    _PackRaised), since a task file can cause it too: near the first seed
-    depth the copies refuse, echo copies the seed's deep area name into its
-    graph, and the copy of what echo returned is the first to fail
-    (measured). Measured when only the arguments were copied: the render
-    above was a finding on parse, the function it was given to. That parse
-    got past the guard, and mute's copy of its graph raised TypeError; an echo
-    or a new_id that returned a generator did the same in round_trip's copy.
-    Each of those printed an [internal] line that sent the reader to the task
-    and to `rubrica validate`, and wrote no verdict.
-
     Each argument is copied on its own, before the function runs, so a copy
     that fails is a _CopyFailed that names the argument, and never a finding
     that says the function raised: no pack code ran. A seed nested so deep
@@ -457,28 +435,43 @@ def _guarded(pack: Pack) -> Pack:
     render never ran. A seed nested 500 deep (from a script) gave the same
     for echo, parse and render, each against task.json.
 
-    A result that holds itself, such as a list inside itself, is a PackError
-    that names the function's module, so `rubrica calibrate` exits 2 and
-    writes no verdict. JSON data has no cycles, so only the pack's code can
-    make one, and no repair of the task can fix it. The check walks the
-    result with its own stack, before the copy, which would copy the cycle.
-    Measured before the check: a parse that put such a list in each item gave
-    exit 1, with "the graph holds a value nested too deeply to copy or check"
-    against reference_a.json and reference_b.json, which were correct.
+    What a call returns is checked before any other code reads it, in three
+    steps, and the first that fails decides:
 
-    A result of a type the function's contract does not allow is a PackError
-    too, that names the module and the type (_wrong_type): a parse or an
-    echo that returns no dict, a render that returns no dict of strings, and
-    a new_id that returns no string. A correct pack never returns one, for
-    any task. The check comes after the cycle check, which is the more exact
-    message for a list inside itself, and before the copy. Measured before
-    it: a new_id that returned None or 5 passed the gate with exit 0, since
-    the toy render wrote the id into a file name; one that returned a list
-    was an [internal] line and a traceback, "unhashable type: 'list'"; a
-    render that returned no dict of strings was "the pack's parse raised",
-    which names the wrong function; and a parse that returned None was a
-    finding against reference_a.json and reference_b.json, which were
-    correct.
+    - _not_json walks it, so it holds only values that JSON data can hold,
+      and no value that holds itself. Any other value is a PackError that
+      names the function's module and the value's place, such as
+      records[0].fields.x: `rubrica calibrate` exits 2 and writes no
+      verdict. No task file is read into such a value, so only the pack's
+      code can make one. Measured before the walk: an object that acts as
+      pandas.NA, as an item's name from parse, was an [internal] line,
+      "boolean value of NA is ambiguous", from the round trip's compare, and
+      in echo's graph it passed the gate; a set or bytes from parse were
+      round-trip findings against reference_a.json and reference_b.json,
+      which were correct; and a parse that put a list inside itself in each
+      item gave exit 1, "the graph holds a value nested too deeply to copy
+      or check", against the same two files.
+    - _wrong_type checks the type that the function's contract names, a
+      PackError too. Measured before it: a new_id that returned None or 5
+      passed the gate with exit 0, since the toy render wrote the id into a
+      file name; one that returned a list was an [internal] line and a
+      traceback, "unhashable type: 'list'"; a render that returned no dict
+      of strings was "the pack's parse raised", which names the wrong
+      function; and a parse that returned None was a finding against
+      reference_a.json and reference_b.json, which were correct.
+    - The result is copied, so later code that copies a pack's result, such
+      as mute's copy and round_trip's, copies only what this copy made. A
+      copy that reaches the recursion limit is a finding on the function (a
+      _PackRaised), since a task file can cause it too: near the first seed
+      depth the copies refuse, echo copies the seed's deep area name into
+      its graph, and the copy of what echo returned is the first to fail
+      (measured). Any other failed copy, of a value of a JSON type whose own
+      copy fails, is a PackError. Measured when only the arguments were
+      copied: a render that gave a generator as a file's text was a finding
+      on parse, the function it was given to; that parse got past the
+      guard, and mute's copy of its graph raised TypeError; an echo or a
+      new_id that returned a generator did the same in round_trip's copy.
+      Each of those printed an [internal] line and wrote no verdict.
 
     A value nested just short of what this copy refuses can still be too deep
     for a later copy outside any pack call, one that runs deeper in the stack.
@@ -511,12 +504,7 @@ def _guarded(pack: Pack) -> Pack:
                 result = function(*own)
             except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
-            if _holds_itself(result):
-                raise PackError(
-                    f"{pack.root / MODULES[name]}: {name}() returned a value that contains "
-                    "itself, which JSON data cannot do"
-                )
-            wrong = _wrong_type(name, result)
+            wrong = _not_json(result) or _wrong_type(name, result)
             if wrong is not None:
                 raise PackError(f"{pack.root / MODULES[name]}: {name}() returned {wrong}")
             try:
@@ -571,30 +559,66 @@ def _wrong_type(name: str, result: object) -> str | None:
     return None
 
 
-def _holds_itself(value: object) -> bool:
-    """-> whether a dict, list or tuple in `value` holds itself, at any depth.
+def _not_json(value: object) -> str | None:
+    """-> what in `value` JSON data cannot hold, and where, or None when JSON can hold all of it.
 
-    The walk keeps its own stack, so no depth reaches Python's recursion
-    limit. Two places that hold the same value are not a cycle: only a value
-    reached again from inside itself is one.
+    JSON can hold a dict with string keys, a list, a str, an int, a float
+    (NaN and infinity too, since the seed's reader takes NaN), a bool and
+    None, each of them a subclass too. A tuple counts as a list, since a JSON
+    writer writes it as one. Anything else, such as a set, bytes, a
+    generator or an object such as pandas.NA, whose bool() raises, cannot be
+    held, and nor can a value that holds itself. The same value at two
+    places is no cycle. The walk keeps its own stack, so no depth reaches
+    Python's recursion limit, and it reads a dict, a list or a tuple through
+    the built-in type's own methods, so no code of the pack runs. The place
+    is written as a path, such as records[0].fields.x.
     """
-    path: set[int] = set()
+    on_path: set[int] = set()
     done: set[int] = set()
-    stack: list[tuple[object, bool]] = [(value, False)]
+    trail: list[object] = []
+    stack: list[tuple[object, object, bool]] = [(value, None, False)]
     while stack:
-        node, leaving = stack.pop()
+        node, step, leaving = stack.pop()
         if leaving:
-            path.discard(id(node))
+            on_path.discard(id(node))
             done.add(id(node))
+            trail.pop()
             continue
-        if not isinstance(node, (dict, list, tuple)) or id(node) in done:
+        if node is None or isinstance(node, str | int | float):
             continue
-        if id(node) in path:
-            return True
-        path.add(id(node))
-        stack.append((node, True))
-        stack += [(child, False) for child in (node.values() if isinstance(node, dict) else node)]
-    return False
+        # The path is written only for the value at fault, so a deep value costs
+        # one step per level.
+        if not isinstance(node, dict | list | tuple):
+            return f"a {type(node).__name__}{_at([*trail, step])}, not a JSON value"
+        if id(node) in on_path:
+            return f"a value that contains itself{_at([*trail, step])}, which JSON data cannot do"
+        if id(node) in done:
+            continue
+        if isinstance(node, dict):
+            children = list(dict.items(node))
+            for key, _ in children:
+                if not isinstance(key, str):
+                    kind = type(key).__name__
+                    return f"a key of type {kind}{_at([*trail, step])}, not a string"
+        else:
+            items = list.__iter__(node) if isinstance(node, list) else tuple.__iter__(node)
+            children = list(enumerate(items))
+        on_path.add(id(node))
+        trail.append(step)
+        stack.append((node, None, True))
+        stack += [(child, key, False) for key, child in reversed(children)]
+    return None
+
+
+def _at(trail: list[object]) -> str:
+    """-> " at <path>" for the keys and indexes in `trail`, or "" for the top."""
+    path = ""
+    for step in trail:
+        if isinstance(step, int):
+            path += f"[{step}]"
+        elif isinstance(step, str):
+            path += (f".{step}" if path else step) if step.isidentifier() else f"[{step!r}]"
+    return f" at {path}" if path else ""
 
 
 def _round_trip_change(reference: dict, parsed: dict) -> str | None:
