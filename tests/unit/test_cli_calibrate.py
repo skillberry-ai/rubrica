@@ -1343,7 +1343,8 @@ def test_a_value_json_cannot_hold_inside_a_pack_result_is_2_naming_its_place(
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    said = f"{function}() returned a {kind} at records[0].fields.x[0].y, not a JSON value"
+    place = "records[0].fields.x[0].y"
+    said = f"{function}() returned a value of type {kind} at {place}, not a JSON value"
     assert _lines(captured.err) == [f"error: {pack.root / name}: {said}"]
     assert "Traceback" not in captured.err
     assert "[internal]" not in captured.err
@@ -1378,7 +1379,7 @@ def test_a_value_json_cannot_hold_in_a_field_the_round_trip_compares_is_2(tmp_pa
     code = _run(pack.root, d)
     captured = capsys.readouterr()
     assert code == 2, captured.out
-    said = "parse() returned a _Ambiguous at records[0].fields.name, not a JSON value"
+    said = "parse() returned a value of type _Ambiguous at records[0].fields.name, not a JSON value"
     assert _lines(captured.err) == [f"error: {path}: {said}"]
     assert "Traceback" not in captured.err
     assert not (d / "calibration.json").exists()

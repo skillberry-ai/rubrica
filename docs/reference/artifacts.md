@@ -1227,7 +1227,7 @@ those files back into a record graph.
 |---|---|---|
 | `target.json` | yes | The target document (`rubrica-target/v1`), described under the verifier's inputs above. |
 | `parse_output.py` | yes | `parse(files, seed)`: the files of one run to a record graph (`rubrica-graph/v1`). |
-| `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id that no record of `graph` has, for a new record. |
+| `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
@@ -1256,10 +1256,15 @@ pack errors:
 - A result that holds, anywhere inside it, a value that JSON data cannot
   hold, such as a set, bytes, a generator, `pandas.NA` or a key that is not a
   string. A `parse` that puts a set in a record's fields gives
-  `<pack>/parse_output.py: parse() returned a set at records[0].fields.s, not
-  a JSON value`. A NaN, an infinity and a tuple are not refused: task data can
-  hold a NaN, and a JSON writer writes a tuple as a list.
+  `<pack>/parse_output.py: parse() returned a value of type set at
+  records[0].fields.s, not a JSON value`. A NaN, an infinity and a tuple are
+  not refused: task data can hold a NaN, and a JSON writer writes a tuple as
+  a list.
 - A result that holds itself, such as a list inside itself.
+- A result of JSON types whose own copy fails for a reason other than its
+  depth, such as a dict subclass whose `__deepcopy__` raises. It gives
+  `<pack>/parse_output.py: parse() returned a value that could not be copied:
+  TypeError: ...`.
 
 No task file is read into one of these values, so only the pack's code can
 make one. Every other defect is a finding:
@@ -1320,10 +1325,11 @@ that is not JSON or that the verifier's `target_problems` refuses, a
 `single_valued_edges` that is not a list of edge kinds, a module that raises
 when it is imported or is nested too deeply to compile, or a module that
 lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
-import is any exception but `KeyboardInterrupt`, as for a pack function. A
-pack file that is not a regular file is refused before it is read or
-imported, and it is never opened for a blocking read, so a FIFO that no
-process writes to cannot hang the command.
+import counts the same exceptions as a raise in a pack function: every one but
+`KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
+a pack function is a finding. A pack file that is not a regular file is
+refused before it is read or imported, and it is never opened for a blocking
+read, so a FIFO that no process writes to cannot hang the command.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

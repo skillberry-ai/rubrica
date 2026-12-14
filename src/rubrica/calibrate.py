@@ -612,7 +612,7 @@ def _not_json(value: object) -> str | None:
         # The path is written only for the value at fault, so a deep value costs
         # one step per level.
         if not isinstance(node, dict | list | tuple):
-            return f"a {type(node).__name__}{_at([*trail, step])}, not a JSON value"
+            return f"a value of type {type(node).__name__}{_at([*trail, step])}, not a JSON value"
         if id(node) in on_path:
             return f"a value that contains itself{_at([*trail, step])}, which JSON data cannot do"
         if id(node) in done:
