@@ -320,9 +320,11 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
 def test_a_pack_value_that_cannot_be_copied_is_a_finding_on_the_pack_call(tmp_path, capsys):
     """This copy's render gives a generator as a file's text, a slip of a missing "".join.
 
-    The guarded parse copies what render gave and cannot. Measured when the
-    copy was outside the try: an [internal] line that sent the reader to the
-    task and to validate, and no verdict.
+    The guarded render copies what it returns and cannot, so the finding names
+    render, the function that made the value. Measured when the copy was
+    outside the try: an [internal] line that sent the reader to the task and
+    to validate, and no verdict. Measured when only the arguments were copied:
+    the finding named parse, the function the value was given to.
     """
     old = "    return files\n"
     new = '    files["notes.bin"] = (c for c in "x")\n' + old
@@ -331,9 +333,68 @@ def test_a_pack_value_that_cannot_be_copied_is_a_finding_on_the_pack_call(tmp_pa
     code = _run(pack.root, d)
     captured = capsys.readouterr()
     assert code == 1, captured
-    said = "the pack's parse raised TypeError: cannot pickle 'generator' object"
+    said = "the pack's render raised TypeError: cannot pickle 'generator' object"
     probes = ("echo", "reference_a", "reference_b")
     assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
+# Each edit makes one pack function return a generator: in a record's fields
+# for parse and echo, and as the id for new_id. The last part names the probes
+# that call the function and get it back.
+_UNCOPYABLE_RESULTS = {
+    "parse": (
+        "parse_output.py",
+        '            fields["extra"] = rid.startswith("x-")\n',
+        '            fields["extra"] = rid.startswith("x-")\n'
+        '            fields["gen"] = (c for c in "x")\n',
+        ("echo", "reference_a", "reference_b"),
+    ),
+    "echo": (
+        "render_echo.py",
+        '        "extra": False,\n',
+        '        "extra": False,\n        "gen": (c for c in "x"),\n',
+        ("echo",),
+    ),
+    "new_id": (
+        "render_output.py",
+        '    return f"{prefix}i{n}"\n',
+        '    return (c for c in f"{prefix}i{n}")\n',
+        ("fabricate",),
+    ),
+}
+
+
+def _uncopyable_result(function):
+    """-> a case whose pack copy's `function` returns a generator, or a value that holds one."""
+
+    def build(tmp_path):
+        name, old, new, _ = _UNCOPYABLE_RESULTS[function]
+        pack = _edited_pack(tmp_path, name, old, new)
+        return pack.root, _task_dir(tmp_path)
+
+    return build
+
+
+@pytest.mark.parametrize("function", list(_UNCOPYABLE_RESULTS))
+def test_a_pack_result_that_cannot_be_copied_is_a_finding_on_the_function(
+    tmp_path, capsys, function
+):
+    """The guarded call copies what the function returns, so the function that made it is named.
+
+    Measured when only the arguments were copied: a parse with a generator in
+    a record's fields made mute's copy raise, and an echo or a new_id that
+    returned one made round_trip's copy raise. Each was an [internal] line
+    and a traceback.
+    """
+    pack, d = _uncopyable_result(function)(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    said = f"the pack's {function} raised TypeError: cannot pickle 'generator' object"
+    probes = _UNCOPYABLE_RESULTS[function][3]
+    assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
+    assert "Traceback" not in captured.err
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
@@ -398,6 +459,10 @@ _EXIT_1_CASES = {
     "a seed failing its schema": _seed_without_version,
     "a pack message with a newline": _newline_pack,
     "a pack render that calls sys.exit(0)": _exiting_pack(0),
+    **{
+        f"a pack {function} result that cannot be copied": _uncopyable_result(function)
+        for function in _UNCOPYABLE_RESULTS
+    },
     "a reach that cannot be made false": _reach_with_nothing_to_reach,
 }
 

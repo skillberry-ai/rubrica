@@ -330,14 +330,31 @@ def _guarded(pack: Pack) -> Pack:
     and echo raise, so the verdict depended on the order of the probes, and
     the caller's seed was changed.
 
-    The copy is made inside the try, so a copy that fails is a finding on the
-    pack call. The value that fails is almost always one the pack made: for
-    example, a render that gives a generator as a file's text fails when
-    parse's copy is made. The one other case is a seed nested so deep that the
-    copy reaches Python's recursion limit, though json.loads reads it; that
-    seed is then blamed on the pack call too. Measured when the copy was
-    outside the try: `rubrica calibrate` printed an [internal] line that sent
-    the reader to the task and to `rubrica validate`, and wrote no verdict.
+    What the call returns is copied too, and both copies are made inside the
+    try, so a copy that fails is a finding on a pack call. A value the pack
+    made fails in the copy of what it returned, so the finding names the
+    function that made it: a render that gives a generator as a file's text
+    is a finding on render, and a parse that puts one in a record's fields is
+    a finding on parse. Later code that copies a pack's result, such as
+    mute's copy and round_trip's, copies only what this copy made. Measured
+    when only the arguments were copied: that render was a finding on parse,
+    the function it was given to. That parse got past the guard, and mute's
+    copy of its graph raised TypeError; an echo or a new_id that returned a
+    generator did the same in round_trip's copy. Each of those printed an
+    [internal] line that sent the reader to the task and to `rubrica
+    validate`, and wrote no verdict, as a copy of the arguments outside the
+    try did before.
+
+    A later copy can still reach Python's recursion limit where this one did
+    not, since it can run deeper in the stack. Measured through `rubrica
+    calibrate`: a parse that put a list nested 490 deep in a record's fields
+    got past the guard, and fabricate's round_trip copy raised RecursionError,
+    an [internal] line. Nested 491 deep, it was a finding on parse.
+
+    The copy of the arguments can still fail on a value that is not the
+    pack's: a seed nested so deep that the copy reaches Python's recursion
+    limit, though json.loads reads it. That seed is blamed on the pack call
+    it is given.
 
     The probes catch only ProbeError, so a _PackRaised goes through them to the
     probe that called the function. A pack function that raises ProbeError
@@ -353,11 +370,11 @@ def _guarded(pack: Pack) -> Pack:
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
             try:
-                # In the try: a copy that fails is a finding on the pack call.
-                # Almost always the value is the pack's; the one other case is a
-                # seed nested past Python's recursion limit.
+                # Both copies in the try: a copy that fails is a finding on the
+                # pack call. A value the pack made fails in the copy of what it
+                # returned, so the function that made it is named.
                 own = copy.deepcopy(args)
-                return function(*own)
+                return copy.deepcopy(function(*own))
             except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
 

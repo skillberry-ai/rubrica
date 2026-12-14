@@ -1235,9 +1235,12 @@ same shape. `parse` must not read the disk: `files` is all it may use. `seed` is
 the task's `seed.json`. `record`, in `new_id`, is a draft of the new record:
 its `type` and its `fields`, with no id yet. `calibrate` gives each call its
 own copy of every argument, so a function that changes what it is given
-changes nothing that another call reads. A value that cannot be copied is a
-finding on the call that is given it: a `render` that gives a generator as a
-file's text gives `the pack's parse raised TypeError: ...`.
+changes nothing that another call reads, and it copies what each call
+returns. A value that cannot be copied is a finding on the call that returns
+it: a `render` that gives a generator as a file's text gives `the pack's
+render raised TypeError: ...`, and a `parse` that puts one in a record's
+fields gives `the pack's parse raised TypeError: ...`. A seed that cannot be
+copied is a finding on the call it is given to.
 
 `render` must follow two rules:
 
