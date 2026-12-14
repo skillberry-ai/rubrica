@@ -1305,18 +1305,20 @@ names the module that defines the function.
 
 The line between a pack error and a finding goes by what a correct pack can
 do, whatever the task. A correct pack never returns any of the values above,
-so each is a defect of the pack's code, exit 2, and no repair of the task
-can fix it. A correct `parse` or `echo` can return a graph that the verifier
+so each is a defect of the pack's code, exit 2, and no repair of the task can
+fix it. A correct `parse` or `echo` can return a graph that the verifier
 refuses, when the task's data makes it so: a correct `echo` that copies a
-`NaN` from `seed.json` into a field returns one. So a graph of the right
-type that the verifier refuses is a finding, exit 1, whatever it holds, an
-empty `{}` included. So is a value nested too deeply to copy, since a seed
-nested too deeply can cause one, and so is a pack function that raises: a
-correct `render` can raise on a value that a probe wrote, as one that writes
-a number field with `int()` did on a string. So is an id from `new_id` that
-the graph already has: a correct `new_id` gives it for a record that the
-target allows only once, such as a summary, when the graph has that record.
-The probe refuses the id, and it builds its edit another way when it can.
+`NaN` from `seed.json` into a field returns one. So a graph of the right type
+that the verifier refuses is a finding, exit 1, whatever it holds, an empty
+`{}` included. So is a value nested too deeply to copy, since a seed nested
+too deeply can cause one, and so is a pack function that raises: a correct
+`render` can raise on a value that a probe wrote, as one that writes a number
+field with `int()` did on a string. So is an id from `new_id` that the graph
+already has: a correct `new_id` gives it for a record that the target allows
+only once, such as a summary, when the graph has that record. The probe
+refuses the id, and it builds its edit another way when it can. A raise is any
+exception, `SystemExit` and `asyncio.CancelledError` included: only
+`KeyboardInterrupt` is let through, so Ctrl-C still stops the run.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

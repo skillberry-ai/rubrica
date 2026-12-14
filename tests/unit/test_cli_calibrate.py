@@ -489,6 +489,57 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
+# Each raises a BaseException that is not an Exception, from the toy render, on
+# an item with no area: (the code, the type the finding names).
+_BASE_EXCEPTIONS = {
+    "CancelledError": ("import asyncio\n\nraise asyncio.CancelledError()", "CancelledError"),
+    "GeneratorExit": ("raise GeneratorExit()", "GeneratorExit"),
+    "own": ("class Stop(BaseException):\n    pass\n\nraise Stop()", "Stop"),
+}
+
+
+def _render_raising(code):
+    """-> (file, old, new) for _pack_with: the toy render runs `code` on an item with no area."""
+    body = "".join(f"        {line}\n" if line else "\n" for line in code.split("\n"))
+    return (
+        "render_output.py",
+        "    lines = []\n",
+        f'    if "area" not in record["fields"]:\n{body}    lines = []\n',
+    )
+
+
+@pytest.mark.parametrize("raised", list(_BASE_EXCEPTIONS))
+def test_a_render_that_raises_a_base_exception_is_1_with_findings(tmp_path, capsys, raised):
+    """A BaseException that is not an Exception is a raise like any other: a finding on the probe.
+
+    Measured before: a render that raised asyncio.CancelledError gave exit
+    1 with an empty stdout, a traceback and no verdict. GeneratorExit and a
+    pack's own subclass of BaseException did the same.
+    """
+    code, kind = _BASE_EXCEPTIONS[raised]
+    pack = _pack_with(tmp_path / "pack", _render_raising(code))
+    d = _task_dir(tmp_path)
+    exit_code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert exit_code == 1, captured
+    assert "Traceback" not in captured.err
+    said = f"the pack's render raised {kind}:"
+    assert _lines(captured.out) == [
+        _finding(d, "seed.json", f"echo: {said}"),
+        _finding(d, "task.json", f"mute: {said}"),
+    ]
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
+def test_a_render_that_raises_keyboard_interrupt_still_stops_the_run(tmp_path):
+    """Ctrl-C stops the run: KeyboardInterrupt is the one BaseException the guard lets through."""
+    pack = _pack_with(tmp_path / "pack", _render_raising("raise KeyboardInterrupt()"))
+    d = _task_dir(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        _run(pack, d)
+    assert not (d / "calibration.json").exists()
+
+
 # Each edit makes one pack function return a record graph that holds a
 # generator in a record's fields. Only the pack's code can make one: JSON data
 # holds no value that cannot be copied. A generator as render's text or as

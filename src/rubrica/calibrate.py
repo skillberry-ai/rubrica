@@ -497,10 +497,15 @@ def _guarded(pack: Pack) -> Pack:
     stdout before the verdict path, and a parse that printed one and returned
     a value that holds itself gave exit 2 with that line on stdout.
 
-    SystemExit is caught too, though it is not an Exception. Measured before
-    it was: a render that called sys.exit(0) made `rubrica calibrate` exit 0
+    Every BaseException but KeyboardInterrupt is caught, not only an
+    Exception, and it is a raise like any other. KeyboardInterrupt goes
+    through, so Ctrl-C still stops the run. Measured before SystemExit was
+    caught: a render that called sys.exit(0) made `rubrica calibrate` exit 0
     with empty stdout and no verdict, and sys.exit(1) gave a 1 with empty
-    stdout. KeyboardInterrupt is not caught, so Ctrl-C still stops the run.
+    stdout. Measured before the rest were: a render that raised
+    asyncio.CancelledError, GeneratorExit or a pack's own subclass of
+    BaseException gave exit 1 with an empty stdout, a traceback and no
+    verdict.
     """
 
     def guard(name: str, function: Callable) -> Callable:
@@ -518,11 +523,15 @@ def _guarded(pack: Pack) -> Pack:
             for argument, value in zip(ARGUMENTS[name], args, strict=True):
                 try:
                     own.append(copy.deepcopy(value, memo))
-                except (Exception, SystemExit) as exc:
+                except KeyboardInterrupt:
+                    raise
+                except BaseException as exc:
                     raise _CopyFailed(name, argument, exc) from exc
             try:
                 result = function(*own)
-            except (Exception, SystemExit) as exc:
+            except KeyboardInterrupt:
+                raise
+            except BaseException as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
             wrong = _not_json(result) or _wrong_type(name, result)
             if wrong is not None:
@@ -533,7 +542,9 @@ def _guarded(pack: Pack) -> Pack:
                 raise _PackRaised(
                     f"the pack's {name} {RETURNED_UNCOPYABLE}: {type(exc).__name__}: {exc}"
                 ) from exc
-            except (Exception, SystemExit) as exc:
+            except KeyboardInterrupt:
+                raise
+            except BaseException as exc:
                 raise PackError(
                     f"{pack.root / MODULES[name]}: {name}() {RETURNED_UNCOPYABLE}: "
                     f"{type(exc).__name__}: {exc}"
