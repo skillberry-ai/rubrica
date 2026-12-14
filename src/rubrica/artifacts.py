@@ -57,6 +57,16 @@ def read_json(path: Path | str) -> Any:
         return json.loads(text)
     except json.JSONDecodeError as exc:
         raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
+    except RecursionError as exc:
+        # CPython's decoder raises RecursionError, not JSONDecodeError, for a
+        # document nested too deep (measured: '[' * 100000). It is the same
+        # malformed-content case as the two above, and it is not an
+        # ArtifactError or OSError, so before this line it reached cli.py's
+        # catch-all: a traceback and an [internal] finding against the run
+        # root whose advice was to run `rubrica validate` -- the command that
+        # had just failed. Caught here once, so validate, check-refs and every
+        # other read_json caller name the file instead of patching it locally.
+        raise ArtifactError(f"malformed JSON in {path}: nested too deeply to decode") from exc
 
 
 def read_json_or_none(path: Path | str, *, quiet: bool = False) -> Any | None:

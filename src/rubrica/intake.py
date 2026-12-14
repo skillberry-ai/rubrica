@@ -882,14 +882,13 @@ def read_stage_record(path: Path, consequence: str) -> tuple[object, list[Findin
     try:
         return read_json(path), []
     except ArtifactError as exc:
-        if not isinstance(exc.__cause__, (json.JSONDecodeError, UnicodeDecodeError)):
+        # RecursionError is read_json's own now (a pathologically nested
+        # document; see _json_or_none above), so it arrives here as the cause
+        # of an ArtifactError like the other two content failures.
+        cause = exc.__cause__
+        if not isinstance(cause, (json.JSONDecodeError, UnicodeDecodeError, RecursionError)):
             raise
-        detail = str(exc.__cause__)
-    except RecursionError:
-        # json.loads raises this rather than JSONDecodeError for a
-        # pathologically nested document (see _json_or_none above), and
-        # read_json does not catch it, so it would reach the backstop.
-        detail = "nested too deeply to decode"
+        detail = "nested too deeply to decode" if isinstance(cause, RecursionError) else str(cause)
     return None, [
         Finding(
             path,

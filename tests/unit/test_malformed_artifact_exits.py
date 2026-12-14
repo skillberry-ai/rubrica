@@ -162,6 +162,10 @@ MUTATIONS: tuple[tuple[str, object, object], ...] = (
     ("catalogue is not UTF-8", b'{"x": "\xff"}', None),
     ("triage is cut off", None, b'{"x":'),
     ("triage is not UTF-8", None, b'{"x": "\xff"}'),
+    # Nested past what CPython's decoder can recurse through: RecursionError,
+    # not JSONDecodeError. T-243 moved its catch into read_json itself.
+    ("catalogue is nested too deeply", b"[" * 100000, None),
+    ("triage is nested too deeply", None, b"[" * 100000),
 )
 
 
@@ -212,6 +216,8 @@ EXPECTED_EXIT: dict[str, tuple[int, int]] = {
     "catalogue is not UTF-8": (1, 1),
     "triage is cut off": (1, 1),
     "triage is not UTF-8": (1, 1),
+    "catalogue is nested too deeply": (1, 1),
+    "triage is nested too deeply": (1, 1),
 }
 
 
@@ -428,3 +434,26 @@ def test_validate_survey_and_triage_never_escape_main(tmp_path, label, capsys):
         assert code in (0, 1, 2), f"{label}/{stage}: main() returned {code!r}"
         if code == 1:
             assert captured.out.strip(), f"{label}/{stage}: exit 1 with empty stdout"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["validate", "--stage", "reconcile-seal"], ["check-refs"]],
+    ids=["validate", "check-refs"],
+)
+def test_a_too_deeply_nested_world_model_is_one_finding_naming_it(tmp_path, argv, capsys):
+    """T-243: `[` * 100000 makes CPython's decoder raise RecursionError. Before
+    read_json caught it, validate and check-refs reached cli.py's catch-all: a
+    traceback, and an [internal] finding against the run root whose advice was
+    to run `rubrica validate` -- the command that had just failed."""
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    run.world_model.write_text("[" * 100000, encoding="utf-8")
+    code = cli.main([argv[0], "--run", str(run.root), *argv[1:]])
+    captured = capsys.readouterr()
+    assert code == 1, f"{argv}: exit {code}: {captured}"
+    lines = captured.out.strip().splitlines()
+    assert len(lines) == 1, f"{argv}: {lines}"
+    assert "01-world-model.json" in lines[0], f"{argv}: names the wrong file: {lines[0]}"
+    assert "Traceback" not in captured.err, f"{argv}: {captured.err}"
