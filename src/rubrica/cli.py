@@ -675,10 +675,13 @@ def _calibrate(args: argparse.Namespace) -> int:
 
     Every check that can refuse without running the gate comes first: the
     blank flags, then --out, then the two directories, then the pack, then the
-    four task files. So a 2 costs no gate run, and writes nothing, and a 1 from
-    a task file writes no verdict. A verdict is written only when calibrate()
-    ran, and then its path is printed: on exit 0 to stdout, where it is the
-    only line, and on exit 1 to stderr, so that stdout holds only the findings.
+    four task files. So a 2 from those checks costs no gate run, and writes
+    nothing, and a 1 from a task file writes no verdict. One 2 can come while
+    the gate runs: calibrate() raises a PackError for a pack function that
+    returns a value that holds itself, and then no verdict is written either.
+    A verdict is written only when calibrate() returned, and then its path is
+    printed: on exit 0 to stdout, where it is the only line, and on exit 1 to
+    stderr, so that stdout holds only the findings.
 
     --out is checked by its path alone, so it needs no directory to exist: it
     must not be a task file, must not be in the --pack directory, and must not

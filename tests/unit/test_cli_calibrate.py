@@ -713,6 +713,37 @@ def test_a_reference_too_deep_for_the_round_trip_copy_is_a_finding_on_it(tmp_pat
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
+def _seed_that_the_echo_copies_as_nan(tmp_path):
+    """The seed's first area has the name NaN. json.loads reads it, and so does the seed schema.
+
+    The toy pack's echo, which is correct, tags its item with every area name.
+    """
+    d = _task_dir(tmp_path)
+    text = (d / "seed.json").read_text(encoding="utf-8")
+    assert text.count('"north"') == 1
+    (d / "seed.json").write_text(text.replace('"north"', "NaN"), encoding="utf-8")
+    return TOY_PACK, d
+
+
+def test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_task_json(tmp_path, capsys):
+    """A refused echo graph can come from the task's own seed, so it is a finding, not a 2.
+
+    The finding goes against task.json, as every probe that cannot be built
+    does, and its message names render_echo.py and the verifier's problem,
+    which shows the seed's value.
+    """
+    pack, d = _seed_that_the_echo_copies_as_nan(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    said = (
+        "echo: the pack's echo in render_echo.py returned a graph the verifier refuses: "
+        "records[0] (i1): fields.tags[0] is nan, a non-finite number, which cannot be compared"
+    )
+    assert _lines(captured.out) == [_finding(d, "task.json", said)]
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
 def _reach_with_nothing_to_reach(tmp_path):
     """r4: some item reaches all items in area docs, and no item is in area docs.
 
@@ -784,6 +815,7 @@ _EXIT_1_CASES = {
         for function in _UNCOPYABLE_RESULTS
     },
     "a reference too deep to copy": _reference_too_deep_to_copy,
+    "an echo graph refused for a seed value": _seed_that_the_echo_copies_as_nan,
     "a reach that cannot be made false": _reach_with_nothing_to_reach,
 }
 
@@ -1024,6 +1056,73 @@ def test_a_pack_file_nested_too_deeply_is_2_naming_it(tmp_path, capsys, breakage
     assert str(path) in captured.err
     assert "Traceback" not in captured.err
     assert not (d / "calibration.json").exists()
+
+
+# Each edit makes one pack function return a value that holds a list that holds
+# itself: in each item's fields for parse, in its record's fields for echo, as a
+# file's text for render, and as the id for new_id. JSON data has no cycles, so
+# only the pack's code can make one.
+_CYCLE = "    loop = []\n    loop.append(loop)\n"
+_CYCLIC_RESULTS = {
+    "parse": (
+        "parse_output.py",
+        _ITEM_FIELDS,
+        _ITEM_FIELDS
+        + _CYCLE.replace("    ", "            ")
+        + '            fields["loop"] = loop\n',
+    ),
+    "echo": (
+        "render_echo.py",
+        "    return {\n",
+        _CYCLE + '    fields["loop"] = loop\n    return {\n',
+    ),
+    "render": (
+        "render_output.py",
+        "    return files\n",
+        _CYCLE + '    files["out/loop.txt"] = loop\n    return files\n',
+    ),
+    "new_id": (
+        "render_output.py",
+        '    return f"{prefix}i{n}"\n',
+        '    loop = [f"{prefix}i{n}"]\n    loop.append(loop)\n    return loop\n',
+    ),
+}
+
+
+@pytest.mark.parametrize("function", list(_CYCLIC_RESULTS))
+def test_a_pack_result_that_holds_itself_is_2_naming_the_pack_file(tmp_path, capsys, function):
+    """Only the pack can make a cycle, so it is a pack error, as a pack that does not load is.
+
+    Measured before: a parse that put such a list in each item gave exit 1,
+    with "the graph holds a value nested too deeply to copy or check" against
+    reference_a.json and reference_b.json, which are correct. The verifier's
+    walk of the graph followed the cycle until the recursion limit.
+    """
+    name, old, new = _CYCLIC_RESULTS[function]
+    pack = _edited_pack(tmp_path, name, old, new)
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"{pack.root / name}: {function}() returned a value that contains itself" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+def test_a_pack_result_that_shares_a_value_is_no_cycle(tmp_path, capsys):
+    """Two places that hold one list are not a cycle: only a value inside itself is one."""
+    shared = '            shared = []\n            fields["shared"] = [shared, {"again": shared}]\n'
+    pack = _edited_pack(tmp_path, "parse_output.py", _ITEM_FIELDS, _ITEM_FIELDS + shared)
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    assert "contains itself" not in captured.err
+    said = "the pack's round trip changes record i1 (shared)"
+    assert _lines(captured.out) == [
+        _finding(d, f"{key}.json", f"{key}: {said}") for key in ("reference_a", "reference_b")
+    ]
 
 
 @pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])

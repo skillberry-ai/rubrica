@@ -26,6 +26,15 @@ finding against task.json that names the probe and the function, so a pack bug
 that shows only on some graphs is still reported. A seed that cannot be copied
 to pass to a pack function is a finding against seed.json that says so, since
 no pack code ran.
+
+A defect that only the pack can cause is a PackError, exit 2, as a pack that
+does not load is: no repair of the task can fix it. A pack function that
+returns a value that holds itself is one, since JSON data has no cycles. A
+defect that a task file can also cause stays a finding. An echo graph the
+verifier refuses is one: the seed's reader takes NaN, and the toy pack's
+echo, which is correct, copies it into a field (measured). That finding goes
+against task.json, as every probe that cannot be built does, and its message
+names render_echo.py.
 """
 
 from __future__ import annotations
@@ -37,7 +46,7 @@ from collections.abc import Callable
 from functools import partial
 
 from rubrica import probes
-from rubrica.pack import Pack
+from rubrica.pack import FUNCTIONS, Pack, PackError
 from rubrica.suite import verify_artifacts as va
 
 THRESHOLDS = {"reference": 1.0, "empty": 0.25, "mute": 0.50, "echo": 0.35, "fabricate": 0.35}
@@ -68,6 +77,8 @@ ARGUMENTS = {
 # pack function's result and from the task's values, so no one source is named.
 ARGUMENT_SOURCES = {"seed": "from seed.json", "files": "that the pack's render returned"}
 RETURNED_UNCOPYABLE = "returned a value that could not be copied"
+# The module that defines each pack function, for a pack error that names it.
+MODULES = {function: module for module, functions in FUNCTIONS.items() for function in functions}
 SEED = "seed.json"
 
 Finding = tuple[str, str]
@@ -196,11 +207,11 @@ class _Gate:
         # reference is not guarded either. The finding goes against `blame`, as
         # a refused parse does in _build, so in a reference probe it names the
         # reference's file. That is the right file for a reference nested too
-        # deeply. It is not when the pack's parse returns a cycle, such as a
-        # list that holds itself: the guard's copy copies the cycle, the walk
-        # in _build's graph_problems reaches the limit, and in the two
-        # reference probes the pack's bug is filed against reference_a.json
-        # and reference_b.json (measured).
+        # deeply. A pack result that holds itself, such as a list inside itself,
+        # never gets here: the guard stops the run on it with a PackError. Before
+        # that check, the walk in _build's graph_problems followed the cycle to
+        # the limit, and in the two reference probes the pack's bug was filed
+        # against reference_a.json and reference_b.json (measured).
         # Measured before this catch: a parse result nested one level short of
         # what the guard refuses, and a reference nested 700 deep, were each an
         # [internal] line, a traceback and no verdict. The try holds every step
@@ -429,6 +440,15 @@ def _guarded(pack: Pack) -> Pack:
     render never ran. A seed nested 500 deep (from a script) gave the same
     for echo, parse and render, each against task.json.
 
+    A result that holds itself, such as a list inside itself, is a PackError
+    that names the function's module, so `rubrica calibrate` exits 2 and
+    writes no verdict. JSON data has no cycles, so only the pack's code can
+    make one, and no repair of the task can fix it. The check walks the
+    result with its own stack, before the copy, which would copy the cycle.
+    Measured before the check: a parse that put such a list in each item gave
+    exit 1, with "the graph holds a value nested too deeply to copy or check"
+    against reference_a.json and reference_b.json, which were correct.
+
     A value nested just short of what this copy refuses can still be too deep
     for a later copy outside any pack call, one that runs deeper in the stack.
     That is not caught here: _Gate.probe catches it, and it is a finding on
@@ -460,6 +480,11 @@ def _guarded(pack: Pack) -> Pack:
                 result = function(*own)
             except (Exception, SystemExit) as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
+            if _holds_itself(result):
+                raise PackError(
+                    f"{pack.root / MODULES[name]}: {name}() returned a value that contains "
+                    "itself, which JSON data cannot do"
+                )
             try:
                 return copy.deepcopy(result)
             except (Exception, SystemExit) as exc:
@@ -476,6 +501,32 @@ def _guarded(pack: Pack) -> Pack:
         new_id=guard("new_id", pack.new_id),
         echo=None if pack.echo is None else guard("echo", pack.echo),
     )
+
+
+def _holds_itself(value: object) -> bool:
+    """-> whether a dict, list or tuple in `value` holds itself, at any depth.
+
+    The walk keeps its own stack, so no depth reaches Python's recursion
+    limit. Two places that hold the same value are not a cycle: only a value
+    reached again from inside itself is one.
+    """
+    path: set[int] = set()
+    done: set[int] = set()
+    stack: list[tuple[object, bool]] = [(value, False)]
+    while stack:
+        node, leaving = stack.pop()
+        if leaving:
+            path.discard(id(node))
+            done.add(id(node))
+            continue
+        if not isinstance(node, (dict, list, tuple)) or id(node) in done:
+            continue
+        if id(node) in path:
+            return True
+        path.add(id(node))
+        stack.append((node, True))
+        stack += [(child, False) for child in (node.values() if isinstance(node, dict) else node)]
+    return False
 
 
 def _round_trip_change(reference: dict, parsed: dict) -> str | None:

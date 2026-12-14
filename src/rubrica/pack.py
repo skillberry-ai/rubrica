@@ -49,7 +49,11 @@ FUNCTIONS = {
 
 
 class PackError(UsageError):
-    """A target pack that cannot be loaded. The message names the file at fault."""
+    """A target pack that cannot be loaded or used. The message names the file at fault.
+
+    calibrate raises it for a pack function that returns a value that holds
+    itself: no task file can cause that, so it is a pack error too.
+    """
 
 
 @dataclass(frozen=True)

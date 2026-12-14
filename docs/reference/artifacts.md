@@ -1285,6 +1285,14 @@ that is not a regular file is refused before it is read or imported, and it
 is never opened for a blocking read, so a FIFO that no process writes to
 cannot hang the command.
 
+`calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
+a pack function returns a value that contains itself, such as a list inside
+itself. The error names the module that defines the function. JSON data has
+no cycles, so only the pack's code can make one, and no repair of the task
+can fix it. The rule is the same for every defect of the pack: one that only
+the pack can cause is a 2, and one that a task file can also cause is a
+finding.
+
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
 path, and nothing is added to `sys.path`. So two packs never share a module,
@@ -1375,8 +1383,13 @@ names `seed.json` when the argument is the seed. So is a probe whose graph
 holds a value nested too deeply to copy or check. That finding, and one on
 an argument other than the seed, names `reference_a.json` or
 `reference_b.json` for a reference, and `task.json` for any other probe. An
-`echo` graph that the verifier refuses is checked before it is rendered:
-each problem is a finding that names `render_echo.py`. A skipped probe is
+`echo` graph that the verifier refuses is checked before it is rendered.
+Each problem is a finding against `task.json`, as for every probe that
+cannot be built, and its message names the pack's echo in `render_echo.py`
+and the verifier's problem. It is a finding, not a pack error, because the
+seed can cause it too: the seed's reader takes `NaN`, and a correct echo
+that copies a seed value into a field then returns a graph the verifier
+refuses. A skipped probe is
 not a finding. When `reference_a` does not come back through the pack,
 `mute`, `fabricate` and every `wrong_<id>` are not built. They add no
 finding of their own, because `reference_a`'s finding already says why.
@@ -1391,8 +1404,8 @@ at least 0.65 for `fabricate` to reach 0.35. It must be at least 1 for
 
 A finding blames the file a repair would change. A reference that scores
 below 1.0, that the verifier refuses, or that the round trip changes blames
-its own file, `reference_a.json` or `reference_b.json`, and so do the
-findings on a value too deep to copy that are named above. A seed that
+its own file, `reference_a.json` or `reference_b.json`. So does a reference
+probe whose graph is too deep to copy or check, as said above. A seed that
 cannot be copied blames `seed.json`. Every other finding blames `task.json`.
 
 ## `report`
