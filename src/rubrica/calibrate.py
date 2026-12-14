@@ -29,8 +29,11 @@ no pack code ran.
 
 A defect that only the pack can cause is a PackError, exit 2, as a pack that
 does not load is: no repair of the task can fix it. A pack function that
-returns a value that holds itself is one, since JSON data has no cycles. A
-defect that a task file can also cause stays a finding. An echo graph the
+returns a value that holds itself is one, since JSON data has no cycles, and
+so is one that returns a value that cannot be copied for any reason but the
+recursion limit, such as a generator. A defect that a task file can also
+cause stays a finding: a result too deep to copy is one, since a seed nested
+too deeply can cause it. An echo graph the
 verifier refuses is one: the seed's reader takes NaN, and the toy pack's
 echo, which is correct, copies it into a field (measured). That finding goes
 against task.json, as every probe that cannot be built does, and its message
@@ -236,12 +239,14 @@ class _Gate:
     def _build(self, entry: dict, make: Callable[[], dict], blame: str) -> dict | None:
         """-> the probe's parsed graph, or None, with the reason and the findings recorded.
 
-        A pack function that raises or returns a value that cannot be copied, a
-        probe that cannot be built, and an echo graph the verifier refuses blame
-        task.json. A parsed graph the verifier refuses blames `blame`. An
-        argument that cannot be copied for a pack call blames seed.json when it
-        is the seed, and `blame` otherwise, as a value nested too deeply does in
-        probe: a repair of the seed changes seed.json.
+        A pack function that raises or returns a value nested too deeply to
+        copy, a probe that cannot be built, and an echo graph the verifier
+        refuses blame task.json. A parsed graph the verifier refuses blames
+        `blame`. An argument that cannot be copied for a pack call blames
+        seed.json when it is the seed, and `blame` otherwise, as a value nested
+        too deeply does in probe: a repair of the seed changes seed.json. A
+        PackError from the guard, for a defect only the pack can cause, is not
+        caught here: it stops the run.
         """
         name = entry["name"]
         try:
@@ -372,7 +377,7 @@ class _Gate:
 
 
 class _PackRaised(Exception):
-    """A function of the pack raised, or returned a value that cannot be copied.
+    """A function of the pack raised, or returned a value nested too deeply to copy.
 
     The message names the function and the exception, and it says which of
     the two happened.
@@ -415,14 +420,23 @@ def _guarded(pack: Pack) -> Pack:
     and echo raise, so the verdict depended on the order of the probes, and
     the caller's seed was changed.
 
-    What the call returns is copied too. A value the pack made fails in the
-    copy of what it returned, so the finding names the function that made it,
-    and says that it returned a value that could not be copied: a render that
-    gives a generator as a file's text is a finding on render, and a parse
-    that puts one in a record's fields is a finding on parse. Later code that
-    copies a pack's result, such as mute's copy and round_trip's, copies only
-    what this copy made. Measured when only the arguments were copied: that
-    render was a finding on parse, the function it was given to. That parse
+    What the call returns is copied too, so later code that copies a pack's
+    result, such as mute's copy and round_trip's, copies only what this copy
+    made. A value the pack made fails in the copy of what it returned, so the
+    error names the function that made it, and says that it returned a value
+    that could not be copied. A copy that fails for any reason but the
+    recursion limit is a PackError that names the function's module: a
+    render that gives a generator as a file's text, for example, or a parse
+    that puts one in a record's fields. JSON data holds no such value, so
+    only the pack's code can make one, and `rubrica calibrate` exits 2 and
+    writes no verdict, as for a result that holds itself. Measured before:
+    each was a finding on the function against task.json, exit 1. A copy
+    that reaches the recursion limit is a finding on the function instead (a
+    _PackRaised), since a task file can cause it too: near the first seed
+    depth the copies refuse, echo copies the seed's deep area name into its
+    graph, and the copy of what echo returned is the first to fail
+    (measured). Measured when only the arguments were copied: the render
+    above was a finding on parse, the function it was given to. That parse
     got past the guard, and mute's copy of its graph raised TypeError; an echo
     or a new_id that returned a generator did the same in round_trip's copy.
     Each of those printed an [internal] line that sent the reader to the task
@@ -487,9 +501,14 @@ def _guarded(pack: Pack) -> Pack:
                 )
             try:
                 return copy.deepcopy(result)
-            except (Exception, SystemExit) as exc:
+            except RecursionError as exc:
                 raise _PackRaised(
                     f"the pack's {name} {RETURNED_UNCOPYABLE}: {type(exc).__name__}: {exc}"
+                ) from exc
+            except (Exception, SystemExit) as exc:
+                raise PackError(
+                    f"{pack.root / MODULES[name]}: {name}() {RETURNED_UNCOPYABLE}: "
+                    f"{type(exc).__name__}: {exc}"
                 ) from exc
 
         return call

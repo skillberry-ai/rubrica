@@ -678,7 +678,8 @@ def _calibrate(args: argparse.Namespace) -> int:
     four task files. So a 2 from those checks costs no gate run, and writes
     nothing, and a 1 from a task file writes no verdict. One 2 can come while
     the gate runs: calibrate() raises a PackError for a pack function that
-    returns a value that holds itself, and then no verdict is written either.
+    returns a value that holds itself or cannot be copied, and then no
+    verdict is written either.
     A verdict is written only when calibrate() returned, and then its path is
     printed: on exit 0 to stdout, where it is the only line, and on exit 1 to
     stderr, so that stdout holds only the findings.

@@ -52,7 +52,8 @@ class PackError(UsageError):
     """A target pack that cannot be loaded or used. The message names the file at fault.
 
     calibrate raises it for a pack function that returns a value that holds
-    itself: no task file can cause that, so it is a pack error too.
+    itself, or one that cannot be copied for any reason but its depth: no
+    task file can cause either, so each is a pack error too.
     """
 
 

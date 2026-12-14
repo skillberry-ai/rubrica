@@ -488,93 +488,64 @@ def test_a_pack_that_calls_sys_exit_while_rendering_is_1(tmp_path, capsys, code)
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
-def test_a_pack_value_that_cannot_be_copied_is_a_finding_on_the_pack_call(tmp_path, capsys):
-    """This copy's render gives a generator as a file's text, a slip of a missing "".join.
-
-    The guarded render copies what it returns and cannot, so the finding names
-    render, the function that made the value. It says that render returned a
-    value that could not be copied, since render itself did not raise.
-    Measured when the copy was outside the try: an [internal] line that sent
-    the reader to the task and to validate, and no verdict. Measured when only
-    the arguments were copied: the finding named parse, the function the value
-    was given to.
-    """
-    old = "    return files\n"
-    new = '    files["notes.bin"] = (c for c in "x")\n' + old
-    pack = _edited_pack(tmp_path, "render_output.py", old, new)
-    d = _task_dir(tmp_path)
-    code = _run(pack.root, d)
-    captured = capsys.readouterr()
-    assert code == 1, captured
-    said = (
-        "the pack's render returned a value that could not be copied: "
-        "TypeError: cannot pickle 'generator' object"
-    )
-    probes = ("echo", "reference_a", "reference_b")
-    assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
-    assert validate_artifact(d / "calibration.json", "calibration") == []
-
-
 # Each edit makes one pack function return a generator: in a record's fields
-# for parse and echo, and as the id for new_id. The last part names the probes
-# that call the function and get it back.
+# for parse and echo, as a file's text for render (a slip of a missing
+# "".join), and as the id for new_id. Only the pack's code can make one: JSON
+# data holds no value that cannot be copied.
 _UNCOPYABLE_RESULTS = {
     "parse": (
         "parse_output.py",
         '            fields["extra"] = rid.startswith("x-")\n',
         '            fields["extra"] = rid.startswith("x-")\n'
         '            fields["gen"] = (c for c in "x")\n',
-        ("echo", "reference_a", "reference_b"),
     ),
     "echo": (
         "render_echo.py",
         '        "extra": False,\n',
         '        "extra": False,\n        "gen": (c for c in "x"),\n',
-        ("echo",),
+    ),
+    "render": (
+        "render_output.py",
+        "    return files\n",
+        '    files["notes.bin"] = (c for c in "x")\n    return files\n',
     ),
     "new_id": (
         "render_output.py",
         '    return f"{prefix}i{n}"\n',
         '    return (c for c in f"{prefix}i{n}")\n',
-        ("fabricate",),
     ),
 }
 
 
-def _uncopyable_result(function):
-    """-> a case whose pack copy's `function` returns a generator, or a value that holds one."""
-
-    def build(tmp_path):
-        name, old, new, _ = _UNCOPYABLE_RESULTS[function]
-        pack = _edited_pack(tmp_path, name, old, new)
-        return pack.root, _task_dir(tmp_path)
-
-    return build
-
-
 @pytest.mark.parametrize("function", list(_UNCOPYABLE_RESULTS))
-def test_a_pack_result_that_cannot_be_copied_is_a_finding_on_the_function(
-    tmp_path, capsys, function
-):
-    """The guarded call copies what the function returns, so the function that made it is named.
+def test_a_pack_result_that_cannot_be_copied_is_2_naming_the_pack_file(tmp_path, capsys, function):
+    """Only the pack can make a value that cannot be copied, so it is a pack error, as a cycle is.
 
-    Measured when only the arguments were copied: a parse with a generator in
-    a record's fields made mute's copy raise, and an echo or a new_id that
-    returned one made round_trip's copy raise. Each was an [internal] line
-    and a traceback.
+    The guarded call copies what the function returns, so the error names the
+    function that made the value and its module, and says that it returned a
+    value that could not be copied, since the function itself did not raise.
+    Measured before: exit 1, with "the pack's <function> returned a value
+    that could not be copied" against task.json, for echo and both
+    references (parse and render), echo (echo) and fabricate (new_id). Before
+    the guard copied results, each was an [internal] line and a traceback, or,
+    for render, a finding that named parse. A copy that reaches the recursion
+    limit stays a finding, since a seed nested too deeply can cause it too
+    (test_a_seed_too_deep_to_copy_is_a_finding_on_it_that_no_pack_function_raised).
     """
-    pack, d = _uncopyable_result(function)(tmp_path)
-    code = _run(pack, d)
+    name, old, new = _UNCOPYABLE_RESULTS[function]
+    pack = _edited_pack(tmp_path, name, old, new)
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
     captured = capsys.readouterr()
-    assert code == 1, captured
+    assert code == 2, captured.out
+    _usage_error(captured)
     said = (
-        f"the pack's {function} returned a value that could not be copied: "
+        f"{pack.root / name}: {function}() returned a value that could not be copied: "
         "TypeError: cannot pickle 'generator' object"
     )
-    probes = _UNCOPYABLE_RESULTS[function][3]
-    assert _lines(captured.out) == [_finding(d, "task.json", f"{p}: {said}") for p in probes]
+    assert _lines(captured.err) == [f"error: {said}"]
     assert "Traceback" not in captured.err
-    assert validate_artifact(d / "calibration.json", "calibration") == []
+    assert not (d / "calibration.json").exists()
 
 
 NESTED = "the graph holds a value nested too deeply to copy or check: RecursionError: "
@@ -810,10 +781,6 @@ _EXIT_1_CASES = {
     "a seed failing its schema": _seed_without_version,
     "a pack message with a newline": _newline_pack,
     "a pack render that calls sys.exit(0)": _exiting_pack(0),
-    **{
-        f"a pack {function} result that cannot be copied": _uncopyable_result(function)
-        for function in _UNCOPYABLE_RESULTS
-    },
     "a reference too deep to copy": _reference_too_deep_to_copy,
     "an echo graph refused for a seed value": _seed_that_the_echo_copies_as_nan,
     "a reach that cannot be made false": _reach_with_nothing_to_reach,

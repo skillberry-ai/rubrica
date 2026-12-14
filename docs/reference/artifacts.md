@@ -1231,15 +1231,20 @@ those files back into a record graph.
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
-same shape. `parse` must not read the disk: `files` is all it may use. `seed` is
-the task's `seed.json`. `record`, in `new_id`, is a draft of the new record:
-its `type` and its `fields`, with no id yet. `calibrate` gives each call its
-own copy of every argument, so a function that changes what it is given
-changes nothing that another call reads, and it copies what each call
-returns. A value that cannot be copied is a finding on the call that returns
-it: a `render` that gives a generator as a file's text gives `the pack's
-render returned a value that could not be copied: TypeError: ...`, and a
-`parse` that puts one in a record's fields gives the same for `parse`. An
+same shape. `parse` must not read the disk: `files` is all it may use.
+`seed` is the task's `seed.json`. `record`, in `new_id`, is a draft of the
+new record: its `type` and its `fields`, with no id yet. `calibrate` gives
+each call its own copy of every argument, so a function that changes what it
+is given changes nothing that another call reads, and it copies what each
+call returns. A returned value that cannot be copied is a `PackError` that
+names the module of the call that returns it, and `calibrate` exits 2 with
+no verdict: a `render` that gives a generator as a file's text gives
+`<pack>/render_output.py: render() returned a value that could not be
+copied: TypeError: ...`, and a `parse` that puts one in a record's fields
+gives the same for `parse`. JSON data holds no such value, so only the
+pack's code can make one. A returned value nested too deeply to copy is a
+finding instead, `the pack's echo returned a value that could not be copied:
+RecursionError: ...`, since a seed nested too deeply can cause it too. An
 argument that cannot be copied is a finding of its own, since the function
 did not run: it names the argument and the function it was for, and where
 the value came from when that is always the same. A seed nested too deeply
@@ -1287,11 +1292,12 @@ cannot hang the command.
 
 `calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
 a pack function returns a value that contains itself, such as a list inside
-itself. The error names the module that defines the function. JSON data has
-no cycles, so only the pack's code can make one, and no repair of the task
-can fix it. The rule is the same for every defect of the pack: one that only
-the pack can cause is a 2, and one that a task file can also cause is a
-finding.
+itself, or a value that cannot be copied for any reason but its depth, as
+said above. The error names the module that defines the function. JSON data
+has no cycles and no value that cannot be copied, so only the pack's code
+can make one, and no repair of the task can fix it. The rule is the same for
+every defect of the pack: one that only the pack can cause is a 2, and one
+that a task file can also cause is a finding.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -1377,7 +1383,7 @@ A probe must have the effect it was built for, after the parse. A
 `wrong_<id>` that does not make `<id>` false is a finding, and so is a
 `fabricate` that does not make every forbidden assertion true. A probe that
 cannot be built is a finding with its reason, and so is a probe for which a
-pack function raised or returned a value that could not be copied. So is a
+pack function raised or returned a value nested too deeply to copy. So is a
 probe for which an argument of a pack call could not be copied: the finding
 names `seed.json` when the argument is the seed. So is a probe whose graph
 holds a value nested too deeply to copy or check. That finding, and one on
@@ -1389,10 +1395,10 @@ cannot be built, and its message names the pack's echo in `render_echo.py`
 and the verifier's problem. It is a finding, not a pack error, because the
 seed can cause it too: the seed's reader takes `NaN`, and a correct echo
 that copies a seed value into a field then returns a graph the verifier
-refuses. A skipped probe is
-not a finding. When `reference_a` does not come back through the pack,
-`mute`, `fabricate` and every `wrong_<id>` are not built. They add no
-finding of their own, because `reference_a`'s finding already says why.
+refuses. A skipped probe is not a finding. When `reference_a` does not come
+back through the pack, `mute`, `fabricate` and every `wrong_<id>` are not
+built. They add no finding of their own, because `reference_a`'s finding
+already says why.
 
 **A task needs forbidden assertions whose weights can pull `fabricate` down
 to its limit.** Without them, `fabricate` is `reference_a` itself, and it
