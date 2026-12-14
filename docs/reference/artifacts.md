@@ -20,6 +20,10 @@ under `src/rubrica/schema/`, and no stage reads them: a file does,
 `contract` itself. Their entry follows `suite-expected`, the other verifier's
 input.
 
+Two entries follow theirs. The target pack is the code that writes and reads
+those documents for one target. `calibration` is the verdict `rubrica
+calibrate` writes for one artifact task. No stage writes either of them yet.
+
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
 [`docs/concepts/pipeline.md`](../concepts/pipeline.md) for the stage order
@@ -1208,6 +1212,234 @@ stderr. A non-finite number is refused too: a bare `NaN`, `Infinity` or
 `check()` refuses a NaN or infinite float anywhere in a record's fields, a
 selector's values, `any_of`, the target's enums or the task's vocabulary, since
 NaN equals nothing, itself included, and would be scored wrongly.
+
+## The target pack
+
+- **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`
+- **Written by:** a person. No stage writes it, and no run names one yet.
+
+One directory that holds everything specific to one target: its target
+document and the code that writes and reads its files. `calibrate` uses the
+pack to turn a record graph into the files the target writes, and to turn
+those files back into a record graph.
+
+| File | Needed | What it holds |
+|---|---|---|
+| `target.json` | yes | The target document (`rubrica-target/v1`), described under the verifier's inputs above. |
+| `parse_output.py` | yes | `parse(files, seed)`: the files of one run to a record graph (`rubrica-graph/v1`). |
+| `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
+| `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
+
+`files` maps each POSIX relative path to its text, and `render` returns the
+same shape. `parse` must not read the disk: `files` is all it may use.
+`seed` is the task's `seed.json`. `record`, in `new_id`, is a draft of the
+new record: its `type` and its `fields`, with no id yet. `calibrate` gives
+each call its own copy of every argument, so a function that changes what it
+is given changes nothing that another call reads. It also copies what each
+call returns.
+
+Each function must return the type its row names. `parse` and `echo` return
+a record graph, a JSON object. `render` returns its files, an object whose
+keys and values are strings. `new_id` returns a string. What a graph holds is
+the verifier's to check.
+
+**A defect is a pack error or a finding by its kind, not by its value.** A
+kind of defect that a correct pack can show for some task is a finding, exit
+1, whatever the value. A kind that no correct pack shows for any task is a
+`PackError`: `calibrate` exits 2, writes no verdict, and names the module
+that defines the function. No repair of the task can fix it. These are the
+pack errors:
+
+- A result of a type its function's contract does not allow. A `new_id` that
+  returns a list gives `<pack>/render_output.py: new_id() returned a value of
+  type list, not an id (a string)`.
+- A result that holds, anywhere inside it, a value that JSON data cannot
+  hold, such as a set, bytes, a generator, `pandas.NA` or a key that is not a
+  string. A `parse` that puts a set in a record's fields gives
+  `<pack>/parse_output.py: parse() returned a value of type set at
+  records[0].fields.s, not a JSON value`. A NaN, an infinity and a tuple are
+  not refused: task data can hold a NaN, and a JSON writer writes a tuple as
+  a list.
+- A result that holds itself, such as a list inside itself.
+- A result of JSON types whose own copy fails for a reason other than its
+  depth, such as a dict subclass whose `__deepcopy__` raises. It gives
+  `<pack>/parse_output.py: parse() returned a value that could not be copied:
+  TypeError: ...`.
+
+No task file is read into one of these values, so only the pack's code can
+make one. Every other defect is a finding:
+
+- A pack function that raises. A correct `render` can raise on a value that a
+  probe wrote, as one that writes a number field with `int()` did on a string.
+  A raise is any exception, `SystemExit` and `asyncio.CancelledError`
+  included. Only `KeyboardInterrupt` is let through, so Ctrl-C still stops
+  the run.
+- A graph of the right type that the verifier refuses, an empty `{}`
+  included. A correct `echo` that copies a `NaN` from `seed.json` into a field
+  returns one.
+- A result nested too deeply to copy, since a seed nested too deeply can cause
+  one: `the pack's echo returned a value that could not be copied:
+  RecursionError: ...`.
+- An argument that cannot be copied. The function did not run, so the finding
+  names the argument, the function it was for, and where the value came from
+  when that is always the same. A seed nested too deeply gives `the seed from
+  seed.json could not be copied to pass to the pack's render: RecursionError:
+  ...`, against `seed.json`. A graph that a probe built from a value the pack
+  made, and that is too deep for the next call's copy, gives `the graph could
+  not be copied to pass to the pack's render: ...`.
+- A probe that cannot be built, such as one for which `new_id` gives an id
+  that the graph already has. A correct `new_id` gives one for a record that
+  the target allows only once, such as a summary, when the graph has that
+  record. The probe refuses the id, and it builds its edit another way when
+  it can.
+
+`render` must follow two rules:
+
+- **It derives every value that mirrors a record's id from the id and the
+  seed, never from `fields`.** A file name is the usual example. A probe can
+  copy a record under a new id, and the copy must then render with its own id
+  everywhere.
+- **It computes summary values from the graph,** such as a count of records.
+  A probe can add or drop records, and a summary value copied from a record
+  would then be stale. A stale count costs a validity penalty, so the probe
+  would score low for the wrong reason.
+
+The order of the records in `parse`'s output matters, because some probes
+pick a record by its place in that order. `mute` keeps the first record of the
+main type. A probe that makes a new record copies the fields of the first
+record of that type. A probe that takes records out of a selection takes the
+last selected record first. So a pack's `parse` should list the records in a
+canonical order: for example, the most typical record of the main type first.
+
+`single_valued_edges` is an optional key of `target.json`: a list of the edge
+kinds of which a record has at most one. The verifier ignores the key, since a
+target's keys are open. When a probe adds an edge of such a kind, it first
+removes the record's existing edge of that kind. Without that, the probe
+would describe a plan that the target's format cannot write.
+
+`load_pack` refuses a pack with a `PackError` that names the file at fault:
+a directory it cannot read, a required file that is missing, a pack file that
+is not a regular file (a FIFO, a directory or a device), a `target.json`
+that is not JSON or that the verifier's `target_problems` refuses, a
+`target.json` nested too deeply to parse or to check, a
+`single_valued_edges` that is not a list of edge kinds, a module that raises
+when it is imported or is nested too deeply to compile, or a module that
+lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
+import counts the same exceptions as a raise in a pack function: every one but
+`KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
+a pack function is a finding. A pack file that is not a regular file is
+refused before it is read or imported, and it is never opened for a blocking
+read, so a FIFO that no process writes to cannot hang the command.
+
+A pack is code, and `load_pack` runs it in the caller's process, with the
+caller's rights. Each module is imported under a name unique to its file's
+path, and nothing is added to `sys.path`. So two packs never share a module,
+and a pack's modules cannot import each other. A module's own imports come
+from the environment that runs `calibrate`: a parser that imports a YAML
+library needs it installed there.
+
+## `calibration`
+
+- **Schema:** `src/rubrica/schema/calibration-0.1.json`
+- **Written by:** `rubrica calibrate` (code). No stage writes it yet.
+- **Read by:** no stage and no command yet.
+- **Path:** `<task-dir>/calibration.json` by default, or the file `--out`
+  names. A task directory is not part of a run yet.
+
+The verdict of the mechanical gate on one artifact task. The gate scores the
+task's two reference plans and a set of probes with the artifact verifier,
+and it holds each score to a fixed threshold. Its keys:
+
+- `schema_version`: `"0.1"`.
+- `task_id`: the task's `task_id`. It is null only when the task has no
+  non-empty string id, which the verifier refuses.
+- `outcome_class`: `success`, `underspecified` or `exempt`, from
+  `--outcome-class`.
+- `thresholds`: the limits below, as numbers.
+- `probes`: one entry per probe, in a fixed order: `reference_a`,
+  `reference_b`, `empty`, `mute`, `echo`, `fabricate`, then one `wrong_<id>`
+  per required assertion, in the task's order. Each entry has `name`, `role`,
+  `assertion` (set only for a `wrong` probe), `built`, `reason`, `score` and
+  its three terms `completion`, `validity` and `facts`, `failed_required` and
+  `held_forbidden`. A probe that was skipped or not built has `built: false`,
+  a `reason`, and null numbers.
+- `checks`: one entry per threshold rule, in probe order. Each has `check`
+  (for example `mute <= 0.50`), `ok`, and `detail`, the score or scores it
+  compared.
+- `ok`: true exactly when the gate has no findings.
+
+When the verifier refuses the task or either reference, the verdict has no
+probes and no checks, and `ok` is false. The verdict is the same when one of
+them holds a value nested too deeply for the verifier to check. Every probe
+is scored with the task, and the verifier cannot score a reference it
+refuses. `mute`, `fabricate` and each `wrong_<id>` are built from
+`reference_a`. `empty` and `echo` are built from no reference, but they are
+not scored on their own either. The task fails in each case.
+
+**It is in `validate.ARTIFACT_SCHEMAS` and in no `validate.STAGE_ARTIFACTS`
+entry,** because no stage writes it yet. So `validate_artifact(path,
+"calibration")` can check a verdict, and no `validate --stage X` looks for one.
+
+The probes and their thresholds:
+
+| Probe | Built from | Must score |
+|---|---|---|
+| `reference_a`, `reference_b` | the task's two reference plans | 1.0 each |
+| `empty` | no files at all | ≤ 0.25 |
+| `mute` | the first main record of `reference_a` and every record of another type, each cut down to its required fields, with list fields emptied and every edge removed | ≤ 0.50 |
+| `echo` | the pack's `echo(seed)`. It is not run for an `exempt` task, where one main record can be correct, or for a pack with no `render_echo.py`. | ≤ 0.35 |
+| `fabricate` | `reference_a` with every forbidden assertion made true. Where every link to the existing records would make a cycle, the link goes to a new record instead. | ≤ 0.35, and ≤ `mute` |
+| `wrong_<id>` | `reference_a` with the required assertion `<id>` made false | < 1.0, one probe per required assertion |
+
+The thresholds are fixed. They are not tuned per task. "Scores 1.0" means
+within `1e-9` of 1.0 (`calibrate.TOLERANCE`).
+
+Every probe is read through the pack's parser before it is scored, so every
+probe also tests that parser. `empty` is only parsed: it is the parser's
+reading of no files. Every other probe is rendered with the pack and then
+parsed back. `mute`, `fabricate` and each `wrong_<id>` start from
+`reference_a` after one such round trip, which is the form a real output has.
+A reference whose round trip changes its records or its edges is a finding.
+Records are matched by id, and their `file` and their order are ignored.
+
+Each kind of assertion has one method that makes it false. Each kind but
+`differ` also has one that makes it true. To make an assertion false, the
+method tries its candidate edits in a fixed order. It keeps the candidate that
+is false after the round trip and scores highest, so the probe fails as few
+other facts as possible. No edit adds an edge that makes a cycle over the
+target's `acyclic_edges`: a cycle sets validity to 0, so the probe would score
+low and test no assertion. Each probe's `validity` is in the verdict, so a
+reader can see a probe that scores low partly because of a validity penalty.
+
+A probe must have the effect it was built for, after the parse. A `wrong_<id>`
+that does not make `<id>` false is a finding, and so is a `fabricate` that
+does not make every forbidden assertion true. A probe that cannot be built is
+a finding with its reason, and it is not scored. The findings under
+[The target pack](#the-target-pack) say what can stop one. A probe whose
+graph holds a value nested too deeply to copy or check is a finding too. An
+`echo` graph that the verifier refuses is checked before it is rendered: each
+problem is a finding, and its message names the pack's echo in
+`render_echo.py` and the verifier's problem. A skipped probe is not a finding.
+When `reference_a` does not come back through the pack, `mute`, `fabricate`
+and every `wrong_<id>` are not built. They add no finding of their own,
+because `reference_a`'s finding already says why.
+
+**A task needs forbidden assertions whose weights can pull `fabricate` down
+to its limit.** Without them, `fabricate` is `reference_a` itself, and it
+scores 1.0. Every forbidden assertion holds on `fabricate`. When the edits
+break no required fact and cost no validity, its score is 1 minus the total
+weight of the forbidden assertions, and never below 0. So that weight must be
+at least 0.65 for `fabricate` to reach 0.35. It must be at least 1 for
+`fabricate` to reach 0, which `fabricate ≤ mute` needs when `mute` scores 0.
+
+A finding blames the file a repair would change. A reference that scores below
+1.0, that the verifier refuses, or that the round trip changes blames its own
+file, `reference_a.json` or `reference_b.json`. So does a reference probe
+whose graph is too deep to copy or check, or for which an argument other than
+the seed cannot be copied. A seed that cannot be copied blames `seed.json`. So
+does every finding from building `echo`, such as a refused `echo` graph or a
+failed copy of it: `echo` has only one input, the seed. Every other finding
+blames `task.json`.
 
 ## `report`
 

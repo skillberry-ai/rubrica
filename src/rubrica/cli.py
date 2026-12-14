@@ -57,9 +57,12 @@ import argparse
 import dataclasses
 import json
 import os
+import stat
 import sys
 import traceback
 from pathlib import Path
+
+from referencing.exceptions import Unresolvable
 
 from rubrica import (
     brief,
@@ -76,13 +79,15 @@ from rubrica import (
     triage,
     waivers,
 )
-from rubrica.artifacts import ArtifactError, read_json
+from rubrica.artifacts import ArtifactError, read_json, write_json
+from rubrica.calibrate import OUTCOME_CLASSES, REFERENCES, TASK_FILES, calibrate
 from rubrica.dedupe import candidate_pairs
 from rubrica.emit import emit_run
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.intake import admit_from_triage, intake
 from rubrica.manifest import decide, is_encodable, record_stage, set_limit
+from rubrica.pack import load_pack
 from rubrica.paths import STAGES, RunPaths
 from rubrica.recall import compare_run, render
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
@@ -91,9 +96,12 @@ from rubrica.stability import diff_runs
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import (
     UnknownStage,
+    _pointer,
+    _validator_for,
     catalogue_candidate_kinds,
     manifest_stage_efforts,
     phase_number_minimum,
+    schema_dir,
     validate_stage,
 )
 
@@ -123,6 +131,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("propose-seal", "assemble the propose parts and score rulings into the scenario list"),
     ("score-seal", "compute the coverage matrices and compose the round's report"),
     ("dedupe-candidates", "propose candidate duplicate scenario pairs as JSON"),
+    ("calibrate", "hold one artifact task's references and probes to the mechanical gate"),
     ("emit", "compile accepted instances into Harbor packages"),
     ("smoke", "run the emitted suite against the agent roster"),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
@@ -333,6 +342,31 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_emit = parsers["emit"]
     p_emit.add_argument("--run", required=True)
+
+    # A task directory rather than --run: no run holds an artifact task until
+    # calibrate becomes a stage, so the command reads the four files where a
+    # caller put them.
+    p_calibrate = parsers["calibrate"]
+    p_calibrate.add_argument(
+        "--pack", required=True, metavar="DIR", help="the target pack's directory"
+    )
+    p_calibrate.add_argument(
+        "--task-dir",
+        required=True,
+        metavar="DIR",
+        help="the directory holding task.json, seed.json, reference_a.json and reference_b.json",
+    )
+    # calibrate.OUTCOME_CLASSES, not a literal. calibrate() takes any string, so a
+    # typo there would run echo on an exempt task and write a verdict that its own
+    # schema refuses. Here it is a usage error, exit 2, before any file is read.
+    p_calibrate.add_argument("--outcome-class", choices=list(OUTCOME_CLASSES), default="success")
+    p_calibrate.add_argument(
+        "--out",
+        default=None,
+        metavar="FILE",
+        help="where to write the verdict (default: <task-dir>/calibration.json); it must not "
+        "be in the --pack directory, and an existing one must be a regular file, not a symlink",
+    )
 
     p_reconcile_seal = parsers["reconcile-seal"]
     p_reconcile_seal.add_argument("--run", required=True)
@@ -629,6 +663,335 @@ def _usage_crash(command: str, exc: BaseException) -> int:
         file=sys.stderr,
     )
     return USAGE
+
+
+# The verdict's file name when --out is not given. In the task directory, beside
+# the four files it was computed from, and not one of them.
+CALIBRATION = "calibration.json"
+
+
+def _calibrate(args: argparse.Namespace) -> int:
+    """-> the exit code of `rubrica calibrate`, with the verdict path and the findings printed.
+
+    Every check that can refuse without running the gate comes first: the
+    blank flags, then --out, then the two directories, then the pack, then the
+    four task files. So a 2 from those checks costs no gate run, and writes
+    nothing, and a 1 from a task file writes no verdict. One 2 can come while
+    the gate runs: calibrate() raises a PackError for a pack function that
+    returns what no correct pack returns for any task (the pack errors under
+    "The target pack" in docs/reference/artifacts.md), and then no verdict is
+    written either. A verdict is written only when calibrate() returned, and
+    then its path is printed: on exit 0 to stdout, where it is the only line,
+    and on exit 1 to stderr, so that stdout holds only the findings.
+
+    --out is checked by its path alone, so it needs no directory to exist: it
+    must not be a task file, must not be in the --pack directory, and must not
+    be anything but a regular file. Then an older verdict at --out is removed,
+    before the directories are checked and before the pack or any task file is
+    read. So every later refusal, a mistyped --pack included, leaves no verdict
+    to be read as this run's. This is the pattern of suite/verify_artifacts.py's
+    _verify, where a refusal after a scored run was measured leaving the old
+    score 1.0 in place. A parent of --out that does not exist or is a file
+    cannot hold an older verdict, so the run goes on to the checks that name
+    the real problem. Any other failed removal is a 2 naming the file, since a
+    verdict that cannot be removed must not be trusted. That message does not
+    say a verdict is there: when the parent cannot be searched, no one can tell.
+    """
+    # Blank first: Path("") is the current folder, so a blank --task-dir would
+    # make the default --out the calibration.json there, and the removal below
+    # would delete it.
+    _refuse_blank("--pack", args.pack)
+    _refuse_blank("--task-dir", args.task_dir)
+    _refuse_blank("--out", args.out)
+    out = Path(args.out) if args.out is not None else Path(args.task_dir) / CALIBRATION
+    _refuse_task_file(args.out, out, Path(args.task_dir))
+    _refuse_in_pack(args.out, out, args.pack)
+    _refuse_irregular(out)
+    try:
+        out.unlink(missing_ok=True)
+    except NotADirectoryError:
+        # A parent of --out is a file, so no older verdict can be there.
+        # missing_ok covers a parent that does not exist, for the same reason.
+        # The checks below then name the real problem.
+        pass
+    except OSError as exc:
+        print(f"error: could not remove {out}: {exc}", file=sys.stderr)
+        return USAGE
+    pack_dir = _directory(args.pack, "--pack")
+    task_dir = _directory(args.task_dir, "--task-dir")
+    pack = load_pack(pack_dir)
+    docs, problems = _read_task(task_dir)
+    if problems:
+        return _report([_one_line(f) for f in problems])
+    references = {key: docs[f"{key}.json"] for key in REFERENCES}
+    verdict, found = calibrate(
+        pack, docs["task.json"], docs["seed.json"], references, args.outcome_class
+    )
+    # Its own catch, so the error names --out: write_json's OSError names the
+    # temporary file beside it, which a reader never asked for.
+    try:
+        write_json(out, verdict)
+    except OSError as exc:
+        print(f"error: could not write the verdict to {out}: {exc}", file=sys.stderr)
+        return USAGE
+    findings = [_one_line(Finding(task_dir / name, "calibrate", "", m)) for name, m in found]
+    # On a 1 the exit-code contract makes stdout the findings alone, one per
+    # line, so the path goes to stderr. Measured before: the path was stdout's
+    # first line on a 1, and a caller that reads each line as a finding would
+    # try to repair the verdict. On a 0 the path is all that stdout holds.
+    print(out, file=sys.stderr if findings else sys.stdout)
+    return _report(findings)
+
+
+def _directory(raw: str, flag: str) -> Path:
+    """-> `raw` as a Path. A UsageError when it names no directory.
+
+    _calibrate, the only caller, refuses a blank value before this runs, for
+    _refuse_blank's reason: Path("") is the current folder, which is a
+    directory, so a blank --task-dir from an unset shell variable would
+    calibrate and write into whatever folder the caller is in.
+    """
+    path = Path(raw)
+    if not path.is_dir():
+        raise UsageError(f"{flag} {raw} is not a directory")
+    return path
+
+
+def _out_named(raw: str | None, out: Path) -> str:
+    """-> how a refusal names --out: the flag as given, or the default path.
+
+    With no --out the default is the one named, so the message does not credit
+    the caller with a flag they never passed.
+    """
+    return f"--out {raw}" if raw is not None else f"the default --out {out}"
+
+
+def _refuse_task_file(raw: str | None, out: Path, task_dir: Path) -> None:
+    """Raise a UsageError when `out` is one of calibrate.TASK_FILES in `task_dir`.
+
+    The verdict would replace an input, and the next run would read the verdict
+    as that input. Measured before this check: `--out <task-dir>/task.json` exited
+    0 and left task.json holding the verdict. The paths are compared once every
+    symlink and `..` is resolved, so a relative spelling or one through `..` is
+    caught too. Where both files exist, samefile also catches a spelling that
+    differs only in case on a file system that ignores case, where the paths
+    differ but name one file.
+    """
+    target = os.path.realpath(out)
+    for name in TASK_FILES:
+        task_file = task_dir / name
+        same = target == os.path.realpath(task_file)
+        if not same:
+            try:
+                same = os.path.samefile(out, task_file)
+            except OSError:
+                same = False
+        if same:
+            raise UsageError(
+                f"{_out_named(raw, out)} is the task file {name} in --task-dir, "
+                "so the verdict does not replace it"
+            )
+
+
+def _refuse_in_pack(raw: str | None, out: Path, pack: str) -> None:
+    """Raise a UsageError when `out` is the `pack` directory or a path in it.
+
+    No verdict belongs in a pack, and the removal of an older verdict comes
+    before the pack is read. Measured before this check: `--out
+    <pack>/target.json` deleted target.json, and the run then exited 2 with
+    "has no target.json", which hides the cause. The pattern of
+    suite/verify_artifacts.py's _input_clashes, which refuses an --out that
+    names any input.
+
+    Only paths are compared, so the check works when --pack does not exist:
+    both paths are resolved, every symlink and `..` with them. Where a folder on
+    the way to `out` and the pack both exist, samefile also catches a spelling
+    of the pack that differs only in case, on a file system that ignores case.
+    """
+    target = Path(os.path.realpath(out))
+    root = Path(os.path.realpath(pack))
+    inside = target == root or root in target.parents
+    if not inside:
+        for folder in (target, *target.parents):
+            try:
+                inside = os.path.samefile(folder, pack)
+            except OSError:
+                continue
+            if inside:
+                break
+    if inside:
+        raise UsageError(
+            f"{_out_named(raw, out)} is the --pack directory {pack} or a path in it, "
+            "so the verdict does not go there"
+        )
+
+
+def _refuse_irregular(out: Path) -> None:
+    """Raise a UsageError when `out` exists and is not a regular file.
+
+    The pattern of suite/verify_artifacts.py's _irregular_out, copied rather
+    than imported: that file is written to run on its own, where the agent ran,
+    and its private helpers are not an interface of this package. write_json
+    moves its temporary file over `out`, so whatever stands there is replaced: a
+    FIFO or a device by a regular file, and a symlink by the verdict, while the
+    file the link points to, which is what the caller meant, keeps its old
+    content. lstat reads the link itself, so a link is refused even when it
+    points to a regular file. A directory would make the write fail only after
+    the whole gate had run.
+
+    An `out` that lstat cannot read at all (a parent that is a file, or one this
+    user cannot search) passes here. The removal of an older verdict, which
+    comes next, fails on a parent this user cannot search, and that is a 2 as
+    well. A parent that is a file cannot hold a verdict, so the run goes on, and
+    a later check or the write refuses it, also with a 2.
+    """
+    try:
+        mode = os.lstat(out).st_mode
+    except OSError:
+        return
+    if not stat.S_ISREG(mode):
+        raise UsageError(
+            f"{out} exists and is not a regular file, so the verdict does not replace it"
+        )
+
+
+def _read_task(task_dir: Path) -> tuple[dict[str, dict], list[Finding]]:
+    """-> each of calibrate.TASK_FILES read from `task_dir`, and a finding for each one unusable.
+
+    A file that is missing, does not parse as JSON, or is not an object is a
+    finding against that file, and so is a seed.json that fails the seed
+    schema. Once calibrate is a stage these files are model-written, so a
+    re-dispatch can repair each of them: a 1. Every file is read before any
+    finding is returned, so one repair can fix them all.
+
+    A file that exists and cannot be read raises its OSError out of
+    _read_task_file, which main() maps to 2: no prompt fixes a file permission.
+    So is a path that exists and is not a regular file, for the reason
+    _read_task_file gives.
+
+    The seed is checked against its schema as the document already read, not
+    by validate_artifact, which would open the file a second time with a
+    blocking read: if the path were swapped for a FIFO in between, that read
+    would never return, and the schema would pass a document the gate never saw.
+    """
+    docs: dict[str, dict] = {}
+    problems: list[Finding] = []
+    for name in TASK_FILES:
+        path = task_dir / name
+        try:
+            doc = _read_task_file(path)
+        except ArtifactError as exc:
+            problems.append(Finding(path, "calibrate", "", str(exc)))
+            continue
+        if not isinstance(doc, dict):
+            kind = _JSON_TYPES.get(type(doc), type(doc).__name__)
+            problems.append(
+                Finding(path, "calibrate", "", f"{name} is a JSON {kind}, not an object")
+            )
+            continue
+        docs[name] = doc
+    if "seed.json" in docs:
+        problems += _seed_problems(task_dir / "seed.json", docs["seed.json"])
+    return docs, problems
+
+
+def _read_task_file(path: Path) -> object:
+    """-> the JSON document in `path`, read without ever blocking on the open or the read.
+
+    The pattern of survey.py's .gitignore read: open with O_NONBLOCK, then fstat
+    what was opened, so a FIFO swapped in after any earlier look still cannot
+    block. A blocking open of a FIFO that no process writes to never returns,
+    and a link to /dev/null reads as an empty file, which was a malformed-JSON
+    finding, exit 1, for a file no re-dispatch can repair. A path that exists
+    and is not a regular file (a FIFO, a directory, a device) is therefore a
+    UsageError, exit 2. fstat runs on the bare descriptor, before os.fdopen,
+    because os.fdopen refuses a directory with its own IsADirectoryError, which
+    does not say what was wrong.
+
+    The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
+    malformed file reads the same here as anywhere else. A file nested too
+    deeply for json.loads is malformed JSON here too. The one difference is
+    where a JSON error is placed in a file that holds a CR. read_json decodes
+    with newline translation, and this decodes the bytes as they are.
+    Measured: for CRLF line ends the line and column agree, and the character
+    offset here counts each CR, so it is the true offset in the file, while
+    read_json's is lower. For lone CR line ends the offset agrees, and the line
+    and column here count only LF as a line end.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError as exc:
+        raise ArtifactError(f"missing artifact: {path}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UsageError(f"{path} is not a regular file, so it is not read")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read()
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArtifactError(f"not UTF-8 text: {path}: {exc}") from exc
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        # RecursionError alongside JSONDecodeError, as in intake._json_or_none:
+        # CPython's json decoder raises it, not JSONDecodeError, for a file nested
+        # past its limit. Measured before this catch: a task file nested 100,000
+        # deep reached the catch-all, an [internal] line naming the task directory.
+        raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
+
+
+def _seed_problems(path: Path, seed: dict) -> list[Finding]:
+    """-> a schema finding against `path` for each way `seed` fails the seed schema.
+
+    validate_artifact's checks, run on the document in hand. A `$ref` the
+    schemas cannot resolve is an ArtifactError naming the schema directory, as
+    there, so a broken schema set is a 2 and not a finding against the seed.
+    So is a schema nested too deeply to read.
+    """
+    root = schema_dir()
+    try:
+        validator = _validator_for("seed", root)
+    except RecursionError as exc:
+        # The validator reads every schema in `root` with read_json, which catches
+        # only JSONDecodeError, and CPython's json decoder raises RecursionError for
+        # a file nested past its limit. Measured before this catch: a seed schema
+        # nested 100,000 deep was an [internal] line, exit 1, where a broken schema
+        # set is a 2.
+        raise ArtifactError(f"a schema in {root} is nested too deeply to read: {exc}") from exc
+    try:
+        return [
+            Finding(path, "schema", _pointer(error.absolute_path), error.message)
+            for error in validator.iter_errors(seed)
+        ]
+    except Unresolvable as exc:
+        raise ArtifactError(
+            f"unresolvable schema reference while validating 'seed' against the schemas "
+            f"in {root}: {exc}"
+        ) from exc
+
+
+# The JSON name of each type json.loads returns, for the finding on a file that is not an object.
+_JSON_TYPES = {
+    list: "array",
+    str: "string",
+    int: "number",
+    float: "number",
+    bool: "boolean",
+    type(None): "null",
+}
+
+
+def _one_line(finding: Finding) -> Finding:
+    """-> `finding` with every run of whitespace in its message, newlines included, made one space.
+
+    The exit-code contract is one finding per line, and a finding can carry the
+    text of an exception a pack raised, which may hold a newline. Only what is
+    printed changes: the verdict keeps a probe's reason as calibrate() wrote it.
+    """
+    return dataclasses.replace(finding, message=" ".join(finding.message.split()))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1004,6 +1367,13 @@ def main(argv: list[str] | None = None) -> int:
             for sid in emitted:
                 print(run.task_dir(sid))
             return _report(findings)
+
+        # No catch of its own but the removal's and the write's, on emit's model:
+        # the shared except below maps a blank or missing directory, a refused
+        # --out, a PackError and an unreadable task file to 2, and every finding
+        # is a 1.
+        if args.command == "calibrate":
+            return _calibrate(args)
 
         if args.command == "reconcile-seal":
             run = _real_run(args.run)
@@ -1383,20 +1753,21 @@ def main(argv: list[str] | None = None) -> int:
         # finding-shaped line so the orchestrator has something to act on
         # instead of a bare 1 and an empty stdout.
         traceback.print_exc(file=sys.stderr)
-        # `args.run` is not universal: diff-runs is the only subcommand without
-        # it, and `Path(args.run)` raised AttributeError *inside this handler* --
+        # `args.run` is not universal: diff-runs, check-skills and calibrate have
+        # none, and `Path(args.run)` raised AttributeError *inside this handler* --
         # exit 1 with an empty stdout, verbatim the failure mode this module's
         # docstring says it closed, and main() stopped returning an int at all.
-        # diff-runs' run-shaped argument is --a, and "." is the last resort so
-        # this line can never be the thing that fails.
+        # diff-runs' run-shaped argument is --a, calibrate's is --task-dir, and
+        # "." is the last resort so this line can never be the thing that fails.
         #
         # The layer stays "internal" here, not BACKSTOP_LAYER: every subcommand
         # reaching this handler reads a run a stage wrote, and the tests that
         # pin this line pin that label. Only the wording is shared.
+        where = getattr(args, "run", None) or getattr(args, "task_dir", None)
         return _report(
             [
                 _crash_finding(
-                    Path(getattr(args, "run", None) or getattr(args, "a", ".")),
+                    Path(where or getattr(args, "a", ".")),
                     args.command,
                     exc,
                     "internal",

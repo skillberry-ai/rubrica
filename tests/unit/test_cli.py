@@ -1494,7 +1494,8 @@ def test_a_bad_schema_dir_is_still_a_2_before_any_backstop(
 # Every subcommand that reads an existing run, each with a well-formed argv built
 # around a run folder `r`. run-summary is the one --run command not here: a page
 # for "not even a manifest" is its documented behaviour (test_summary.py). survey
-# and intake --input create a run and take no --run; check-skills reads no run.
+# and intake --input create a run and take no --run; check-skills reads no run,
+# and neither does calibrate, which reads a target pack and one task directory.
 # The loop's three code stages also accept a folder holding 01-world-model.json,
 # which is the one artifact they read, so their refusal names that file too.
 _LOOP_STAGES = {"propose-batches", "propose-seal", "score-seal"}
@@ -1579,7 +1580,7 @@ def _not_a_run_line(command, folder):
 def test_the_not_a_run_table_covers_every_run_reading_subcommand():
     # A subcommand added later with a --run has to be placed: in the table, or
     # named here as an exception with its reason in the comment above.
-    exceptions = {"survey", "check-skills", "run-summary"}
+    exceptions = {"survey", "check-skills", "calibrate", "run-summary"}
     assert set(_NOT_A_RUN_COMMANDS) | exceptions == set(subcommand_names())
 
 

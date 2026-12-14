@@ -211,15 +211,17 @@ def _artifact_kinds() -> set[str]:
     return {kind for kinds in validate.STAGE_ARTIFACTS.values() for kind in kinds}
 
 
-# The stage-produced kinds, plus `waivers` and `adoptions` by name. The union is
-# needed because these are the kinds in validate.ARTIFACT_SCHEMAS that are in
-# neither STAGE_ARTIFACTS (no stage produces them) nor CONFIG_KINDS (they live
-# inside a run), so deriving the parameters from STAGE_ARTIFACTS alone never sees
-# them -- the `waivers` entry shipped unguarded, and `adoptions` had none at all.
-# Widening to ARTIFACT_SCHEMAS instead is wrong: it fails on `agents` and `gold`,
-# which artifacts.md documents under their schema filenames (`agents-0.1.json`,
-# `gold-0.1.json`) rather than as a kind.
-_DOCUMENTED_KINDS = sorted(_artifact_kinds() | {"waivers", "adoptions"})
+# The stage-produced kinds, plus `waivers`, `adoptions` and `calibration` by name.
+# The union is needed because these are the kinds in validate.ARTIFACT_SCHEMAS
+# that are in neither STAGE_ARTIFACTS nor CONFIG_KINDS: `waivers` and `adoptions`
+# because no stage produces them and they live inside a run, and `calibration`
+# because no stage writes it yet and code writes it, not a person. Deriving the
+# parameters from STAGE_ARTIFACTS alone never sees them -- the `waivers` entry
+# shipped unguarded, and `adoptions` had none at all. Widening to ARTIFACT_SCHEMAS
+# instead is wrong: it fails on `agents` and `gold`, which artifacts.md documents
+# under their schema filenames (`agents-0.1.json`, `gold-0.1.json`) rather than as
+# a kind.
+_DOCUMENTED_KINDS = sorted(_artifact_kinds() | {"waivers", "adoptions", "calibration"})
 
 
 @pytest.mark.parametrize("kind", _DOCUMENTED_KINDS)

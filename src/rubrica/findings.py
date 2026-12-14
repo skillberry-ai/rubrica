@@ -15,7 +15,7 @@ class Finding:
     tell a shape error from a reference error without parsing the message.
     The layers: "schema" | "refs" | "invariant" | "emit" | "reconcile" |
     "internal" | "recall" | "review" | "skill" | "seal" | "rounds" |
-    "interfaces".
+    "interfaces" | "calibrate".
 
     "internal" is the layer cli.py uses when a checking layer raised instead of
     returning: the artifact is malformed in a way layer 1 must reject first, and
@@ -60,6 +60,13 @@ class Finding:
     *derivation* rather than an assembly of staged parts, so a reader triaging a
     failed 01 band needs to know it was the derivation that refused and not one of
     the seals.
+
+    "calibrate" is `rubrica calibrate`'s layer: the artifact is one of the four
+    files of an artifact task's directory (task.json, seed.json, reference_a.json,
+    reference_b.json), and the failure is that the task fails the mechanical gate,
+    or that one of those files is missing, is not JSON, or is not an object. A
+    seed.json that fails the seed schema keeps the "schema" layer that
+    validate_artifact gives it.
     """
 
     artifact: Path

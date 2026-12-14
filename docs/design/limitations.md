@@ -2761,6 +2761,174 @@ unreachable through the pipeline today, because no stage writes an artifact
 task or a target yet, so a misspelling comes from whoever wrote the file, never
 from a stage.
 
+### `calibrate` is not yet a stage, so gate 3 does not show it and `check-refs` does not require it
+
+`rubrica calibrate` works on a task directory that its caller names. It is not
+in `paths.STAGES`, and its `calibration` verdict is in no
+`validate.STAGE_ARTIFACTS` row. So `gate-brief --gate 3` shows no calibration
+result, and `check-refs` does not check that each instance has a verdict. No
+skill invokes the command, and `rb-orchestrate` does not run it.
+
+This matters because nothing makes the gate run. An artifact task passes the
+gate only if a person ran `calibrate` on it and read the exit code. A verdict
+on disk does not prove that the task's current files passed either. A run
+removes an older verdict before it checks that `--pack` and `--task-dir` are
+directories and before it reads the pack or a task file, so a run that stops
+at any of those leaves none. A run refused for the flags themselves (a blank
+flag, any argparse error, or a refused `--out`) stops before the removal and
+keeps an older verdict. And the files can change after a run writes its
+verdict: nothing ties a verdict to the files it read.
+
+It is parked because no run holds an artifact task yet. No stage writes a
+`task.json`, a reference plan or a pack name, so a `calibrate` stage would have
+nothing to read. The stage, its place before gate 3, its part of the gate-3
+brief and the `check-refs` check come in one change, together with the first
+stage that writes artifact tasks. It is unreachable through the pipeline today.
+
+### No method makes a `differ` assertion true
+
+The `fabricate` probe makes every forbidden assertion of a task true. Each
+assertion kind has a method for that, except `differ`, which holds when two
+selections are both non-empty and are not the same set. So a task with a
+forbidden `differ` gets one finding against `task.json`: `fabricate: <id>
+cannot be made true: no method makes a differ assertion true`. The `fabricate`
+probe is not built, and the task fails the gate. Measured on the toy task
+(`test_a_forbidden_differ_cannot_be_fabricated` in
+`tests/unit/test_calibrate.py`).
+
+This matters because such a task fails the gate even when it is correct. The
+only repair is to rewrite or drop the forbidden assertion.
+
+It is parked because the tasks this gate was built against have no forbidden
+`differ`, so no method was needed to pass them. The failure is loud: the task
+gets a finding that names the assertion, so no task passes in silence. A
+method would need a rule for which of the two selections to change, and how,
+for any two selectors. Nobody has written that rule, because no task has
+needed it. Reasoned, not measured.
+
+### The pack's code runs in-process, with the caller's rights
+
+`pack.load_pack` imports a target pack's modules into the process that runs
+`calibrate`, and `calibrate` calls their functions there. Nothing sandboxes
+them. A pack's code can read and write every file the caller can, start
+processes and open network connections. Nothing times a call out either, so a
+`parse` that never returns hangs the command. The loader keeps one pack apart
+from another (each module is imported under a name unique to its path, and
+nothing is added to `sys.path`), but it does not keep a pack apart from its
+caller.
+
+This matters because naming a pack runs its code. A pack from a source you do
+not trust can do anything you can do.
+
+It is parked because a pack is trusted the way this repository's own code is:
+a person reviews it before naming it. Its parser is the one piece of
+target-specific code in the scoring path, so a pack that cannot be trusted
+gives scores that cannot be trusted, with a sandbox or without one. A sandbox
+would also put a process boundary and a wire format in front of every render
+and every parse, and one gate run makes many of each. Reasoned, not measured.
+
+### A probe can carry a validity penalty from the sentinel value; it is recorded, not refused
+
+When a probe changes a field to a value outside a given set, it can offer up
+to three values: the first such value in the task's vocabulary for that field,
+the first in the target's enum for it, and a made-up value. The made-up value
+takes the shape of the values present, the ones to avoid and the ones the
+plan's records carry in the field: a number past the largest one for a field
+whose values are all numbers, a list of one item for a field in `list_fields`,
+and otherwise `rubrica-probe-value` (`probes.PROBE_VALUE`), or
+`rubrica-probe-value-1` and on when that one is present. For a field in
+`list_fields` the listed values come as lists of one item too. A made-up value
+is in no vocabulary and no enum, so a record that carries it in a vocabulary
+or enum field costs a validity penalty. The probe then scores low partly for a
+reason other than the assertion it tests. A method that keeps only one value
+takes the first one offered. A method that compares the candidates keeps the
+one that scores highest, and the sentinel can win there, penalty and all.
+Measured on the toy task: to make `r3` false, `wrong_r3` could write the
+listed area `docs`, but that would make the forbidden `f1` hold. So it writes
+the sentinel into `area`, and its validity is 0.9
+(`test_each_probe_records_its_validity` in `tests/unit/test_calibrate.py`).
+
+`fabricate` can make up values too. To make a forbidden `distinct_values`
+true, it gives the first `min` selected records different values, each one
+that the assertion's own selector keeps. It takes them from the values that
+selector names for the field (its `where` values, or its `has` values), from
+the task's vocabulary and the target's enum for the field, then from the
+values that the plan's records of that type already carry, and then it makes
+them up, in the shape of the values it found: numbers past the largest one for
+a field whose values are all numbers, a list of one new item, after the
+selector's `has` values if it has any, for a field in `list_fields`, and
+otherwise `rubrica-probe-value-1`, `rubrica-probe-value-2`, and so on. A
+made-up value costs the same penalty in a vocabulary or enum field. Measured
+on the toy task, with `min: 3` over `area` and a vocabulary of two areas:
+`fabricate` writes `rubrica-probe-value-1` into one area, and its validity is
+0.9
+(`test_a_forbidden_distinct_values_with_too_few_listed_values_is_made_true` in
+`tests/unit/test_calibrate.py`).
+
+This matters most for `fabricate`: a penalty there can help it under its
+limit, so a task can pass that check partly because of the penalty. A
+`wrong_<id>` probe must still make its assertion false after the parse. A
+false required assertion with a weight above 0 keeps the score below 1.0 on
+its own, so there the penalty decides nothing. With a weight of 0, the
+penalty alone can bring the score below 1.0. Reasoned from the score formula,
+not measured.
+
+It is parked, and the ruling is to record the penalty rather than refuse the
+probe. Every probe's `validity` is in the verdict, so a reader can see the
+penalty. A listed value is always offered first, and a penalty lowers the
+sentinel's score. But at most two listed values are offered, as said above:
+the first one outside the set in the vocabulary, and the first one outside the
+set in the enum. So the sentinel is kept only when neither of those is offered,
+or when each one offered costs more. A listed value further down either list
+is never tried, even when it would cost less. Refusing such a probe would refuse
+a correct task whenever its target lists no other value for a field.
+
+### A `reach` with `some` sources, `all` targets and an empty `to` cannot be made false when `from` picks the new record
+
+Under `to_quantifier: all`, a source must reach every `to` record other than
+itself. So a source whose `to` selection has nothing but itself passes with
+no edge. With `from_quantifier: every`, the assertion then holds whatever is
+cut when every source is such a source. With `from_quantifier: some`, it holds
+when one source is, since one source that passes is enough. No cut of edges
+can make it false. This is the case when `to` is empty. It is also the case
+when `to` selects one record that `from` picks too and, under `every`, `from`
+picks nothing else: for example, every study reaches all studies, or some item
+reaches all studies, in a plan with one study. The probe then adds one new
+record that `to` picks, and the sources must reach it. When `to` selects only
+a source, the edit works: no old source reaches the new record, and when
+`from` picks the new record as well, the new record does not reach the old
+one either. Measured on the toy pack with `from_quantifier: every`
+(`test_a_reach_whose_to_selects_only_its_source_is_made_false`) and with
+`from_quantifier: some`
+(`test_a_some_reach_that_one_source_holds_with_nothing_to_reach_is_made_false`),
+both in `tests/unit/test_calibrate.py`. With an empty `to`, the edit fails when
+`from` also picks the new record and `from_quantifier` is `some`. The new
+record is then a source itself. A record never has to reach itself, so it
+reaches all of `to`, and the assertion still holds. The probe has no other
+candidate edit, so the
+`wrong_<id>` probe is not built, and the task gets a finding against
+`task.json`: `wrong_<id>: <id> cannot be made false: none of the 1 candidate
+edits has its intended effect after the round trip through the pack`. Measured
+on the toy pack, with a `from` that picks every item and a `to` that picks the
+items of an area no item has
+(`test_a_reach_that_cannot_be_made_false_is_a_finding_not_a_pass` in
+`tests/unit/test_cli_calibrate.py`).
+
+This matters because such a task fails the gate, even when the assertion is
+correct.
+
+It is parked because the failure is loud: it is a finding, not a silent pass.
+No task this gate was built against has this shape. A fix depends on the case.
+When `from` can be kept from picking the new record, one new record is enough.
+In the measured case it cannot: `from` is `{}`, which picks every record of the
+main type, and the new record is of the main type too. There, two new records
+that `to` picks would work. Under `all`, a source must reach every `to` record
+other than itself. The old records reach neither new record, and each new
+record misses the other, so no source passes and the assertion is false. This
+was measured once, with a patched copy of the method that is in neither the
+code nor the tests: `wrong_r4` was built, and the toy task had no finding. The
+shipped method still adds one record. The fix waits for a task that needs it.
+
 ### Two content-derived failures exit 2 rather than 1
 
 Both measured.
@@ -3070,9 +3238,9 @@ on the first rewording. Measured once: with the named `root_index` guard removed
 two mutations reached the backstop and both went red. Every named fix that
 predates the net is kept; each says more than a backstop line can.
 
-### The catch-all blames the artifact, and names the wrong run for `diff-runs`
+### The catch-all blames the artifact, names the wrong run for `diff-runs`, and gives `calibrate` advice it cannot use
 
-Two facets of the same handler, both live.
+The facets below are all of one handler, and all are live.
 
 **It blames the artifact.** A genuine bug in `rubrica`'s own code is reported as
 "an artifact in this run is malformed; run `rubrica validate`". If `validate` is
@@ -3082,17 +3250,25 @@ naming the exception type and message, so the line is diagnosable by a human
 even when it is misdirected.
 
 **It names the wrong run for `diff-runs`.** The handler builds its finding
-against `args.run`, falling back to `args.a`. `diff-runs` is the only
-subcommand taking two run directories, so a defect in run **b** surfaces as a
-malformed artifact in run **a** — which an orchestrator would attempt to
-repair.
+against `args.run`, falling back to `args.task_dir` and then to `args.a`.
+`diff-runs` is the only subcommand taking two run directories, so a defect in
+run **b** surfaces as a malformed artifact in run **a** — which an orchestrator
+would attempt to repair.
 
-Parked because the finding line is present and parseable in both cases, which
+**Its advice does not fit `calibrate`.** `calibrate` has no run, so its finding
+names the task directory. The message still says that an artifact in this run
+is malformed, and it still says to run `rubrica validate --stage <stage>`. No
+run holds the task files, so there is nothing for that command to check. For
+`calibrate`, the traceback on stderr is the only useful lead.
+
+Parked because the finding line is present and parseable in every case, which
 is strictly better than the empty exit 1 it replaced, and because nothing
 downstream reads the artifact field programmatically. The fix for the second
 facet means either naming both roots or dropping the "this run" phrasing when
-the subcommand has two, and the fallback chain ends in `"."` deliberately so
-that this line can never itself be the thing that fails.
+the subcommand has two. The fix for the third is a message for `calibrate`
+that names its task directory and does not send the reader to `validate`. The
+fallback chain ends in `"."` deliberately so that this line can never itself be
+the thing that fails.
 
 ### A symlink loop in an artifact position is silently skipped
 

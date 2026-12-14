@@ -324,6 +324,80 @@ these are `2` and not `1`.
 rubrica check-skills
 ```
 
+### `rubrica calibrate`
+
+The mechanical gate for one artifact task. It scores the task's two reference
+plans and a set of probes with the artifact verifier. Then it holds each score
+to a fixed threshold. The probes and the thresholds are listed under
+[`calibration`](artifacts.md#calibration) in the artifact reference.
+
+Required: `--pack DIR` and `--task-dir DIR`. `--pack` names the target pack's
+directory (see [The target pack](artifacts.md#the-target-pack)). `--task-dir`
+names the directory that holds the task's four files: `task.json`,
+`seed.json`, `reference_a.json` and `reference_b.json`.
+
+Optional: `--outcome-class`, one of `success`, `underspecified` or `exempt`
+(default `success`). The `echo` probe is not run for an `exempt` task. Another
+value is a usage error. `--out FILE` names the file the verdict is written to
+(default `<task-dir>/calibration.json`). What the pack's code prints, while
+`calibrate` imports its modules or calls its functions, goes to stderr, so
+stdout holds only what the table below says.
+
+It is not yet a pipeline stage: no stage runs it, and no run holds an artifact
+task yet.
+
+| Input | Exit |
+|---|---|
+| All checks pass | 0. stdout is the verdict path. |
+| Any finding from the gate | 1. stdout holds one finding per line, and nothing else. Each finding has the layer `calibrate` and names the file it blames in the task directory. The verdict path goes to stderr. |
+| A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. A file nested too deeply for the JSON reader does not parse. |
+| `task.json` or a reference that parses but holds a value nested too deeply for the verifier to check | 1, naming the file. A verdict is written, and it has no probes. |
+| `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
+| The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
+| A schema in the schema directory nested too deeply to read, other than `manifest-0.1.json`, `catalogue-0.1.json` and `triage-0.1.json` (those three are read first, to build the command line) | 2, naming the schema directory. |
+| A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
+| A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
+| `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
+| A pack file (`target.json` or one of the `.py` modules) that is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is refused before it is read or imported, and it is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
+| A pack function that returns what no correct pack returns, for any task: the pack errors under [The target pack](artifacts.md#the-target-pack) | 2, naming the module that defines the function, and the place of a value inside the result, such as `records[0].fields.x`. No verdict is written. |
+| A defect that a correct pack can show for some task, such as a pack function that raises or a graph of the right type that the verifier refuses (an empty `{}` included) | 1, a finding (see [The target pack](artifacts.md#the-target-pack)). |
+| An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
+| An `--out` that is the `--pack` directory or a path in it, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the pack directory. Nothing is written or removed, so the pack stays as it was. This holds when `--pack` does not exist, and for the default `--out` when the task directory is in the pack: then name an `--out` outside the pack. |
+| An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
+| An `--out` that cannot be removed: a file there that this user cannot delete, or a folder on the way that this user cannot search | 2, naming the file. The gate does not run. |
+
+The blank flags, `--out`, the two directories, the pack and the task files are
+checked before the gate runs, in that order. A pack error in what a pack
+function returns is found while the gate runs, and an `--out` that cannot be
+written after it, when the verdict is written. All four task files are read
+before any finding is printed, so one repair can fix every file at once. The
+findings are sorted by file, then by pointer, then by layer, and then by
+message. Each finding is printed on one line: every run of whitespace in its
+message, newlines included, becomes one space. A pack's exception text can
+hold a newline, and the verdict keeps that text as it was.
+
+The verdict is written to a temporary file beside `--out` and then moved into
+place, so a reader finds a whole verdict or none. A symlink at `--out` is
+refused even when it points to a regular file, so neither the link nor its
+target is changed. `--out` is checked by its path alone, so it needs no
+directory to exist. Once it passes, an older verdict there is removed, before
+`--pack` and `--task-dir` are checked to be directories and before the pack or
+any task file is read. So a run that is refused after that, for example for a
+`--pack` that is not a directory, leaves no verdict. Only a run refused for the
+flags themselves stops before the removal and leaves an older verdict in place:
+any argparse error (such as a missing flag, or an `--outcome-class` that is not
+listed above), a blank flag, or a refused `--out`. So read the exit code, not
+the file, to learn whether this run passed.
+
+The pack is code. `calibrate` runs it in the `calibrate` process, with your
+rights. Name only a pack that a person has reviewed; see
+[`docs/design/limitations.md`](../design/limitations.md).
+
+```bash
+rubrica calibrate --pack packs/my-target --task-dir tasks/t-1
+# tasks/t-1/calibration.json
+```
+
 ## Deriving the tool interfaces
 
 ### `rubrica synthesise-interfaces`
