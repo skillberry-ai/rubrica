@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -494,25 +495,43 @@ def _run_dir(raw: str, flag: str = "--run") -> RunPaths:
     return RunPaths(root)
 
 
-def _real_run(raw: str, flag: str = "--run") -> RunPaths:
-    """`_run_dir`, plus proof the folder is a run, for a command that would
-    otherwise write into --run with nothing there to refuse a wrong folder.
+def _real_run(raw: str, flag: str = "--run", *, world_model_counts: bool = False) -> RunPaths:
+    """`_run_dir`, plus proof the folder is a run: it holds manifest.json or
+    00-catalogue.json. Every subcommand that reads an existing run resolves --run
+    (and diff-runs its --a and --b) through here; only run-summary does not.
 
-    Measured over every subcommand that takes --run, on an empty folder: only
-    three wrote anything there and exited 0 -- decide, target-brief and
-    run-summary. Every other one either reads a required artifact first, so a
-    missing one already refuses, or writes nothing. `decide --run runs/` (the
-    parent, not the run) left a stray decisions.md while the real run had no
-    record of the gate ruling, and target-brief left a page describing no target.
-    run-summary is the third and deliberately does not call this: a page for "not
+    Why every one, not only the two that wrote into a wrong folder: pointed at
+    `runs/` (the parent) or an empty folder, check-refs exited 0 with no output --
+    the layer-2 gate reporting clean on nothing -- and `validate --stage extract`
+    exited 1 blaming the stage, which spends the orchestrator's one repair attempt
+    on a stage that was never the problem. No stage re-dispatch produces a run
+    folder, so 2 is the honest answer. refs.check_all returning [] on an empty
+    folder is deliberate at library level, so the refusal lives here.
+
+    00-catalogue.json counts as well as manifest.json because survey writes it and
+    every triage stage, intake --run and the console's gate-0 `decide` run before
+    intake mints the manifest. survey and intake --input create a run and take no
+    --run, so they never come here. run-summary keeps _run_dir: a page for "not
     even a manifest" is its documented, tested behaviour (test_summary.py's
-    almost-empty-run case). 00-catalogue.json counts as well as manifest.json
-    because the console's gate-0 feedback calls `decide` before `intake` has
-    minted the manifest. is_file, not exists: a directory under either name is
-    not a run's artifact.
+    almost-empty-run case). is_file, not exists: a directory under either name is
+    not a run's artifact. `world_model_counts` is for the loop's three code
+    stages (propose-batches, propose-seal, score-seal) alone: 01-world-model.json
+    is the one artifact they read, and test_rounds_cli.py drives them over a folder
+    holding only that. Without this they stay on _run_dir, where propose-seal on an
+    empty folder exited 0 having sealed nothing. An unreadable folder is named as unreadable first,
+    because is_file reports False through a permission error and "not a run" would
+    send the reader to the wrong fault.
     """
     run = _run_dir(raw, flag)
-    if not (run.manifest.is_file() or run.catalogue.is_file()):
+    if not os.access(run.root, os.R_OK | os.X_OK):
+        raise UsageError(f"run directory is unreadable: {run.root}")
+    if world_model_counts:
+        if not (run.manifest.is_file() or run.catalogue.is_file() or run.world_model.is_file()):
+            raise UsageError(
+                f"{run.root} is not a run directory "
+                "(no manifest.json, 00-catalogue.json or 01-world-model.json)"
+            )
+    elif not (run.manifest.is_file() or run.catalogue.is_file()):
         raise UsageError(
             f"{run.root} is not a run directory (no manifest.json or 00-catalogue.json)"
         )
@@ -749,7 +768,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"intake --run mints its manifest from the catalogue at {args.run}; "
                         f"{', '.join(illegal)} is illegal alongside --run"
                     )
-                run = _run_dir(args.run)
+                run = _real_run(args.run)
                 findings = admit_from_triage(run)
             except (UsageError, ArtifactError, OSError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
@@ -847,7 +866,7 @@ def main(argv: list[str] | None = None) -> int:
         # an exception nothing named exits 1 with one `[backstop]` line against
         # the run folder rather than 2 -- a stage defect must never surface as 2.
         try:
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             findings = triage.adopt_projection(
                 run,
                 projection_id=args.projection,
@@ -896,7 +915,7 @@ def main(argv: list[str] | None = None) -> int:
             # has shipped both that failure shape and a `1` with empty
             # stdout before, from an exit path that assumed a case it did
             # not have.
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             # A usage error, exit 2, not a finding: argv is where this came from,
             # and no stage re-dispatch fixes a flag. argparse cannot express
             # "these two are required together", so it is checked here.
@@ -955,20 +974,20 @@ def main(argv: list[str] | None = None) -> int:
             # USAGE via the shared except, for the same reason triage-slices'
             # block above has none of its own: an unsafe run root or the like,
             # never a stage defect the seal itself could have reported.
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             path, findings = seal.seal(run)
             if path is not None:
                 print(path)
             return _report(findings)
 
         if args.command == "validate":
-            return _report(validate_stage(_run_dir(args.run), args.stage))
+            return _report(validate_stage(_real_run(args.run), args.stage))
 
         if args.command == "check-refs":
-            return _report(refs.check_all(_run_dir(args.run)))
+            return _report(refs.check_all(_real_run(args.run)))
 
         if args.command == "dedupe-candidates":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             scenarios = read_json(run.scenarios).get("scenarios", [])
             print(
                 json.dumps(
@@ -980,14 +999,14 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "emit":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             emitted, findings = emit_run(run)
             for sid in emitted:
                 print(run.task_dir(sid))
             return _report(findings)
 
         if args.command == "reconcile-seal":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             world, findings = reconcile.seal(run, denominator_version=args.denominator_version)
             if world is not None:
                 print(world)
@@ -1000,7 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
         # except below and becomes a 2, because no prompt re-dispatch fixes a
         # directory permission.
         if args.command == "synthesise-interfaces":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             written, findings = interfaces.synthesise(run)
             for path in written:
                 print(path)
@@ -1017,7 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
         # by re-dispatching that one member. Catching anything here would
         # collapse the two.
         if args.command == "propose-batches":
-            run = _run_dir(args.run)
+            run = _real_run(args.run, world_model_counts=True)
             path = rounds.write_batches(run, round_n=args.round)
             if path is None:
                 # Exit 0 with a message, not a finding: no closable hole is a
@@ -1031,7 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "propose-seal":
-            run = _run_dir(args.run)
+            run = _real_run(args.run, world_model_counts=True)
             path, findings = rounds.seal_scenarios(run)
             # `path is None` is two different states here and neither is an
             # error: findings were reported and nothing was written, or no
@@ -1043,14 +1062,14 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "score-seal":
-            run = _run_dir(args.run)
+            run = _real_run(args.run, world_model_counts=True)
             path, findings = rounds.seal_score(run, round_n=args.round)
             if path is not None:
                 print(path)
             return _report(findings)
 
         if args.command == "smoke":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             # An inner catch so the failure is handled next to the call that
             # can produce it. The shared catch below now also maps UsageError to
             # exit 2, so this is a localisation rather than the only thing
@@ -1068,7 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "compare-gold":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             try:
                 report, findings = compare_run(run, Path(args.gold))
             except UsageError as exc:
@@ -1091,7 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "sample-for-review":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             # Same shape as smoke's inner catch above, and the same reason:
             # --size 0 is a usage error, handled beside the call that raises it.
             # The shared catch below is the backstop.
@@ -1108,7 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
             # A report, not a gate: always CLEAN on a readable run. The finding
             # half lives in check-refs, so this command never returns 1 and an
             # orchestrator reading its exit code cannot mistake data for a defect.
-            print(json.dumps(claim_utilisation(_run_dir(args.run)), indent=2, sort_keys=True))
+            print(json.dumps(claim_utilisation(_real_run(args.run)), indent=2, sort_keys=True))
             return CLEAN
 
         if args.command == "gate-brief":
@@ -1118,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
             # --gate's argparse choices are brief.GATES, so anything outside the
             # set is already rejected before this line is reached, on the same
             # SystemExit(2) path every other bad argument takes.
-            print(brief.gate_brief(_run_dir(args.run), args.gate))
+            print(brief.gate_brief(_real_run(args.run), args.gate))
             return CLEAN
 
         if args.command == "run-summary":
@@ -1128,6 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
             # reads is optional and an absent one renders as a stated absence,
             # so a run that stopped at extract is a page saying so, not a
             # finding -- which is why there is no _report call on this path.
+            # The one --run command left on _run_dir, not _real_run: see there.
             run = _run_dir(args.run)
             # A blank --output is refused rather than read as "use the default":
             # truthiness would quietly write somewhere the caller did not name.
@@ -1161,8 +1181,8 @@ def main(argv: list[str] | None = None) -> int:
             # Checked before the run, so a blank --output is named as the fault
             # even when --run is also wrong.
             _refuse_blank("--output", args.output)
-            # _real_run, not _run_dir: every artifact the page reads is optional,
-            # so on a folder that is not a run it wrote a page about nothing.
+            # _real_run: every artifact the page reads is optional, so on a
+            # folder that is not a run it wrote a page about nothing.
             run = _real_run(args.run)
             destination = (
                 Path(args.output) if args.output is not None else run.root / "target-brief.html"
@@ -1176,7 +1196,7 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "set-limit":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             # Its own UsageError catch, matching decide and record-stage just
             # above: --max-rounds, --max-scenarios, --max-scenario-part-bytes and
             # --reason are the orchestrator's own arguments, not a stage's output,
@@ -1197,7 +1217,7 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "diff-runs":
-            report = diff_runs(_run_dir(args.a, "--a"), _run_dir(args.b, "--b"))
+            report = diff_runs(_real_run(args.a, "--a"), _real_run(args.b, "--b"))
             print(json.dumps(report, indent=2, sort_keys=True))
             if not report["comparable"]:
                 # stderr, not a finding. Exit 1 means finding lines on stdout, and
@@ -1227,7 +1247,7 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "record-stage":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             # Its own UsageError catch: these arguments come from the
             # orchestrator's own invocation, not from a stage's output, so a bad
             # one is a misconfigured harness and no repair prompt helps.
@@ -1268,7 +1288,7 @@ def main(argv: list[str] | None = None) -> int:
             return CLEAN
 
         if args.command == "waive":
-            run = _run_dir(args.run)
+            run = _real_run(args.run)
             # The finding must exist before it can be waived: no pre-emptive
             # waivers for findings nobody has seen, and `finding_text` copied from
             # the finding rather than typed by a person who could paraphrase it.

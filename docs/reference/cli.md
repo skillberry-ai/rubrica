@@ -11,6 +11,20 @@ unreadable/misconfigured run. See
 what that split means and why it matters to a caller — this document does not
 restate it.
 
+**`--run` must be a run, on every subcommand that reads one** (and `--a` / `--b`
+on `diff-runs`): a folder holding `manifest.json`, or `00-catalogue.json` for the
+steps before `intake` mints the manifest. Any other folder — the `runs/` parent,
+or an empty one — exits 2 with `error: <dir> is not a run directory (no
+manifest.json or 00-catalogue.json)`, nothing on stdout and nothing written, and a
+folder the command cannot read exits 2 with `error: run directory is unreadable:
+<dir>`. Otherwise `check-refs` reported clean on nothing and `validate` blamed a
+stage at exit 1, which would spend the orchestrator's one repair attempt on a
+wrong path. Two kinds of exception: `propose-batches`, `propose-seal` and
+`score-seal` also accept a folder holding `01-world-model.json`, the one artifact
+they read (their refusal names it too); and `run-summary` still renders an
+almost-empty folder, which is its own documented behaviour below. `survey` and
+`intake --input` create a run and take no `--run`.
+
 ## Minting a run
 
 ### `rubrica survey`

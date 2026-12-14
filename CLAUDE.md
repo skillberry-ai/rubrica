@@ -429,9 +429,9 @@ prompt. That is what the live exercises are for.
 - `tests/fixtures/<name>/recorded/01-world-model.json` — committed live model
   output, so a refusal observed once becomes a regression test. **Changing a
   skill obliges re-recording**, and that re-record is a reviewable diff rather
-  than silent drift. `check-refs` exits 1 against a bare `recorded/` directory —
-  expected, since a lone world model has no claims or manifest to resolve
-  against.
+  than silent drift. `check-refs` exits 2 against a bare `recorded/` directory —
+  expected, since a lone world model has neither `manifest.json` nor
+  `00-catalogue.json`, so the CLI refuses it as not a run directory.
 
 ## Live tests and exercise records
 

@@ -1233,7 +1233,19 @@ def test_cancelling_a_dispatch_under_a_timeout_kills_it_at_once(tmp_path, signum
     signal on -- otherwise `claude` keeps running until the watchdog fires.
 
     The limit is 60s and the stub would hang 120s, so a pass here (the stub's
-    TERM-ignoring child is dead inside 30s) cannot be the watchdog's doing."""
+    TERM-ignoring child is dead inside 30s) cannot be the watchdog's doing.
+
+    The script is started with the signal under test reset to its default action.
+    MEASURED 2026-12-13: the SIGINT case failed (`proc.wait` timed out at 30s, the
+    script still running) every time pytest itself was started with SIGINT
+    ignored, and passed every time it was not -- busy machine or idle. A shell
+    starts every `&` job with SIGINT ignored, which is how two suites run side by
+    side get it, and Popen passes that on. Bash cannot trap a signal that was
+    ignored when it started, so the script's INT trap was silently a no-op and
+    only the watchdog could end the dispatch. That is not what a person pressing
+    Ctrl-C sends to: a foreground script at a terminal has SIGINT at its default,
+    so the reset puts the script where the real cancel finds it, whatever shell
+    pytest happened to be launched from."""
     bin_dir = tmp_path / "stub-bin"
     bin_dir.mkdir()
     stub = bin_dir / "claude"
@@ -1249,6 +1261,9 @@ def test_cancelling_a_dispatch_under_a_timeout_kills_it_at_once(tmp_path, signum
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
+        # Runs in the forked child just before exec, so it changes only the
+        # script's inherited disposition, never pytest's own.
+        preexec_fn=lambda: signal.signal(signum, signal.SIG_DFL),
         env={
             **base,
             "PATH": _path_with(bin_dir, _bwrap_dir(tmp_path, works=True)),
@@ -1260,6 +1275,16 @@ def test_cancelling_a_dispatch_under_a_timeout_kills_it_at_once(tmp_path, signum
             "RUBRICA_TIMEOUT": "60",
         },
     )
+    # Why each wait is the size it is. Start-up: the script runs jq, the bwrap
+    # probe and writes two settings files before `claude`; MEASURED 2026-12-13 at
+    # 0.6-0.8s with a full suite and a CPU burner per core running beside it, so
+    # 20s is a ceiling for a broken machine, not a wait this test relies on. The stub writes its
+    # pids file with one `printf`, so a non-empty file holds both pids. The cancel
+    # itself: the trap's grace is five `sleep 1` rounds before KILL, because the
+    # stub's child ignores TERM, so ~5s is the expected exit; `proc.wait(30)` and
+    # the `< 30` bound sit far from that and far below the 60s watchdog, so a pass
+    # can only be the trap's work. The last 5s is for the kernel to reap the two
+    # killed stub processes after the script has already exited.
     try:
         deadline = time.monotonic() + 20
         while not pids_record.exists() or not pids_record.read_text(encoding="utf-8").strip():
