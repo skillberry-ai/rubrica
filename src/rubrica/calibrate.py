@@ -50,6 +50,7 @@ TASK = "task.json"
 NUMBERS = ("score", "completion", "validity", "facts")
 REFUSED = "the pack's parser returned a graph the verifier refuses"
 ECHO_REFUSED = "the pack's echo in render_echo.py returned a graph the verifier refuses"
+NESTED = "the graph holds a value nested too deeply to copy or check"
 
 Finding = tuple[str, str]
 
@@ -150,7 +151,10 @@ class _Gate:
 
         The probe's entry, its checks and its findings are recorded. A skipped
         probe has `skip` as its reason and adds no finding. With `reference`,
-        the parsed graph is first compared with it.
+        the parsed graph is first compared with it. A value nested too deeply
+        to copy or check, met anywhere from the build to the score, is a
+        finding against `blame` that names the probe, and the probe is not
+        scored.
         """
         entry = {
             "name": name,
@@ -165,14 +169,29 @@ class _Gate:
         self.probes.append(entry)
         if skip is not None:
             return None
-        parsed = self._build(entry, make, blame)
-        if parsed is None:
+        # A backstop for a value nested too deeply. The guard copies what each
+        # pack call returns, but the probes copy and walk the graph again, some
+        # of it deeper in the stack, so a value the guard's copy took can still
+        # reach Python's recursion limit there. round_trip's own copy of a
+        # reference is not guarded either, and for a reference probe it is the
+        # only copy outside the guard, so there `blame` is the right file.
+        # Measured before this catch: a parse result nested one level short of
+        # what the guard refuses, and a reference nested 700 deep, were each an
+        # [internal] line, a traceback and no verdict. The try holds every step
+        # that copies or checks the graph, so no depth gets past it.
+        try:
+            parsed = self._build(entry, make, blame)
+            if parsed is None:
+                return None
+            if reference is not None:
+                change = _round_trip_change(reference, parsed)
+                if change is not None:
+                    self.findings.append((blame, f"{name}: the pack's round trip {change}"))
+            self._score(entry, parsed)
+        except RecursionError as exc:
+            entry["reason"] = f"{NESTED}: {type(exc).__name__}: {exc}"
+            self.findings.append((blame, f"{name}: {entry['reason']}"))
             return None
-        if reference is not None:
-            change = _round_trip_change(reference, parsed)
-            if change is not None:
-                self.findings.append((blame, f"{name}: the pack's round trip {change}"))
-        self._score(entry, parsed)
         self._self_check(entry)
         self._thresholds(entry, blame)
         return parsed
@@ -345,11 +364,10 @@ def _guarded(pack: Pack) -> Pack:
     validate`, and wrote no verdict, as a copy of the arguments outside the
     try did before.
 
-    A later copy can still reach Python's recursion limit where this one did
-    not, since it can run deeper in the stack. Measured through `rubrica
-    calibrate`: a parse that put a list nested 490 deep in a record's fields
-    got past the guard, and fabricate's round_trip copy raised RecursionError,
-    an [internal] line. Nested 491 deep, it was a finding on parse.
+    A value nested just short of what this copy refuses can still be too deep
+    for a later copy, one that runs deeper in the stack. That is not caught
+    here, since no pack call is running then: _Gate.probe catches it, and it
+    is a finding on the probe.
 
     The copy of the arguments can still fail on a value that is not the
     pack's: a seed nested so deep that the copy reaches Python's recursion

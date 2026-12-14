@@ -1361,12 +1361,14 @@ A probe must have the effect it was built for, after the parse. A
 `wrong_<id>` that does not make `<id>` false is a finding, and so is a
 `fabricate` that does not make every forbidden assertion true. A probe that
 cannot be built is a finding with its reason, and so is a probe for which a
-pack function raised. An `echo` graph that the verifier refuses is checked
-before it is rendered: each problem is a finding that names `render_echo.py`.
-A skipped probe is not a finding. When `reference_a`
-does not come back through the pack, `mute`, `fabricate` and every
-`wrong_<id>` are not built. They add no finding of their own, because
-`reference_a`'s finding already says why.
+pack function raised. So is a probe whose graph holds a value nested too
+deeply to copy or check: the finding names `reference_a.json` or
+`reference_b.json` for a reference, and `task.json` for any other probe. An
+`echo` graph that the verifier refuses is checked before it is rendered:
+each problem is a finding that names `render_echo.py`. A skipped probe is
+not a finding. When `reference_a` does not come back through the pack,
+`mute`, `fabricate` and every `wrong_<id>` are not built. They add no
+finding of their own, because `reference_a`'s finding already says why.
 
 **A task needs forbidden assertions whose weights can pull `fabricate` down
 to its limit.** Without them, `fabricate` is `reference_a` itself, and it

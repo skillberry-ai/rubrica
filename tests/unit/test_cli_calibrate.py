@@ -17,6 +17,7 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 import threading
 from pathlib import Path
 
@@ -398,6 +399,98 @@ def test_a_pack_result_that_cannot_be_copied_is_a_finding_on_the_function(
     assert validate_artifact(d / "calibration.json", "calibration") == []
 
 
+NESTED = "the graph holds a value nested too deeply to copy or check: RecursionError: "
+_ITEM_FIELDS = '            fields["extra"] = rid.startswith("x-")\n'
+_NESTED_SOURCE = (
+    "\n\ndef _nested(depth):\n"
+    "    value = []\n"
+    "    for _ in range(depth):\n"
+    "        value = [value]\n"
+    "    return value\n"
+)
+
+
+def _nested(depth):
+    """-> an empty list inside `depth` lists."""
+    value = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def _calibrate_with_a_deep_parse(tmp_path, capsys):
+    """-> (run, the task directory). run(depth) runs `rubrica calibrate` over a pack copy
+    whose parse puts a list nested `depth` deep in each item's fields, -> (exit code, output).
+
+    Each run rewrites parse_output.py. The loader compiles a module from the
+    file's text every time, so the next run reads the new depth.
+    """
+    root = copy_toy_pack(tmp_path / "pack")
+    path = root / "parse_output.py"
+    source = path.read_text(encoding="utf-8")
+    assert source.count(_ITEM_FIELDS) == 1
+    d = _task_dir(tmp_path)
+
+    def run(depth):
+        deep = f'            fields["deep"] = _nested({depth})\n'
+        path.write_text(source.replace(_ITEM_FIELDS, _ITEM_FIELDS + deep) + _NESTED_SOURCE, "utf-8")
+        code = _run(root, d)
+        return code, capsys.readouterr()
+
+    return run, d
+
+
+def test_no_depth_of_a_pack_result_ends_in_an_internal_line(tmp_path, capsys):
+    """At every depth a parse result nested too deeply gives findings, a verdict and exit 1.
+
+    The guard's copy refuses a result from some depth on. Just below that
+    depth, a result the guard's copy takes can still be too deep for a later
+    copy that runs deeper in the stack. Measured before the backstop in
+    _Gate.probe: one such depth, 490 from a script and 475 under pytest, was
+    an [internal] line and a traceback. That depth moves with the caller's
+    stack, so the test finds the first depth the guard refuses and runs every
+    depth from 20 below it to 2 above it, then 100,000.
+    """
+    run, d = _calibrate_with_a_deep_parse(tmp_path, capsys)
+
+    def refused(depth):
+        return "the pack's parse raised RecursionError" in run(depth)[1].out
+
+    low, high = 1, sys.getrecursionlimit()
+    assert not refused(low)
+    assert refused(high)
+    while high - low > 1:
+        mid = (low + high) // 2
+        low, high = (low, mid) if refused(mid) else (mid, high)
+    named = [f"[calibrate] {d / name}: " for name in TASK_FILES]
+    for depth in [*range(high - 20, high + 3), 100_000]:
+        code, captured = run(depth)
+        assert code == 1, (depth, captured)
+        assert "Traceback" not in captured.err, depth
+        for line in _lines(captured.out):
+            assert any(line.startswith(prefix) for prefix in named), (depth, line)
+        assert validate_artifact(d / "calibration.json", "calibration") == [], depth
+
+
+def _reference_too_deep_to_copy(tmp_path):
+    """reference_a holds a list nested 700 deep: the verifier takes it, round_trip's copy cannot."""
+    references = _references()
+    references["reference_a"]["records"][0]["fields"]["deep"] = _nested(700)
+    return TOY_PACK, _task_dir(tmp_path, references=references)
+
+
+def test_a_reference_too_deep_for_the_round_trip_copy_is_a_finding_on_it(tmp_path, capsys):
+    """Measured before the backstop in _Gate.probe: an [internal] line and a traceback."""
+    pack, d = _reference_too_deep_to_copy(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    said = f"reference_a: {NESTED}maximum recursion depth exceeded"
+    assert _lines(captured.out) == [_finding(d, "reference_a.json", said)]
+    assert "Traceback" not in captured.err
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
 def _reach_with_nothing_to_reach(tmp_path):
     """r4: some item reaches all items in area docs, and no item is in area docs.
 
@@ -463,6 +556,7 @@ _EXIT_1_CASES = {
         f"a pack {function} result that cannot be copied": _uncopyable_result(function)
         for function in _UNCOPYABLE_RESULTS
     },
+    "a reference too deep to copy": _reference_too_deep_to_copy,
     "a reach that cannot be made false": _reach_with_nothing_to_reach,
 }
 
