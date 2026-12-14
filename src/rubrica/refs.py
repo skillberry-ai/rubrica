@@ -4124,6 +4124,10 @@ _TYPE_CHECKS: dict[str, Any] = {
 }
 
 
+# The explicit [0-9] class is load-bearing: re's \d is Unicode-wide.
+_ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
 def resolve_pointer(document: Any, pointer: str) -> Any:
     """Resolve an RFC 6901 JSON Pointer, returning UNSET if it does not exist.
 
@@ -4143,7 +4147,15 @@ def resolve_pointer(document: Any, pointer: str) -> Any:
                 return UNSET
             current = current[token]
         elif isinstance(current, list):
-            if not token.isdigit() or int(token) >= len(current):
+            # RFC 6901 allows an array index of "0" or [1-9][0-9]* in ASCII only,
+            # and str.isdigit() is the wrong test both ways -- the trap paths.py's
+            # _ROUND_PART comment measures. U+00B2 passes isdigit() and makes
+            # int() raise a bare ValueError, which surfaced as an [internal]
+            # check-refs finding against the run folder; "01" and U+0663 pass
+            # both and silently resolved. Anything else is "does not resolve",
+            # exactly like an out-of-range index, so the caller's own finding
+            # names the claims file or instance that holds the pointer.
+            if not _ARRAY_INDEX.fullmatch(token) or int(token) >= len(current):
                 return UNSET
             current = current[int(token)]
         else:
