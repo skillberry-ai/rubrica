@@ -1753,13 +1753,14 @@ the tool names in the world model's `services` whenever that key is present (see
 "The drivable rule narrowed to tools listed in `services`" below). Even without
 `services` it is **one notch tighter than `emit.bindings`, not identical to it**,
 and the difference is worth stating because the obvious reading is wrong:
-`emit.bindings` tests the binding *object*'s truthiness (the `if cap.get("binding")`
-clause of its comprehension) and drops the capability outright, while
+`emit.bindings` keeps a capability only when its binding *object* is not empty and
+is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
+clause of its comprehension) and drops every other capability outright, while
 `emit.call_spec` then reads `binding["tool"]` unguarded. Cited by function rather
-than by line, because line numbers here went stale once already. The two therefore disagree
-on exactly one shape — a binding present with no `tool` — and that shape crashes
-`call_spec`, so it belongs outside the denominator rather than inside the suite.
-Do not "align" them.
+than by line, because line numbers here went stale once already. For a tool binding
+the two therefore disagree on exactly one shape — a binding that is not empty and
+has no `tool` — and that shape crashes `call_spec`, so it belongs outside the
+denominator rather than inside the suite. Do not "align" them.
 
 For most undrivable capabilities that predicate is the right one: a
 `pyproject.toml` dependency declaration is not target behaviour at all, and a

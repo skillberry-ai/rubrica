@@ -103,14 +103,18 @@ def bindings(world: dict[str, Any]) -> dict[str, dict[str, Any]]:
     Absence is the caller's problem to report, not this function's to paper
     over: a guessed binding is a wrong tool name in the scoring path.
 
-    Tool bindings only (`binding_kind(cap) == "tool"`). An artifact or a system
-    binding has no `tool`, so call_spec could not read one; to_contract reports
-    a capability of another kind by its kind (`_other_kinds`).
+    Tool bindings only, and only a binding that is not empty: the
+    `if cap.get("binding") and binding_kind(cap) == "tool"` clause below. An
+    artifact or a system binding has no `tool`, so call_spec could not read one;
+    to_contract reports a capability of another kind by its kind
+    (`_other_kinds`). The truthiness test comes first because binding_kind reads
+    a binding with no `kind` as a tool binding, `{}` included, and `{}` has no
+    `tool` either; to_contract reports it as declaring no binding.
     """
     return {
         cap["id"]: cap["binding"]
         for cap in world.get("capabilities", [])
-        if binding_kind(cap) == "tool"
+        if cap.get("binding") and binding_kind(cap) == "tool"
     }
 
 

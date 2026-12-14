@@ -376,15 +376,16 @@ def drivable_cells(
 
     Keyed on `binding.tool` naming a tool in the world model's `services` (see
     `binding_is_drivable`; a world model with no `services` key keeps the older
-    any-`binding.tool` rule). That older floor is one notch tighter than
-    `emit.bindings`' truthiness test on the binding object (the
-    `if cap.get("binding")` clause of its comprehension) because `emit.call_spec`
-    then reads `binding["tool"]` unguarded -- cited by function rather than by
-    line, since line numbers here went stale once already -- so the denominator
-    equals what the pipeline can actually ship, not merely what it retains. The two predicates
-    disagree on exactly one shape, a binding present with no `tool`, and do not
-    "align" them: that shape crashes call_spec, so it belongs outside the
-    denominator rather than inside the suite.
+    any-`binding.tool` rule). That older floor is one notch tighter than the test
+    `emit.bindings` keeps a capability by: a binding object that is not empty and
+    is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
+    clause of its comprehension). It is tighter because `emit.call_spec` then
+    reads `binding["tool"]` unguarded -- cited by function rather than by line,
+    since line numbers here went stale once already -- so the denominator equals
+    what the pipeline can actually ship, not merely what it retains. For a tool
+    binding the two predicates disagree on exactly one shape, a binding that is
+    not empty and has no `tool`, and do not "align" them: that shape crashes
+    call_spec, so it belongs outside the denominator rather than inside the suite.
     Measured on run-20260827-070444: 24 capabilities, 5 bound, 37 of 56 cells
     counted against a suite that could never contain them, with both gate layers
     exiting 0.

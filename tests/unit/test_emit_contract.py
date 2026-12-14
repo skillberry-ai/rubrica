@@ -358,6 +358,41 @@ def test_a_capability_bound_to_another_kind_is_one_finding_on_expected(
     assert not run.task_dir("scn-001").exists()
 
 
+# A binding that is empty, null or absent declares nothing. binding_kind reads a
+# binding with no `kind` as a tool binding, so `{}` reads as one, but it has no
+# `tool` for call_spec to read: emit gives it the no-binding finding instead.
+
+
+def _world_with_no_binding(spelling: str, *, services: bool):
+    world = _world_with_other_kind("artifact", services=services)
+    cap = world["capabilities"][-1]
+    if spelling == "absent":
+        del cap["binding"]
+    else:
+        cap["binding"] = {"empty": {}, "null": None}[spelling]
+    return world
+
+
+@pytest.mark.parametrize("services", [True, False], ids=["services", "no-services"])
+@pytest.mark.parametrize("spelling", ["empty", "null", "absent"])
+@pytest.mark.parametrize("where", ["tool_called", "tool_not_called", "trajectory"])
+def test_a_capability_with_an_empty_or_absent_binding_declares_no_binding(
+    tmp_path, where, spelling, services
+):
+    expected, pointer = _naming_cap_other(where)
+    world = _world_with_no_binding(spelling, services=services)
+    run, emitted, findings = _emit(tmp_path, world, expected)
+    assert emitted == []
+    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "emit", pointer)
+    ]
+    (finding,) = findings
+    assert "capability 'cap-other' declares no binding" in finding.message
+    assert "add binding.tool" in finding.message
+    assert not run.task_dir("scn-001").exists()
+    assert "cap-other" not in bindings(world)
+
+
 def test_bindings_index_tool_bindings_only():
     """A binding of another kind has no `tool`, so call_spec could not read it."""
     world = _world_with_other_kind("artifact", services=False)
