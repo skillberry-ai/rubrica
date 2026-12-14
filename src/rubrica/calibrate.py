@@ -28,16 +28,18 @@ to pass to a pack function is a finding against seed.json that says so, since
 no pack code ran.
 
 A defect that only the pack can cause is a PackError, exit 2, as a pack that
-does not load is: no repair of the task can fix it. A pack function that
-returns a value that holds itself is one, since JSON data has no cycles. So is
-one that returns a value that cannot be copied for any reason but the
-recursion limit, such as a generator, and one that returns a type its contract
-does not allow, such as a new_id that returns a list. A defect that a task
-file can also cause stays a finding. A result too deep to copy is one, since a
-seed nested too deeply can cause it. An echo graph the verifier refuses is one
-too: the seed's reader takes NaN, and the toy pack's echo, which is correct,
-copies it into a field (measured). That finding goes against task.json, as
-every probe that cannot be built does, and its message names render_echo.py.
+does not load is: no repair of the task can fix it. The line goes by what a
+correct pack can do, whatever the task. A correct pack never returns a value
+that holds itself (JSON data has no cycles), a value that cannot be copied for
+any reason but the recursion limit, such as a generator, a type its contract
+does not allow, such as a new_id that returns a list, or, from new_id, an
+empty id or an id the graph already has. A defect that a task file can also
+cause stays a finding. A result too deep to copy is one, since a seed nested
+too deeply can cause it. A graph of the right type that the verifier refuses
+is one too, an empty dict included: the seed's reader takes NaN, and the toy
+pack's echo, which is correct, copies it into a field (measured). A refused
+echo graph goes against task.json, as every probe that cannot be built does,
+and its message names render_echo.py.
 """
 
 from __future__ import annotations
@@ -475,7 +477,9 @@ def _guarded(pack: Pack) -> Pack:
     render that returned no dict of strings was "the pack's parse raised",
     which names the wrong function; and a parse that returned None was a
     finding against reference_a.json and reference_b.json, which were
-    correct.
+    correct. A new_id that returns an empty id or an id the graph already
+    has is a PackError as well (_bad_id). Measured before: a finding on
+    fabricate, exit 1.
 
     A value nested just short of what this copy refuses can still be too deep
     for a later copy outside any pack call, one that runs deeper in the stack.
@@ -514,6 +518,8 @@ def _guarded(pack: Pack) -> Pack:
                     "itself, which JSON data cannot do"
                 )
             wrong = _wrong_type(name, result)
+            if wrong is None and name == "new_id":
+                wrong = _bad_id(result, args[0])
             if wrong is not None:
                 raise PackError(f"{pack.root / MODULES[name]}: {name}() returned {wrong}")
             try:
@@ -565,6 +571,21 @@ def _wrong_type(name: str, result: object) -> str | None:
                 return f"a path of type {kind(path)}, not a string"
             if not isinstance(text, str):
                 return f"a text of type {kind(text)} for {path!r}, not a string"
+    return None
+
+
+def _bad_id(rid: str, graph: dict) -> str | None:
+    """-> what is wrong with the id that new_id returned for `graph`, or None.
+
+    A correct new_id gives an id that no record of `graph` has, whatever the
+    task, so an empty id and an id in use are defects only the pack can
+    cause. `graph` is the caller's graph, the one the new record joins, not
+    the copy that new_id got and may have changed.
+    """
+    if rid == "":
+        return "an empty id"
+    if any(r["id"] == rid for r in graph["records"]):
+        return f"{rid!r}, an id the graph already has"
     return None
 
 

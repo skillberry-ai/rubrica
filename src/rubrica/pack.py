@@ -53,8 +53,9 @@ class PackError(UsageError):
 
     calibrate raises it for a pack function that returns a value that holds
     itself, one that cannot be copied for any reason but its depth, or one of
-    a type the function's contract does not allow: no task file can cause
-    them, so each is a pack error too.
+    a type the function's contract does not allow, and for a new_id that
+    returns an empty id or an id in use: no correct pack returns them, for
+    any task, so each is a pack error too.
     """
 
 

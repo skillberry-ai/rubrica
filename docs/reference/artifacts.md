@@ -1242,9 +1242,10 @@ keys and values are strings; and `new_id` a string. A result of another type
 is a `PackError` that names the module and the type, and `calibrate` exits 2
 with no verdict: a `new_id` that returns a list gives
 `<pack>/render_output.py: new_id() returned a value of type list, not an id
-(a string)`. A correct pack never returns one, whatever the task. What a
-graph of the right type holds is the verifier's to check, and a graph it
-refuses is a finding, as said below. A returned value that cannot be copied
+(a string)`. A correct pack never returns one, whatever the task. Nor does a
+correct `new_id` return an empty id or an id the graph already has, so each
+of those is a `PackError` too. What a graph of the right type holds is the
+verifier's to check, as said below. A returned value that cannot be copied
 is a `PackError` too: a `parse` that puts a generator in a record's fields
 gives `<pack>/parse_output.py: parse() returned a value that could not be
 copied: TypeError: ...`. JSON data holds no such value, so only the pack's
@@ -1298,14 +1299,22 @@ cannot hang the command.
 
 `calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
 a pack function returns a value that contains itself, such as a list inside
-itself, a value that cannot be copied for any reason but its depth, or a
-value of a type the function's contract does not allow, as said above. The
-error names the module that defines the function. JSON data has no cycles
-and no value that cannot be copied, and a correct pack returns the right
-types for any task, so only the pack's code can cause one, and no repair of
-the task can fix it. The rule is the same for every defect of the pack: one
-that only the pack can cause is a 2, and one that a task file can also cause
-is a finding.
+itself, a value that cannot be copied for any reason but its depth, a value
+of a type the function's contract does not allow, or, from `new_id`, an
+empty id or an id the graph already has, as said above. The error names the
+module that defines the function.
+
+The line between a pack error and a finding goes by what a correct pack can
+do, whatever the task. A correct pack never returns any of the values above,
+so each is a defect of the pack's code, exit 2, and no repair of the task
+can fix it. A correct `parse` or `echo` can return a graph that the verifier
+refuses, when the task's data makes it so: a correct `echo` that copies a
+`NaN` from `seed.json` into a field returns one. So a graph of the right
+type that the verifier refuses is a finding, exit 1, whatever it holds, an
+empty `{}` included. So is a value nested too deeply to copy, since a seed
+nested too deeply can cause one, and so is a pack function that raises: a
+correct `render` can raise on a value that a probe wrote, as one that writes
+a number field with `int()` did on a string.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -1400,13 +1409,12 @@ an argument other than the seed, names `reference_a.json` or
 `echo` graph that the verifier refuses is checked before it is rendered.
 Each problem is a finding against `task.json`, as for every probe that
 cannot be built, and its message names the pack's echo in `render_echo.py`
-and the verifier's problem. It is a finding, not a pack error, because the
-seed can cause it too: the seed's reader takes `NaN`, and a correct echo
-that copies a seed value into a field then returns a graph the verifier
-refuses. A skipped probe is not a finding. When `reference_a` does not come
-back through the pack, `mute`, `fabricate` and every `wrong_<id>` are not
-built. They add no finding of their own, because `reference_a`'s finding
-already says why.
+and the verifier's problem. It is a finding, not a pack error, for the
+reason given under [The target pack](#the-target-pack): a correct echo can
+return such a graph from a `NaN` in the seed. A skipped probe is not a
+finding. When `reference_a` does not come back through the pack, `mute`,
+`fabricate` and every `wrong_<id>` are not built. They add no finding of
+their own, because `reference_a`'s finding already says why.
 
 **A task needs forbidden assertions whose weights can pull `fabricate` down
 to its limit.** Without them, `fabricate` is `reference_a` itself, and it

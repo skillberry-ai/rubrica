@@ -1161,6 +1161,57 @@ def test_a_pack_result_of_a_type_its_contract_does_not_allow_is_2(
     assert not (d / "calibration.json").exists()
 
 
+# new_id results of the right type that no correct new_id gives, whatever the
+# task: the expression it returns, and what the error says it returned. i1 is
+# in every graph that new_id gets here.
+_BAD_IDS = [
+    ("''", "an empty id"),
+    ("'i1'", "'i1', an id the graph already has"),
+]
+
+
+@pytest.mark.parametrize(("value", "said"), _BAD_IDS)
+def test_a_new_id_that_gives_an_empty_id_or_one_in_use_is_2(tmp_path, capsys, value, said):
+    """A correct new_id gives an id that no record of the graph has, so either is a pack error.
+
+    Measured before: exit 1, with a finding against task.json, "fabricate:
+    f1 cannot be made true: the edit does not make it hold after the round
+    trip" for the empty id, and "the pack's new_id gave 'i1', an id the graph
+    already has" for i1.
+    """
+    name, head = _HEADS["new_id"]
+    pack = _edited_pack(tmp_path, name, head, f"{head}    return {value}\n")
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert _lines(captured.err) == [f"error: {pack.root / name}: new_id() returned {said}"]
+    assert "Traceback" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+@pytest.mark.parametrize("function", ["parse", "echo"])
+def test_an_empty_graph_from_parse_or_echo_stays_a_finding(tmp_path, capsys, function):
+    """A graph the verifier refuses is a finding, an empty dict included.
+
+    The line goes by what a correct pack can do: a correct parse or echo can
+    return a graph the verifier refuses from task data, as the echo does for
+    a NaN in seed.json (test_an_echo_graph_refused_for_a_seed_value_is_a_finding_on_task_json).
+    A pin: this was exit 1 before the type check, and it stays so.
+    """
+    name, head = _HEADS[function]
+    pack = _edited_pack(tmp_path, name, head, f"{head}    return {{}}\n")
+    d = _task_dir(tmp_path)
+    code = _run(pack.root, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    lines = _lines(captured.out)
+    assert lines
+    assert all("returned a graph the verifier refuses: " in line for line in lines), lines
+    assert validate_artifact(d / "calibration.json", "calibration") == []
+
+
 @pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
 @pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
 def test_a_pack_file_that_is_not_a_regular_file_is_2(tmp_path, capsys, make, name):
