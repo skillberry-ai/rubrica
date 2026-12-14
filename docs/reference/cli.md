@@ -351,7 +351,8 @@ task yet.
 | A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. A file nested too deeply for the JSON reader does not parse. |
 | `task.json` or a reference that parses but holds a value nested too deeply for the verifier to check | 1, naming the file. A verdict is written, and it has no probes. |
 | `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
-| A schema in the schema directory that is missing, nested too deeply to read, or has a `$ref` that cannot be resolved | 2, naming the schema directory. |
+| The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
+| A schema in the schema directory nested too deeply to read, other than `manifest-0.1.json`, `catalogue-0.1.json` and `triage-0.1.json` (those three are read first, to build the command line) | 2, naming the schema directory. |
 | A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
 | A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |

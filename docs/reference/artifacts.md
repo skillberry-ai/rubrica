@@ -1316,12 +1316,12 @@ and it holds each score to a fixed threshold. Its keys:
 - `ok`: true exactly when the gate has no findings.
 
 When the verifier refuses the task or either reference, the verdict has no
-probes and no checks, and `ok` is false. So it has when one of them holds a
-value nested too deeply for the verifier to check. Every probe is scored
-with the task, and the verifier cannot score a reference it refuses.
-`mute`, `fabricate` and each `wrong_<id>` are built from `reference_a`.
-`empty` and `echo` are built from no reference, but they are not scored on
-their own either. The task fails in each case.
+probes and no checks, and `ok` is false. The verdict is the same when one of
+them holds a value nested too deeply for the verifier to check. Every probe
+is scored with the task, and the verifier cannot score a reference it
+refuses. `mute`, `fabricate` and each `wrong_<id>` are built from
+`reference_a`. `empty` and `echo` are built from no reference, but they are
+not scored on their own either. The task fails in each case.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and in no `validate.STAGE_ARTIFACTS`
 entry,** because no stage writes it yet. So `validate_artifact(path,

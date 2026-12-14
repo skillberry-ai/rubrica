@@ -63,11 +63,12 @@ def calibrate(
 
     `references` maps "reference_a" and "reference_b" to record graphs. When
     the verifier refuses the task, or either reference, the verdict has no
-    probes, and so it has when one holds a value nested too deeply for the
-    verifier to check. Every probe is scored with the task, the verifier cannot score a
-    reference it refuses, and mute, fabricate and each wrong probe are built
-    from reference_a. empty and echo are built from no reference, and they
-    are not scored on their own either: the task fails in any case.
+    probes. It has no probes either when one of them holds a value nested too
+    deeply for the verifier to check. Every probe is scored with the task, the
+    verifier cannot score a reference it refuses, and mute, fabricate and each
+    wrong probe are built from reference_a. empty and echo are built from no
+    reference, and they are not scored on their own either: the task fails in
+    any case.
     """
     verdict = {
         "schema_version": SCHEMA_VERSION,
@@ -175,8 +176,14 @@ class _Gate:
         # pack call returns, but the probes copy and walk the graph again, some
         # of it deeper in the stack, so a value the guard's copy took can still
         # reach Python's recursion limit there. round_trip's own copy of a
-        # reference is not guarded either, and for a reference probe it is the
-        # only copy outside the guard, so there `blame` is the right file.
+        # reference is not guarded either. The finding goes against `blame`, as
+        # a refused parse does in _build, so in a reference probe it names the
+        # reference's file. That is the right file for a reference nested too
+        # deeply. It is not when the pack's parse returns a cycle, such as a
+        # list that holds itself: the guard's copy copies the cycle, the walk
+        # in _build's graph_problems reaches the limit, and in the two
+        # reference probes the pack's bug is filed against reference_a.json
+        # and reference_b.json (measured).
         # Measured before this catch: a parse result nested one level short of
         # what the guard refuses, and a reference nested 700 deep, were each an
         # [internal] line, a traceback and no verdict. The try holds every step
