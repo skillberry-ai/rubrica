@@ -494,6 +494,56 @@ def test_a_forbidden_distinct_values_over_a_number_field_builds_fabricate(tmp_pa
     assert fabricate["held_forbidden"] == ["f1", "f2"]
 
 
+# For each selector part on the field that a forbidden distinct_values f2 writes:
+# the selector, the field, the field's value in every item of both references
+# (so f2 is false on them), and the task's vocabulary. The vocabulary offers a
+# value the selector excludes first, as in the review's example for `where`.
+_SELECTED_BY_ITS_OWN_FIELD = {
+    "where": (
+        {"where": {"area": ["north", "south"]}},
+        "area",
+        {"area": "west"},
+        {"item": {"area": ["docs", "west"]}},
+    ),
+    "not_where": (
+        {"not_where": {"area": ["docs"]}},
+        "area",
+        {"area": "west"},
+        {"item": {"area": ["docs", "west"]}},
+    ),
+    "has": ({"has": {"tags": ["x"]}}, "tags", {"tags": ["x"]}, {"item": {"tags": ["x", "y"]}}),
+    "lacks": ({"lacks": {"tags": ["x"]}}, "tags", {"tags": ["y"]}, {"item": {"tags": ["x", "y"]}}),
+}
+
+
+@pytest.mark.parametrize("part", list(_SELECTED_BY_ITS_OWN_FIELD))
+def test_a_forbidden_distinct_values_keeps_its_records_inside_its_own_selector(
+    toy_pack, tmp_path, part
+):
+    """f2 writes the field its own selector filters on, so it writes only values the selector keeps.
+
+    Measured before: the first values offered were the vocabulary's, and a
+    record that got one the selector excludes was no longer selected, so the
+    correct task got "fabricate: f2 cannot be made true". With `where`, the
+    selector's own north and south now come first. With `not_where`, docs is
+    never written. With `has` and `lacks` on the list field tags, a value is
+    a list, and it holds x or lacks it as the selector asks.
+    """
+    select, field, fields, vocabulary = _SELECTED_BY_ITS_OWN_FIELD[part]
+    references = _references()
+    for g in references.values():
+        for record in g["records"]:
+            if record["type"] == "item":
+                record["fields"].update(copy.deepcopy(fields))
+    f2 = fact("f2", kind="distinct_values", select=select, field=field, min=2)
+    t = task((R1, R2), (F1, f2), vocabulary=vocabulary)
+    verdict, findings = _calibrate(toy_pack, tmp_path, t=t, references=references)
+    assert findings == []
+    fabricate = _probe(verdict, "fabricate")
+    assert fabricate["built"] is True
+    assert fabricate["held_forbidden"] == ["f1", "f2"]
+
+
 def _render_raises(test, says):
     """(old, new) for _edited_pack: the toy renderer raises on an item where `test` is true."""
     return (

@@ -448,6 +448,26 @@ def test_distinct_values_makes_up_a_one_item_list_for_a_list_field(toy_pack):
     assert _distinct(numbers, "item", "tags", 4, ctx) == [[1], [2, 5], [6], [7]]
 
 
+def test_distinct_values_gives_only_values_its_own_selector_keeps(toy_pack):
+    """With a `where` on the field, its own values come first, and none is made up.
+
+    So fewer come back when the `where` lists fewer than `min`, and satisfy's
+    check then says why. A vocabulary value for a list field comes as a list
+    of one item. A selector that both has and lacks x keeps no value, and the
+    search for one ends.
+    """
+    ctx = _ctx(toy_pack, vocabulary={"item": {"area": ["docs", "west"], "tags": ["x", "y"]}})
+    g = _graph(_item("i1", area="west", tags=["y"]))
+    north_or_south = {"where": {"area": ["north", "south"]}}
+    assert _distinct(g, "item", "area", 3, ctx, north_or_south) == ["north", "south"]
+    assert _distinct(g, "item", "tags", 2, ctx) == [["x"], ["y"]]
+    lacks_x = {"lacks": {"tags": ["x"]}}
+    assert _distinct(g, "item", "tags", 2, ctx, lacks_x) == [["y"], [f"{SENTINEL}-1"]]
+    has_x = {"has": {"tags": ["x"]}}
+    assert _distinct(g, "item", "tags", 2, ctx, has_x) == [["x"], ["x", f"{SENTINEL}-1"]]
+    assert _distinct(g, "item", "tags", 2, ctx, {**has_x, **lacks_x}) == []
+
+
 def test_differ_is_a_probe_error(toy_pack):
     g = _graph(_item("i1"))
     a = fact("f1", kind="differ", a=BUILD, b=STUDY)

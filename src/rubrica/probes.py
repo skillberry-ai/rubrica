@@ -279,33 +279,98 @@ def _offered(rtype: str, field: str, ctx: Context) -> list:
     return found
 
 
-def _distinct(graph: dict, rtype: str, field: str, need: int, ctx: Context) -> list:
-    """-> `need` values for `field`, none null and no two the same, compared with va.same.
+def _distinct(
+    graph: dict, rtype: str, field: str, need: int, ctx: Context, selector: dict | None = None
+) -> list:
+    """-> up to `need` values for `field`, none null and no two the same, compared with va.same.
 
-    In order: _offered's values; then each value that a `rtype` record of
-    `graph` carries in `field`, in graph order; then made-up values from
-    _made_up, in the shape of the values found so far. A value already given
-    is skipped. The graph's values are taken as they are, never unwrapped as a
-    grounded literal, since that is how the verifier compares them.
+    Each value is one that `selector` keeps (_keeps), so a record that gets it
+    is still selected when `selector` filters on `field` itself. In order:
+    the values the selector allows, when it names them (the `where` values
+    for `field`, or the list of its `has` values); _offered's values; each
+    value that a `rtype` record of `graph` carries in `field`, in graph order;
+    then made-up values from _made_up, in the shape of the values found so
+    far. A made-up value for a `has` field starts with the `has` values. With
+    a `where` on `field` no value is made up, since none would be kept. A
+    value already given is skipped. The graph's values are taken as they are,
+    never unwrapped as a grounded literal, since that is how the verifier
+    compares them.
+
+    For a field in `list_fields`, an offered value, which the vocabulary or
+    the enum lists as one item, is offered as a list of that one item, the
+    field's shape. A pack can read a bare value back as a list: the toy pack
+    does, so a value the selector kept before the round trip could be one it
+    excludes after it.
+
+    Measured before the selector was asked: with a `where` of north and
+    south on area and a vocabulary of docs and west, the records got docs
+    and west, the selector no longer picked them, and fabricate could not be
+    built for a correct task. The same held for a `not_where` on the field,
+    and for `has` and `lacks` on a list field.
+
+    Fewer than `need` come back only when the selector keeps fewer values,
+    for example a `where` that lists fewer. A made-up value can be refused
+    only by a value found earlier or by a value the selector excludes, so at
+    most that many more are tried: then a selector that keeps none (one that
+    both has and lacks a value) gives no more.
     """
-    found = _offered(rtype, field, ctx)
-    carried = (r["fields"].get(field) for r in graph["records"] if r["type"] == rtype)
-    for value in carried:
-        if len(found) >= need:
-            break
-        if value is not None and not any(va.same(value, seen) for seen in found):
-            found.append(value)
-    lists = ctx.target["artifact_types"][rtype].get("list_fields", [])
-    made_up = _made_up(list(found), field in lists)
-    while len(found) < need:
-        value = next(made_up)
-        if not any(va.same(value, seen) for seen in found):
-            found.append(value)
-    return found[:need]
+    selector = selector or {}
+    listed = field in ctx.target["artifact_types"][rtype].get("list_fields", [])
+    where = selector.get("where", {})
+    has = [va.literal(v) for v in selector.get("has", {}).get(field, [])]
+    first = [va.literal(v) for v in _listed(where[field])] if field in where else []
+    if has:
+        first.append(has)
+    offered = [[v] if listed else v for v in _offered(rtype, field, ctx)]
+    carried = [r["fields"].get(field) for r in graph["records"] if r["type"] == rtype]
+    found: list = []
+
+    def take(values: Iterable) -> None:
+        for value in values:
+            if len(found) >= need:
+                return
+            if (
+                value is not None
+                and not any(va.same(value, seen) for seen in found)
+                and _keeps(selector, rtype, field, value)
+            ):
+                found.append(value)
+
+    take(itertools.chain(first, offered, carried))
+    if field not in where and len(found) < need:
+        if has:
+            items = [v for value in found for v in (value if isinstance(value, list) else [value])]
+            made_up = ([*has, item] for item in _made_up(items, False))
+        else:
+            made_up = _made_up(list(found), listed)
+        refusals = len(found) + sum(
+            len(_listed(selector.get(part, {}).get(field, []))) for part in ("not_where", "lacks")
+        )
+        take(itertools.islice(made_up, need - len(found) + refusals))
+    return found
+
+
+def _keeps(selector: dict, rtype: str, field: str, value: object) -> bool:
+    """-> whether the parts of `selector` on `field` pick a `rtype` record whose `field` is `value`.
+
+    The verifier's own select decides, on a graph of that one record, so the
+    rule is the one the probe's check applies. The selector's other parts are
+    left out: a value written to `field` changes none of them.
+    """
+    parts = {
+        part: {field: selector[part][field]}
+        for part in ("where", "not_where", "has", "lacks")
+        if field in selector.get(part, {})
+    }
+    record = {"type": rtype, "id": "candidate", "fields": {field: value}, "file": ""}
+    one = va.Graph({"records": [record], "edges": []})
+    return bool(va.select(one, {"type": rtype, **parts}, rtype))
 
 
 def _made_up(present: list, listed: bool) -> Iterator:
-    """-> new values without end, each unlike the others and unlike each value in `present`.
+    """-> made-up values without end, no two the same. A number is unlike each value in `present`.
+
+    A string can match a value in `present`, and the caller skips it then.
 
     A made-up value takes the shape of the values present, so that a render
     that converts the field can write it. For a field in `list_fields`
@@ -689,14 +754,17 @@ def _reach_from(graph: dict, source: str, targets: list[str], a: dict, ctx: Cont
 def _satisfy_distinct_values(base: dict, a: dict, ctx: Context) -> dict:
     """The first `min` selected records each get a different value from _distinct.
 
-    A made-up value in a vocabulary or enum field costs validity. That is
-    allowed, as for PROBE_VALUE: the verdict records each probe's validity.
-    With the listed values alone, a field that lists fewer than `min` (a
-    free-text field, or a short vocabulary) left fabricate unbuildable, and a
-    correct task failed the gate.
+    _distinct is given the selector, so each value is one the selector keeps,
+    and a record that gets it is still selected. A made-up value in a
+    vocabulary or enum field costs validity. That is allowed, as for
+    PROBE_VALUE: the verdict records each probe's validity. With the listed
+    values alone, a field that lists fewer than `min` (a free-text field, or
+    a short vocabulary) left fabricate unbuildable, and a correct task failed
+    the gate.
     """
     select, field, low = a["select"], a["field"], a["min"]
-    values = _distinct(base, select.get("type", ctx.target["main_type"]), field, low, ctx)
+    rtype = select.get("type", ctx.target["main_type"])
+    values = _distinct(base, rtype, field, low, ctx, select)
     grown = copy.deepcopy(base)
     for _ in range(low - len(_selected(grown, select, ctx))):
         _conjure(grown, select, ctx)
