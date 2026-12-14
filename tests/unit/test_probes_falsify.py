@@ -596,12 +596,56 @@ def test_other_values_take_one_value_from_each_source(toy_pack):
     ctx = _ctx(toy_pack)
     assert _other_values("item", "area", ["north"], ctx) == ["south", SENTINEL]
     assert _other_values("item", "kind", ["build"], ctx) == ["study", SENTINEL]
-    assert _other_values("item", "area", ["north", "south", "docs", SENTINEL], ctx) == []
+    # The made-up value is never one of `excluded`: with the sentinel there, the next one comes.
+    every_area = ["north", "south", "docs", SENTINEL]
+    assert _other_values("item", "area", every_area, ctx) == [f"{SENTINEL}-1"]
     # A value two sources both offer is offered once.
     target = copy.deepcopy(toy_pack.target)
     target["artifact_types"]["item"]["enums"]["area"] = ["south", "west"]
     both = Context(target=target, task=ctx.task, seed=SEED, pack=toy_pack)
     assert _other_values("item", "area", ["north"], both) == ["south", SENTINEL]
+
+
+def test_other_values_make_up_a_value_in_the_shape_of_the_values_present(toy_pack):
+    """The made-up value follows _distinct's rule, over the excluded values and the graph's.
+
+    A number past the largest when they are all numbers, an int when all are
+    ints, and a list of one item for a field in list_fields. It is none of
+    the values present, so a string that a record carries is skipped for the
+    next one. Measured before: it was always the string rubrica-probe-value,
+    so a render that converts a numeric field raised on it, and for a list
+    field a bare string replaced the list.
+    """
+    ctx = _ctx(toy_pack, vocabulary={})
+    sizes = _graph(_item("i1", size=1), _item("i2", size=7))
+    made = _other_values("item", "size", [1, 2], ctx, sizes)
+    assert made == [8]
+    assert type(made[0]) is int
+    assert _other_values("item", "size", [2], ctx, _graph(_item("i1", size=1.5))) == [3.0]
+    tags = _graph(_item("i1", tags=["x"]), _item("i2", tags=["y"]))
+    assert _other_values("item", "tags", ["x"], ctx, tags) == [[SENTINEL]]
+    numbered = _graph(_item("i1", tags=[1]), _item("i2", tags=[2, 5]))
+    assert _other_values("item", "tags", [[1]], ctx, numbered) == [[6]]
+    # A vocabulary value for a list field is offered as a list of one item too.
+    words = _ctx(toy_pack, vocabulary={"item": {"tags": ["x", "z"]}})
+    assert _other_values("item", "tags", [["x"]], words, tags) == [["z"], [SENTINEL]]
+    taken = _graph(_item("i1", area=SENTINEL))
+    assert _other_values("item", "area", ["north"], ctx, taken) == [f"{SENTINEL}-1"]
+
+
+def test_every_over_a_list_field_writes_a_list(tmp_path):
+    """This pack's render joins a list field's items and never wraps a bare value, as many do.
+
+    Measured before: the edit wrote the bare string rubrica-probe-value, the
+    render joined its letters, and the parse read back a list of letters.
+    """
+    old = "            values = value if isinstance(value, list) else [value]\n"
+    pack = _edited_pack(tmp_path, "render_output.py", old, "            values = value\n")
+    g = _graph(_item("i1", tags=["x"]), _item("i2", tags=["x"]))
+    a = fact("r1", kind="every", select={}, field="tags", any_of=[["x"]])
+    out = _falsify(g, a, _ctx(pack, a, vocabulary={}))
+    assert _fields(out, "i1")["tags"] == [SENTINEL]
+    assert _fields(out, "i2")["tags"] == ["x"]
 
 
 def test_falsify_is_deterministic(toy_pack):

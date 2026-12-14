@@ -2831,17 +2831,22 @@ and every parse, and one gate run makes many of each. Reasoned, not measured.
 
 When a probe changes a field to a value outside a given set, it can offer up
 to three values: the first such value in the task's vocabulary for that field,
-the first in the target's enum for it, and `rubrica-probe-value`
-(`probes.PROBE_VALUE`). That last value is in no vocabulary and no enum, so a
-record that carries it in a vocabulary or enum field costs a validity penalty.
-The probe then scores low partly for a reason other than the assertion it
-tests. A method that keeps only one value takes the first one offered. A
-method that compares the candidates keeps the one that scores highest, and the
-sentinel can win there, penalty and all. Measured on the toy task: to make
-`r3` false, `wrong_r3` could write the listed area `docs`, but that would make
-the forbidden `f1` hold. So it writes the sentinel into `area`, and its
-validity is 0.9 (`test_each_probe_records_its_validity` in
-`tests/unit/test_calibrate.py`).
+the first in the target's enum for it, and a made-up value. The made-up value
+takes the shape of the values present, the ones to avoid and the ones the
+plan's records carry in the field: a number past the largest one for a field
+whose values are all numbers, a list of one item for a field in `list_fields`,
+and otherwise `rubrica-probe-value` (`probes.PROBE_VALUE`), or
+`rubrica-probe-value-1` and on when that one is present. For a field in
+`list_fields` the listed values come as lists of one item too. A made-up value
+is in no vocabulary and no enum, so a record that carries it in a vocabulary
+or enum field costs a validity penalty. The probe then scores low partly for a
+reason other than the assertion it tests. A method that keeps only one value
+takes the first one offered. A method that compares the candidates keeps the
+one that scores highest, and the sentinel can win there, penalty and all.
+Measured on the toy task: to make `r3` false, `wrong_r3` could write the
+listed area `docs`, but that would make the forbidden `f1` hold. So it writes
+the sentinel into `area`, and its validity is 0.9
+(`test_each_probe_records_its_validity` in `tests/unit/test_calibrate.py`).
 
 `fabricate` can make up values too. To make a forbidden `distinct_values`
 true, it gives the first `min` selected records different values, each one

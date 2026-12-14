@@ -494,6 +494,26 @@ def test_a_forbidden_distinct_values_over_a_number_field_builds_fabricate(tmp_pa
     assert fabricate["held_forbidden"] == ["f1", "f2"]
 
 
+def test_a_required_every_over_a_number_field_builds_its_wrong_probe(tmp_path):
+    """r4: every item's size is 1 or 2. wrong_r4 writes a size that is neither, as a number.
+
+    Measured before: the value written was the text rubrica-probe-value, and
+    this pack's int() raised on it, so the correct task got "wrong_r4: the
+    pack's render raised ValueError".
+    """
+    references = _references()
+    for g in references.values():
+        for n, record in enumerate(r for r in g["records"] if r["type"] == "item"):
+            record["fields"]["size"] = 1 + n % 2
+    r4 = fact("r4", kind="every", select={}, field="size", any_of=[1, 2])
+    t = _task(required=(R1, R2, R3, r4))
+    verdict, findings = _calibrate(_sized_pack(tmp_path), tmp_path, t=t, references=references)
+    assert findings == []
+    wrong = _probe(verdict, "wrong_r4")
+    assert wrong["built"] is True
+    assert wrong["failed_required"] == ["r4"]
+
+
 # For each selector part on the field that a forbidden distinct_values f2 writes:
 # the selector, the field, the field's value in every item of both references
 # (so f2 is false on them), and the task's vocabulary. The vocabulary offers a

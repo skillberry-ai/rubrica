@@ -45,12 +45,13 @@ from rubrica.pack import Pack
 from rubrica.suite import verify_artifacts as va
 
 # The value an edit writes when neither the task's vocabulary nor the target's
-# enums offers one outside the values to avoid. Neither lists it, so a record
-# that carries it in a vocabulary or enum field costs a penalty, and _best
-# prefers a listed value whenever one is offered. An edit that needs several
-# new values, all different, makes them up in the shape of the field's values
-# (_made_up): numbers for a field of numbers, a one-item list for a list field,
-# and otherwise PROBE_VALUE-1, PROBE_VALUE-2, ...
+# enums offers one outside the values to avoid, and the field's values are not
+# all numbers. Neither lists it, so a record that carries it in a vocabulary or
+# enum field costs a penalty, and _best prefers a listed value whenever one is
+# offered. A made-up value takes the shape of the field's values (_made_up):
+# numbers for a field of numbers, a one-item list for a list field, and
+# otherwise PROBE_VALUE (_other_values, one value) or PROBE_VALUE-1,
+# PROBE_VALUE-2, ... (_distinct, several, all different).
 PROBE_VALUE = "rubrica-probe-value"
 
 
@@ -212,7 +213,7 @@ def _conjure(graph: dict, selector: dict, ctx: Context) -> str:
         _remove(fields, field, values)
     for field, want in selector.get("not_where", {}).items():
         if va.one_of(fields.get(field), _listed(want)):
-            others = _other_values(rtype, field, _listed(want), ctx)
+            others = _other_values(rtype, field, _listed(want), ctx, graph)
             if others:
                 fields[field] = others[0]
     by = selector.get("reached_by")
@@ -240,25 +241,50 @@ def _with_new_record(graph: dict, selector: dict, ctx: Context) -> dict:
     return out
 
 
-def _other_values(rtype: str, field: str, excluded: list, ctx: Context) -> list:
+def _other_values(
+    rtype: str, field: str, excluded: list, ctx: Context, graph: dict | None = None
+) -> list:
     """-> up to three values for `field` that are none of `excluded`, compared with va.same.
 
     In order: the first such value in the task's vocabulary for the field, the
-    first in the target's enum for it, and PROBE_VALUE. A source with no such
-    value adds nothing, and a value an earlier source gave is not given twice.
+    first in the target's enum for it, and a made-up value. A source with no
+    such value adds nothing, and a value an earlier source gave is not given
+    twice. For a field in `list_fields`, each value is a list of one item,
+    the field's shape, as in _distinct.
+
+    The made-up value follows _made_up's rule over the values present: the
+    values in `excluded` and the values that `rtype` records of `graph` carry
+    in `field`. So it is a number past the largest when they are all numbers,
+    an int when all are ints, and a list of one item for a list field. A
+    string is PROBE_VALUE, or PROBE_VALUE-1, PROBE_VALUE-2, ... when that
+    one is present. It is none of the values present, and none of the values
+    the other sources gave. Measured before: it was always the string
+    PROBE_VALUE, so a render that converts a numeric field raised on it, and
+    a render that joins a list field's items wrote the letters of the string.
     """
+    listed = field in ctx.target["artifact_types"][rtype].get("list_fields", [])
     sources = (
         ctx.task.get("vocabulary", {}).get(rtype, {}).get(field, []),
         ctx.target["artifact_types"][rtype].get("enums", {}).get(field, []),
-        [PROBE_VALUE],
     )
     found = []
     for values in sources:
         for value in (va.literal(v) for v in values):
+            value = [value] if listed else value
             if not va.one_of(value, excluded):
                 if not any(va.same(value, seen) for seen in found):
                     found.append(value)
                 break
+    records = [] if graph is None else graph["records"]
+    carried = [r["fields"].get(field) for r in records if r["type"] == rtype]
+    present = [v for v in (*(va.literal(v) for v in excluded), *carried) if v is not None]
+    strings = itertools.chain([PROBE_VALUE], _probe_values())
+    taken = [*present, *found]
+    # Each made-up value is new, so at most one per value taken is refused.
+    for value in itertools.islice(_made_up(present, listed, strings), len(taken) + 1):
+        if not any(va.same(value, seen) for seen in taken):
+            found.append(value)
+            break
     return found
 
 
@@ -367,7 +393,7 @@ def _keeps(selector: dict, rtype: str, field: str, value: object) -> bool:
     return bool(va.select(one, {"type": rtype, **parts}, rtype))
 
 
-def _made_up(present: list, listed: bool) -> Iterator:
+def _made_up(present: list, listed: bool, strings: Iterator[str] | None = None) -> Iterator:
     """-> made-up values without end, no two the same. A number is unlike each value in `present`.
 
     A string can match a value in `present`, and the caller skips it then.
@@ -377,19 +403,20 @@ def _made_up(present: list, listed: bool) -> Iterator:
     (`listed`) it is a list of one item, and the item follows the rule below
     for the items present. When every value present is a number, it is a
     number past the largest (_past), and an int when all of them are ints.
-    Otherwise, and when no value is present, it is PROBE_VALUE-1,
-    PROBE_VALUE-2 and so on. A boolean is not a number here, as in va.same.
+    Otherwise, and when no value is present, it is `strings`, or
+    PROBE_VALUE-1, PROBE_VALUE-2 and so on when that is None. A boolean is
+    not a number here, as in va.same.
     Measured before: the values were always strings, so for a numeric field a
     render that converts the value raised, and for a list field a bare string
     replaced the list.
     """
     if listed:
         items = [v for value in present for v in (value if isinstance(value, list) else [value])]
-        return ([item] for item in _made_up(items, False))
+        return ([item] for item in _made_up(items, False, strings))
     numbers = [v for v in present if isinstance(v, int | float) and not isinstance(v, bool)]
     if present and len(numbers) == len(present):
         return _past(max(numbers), all(isinstance(v, int) for v in numbers))
-    return _probe_values()
+    return _probe_values() if strings is None else strings
 
 
 def _past(top: float, whole: bool) -> Iterator:
@@ -430,7 +457,7 @@ def _deselections(graph: dict, rid: str, selector: dict, ctx: Context) -> list[d
     for field, values in selector.get("lacks", {}).items():
         out.append(_changed(graph, [rid], partial(_add, field=field, values=values[:1])))
     for field, want in selector.get("where", {}).items():
-        others = _other_values(rtype, field, _listed(want), ctx)
+        others = _other_values(rtype, field, _listed(want), ctx, graph)
         out += [_changed(graph, [rid], partial(_put, field=field, value=v)) for v in others]
     for field, want in selector.get("not_where", {}).items():
         value = va.literal(_listed(want)[0])
@@ -521,7 +548,7 @@ def _falsify_count(base: dict, a: dict, ctx: Context) -> list[dict]:
 def _falsify_every(base: dict, a: dict, ctx: Context) -> list[dict]:
     ids = _selected(base, a["select"], ctx)
     rtype = a["select"].get("type", ctx.target["main_type"])
-    values = _other_values(rtype, a["field"], a["any_of"], ctx)
+    values = _other_values(rtype, a["field"], a["any_of"], ctx, base)
     put = [partial(_put, field=a["field"], value=v) for v in values]
     if a.get("quantifier", "every") == "every":
         return [_changed(base, [rid], change) for rid in ids for change in put]
