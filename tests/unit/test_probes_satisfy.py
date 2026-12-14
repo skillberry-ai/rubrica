@@ -14,7 +14,7 @@ import dataclasses
 
 import pytest
 
-from rubrica.probes import Context, ProbeError, mute, round_trip, satisfy
+from rubrica.probes import Context, ProbeError, _distinct, mute, round_trip, satisfy
 from rubrica.suite import verify_artifacts as va
 from tests.artifact_graphs import fact, rec
 from tests.unit.test_probes_falsify import (
@@ -411,6 +411,41 @@ def test_distinct_values_makes_up_values_past_the_listed_and_the_graph_s_own(toy
     out = _satisfy(g, a, ctx)
     areas = [_fields(out, rid)["area"] for rid in _ids(out)]
     assert areas == ["north", f"{SENTINEL}-1", f"{SENTINEL}-2"]
+
+
+def test_distinct_values_makes_up_numbers_past_the_largest_for_a_field_of_numbers(toy_pack):
+    """A made-up value takes the shape of the values present, so a render that converts it can.
+
+    Ints give ints, and a float among them gives floats. Measured before: the
+    made-up values were always strings, rubrica-probe-value-1 and on, so a
+    render that converts a numeric field raised on them. A field whose values
+    are not all numbers still gets strings, and a boolean is not a number.
+    """
+    ctx = _ctx(toy_pack)
+    ints = _graph(_item("i1", size=1), _item("i2", size=7), _item("i3"))
+    made = _distinct(ints, "item", "size", 4, ctx)
+    assert made == [1, 7, 8, 9]
+    assert [type(v) for v in made] == [int] * 4
+    floats = _graph(_item("i1", size=1.5), _item("i2", size=2))
+    made = _distinct(floats, "item", "size", 3, ctx)
+    assert made == [1.5, 2, 3.0]
+    assert type(made[2]) is float
+    flags = _graph(_item("i1", flag=True), _item("i2", flag=0))
+    assert _distinct(flags, "item", "flag", 3, ctx) == [True, 0, f"{SENTINEL}-1"]
+
+
+def test_distinct_values_makes_up_a_one_item_list_for_a_list_field(toy_pack):
+    """tags is in the toy target's list_fields, so a made-up value for it is a list.
+
+    Its one item follows the rule for the items present: a number past the
+    largest when they are all numbers, else a string. Measured before: a bare
+    string, which replaced the list in the record.
+    """
+    ctx = _ctx(toy_pack)
+    words = _graph(_item("i1", tags=["a"]), _item("i2", tags=["b", "c"]), _item("i3"))
+    assert _distinct(words, "item", "tags", 3, ctx) == [["a"], ["b", "c"], [f"{SENTINEL}-1"]]
+    numbers = _graph(_item("i1", tags=[1]), _item("i2", tags=[2, 5]))
+    assert _distinct(numbers, "item", "tags", 4, ctx) == [[1], [2, 5], [6], [7]]
 
 
 def test_differ_is_a_probe_error(toy_pack):

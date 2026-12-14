@@ -441,6 +441,59 @@ def test_a_forbidden_distinct_values_with_too_few_listed_values_is_made_true(toy
     assert fabricate["validity"] == 0.9
 
 
+def _sized_pack(tmp_path):
+    """A copy of the toy pack that writes an item's `size` with int(), and reads it back as an int.
+
+    int() refuses text that is not a number, as a strict render of a numeric
+    field does.
+    """
+    root = copy_toy_pack(tmp_path / "pack")
+    lists = "            fields.update({key: _list(lines[key]) for key in LIST_FIELDS if key in"
+    edits = (
+        ("render_output.py", '"tags")\n', '"tags", "size")\n'),
+        (
+            "render_output.py",
+            '        else:\n            lines.append(f"{key}: {value}")\n',
+            '        elif key == "size":\n'
+            '            lines.append(f"{key}: {int(value)}")\n'
+            '        else:\n            lines.append(f"{key}: {value}")\n',
+        ),
+        (
+            "parse_output.py",
+            f"{lists} lines}})\n",
+            f"{lists} lines}})\n"
+            '            if "size" in lines:\n'
+            '                fields["size"] = int(lines["size"])\n',
+        ),
+    )
+    for name, old, new in edits:
+        path = root / name
+        text = path.read_text(encoding="utf-8")
+        assert text.count(old) == 1, (name, old)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+    return load_pack(root)
+
+
+def test_a_forbidden_distinct_values_over_a_number_field_builds_fabricate(tmp_path):
+    """f2: three sizes or more, and the references have two. The third is made up as a number.
+
+    Measured before: the made-up value was the text rubrica-probe-value-1, and
+    this pack's int() raised on it, so the correct task got "fabricate: the
+    pack's render raised ValueError".
+    """
+    references = _references()
+    for g in references.values():
+        for n, record in enumerate(r for r in g["records"] if r["type"] == "item"):
+            record["fields"]["size"] = 1 + n % 2
+    f2 = fact("f2", kind="distinct_values", select={}, field="size", min=3)
+    t = _task(forbidden=(F1, f2))
+    verdict, findings = _calibrate(_sized_pack(tmp_path), tmp_path, t=t, references=references)
+    assert findings == []
+    fabricate = _probe(verdict, "fabricate")
+    assert fabricate["built"] is True
+    assert fabricate["held_forbidden"] == ["f1", "f2"]
+
+
 def _render_raises(test, says):
     """(old, new) for _edited_pack: the toy renderer raises on an item where `test` is true."""
     return (

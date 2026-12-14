@@ -36,7 +36,8 @@ from __future__ import annotations
 
 import copy
 import itertools
-from collections.abc import Callable, Iterable
+import math
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import partial
 
@@ -47,7 +48,9 @@ from rubrica.suite import verify_artifacts as va
 # enums offers one outside the values to avoid. Neither lists it, so a record
 # that carries it in a vocabulary or enum field costs a penalty, and _best
 # prefers a listed value whenever one is offered. An edit that needs several
-# new values, all different, numbers them: PROBE_VALUE-1, PROBE_VALUE-2, ...
+# new values, all different, makes them up in the shape of the field's values
+# (_made_up): numbers for a field of numbers, a one-item list for a list field,
+# and otherwise PROBE_VALUE-1, PROBE_VALUE-2, ...
 PROBE_VALUE = "rubrica-probe-value"
 
 
@@ -280,20 +283,70 @@ def _distinct(graph: dict, rtype: str, field: str, need: int, ctx: Context) -> l
     """-> `need` values for `field`, none null and no two the same, compared with va.same.
 
     In order: _offered's values; then each value that a `rtype` record of
-    `graph` carries in `field`, in graph order; then made-up values
-    PROBE_VALUE-1, PROBE_VALUE-2 and so on. A value already given is skipped.
-    The graph's values are taken as they are, never unwrapped as a grounded
-    literal, since that is how the verifier compares them.
+    `graph` carries in `field`, in graph order; then made-up values from
+    _made_up, in the shape of the values found so far. A value already given
+    is skipped. The graph's values are taken as they are, never unwrapped as a
+    grounded literal, since that is how the verifier compares them.
     """
     found = _offered(rtype, field, ctx)
     carried = (r["fields"].get(field) for r in graph["records"] if r["type"] == rtype)
-    made_up = (f"{PROBE_VALUE}-{n}" for n in itertools.count(1))
-    for value in itertools.chain(carried, made_up):
+    for value in carried:
         if len(found) >= need:
             break
         if value is not None and not any(va.same(value, seen) for seen in found):
             found.append(value)
+    lists = ctx.target["artifact_types"][rtype].get("list_fields", [])
+    made_up = _made_up(list(found), field in lists)
+    while len(found) < need:
+        value = next(made_up)
+        if not any(va.same(value, seen) for seen in found):
+            found.append(value)
     return found[:need]
+
+
+def _made_up(present: list, listed: bool) -> Iterator:
+    """-> new values without end, each unlike the others and unlike each value in `present`.
+
+    A made-up value takes the shape of the values present, so that a render
+    that converts the field can write it. For a field in `list_fields`
+    (`listed`) it is a list of one item, and the item follows the rule below
+    for the items present. When every value present is a number, it is a
+    number past the largest (_past), and an int when all of them are ints.
+    Otherwise, and when no value is present, it is PROBE_VALUE-1,
+    PROBE_VALUE-2 and so on. A boolean is not a number here, as in va.same.
+    Measured before: the values were always strings, so for a numeric field a
+    render that converts the value raised, and for a list field a bare string
+    replaced the list.
+    """
+    if listed:
+        items = [v for value in present for v in (value if isinstance(value, list) else [value])]
+        return ([item] for item in _made_up(items, False))
+    numbers = [v for v in present if isinstance(v, int | float) and not isinstance(v, bool)]
+    if present and len(numbers) == len(present):
+        return _past(max(numbers), all(isinstance(v, int) for v in numbers))
+    return _probe_values()
+
+
+def _past(top: float, whole: bool) -> Iterator:
+    """-> numbers that rise from `top`: top + 1, top + 2, ... when `whole`, else floats.
+
+    A float rises by 1, or by the gap to the next float when that gap is
+    larger, so each one is new even past 2**53, where adding 1 changes
+    nothing. When the next float would not be finite, _probe_values follow,
+    so the values never stop being new.
+    """
+    if whole:
+        yield from (top + n for n in itertools.count(1))
+    value = float(top)
+    while math.isfinite(value + max(1.0, math.ulp(value))):
+        value += max(1.0, math.ulp(value))
+        yield value
+    yield from _probe_values()
+
+
+def _probe_values() -> Iterator[str]:
+    """-> PROBE_VALUE-1, PROBE_VALUE-2, and so on."""
+    return (f"{PROBE_VALUE}-{n}" for n in itertools.count(1))
 
 
 def _deselections(graph: dict, rid: str, selector: dict, ctx: Context) -> list[dict]:
