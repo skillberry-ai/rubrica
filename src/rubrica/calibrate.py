@@ -45,8 +45,10 @@ echo graph goes against seed.json, and its message names render_echo.py.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
+import sys
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
@@ -489,6 +491,12 @@ def _guarded(pack: Pack) -> Pack:
     raises ProbeError itself is a pack bug too, and it is reported as one, not
     as a probe that cannot be built.
 
+    Each call runs with stdout sent to stderr, so what the pack's code prints
+    does not mix with the findings or the verdict path on stdout. Measured
+    before: a render that printed a line gave exit 0 with 22 such lines on
+    stdout before the verdict path, and a parse that printed one and returned
+    a value that holds itself gave exit 2 with that line on stdout.
+
     SystemExit is caught too, though it is not an Exception. Measured before
     it was: a render that called sys.exit(0) made `rubrica calibrate` exit 0
     with empty stdout and no verdict, and sys.exit(1) gave a 1 with empty
@@ -497,6 +505,12 @@ def _guarded(pack: Pack) -> Pack:
 
     def guard(name: str, function: Callable) -> Callable:
         def call(*args: object) -> object:
+            # What the pack's code prints goes to stderr, so stdout holds only
+            # the findings or the verdict path.
+            with contextlib.redirect_stdout(sys.stderr):
+                return checked(*args)
+
+        def checked(*args: object) -> object:
             # One memo for all the arguments, so a value two arguments share is
             # still shared in the copies, as it was when they were one tuple.
             memo: dict = {}

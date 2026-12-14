@@ -1078,6 +1078,84 @@ def test_a_pack_result_that_holds_itself_is_2_naming_the_pack_file(tmp_path, cap
     assert not (d / "calibration.json").exists()
 
 
+# Each edit makes a pack function print a line each time it runs, as a
+# forgotten debug print does.
+_PRINTS = {
+    "parse": (
+        "parse_output.py",
+        "def parse(files, seed):\n",
+        'def parse(files, seed):\n    print("debug: parse")\n',
+    ),
+    "render": (
+        "render_output.py",
+        '    items = [r for r in graph["records"] if r["type"] == "item"]\n',
+        '    print("debug: render")\n'
+        '    items = [r for r in graph["records"] if r["type"] == "item"]\n',
+    ),
+}
+
+
+def _pack_with(root, *edits):
+    """-> the root of a copy of the toy pack with each (file, old, new) edit made in it."""
+    pack = copy_toy_pack(root)
+    for name, old, new in edits:
+        path = pack / name
+        text = path.read_text(encoding="utf-8")
+        assert text.count(old) == 1, (name, old)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+    return pack
+
+
+@pytest.mark.parametrize("finds", [False, True])
+@pytest.mark.parametrize("function", list(_PRINTS))
+def test_a_pack_that_prints_leaves_stdout_as_it_is_when_it_does_not(
+    tmp_path, capsys, function, finds
+):
+    """What a pack function prints goes to stderr, so stdout holds only the findings or the path.
+
+    With `finds`, the render also raises on an item with no area, so the run
+    gives findings. Measured before: a render that printed a line gave exit
+    0 with 22 of those lines on stdout before the verdict path, and on a 1
+    they sat among the findings.
+    """
+    raises = [
+        ("render_output.py", *_render_raises('"area" not in record["fields"]', "has no area"))
+    ]
+
+    def run(edits):
+        root = tmp_path / str(len(edits))
+        pack = _pack_with(root / "pack", *(raises if finds else []), *edits)
+        d = _task_dir(root)
+        code = _run(pack, d)
+        captured = capsys.readouterr()
+        return code, captured.out.replace(str(d), "<task>"), captured.err
+
+    quiet, loud = run([]), run([_PRINTS[function]])
+    assert quiet[0] == loud[0] == (1 if finds else 0), loud
+    assert loud[1] == quiet[1]
+    assert loud[1].strip()
+    assert f"debug: {function}" not in quiet[2]
+    assert f"debug: {function}" in loud[2]
+
+
+def test_a_pack_that_prints_before_a_pack_error_leaves_stdout_empty(tmp_path, capsys):
+    """A parse that prints and returns a value that holds itself: exit 2, and stdout is empty.
+
+    Measured before: "debug: parse" was on stdout.
+    """
+    pack = _pack_with(tmp_path / "pack", _PRINTS["parse"], _CYCLIC_RESULTS["parse"])
+    d = _task_dir(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "debug: parse" in captured.err
+    assert f"{pack / 'parse_output.py'}: parse() returned a value that contains itself" in (
+        captured.err
+    )
+    assert not (d / "calibration.json").exists()
+
+
 def test_a_pack_result_that_shares_a_value_is_no_cycle(tmp_path, capsys):
     """Two places that hold one list are not a cycle: only a value inside itself is one."""
     shared = '            shared = []\n            fields["shared"] = [shared, {"again": shared}]\n'
