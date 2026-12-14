@@ -656,6 +656,55 @@ def test_a_broken_pack_is_2(tmp_path, capsys, breakage):
     assert not (d / "calibration.json").exists()
 
 
+# Nested deeper than json.loads can decode, so it raises RecursionError, not ValueError.
+_TOO_DEEP = 100_000
+
+
+def _target_nested_too_deeply(root):
+    (root / "target.json").write_text("[" * _TOO_DEEP + "]" * _TOO_DEEP, encoding="utf-8")
+    return "target.json"
+
+
+def _target_enum_nested_too_deeply(root):
+    """json.loads reads a list nested 2,000 deep, and the verifier's walk of the enums cannot."""
+    path = root / "target.json"
+    target = json.loads(path.read_text(encoding="utf-8"))
+    target["artifact_types"]["item"]["enums"]["kind"].append("DEEP")
+    path.write_text(json.dumps(target).replace('"DEEP"', "[" * 2000 + "]" * 2000), "utf-8")
+    return "target.json"
+
+
+def _renderer_nested_too_deeply(root):
+    """An attribute chain this long makes compile() raise RecursionError on Python 3.13."""
+    path = root / "render_output.py"
+    path.write_text(path.read_text(encoding="utf-8") + "\nx = a" + ".b" * _TOO_DEEP + "\n", "utf-8")
+    return "render_output.py"
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [_target_nested_too_deeply, _target_enum_nested_too_deeply, _renderer_nested_too_deeply],
+)
+def test_a_pack_file_nested_too_deeply_is_2_naming_it(tmp_path, capsys, breakage):
+    """RecursionError is no ValueError, so each read or check of target.json has to catch it.
+
+    Measured before: json.loads raised it on the first target.json, and the
+    verifier's target_problems on the second, and load_pack let it out, so
+    the catch-all printed an [internal] line, exit 1, and a traceback. A
+    module that compile() cannot take was a 2 already.
+    """
+    root = copy_toy_pack(tmp_path / "pack")
+    path = root / breakage(root)
+    d = _task_dir(tmp_path)
+    code = _run(root, d)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert str(path) in captured.err
+    assert "Traceback" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
 @pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
 @pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
 def test_a_pack_file_that_is_not_a_regular_file_is_2(tmp_path, capsys, make, name):

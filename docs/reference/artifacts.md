@@ -1270,11 +1270,13 @@ would describe a plan that the target's format cannot write.
 a directory it cannot read, a required file that is missing, a pack file that
 is not a regular file (a FIFO, a directory or a device), a `target.json`
 that is not JSON or that the verifier's `target_problems` refuses, a
+`target.json` nested too deeply to parse or to check, a
 `single_valued_edges` that is not a list of edge kinds, a module that raises
-when it is imported, or a module that lacks one of its functions. `calibrate`
-exits 2 on each of them. A pack file that is not a regular file is refused
-before it is read or imported, and it is never opened for a blocking read, so
-a FIFO that no process writes to cannot hang the command.
+when it is imported or is nested too deeply to compile, or a module that
+lacks one of its functions. `calibrate` exits 2 on each of them. A pack file
+that is not a regular file is refused before it is read or imported, and it
+is never opened for a blocking read, so a FIFO that no process writes to
+cannot hang the command.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

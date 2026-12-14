@@ -121,15 +121,32 @@ def _read_regular(path: Path) -> bytes:
 
 
 def _read_target(path: Path) -> dict:
-    """-> target.json, held to the verifier's target_problems and to single_valued_edges."""
+    """-> target.json, held to the verifier's target_problems and to single_valued_edges.
+
+    A target.json nested too deeply is a PackError too, whether json.loads
+    cannot read it or the verifier cannot walk it. Measured on Python 3.13
+    through `rubrica calibrate`, before either catch: a document nested
+    100,000 deep made json.loads raise RecursionError, and a list nested
+    2,000 deep in an enum loaded but made target_problems raise it. Each got
+    out of load_pack, and the catch-all printed an [internal] line, exit 1,
+    where a pack that does not load is a 2.
+    """
     data = _read_regular(path)
     try:
         target = json.loads(data.decode("utf-8"))
     except UnicodeDecodeError as exc:
         raise PackError(f"{path} cannot be read: {exc}") from exc
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # RecursionError alongside ValueError, as in intake._json_or_none: CPython's
+        # json decoder raises it, not JSONDecodeError, for a document nested past its
+        # limit, and it is no ValueError.
         raise PackError(f"{path} is not parseable JSON: {exc}") from exc
-    problems = va.target_problems(target)
+    try:
+        problems = va.target_problems(target)
+    except RecursionError as exc:
+        # The verifier walks each enum's values to find a non-finite number, and
+        # json.loads reads a list nested deeper than that walk can go.
+        raise PackError(f"{path} is nested too deeply to check: {exc}") from exc
     if problems:
         raise PackError(f"{path}: {'; '.join(problems)}")
     # The verifier ignores this key, since a target's keys are open, so nothing
@@ -161,7 +178,10 @@ def _import(path: Path) -> ModuleType:
     loaded by spec.loader, which would open the file again with a blocking
     read. So no bytecode cache is read or written either: the module is
     always the file's text as read here. dont_inherit keeps this file's own
-    `from __future__` imports out of the pack's code.
+    `from __future__` imports out of the pack's code. compile is inside the
+    try, so a module nested too deeply for it is refused the same way.
+    Measured on Python 3.13: an attribute chain 100,000 long made compile
+    raise RecursionError, and `rubrica calibrate` exited 2 naming the module.
     """
     source = _read_regular(path)
     digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
