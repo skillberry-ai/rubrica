@@ -28,19 +28,11 @@ against seed.json, as every finding from building echo does: echo(seed) has
 only one input, the seed. A seed that cannot be copied to pass to a pack
 function is a finding against seed.json that says so, since no pack code ran.
 
-A defect that only the pack can cause is a PackError, exit 2, as a pack that
-does not load is: no repair of the task can fix it. The line goes by what a
-correct pack can do, whatever the task. A correct pack never returns a value
-that holds, anywhere inside it, a value that JSON data cannot hold, such as a
-set or a generator, a value that holds itself, or a type its contract does not
-allow, such as a new_id that returns a list. A defect that a task file can
-also cause stays a finding. A result too deep to copy is one, since a seed
-nested too deeply can cause it. So is a new_id that gives an id in use: a
-correct new_id gives the one id of a record that the target allows only once,
-and the probe refuses it. A graph of the right type that the verifier refuses
-is one too, an empty dict included: the seed's reader takes NaN, and the toy
-pack's echo, which is correct, copies it into a field (measured). A refused
-echo graph goes against seed.json, and its message names render_echo.py.
+A defect is a finding or a PackError by its kind, not by its value: a kind
+that a correct pack can show for some task is a finding, and a kind that no
+correct pack shows for any task is a PackError, exit 2, as a pack that does
+not load is. docs/reference/artifacts.md, under "The target pack", lists the
+kinds.
 """
 
 from __future__ import annotations

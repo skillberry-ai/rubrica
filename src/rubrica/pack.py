@@ -51,10 +51,9 @@ FUNCTIONS = {
 class PackError(UsageError):
     """A target pack that cannot be loaded or used. The message names the file at fault.
 
-    calibrate raises it for a pack function that returns a value that holds
-    itself, one that holds a value JSON data cannot hold, or one of
-    a type the function's contract does not allow: no correct pack returns
-    them, for any task, so each is a pack error too.
+    calibrate raises it too, for a result of a kind that no correct pack
+    function returns for any task (docs/reference/artifacts.md, under "The
+    target pack", lists the kinds).
     """
 
 

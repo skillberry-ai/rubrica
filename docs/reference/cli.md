@@ -359,25 +359,22 @@ task yet.
 | A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
 | A pack file (`target.json` or one of the `.py` modules) that is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is refused before it is read or imported, and it is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
-| A pack function that returns a value that contains itself, such as a list inside itself | 2, naming the module that defines the function. No verdict is written. JSON data has no cycles, so only the pack's code can make one. |
-| A pack function that returns a value that holds, anywhere inside it, a value JSON data cannot hold: a set, bytes, a generator, or an object such as `pandas.NA` | 2, naming the module that defines the function and the value's place, such as `records[0].fields.x`. No verdict is written. No task file is read into such a value, so only the pack's code can make one. A NaN and a tuple are not refused. A value nested too deeply to copy is a finding, since a seed nested too deeply can cause it too. |
-| A pack function that returns a type its contract does not allow: a `parse` or `echo` that returns no object, a `render` that returns no object of strings, a `new_id` that returns no string | 2, naming the module that defines the function and the type it returned. No verdict is written. A correct pack returns the right types for any task. |
-| A `parse` or `echo` that returns a graph of the right type that the verifier refuses, an empty `{}` included | 1, a finding. A correct `parse` or `echo` can return such a graph from the task's data: a correct `echo` that copies a `NaN` from `seed.json` into a field does. The line between a 2 and a 1 goes by what a correct pack can do, whatever the task (see [The target pack](artifacts.md#the-target-pack)). |
+| A pack function that returns what no correct pack returns, for any task: the pack errors under [The target pack](artifacts.md#the-target-pack) | 2, naming the module that defines the function, and the place of a value inside the result, such as `records[0].fields.x`. No verdict is written. |
+| A defect that a correct pack can show for some task, such as a pack function that raises or a graph of the right type that the verifier refuses (an empty `{}` included) | 1, a finding (see [The target pack](artifacts.md#the-target-pack)). |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
 | An `--out` that is the `--pack` directory or a path in it, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the pack directory. Nothing is written or removed, so the pack stays as it was. This holds when `--pack` does not exist, and for the default `--out` when the task directory is in the pack: then name an `--out` outside the pack. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
 | An `--out` that cannot be removed: a file there that this user cannot delete, or a folder on the way that this user cannot search | 2, naming the file. The gate does not run. |
 
 The blank flags, `--out`, the two directories, the pack and the task files are
-checked before the gate runs, in that order. A pack function that returns a
-value that contains itself, a value JSON data cannot hold, or a type its
-contract does not allow is found while the gate runs, and an `--out` that
-cannot be written after it, when the verdict is written. All four task files
-are read before any finding is printed, so one repair can fix every file at
-once. The findings are sorted by file, then by pointer, then by layer, and
-then by message. Each finding is printed on one line: every run of whitespace
-in its message, newlines included, becomes one space. A pack's exception text
-can hold a newline, and the verdict keeps that text as it was.
+checked before the gate runs, in that order. A pack error in what a pack
+function returns is found while the gate runs, and an `--out` that cannot be
+written after it, when the verdict is written. All four task files are read
+before any finding is printed, so one repair can fix every file at once. The
+findings are sorted by file, then by pointer, then by layer, and then by
+message. Each finding is printed on one line: every run of whitespace in its
+message, newlines included, becomes one space. A pack's exception text can
+hold a newline, and the verdict keeps that text as it was.
 
 The verdict is written to a temporary file beside `--out` and then moved into
 place, so a reader finds a whole verdict or none. A symlink at `--out` is

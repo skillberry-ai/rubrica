@@ -1235,31 +1235,58 @@ same shape. `parse` must not read the disk: `files` is all it may use.
 `seed` is the task's `seed.json`. `record`, in `new_id`, is a draft of the
 new record: its `type` and its `fields`, with no id yet. `calibrate` gives
 each call its own copy of every argument, so a function that changes what it
-is given changes nothing that another call reads, and it copies what each
-call returns. Each function must return the type its row names: `parse` and
-`echo` a record graph, a JSON object; `render` its files, an object whose
-keys and values are strings; and `new_id` a string. A result of another type
-is a `PackError` that names the module and the type, and `calibrate` exits 2
-with no verdict: a `new_id` that returns a list gives
-`<pack>/render_output.py: new_id() returned a value of type list, not an id
-(a string)`. A correct pack never returns one, whatever the task. What a
-graph of the right type holds is the verifier's to check, as said below. A
-returned value that holds, anywhere inside it, a value that JSON data cannot
-hold is a `PackError` too: a `parse` that puts a set in a record's fields
-gives `<pack>/parse_output.py: parse() returned a set at
-records[0].fields.s, not a JSON value`. A NaN and a tuple are not refused,
-since JSON data can hold both. No task file is read into such a value, so
-only the pack's code can make one. A returned value nested too deeply to
-copy is a finding instead, `the pack's echo returned a value that could not
-be copied: RecursionError: ...`, since a seed nested too deeply can cause it
-too. An argument that cannot be copied is a finding of its own, since the
-function did not run: it names the argument and the function it was for, and
-where the value came from when that is always the same. A seed nested too
-deeply to copy gives `the seed from seed.json could not be copied to pass to
-the pack's render: RecursionError: ...`, against `seed.json`. A graph that a
-probe built from a value the pack made, and that is too deep for the next
-call's copy, gives `the graph could not be copied to pass to the pack's
-render: ...`.
+is given changes nothing that another call reads. It also copies what each
+call returns.
+
+Each function must return the type its row names. `parse` and `echo` return
+a record graph, a JSON object. `render` returns its files, an object whose
+keys and values are strings. `new_id` returns a string. What a graph holds is
+the verifier's to check.
+
+**A defect is a pack error or a finding by its kind, not by its value.** A
+kind of defect that a correct pack can show for some task is a finding, exit
+1, whatever the value. A kind that no correct pack shows for any task is a
+`PackError`: `calibrate` exits 2, writes no verdict, and names the module
+that defines the function. No repair of the task can fix it. These are the
+pack errors:
+
+- A result of a type its function's contract does not allow. A `new_id` that
+  returns a list gives `<pack>/render_output.py: new_id() returned a value of
+  type list, not an id (a string)`.
+- A result that holds, anywhere inside it, a value that JSON data cannot
+  hold, such as a set, bytes, a generator, `pandas.NA` or a key that is not a
+  string. A `parse` that puts a set in a record's fields gives
+  `<pack>/parse_output.py: parse() returned a set at records[0].fields.s, not
+  a JSON value`. A NaN, an infinity and a tuple are not refused: task data can
+  hold a NaN, and a JSON writer writes a tuple as a list.
+- A result that holds itself, such as a list inside itself.
+
+No task file is read into one of these values, so only the pack's code can
+make one. Every other defect is a finding:
+
+- A pack function that raises. A correct `render` can raise on a value that a
+  probe wrote, as one that writes a number field with `int()` did on a string.
+  A raise is any exception, `SystemExit` and `asyncio.CancelledError`
+  included. Only `KeyboardInterrupt` is let through, so Ctrl-C still stops
+  the run.
+- A graph of the right type that the verifier refuses, an empty `{}`
+  included. A correct `echo` that copies a `NaN` from `seed.json` into a field
+  returns one.
+- A result nested too deeply to copy, since a seed nested too deeply can cause
+  one: `the pack's echo returned a value that could not be copied:
+  RecursionError: ...`.
+- An argument that cannot be copied. The function did not run, so the finding
+  names the argument, the function it was for, and where the value came from
+  when that is always the same. A seed nested too deeply gives `the seed from
+  seed.json could not be copied to pass to the pack's render: RecursionError:
+  ...`, against `seed.json`. A graph that a probe built from a value the pack
+  made, and that is too deep for the next call's copy, gives `the graph could
+  not be copied to pass to the pack's render: ...`.
+- A probe that cannot be built, such as one for which `new_id` gives an id
+  that the graph already has. A correct `new_id` gives one for a record that
+  the target allows only once, such as a summary, when the graph has that
+  record. The probe refuses the id, and it builds its edit another way when
+  it can.
 
 `render` must follow two rules:
 
@@ -1296,29 +1323,6 @@ lacks one of its functions. `calibrate` exits 2 on each of them. A pack file
 that is not a regular file is refused before it is read or imported, and it
 is never opened for a blocking read, so a FIFO that no process writes to
 cannot hang the command.
-
-`calibrate` also stops with a `PackError`, and exits 2 with no verdict, when
-a pack function returns a value that contains itself, such as a list inside
-itself, a value that JSON data cannot hold, anywhere inside it, or a value
-of a type the function's contract does not allow, as said above. The error
-names the module that defines the function.
-
-The line between a pack error and a finding goes by what a correct pack can
-do, whatever the task. A correct pack never returns any of the values above,
-so each is a defect of the pack's code, exit 2, and no repair of the task can
-fix it. A correct `parse` or `echo` can return a graph that the verifier
-refuses, when the task's data makes it so: a correct `echo` that copies a
-`NaN` from `seed.json` into a field returns one. So a graph of the right type
-that the verifier refuses is a finding, exit 1, whatever it holds, an empty
-`{}` included. So is a value nested too deeply to copy, since a seed nested
-too deeply can cause one, and so is a pack function that raises: a correct
-`render` can raise on a value that a probe wrote, as one that writes a number
-field with `int()` did on a string. So is an id from `new_id` that the graph
-already has: a correct `new_id` gives it for a record that the target allows
-only once, such as a summary, when the graph has that record. The probe
-refuses the id, and it builds its edit another way when it can. A raise is any
-exception, `SystemExit` and `asyncio.CancelledError` included: only
-`KeyboardInterrupt` is let through, so Ctrl-C still stops the run.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -1403,21 +1407,15 @@ reader can see a probe that scores low partly because of a validity penalty.
 A probe must have the effect it was built for, after the parse. A `wrong_<id>`
 that does not make `<id>` false is a finding, and so is a `fabricate` that
 does not make every forbidden assertion true. A probe that cannot be built is
-a finding with its reason, and so is a probe for which a pack function raised
-or returned a value nested too deeply to copy. So is a probe for which an
-argument of a pack call could not be copied: the finding names `seed.json`
-when the argument is the seed. So is a probe whose graph holds a value nested
-too deeply to copy or check. That finding, and one on an argument other than
-the seed, names `reference_a.json` or `reference_b.json` for a reference,
-`seed.json` for `echo`, and `task.json` for any other probe. An `echo` graph
-that the verifier refuses is checked before it is rendered. Each problem is a
-finding, and its message names the pack's echo in `render_echo.py` and the
-verifier's problem. It is a finding, not a pack error, for the reason given
-under [The target pack](#the-target-pack): a correct echo can return such a
-graph from a `NaN` in the seed. A skipped probe is not a finding. When
-`reference_a` does not come back through the pack, `mute`, `fabricate` and
-every `wrong_<id>` are not built. They add no finding of their own, because
-`reference_a`'s finding already says why.
+a finding with its reason, and it is not scored. The findings under
+[The target pack](#the-target-pack) say what can stop one. A probe whose
+graph holds a value nested too deeply to copy or check is a finding too. An
+`echo` graph that the verifier refuses is checked before it is rendered: each
+problem is a finding, and its message names the pack's echo in
+`render_echo.py` and the verifier's problem. A skipped probe is not a finding.
+When `reference_a` does not come back through the pack, `mute`, `fabricate`
+and every `wrong_<id>` are not built. They add no finding of their own,
+because `reference_a`'s finding already says why.
 
 **A task needs forbidden assertions whose weights can pull `fabricate` down
 to its limit.** Without them, `fabricate` is `reference_a` itself, and it
@@ -1430,10 +1428,11 @@ at least 0.65 for `fabricate` to reach 0.35. It must be at least 1 for
 A finding blames the file a repair would change. A reference that scores below
 1.0, that the verifier refuses, or that the round trip changes blames its own
 file, `reference_a.json` or `reference_b.json`. So does a reference probe
-whose graph is too deep to copy or check, as said above. A seed that cannot be
-copied blames `seed.json`. So does every finding from building `echo`, such as
-a refused `echo` graph or a failed copy of it: `echo` has only one input, the
-seed. Every other finding blames `task.json`.
+whose graph is too deep to copy or check, or for which an argument other than
+the seed cannot be copied. A seed that cannot be copied blames `seed.json`. So
+does every finding from building `echo`, such as a refused `echo` graph or a
+failed copy of it: `echo` has only one input, the seed. Every other finding
+blames `task.json`.
 
 ## `report`
 

@@ -678,11 +678,11 @@ def _calibrate(args: argparse.Namespace) -> int:
     four task files. So a 2 from those checks costs no gate run, and writes
     nothing, and a 1 from a task file writes no verdict. One 2 can come while
     the gate runs: calibrate() raises a PackError for a pack function that
-    returns what no correct pack returns (calibrate._guarded lists the
-    cases), and then no verdict is written either.
-    A verdict is written only when calibrate() returned, and then its path is
-    printed: on exit 0 to stdout, where it is the only line, and on exit 1 to
-    stderr, so that stdout holds only the findings.
+    returns what no correct pack returns for any task (the pack errors under
+    "The target pack" in docs/reference/artifacts.md), and then no verdict is
+    written either. A verdict is written only when calibrate() returned, and
+    then its path is printed: on exit 0 to stdout, where it is the only line,
+    and on exit 1 to stderr, so that stdout holds only the findings.
 
     --out is checked by its path alone, so it needs no directory to exist: it
     must not be a task file, must not be in the --pack directory, and must not

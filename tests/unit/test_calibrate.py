@@ -568,7 +568,8 @@ def test_a_required_every_over_a_number_field_builds_its_wrong_probe(tmp_path):
 # For each selector part on the field that a forbidden distinct_values f2 writes:
 # the selector, the field, the field's value in every item of both references
 # (so f2 is false on them), and the task's vocabulary. The vocabulary offers a
-# value the selector excludes first, as in the review's example for `where`.
+# value the selector excludes first: for `where`, the selector keeps north and
+# south on area, and the vocabulary offers docs and west.
 _SELECTED_BY_ITS_OWN_FIELD = {
     "where": (
         {"where": {"area": ["north", "south"]}},
