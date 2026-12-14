@@ -339,9 +339,9 @@ names the directory that holds the task's four files: `task.json`,
 Optional: `--outcome-class`, one of `success`, `underspecified` or `exempt`
 (default `success`). The `echo` probe is not run for an `exempt` task. Another
 value is a usage error. `--out FILE` names the file the verdict is written to
-(default `<task-dir>/calibration.json`). What a pack function prints while
-`calibrate` calls it goes to stderr, so stdout holds only what the table below
-says.
+(default `<task-dir>/calibration.json`). What the pack's code prints, while
+`calibrate` imports its modules or calls its functions, goes to stderr, so
+stdout holds only what the table below says.
 
 It is not yet a pipeline stage: no stage runs it, and no run holds an artifact
 task yet.

@@ -20,6 +20,7 @@ calibrated, and re-running the task cannot repair it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -173,11 +174,18 @@ def _import(path: Path) -> ModuleType:
     `render_output.py`, and under one shared name the second would replace the
     first there.
 
-    SystemExit is caught with the rest, though it is not an Exception.
-    Measured before it was: a module that called sys.exit(0) as it was
+    Every BaseException but KeyboardInterrupt is caught, not only an
+    Exception, and is a PackError like any other import failure.
+    KeyboardInterrupt goes through, so Ctrl-C still stops the load. Measured
+    before SystemExit was caught: a module that called sys.exit(0) as it was
     imported made `rubrica calibrate` exit 0 with no output, and sys.exit(1)
-    gave a 1 with empty stdout. KeyboardInterrupt is not caught, so Ctrl-C
-    still stops the load.
+    gave a 1 with empty stdout. Measured before the rest were: a module that
+    raised asyncio.CancelledError as it was imported gave exit 1, a
+    traceback and an empty stdout.
+
+    The module runs with stdout sent to stderr, as each pack call in
+    calibrate does. Measured before: a module that printed a line as it was
+    imported put the line on stdout, before the verdict path.
 
     The code run is compiled from the bytes _read_regular returned, not
     loaded by spec.loader, which would open the file again with a blocking
@@ -195,10 +203,16 @@ def _import(path: Path) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     try:
-        # bandit B102 -- running the pack's code in-process is by design; see "The pack's
-        # code runs in-process, with the caller's rights" in docs/design/limitations.md.
-        exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)  # nosec B102
-    except (Exception, SystemExit) as exc:
+        # What the module prints goes to stderr, so stdout holds only the
+        # findings or the verdict path.
+        with contextlib.redirect_stdout(sys.stderr):
+            # bandit B102 -- running the pack's code in-process is by design; see "The pack's
+            # code runs in-process, with the caller's rights" in docs/design/limitations.md.
+            exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)  # nosec B102
+    except KeyboardInterrupt:
+        sys.modules.pop(name, None)
+        raise
+    except BaseException as exc:
         sys.modules.pop(name, None)
         raise PackError(f"{path}: importing it raised {type(exc).__name__}: {exc}") from exc
     return module

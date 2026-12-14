@@ -540,6 +540,71 @@ def test_a_render_that_raises_keyboard_interrupt_still_stops_the_run(tmp_path):
     assert not (d / "calibration.json").exists()
 
 
+_MODULES = ("parse_output.py", "render_output.py", "render_echo.py")
+
+
+def _pack_with_at_import(root, module, code):
+    """-> the root of a copy of the toy pack whose `module` runs `code` when it is imported."""
+    pack = copy_toy_pack(root)
+    path = pack / module
+    path.write_text(f"{path.read_text(encoding='utf-8')}\n{code}\n", encoding="utf-8")
+    return pack
+
+
+@pytest.mark.parametrize("module", _MODULES)
+def test_a_pack_module_that_prints_at_import_leaves_stdout_as_it_is_when_it_does_not(
+    tmp_path, capsys, module
+):
+    """What a module prints while load_pack imports it goes to stderr, as a pack function's does.
+
+    Measured before: the printed line was on stdout, before the verdict path.
+    """
+    quiet = tmp_path / "quiet"
+    code = _run(copy_toy_pack(quiet / "pack"), _task_dir(quiet))
+    expected = capsys.readouterr().out.replace(str(quiet), "<root>")
+    assert code == 0
+    loud = tmp_path / "loud"
+    pack = _pack_with_at_import(loud / "pack", module, 'print("debug: import")')
+    code = _run(pack, _task_dir(loud))
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert captured.out.replace(str(loud), "<root>") == expected
+    assert "debug: import" in captured.err
+
+
+@pytest.mark.parametrize("raised", list(_BASE_EXCEPTIONS))
+@pytest.mark.parametrize("module", _MODULES)
+def test_a_pack_module_that_raises_a_base_exception_at_import_is_2(
+    tmp_path, capsys, module, raised
+):
+    """Any import failure but Ctrl-C is a pack error that names the module and the exception type.
+
+    Measured before: a module that raised asyncio.CancelledError at import
+    went out of load_pack, so `rubrica calibrate` gave exit 1, a traceback
+    and an empty stdout. GeneratorExit and a module's own subclass of
+    BaseException did the same.
+    """
+    code, kind = _BASE_EXCEPTIONS[raised]
+    pack = _pack_with_at_import(tmp_path / "pack", module, code)
+    d = _task_dir(tmp_path)
+    exit_code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert exit_code == 2, captured
+    _usage_error(captured)
+    assert f"error: {pack / module}: importing it raised {kind}" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+def test_a_pack_module_that_raises_keyboard_interrupt_at_import_still_stops_the_run(tmp_path):
+    """Ctrl-C stops the load: KeyboardInterrupt is the one BaseException load_pack lets through."""
+    pack = _pack_with_at_import(tmp_path / "pack", "parse_output.py", "raise KeyboardInterrupt()")
+    d = _task_dir(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        _run(pack, d)
+    assert not (d / "calibration.json").exists()
+
+
 # Each edit makes one pack function return a record graph that holds a
 # generator in a record's fields. Only the pack's code can make one: JSON data
 # holds no value that cannot be copied. A generator as render's text or as
