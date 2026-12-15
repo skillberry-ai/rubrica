@@ -1077,10 +1077,21 @@ seed); `tool_called` and `tool_not_called` instead require a `capability_id`
 and forbid `grounded_in`.
 
 `value_equals` is scored as a whole token, case-insensitively: a match next to a
-letter or digit does not count, and a number-shaped value does not count inside
-a longer number either, so "1,300" does not satisfy `300`, "3.5" does not
-satisfy `3` and "-40" does not satisfy `40`, while each of those values still
-satisfies itself. A sentence-ending "3." and a list "3, 4" still satisfy `3`.
+letter or digit does not count. A number-shaped value that sits inside a longer
+number counts only when that whole number has the same value, compared the way a
+tool argument is: the surrounding number (its sign, its digits, its "," thousands
+groups and one "." decimal part) is read as an exact decimal with the thousands
+separators dropped on both sides. So "300.00" satisfies `300`, "1,300.00"
+satisfies `1,300` and "3.0" satisfies `3`, while "1,300" does not satisfy `300`,
+"3.5" does not satisfy `3`, "300.5" does not satisfy `300` and "-40" does not
+satisfy `40`. Same value counts wherever it appears, so "version 2.0" satisfies
+`2`. A "," is a thousands separator only when exactly three digits follow it,
+and is never a decimal mark: "3,4,5" is a list, so it satisfies `3`. A
+sentence-ending "3." and a list "3, 4" still satisfy `3`. A version string such
+as "1.2.3" is not one readable number, so none of its parts counts. A sign is
+part of the number unless a letter or digit sits before it, so "job-42" and the
+range "10-40" still satisfy `42` and `40`. Ids and names keep the plain
+letter-or-digit boundary.
 
 ## `verdict`
 

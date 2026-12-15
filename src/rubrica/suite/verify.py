@@ -17,6 +17,7 @@ the executed file cannot differ.
 """
 
 import argparse
+import bisect
 import decimal
 import json
 import math
@@ -274,21 +275,100 @@ def _inside_longer_number(haystack, index, end, needle):
     return bool(after in ".," and after and after2.isdigit())
 
 
+# One number as prose writes it: digits, "," thousands groups and "." parts. A
+# "," joins only when exactly three digits follow it, so "1,300" is one number
+# and "3,4,5" is a list of three; a "," is never a decimal mark. Any number of
+# "." parts is taken, so a version "1.2.3" stays one token -- it then fails
+# _PROSE_NUMBER and credits nothing, rather than splitting into "1.2" and "3"
+# and handing "3" a point it never earned.
+_NUMBER_TOKEN = re.compile(r"[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
+
+# A number _number_value can read: an optional sign, digits, thousands groups,
+# and at most one decimal part.
+_PROSE_NUMBER = re.compile(r"[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?")
+
+
+def _number_value(text):
+    """`text` as an exact Decimal with its thousands separators dropped, or None.
+
+    The same Decimal reading _as_number gives a tool argument, so an answer and
+    an argument agree that "300.0" is 300.
+    """
+    if _PROSE_NUMBER.fullmatch(text) is None:
+        return None
+    try:
+        with decimal.localcontext(_DECIMAL_CONTEXT):
+            return Decimal(text.replace(",", ""))
+    except ArithmeticError:
+        return None
+
+
+def _number_spans(haystack):
+    """(start, stop) of every number in `haystack`, its sign included.
+
+    A "-" or "+" right before a number is its sign -- "-40" is not 40 -- unless
+    a letter or digit sits before it, as in the id "job-42" or the range "10-40".
+    """
+    spans = []
+    for match in _NUMBER_TOKEN.finditer(haystack):
+        start = match.start()
+        if (
+            start > 0
+            and haystack[start - 1] in "-+"
+            and not (start > 1 and haystack[start - 2].isalnum())
+        ):
+            start -= 1
+        spans.append((start, match.end()))
+    return spans
+
+
+def _same_number(haystack, spans, values, index, end, want):
+    """Whether the number holding haystack[index:end] has the value `want`.
+
+    "300.00" holds "300" and has its value, so it counts; "1,300" and "300.5"
+    hold "300" without having its value, so they do not. `values` caches each
+    span's reading by position: "3.3.3..." is one long span every "3" falls in,
+    and re-reading it per match made a 400,000-character answer take seconds.
+    """
+    position = bisect.bisect_right(spans, (index, len(haystack) + 1)) - 1
+    if position < 0:
+        return False
+    start, stop = spans[position]
+    if stop < end:
+        return False
+    before = haystack[start - 1] if start > 0 else ""
+    after = haystack[stop] if stop < len(haystack) else ""
+    if before.isalnum() or after.isalnum():
+        # "3.0x" is not a number followed by a boundary.
+        return False
+    if position not in values:
+        values[position] = _number_value(haystack[start:stop])
+    got = values[position]
+    return got is not None and got == want
+
+
 def _delimited(answer, value):
     """Whether `value` occurs in `answer` as a whole token.
 
     This is what separates value_equals from answer_contains: an answer of
     "job 13 failed" must not satisfy an asserted count of "3". A match flanked
-    by an alphanumeric is never delimited. A number-shaped value is also not
-    delimited inside a longer number: "1,300" does not satisfy "300", "3.5"
-    does not satisfy "3", "-40" does not satisfy "40", while "3.5", "-40" and
-    "1,300" each still satisfy themselves. rb-instantiate relies on this to rule
-    out a near-miss answer.
+    by an alphanumeric is never delimited. A number-shaped value that sits
+    inside a longer number counts only when that whole number has the same
+    value: "300.00" and "3.0" satisfy "300" and "3" (as values_equal would for
+    a tool argument, and so does "version 2.0" for "2"), while "1,300" does not
+    satisfy "300", "3.5" does not satisfy "3" and "-40" does not satisfy "40".
+    rb-instantiate relies on this to rule out a near-miss answer.
+
+    A number-shaped value that is not one readable number ("3,4,5", "1.2.3")
+    keeps the plainer rule: it does not count next to a "." or "," that has a
+    digit beyond it, nor after a sign.
     """
     haystack, needle = answer.lower(), value.lower()
     if not needle:
         return False
     numeric = _NUMBER_SHAPED.fullmatch(needle) is not None
+    want = _number_value(needle) if numeric else None
+    spans = None
     start = 0
     while True:
         index = haystack.find(needle, start)
@@ -297,12 +377,18 @@ def _delimited(answer, value):
         before = haystack[index - 1] if index > 0 else ""
         after_index = index + len(needle)
         after = haystack[after_index] if after_index < len(haystack) else ""
-        if (
-            not before.isalnum()
-            and not after.isalnum()
-            and not (numeric and _inside_longer_number(haystack, index, after_index, needle))
-        ):
-            return True
+        if not before.isalnum() and not after.isalnum():
+            if not numeric:
+                return True
+            if want is not None:
+                # Built once, on the first boundary-clean match, so a long
+                # answer full of matches is scanned once rather than per match.
+                if spans is None:
+                    spans, values = _number_spans(haystack), {}
+                if _same_number(haystack, spans, values, index, after_index, want):
+                    return True
+            elif not _inside_longer_number(haystack, index, after_index, needle):
+                return True
         start = index + 1
 
 

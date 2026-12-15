@@ -257,7 +257,12 @@ NEAR_MISSES = [
     ("the rate was 3.5 per hour", "3"),
     ("job 90420.7 failed", "90420"),
     ("balance is -40", "40"),
-    ("version 2.0 released", "2"),
+    ("300.5", "300"),
+    # A version string is not one readable number, so neither part credits.
+    ("version 1.2.3 released", "2"),
+    ("version 1.2.3 released", "3"),
+    # A number followed by a letter is not delimited.
+    ("3.0x", "3"),
 ]
 
 EXACT_MATCHES = [
@@ -267,6 +272,20 @@ EXACT_MATCHES = [
     ("the rate was 3.5", "3.5"),
     ("balance is -40", "-40"),
     ("there were 1,300 jobs", "1,300"),
+    # A longer number with the same value counts, as it does for a tool
+    # argument (values_equal). T-254 rejected these; T-255 credits them.
+    ("The total is 300.00", "300"),
+    ("It costs $1,300.00", "1,300"),
+    ("3.0 jobs", "3"),
+    ("+40 degrees", "40"),
+    # "Same value counts" also credits a version written "2.0" for 2. T-254
+    # listed this as a near miss; under the by-value rule it is a match.
+    ("version 2.0 released", "2"),
+    # A "," followed by other than exactly three digits is a list, not a
+    # thousands separator, so each item stands alone.
+    ("jobs 3,4,5", "3"),
+    ("count: 3.", "3"),
+    ("12,1,300", "1,300"),
     # Ids and names keep the plain alphanumeric boundary.
     ("job-42 failed", "42"),
     ("the host is prod0.", "prod0"),
@@ -286,7 +305,9 @@ def test_delimited_accepts_a_whole_token(answer, value):
 
 @pytest.mark.parametrize(
     ("answer", "value"),
-    [("the rate was 13.5", "3.5"), ("rate 3.55", "3.5"), ("12,1,300", "1,300")],
+    # "12,1,300" for "1,300" moved to EXACT_MATCHES with T-255: a "," before a
+    # single digit is a list separator, so "1,300" stands alone there.
+    [("the rate was 13.5", "3.5"), ("rate 3.55", "3.5")],
 )
 def test_a_punctuated_value_does_not_match_inside_a_longer_number(answer, value):
     assert _delimited(answer, value) is False
