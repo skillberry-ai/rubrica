@@ -21,6 +21,8 @@ ran, so a caller running them out of order gets a traceback, not a finding.
 
 from __future__ import annotations
 
+import errno
+import math
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -45,7 +47,7 @@ from rubrica.interfaces import (
     duplicate_service_ids,
     repeated_tool_names,
 )
-from rubrica.invariants import InvariantForm
+from rubrica.invariants import InvariantForm, machine_problem
 from rubrica.invariants import evaluate as evaluate_invariant
 from rubrica.parts import read_checked
 from rubrica.paths import (
@@ -100,7 +102,14 @@ def goal_ref(goal_id: str) -> str:
 
 
 def parse_hole_ref(ref: str) -> tuple[str, tuple[str, ...]]:
-    """Parse a hole reference into ("cell", (cap, oc)) or ("goal", (goal,))."""
+    """Parse a hole reference into ("cell", (cap, oc)) or ("goal", (goal,)).
+
+    A non-string is malformed like any other unparseable ref -- ValueError, which
+    every caller turns into a finding -- rather than the TypeError `re.match`
+    raises on a number, which escaped into an `[internal]` line.
+    """
+    if not isinstance(ref, str):
+        raise ValueError(f"malformed hole reference: {ref!r}")
     match = _CELL_RE.match(ref or "")
     if match:
         return "cell", (match.group(1), match.group(2))
@@ -226,8 +235,12 @@ def _claim_index(run: RunPaths) -> dict[str, list[Path]]:
         payload = _load(path)
         if not isinstance(payload, dict):
             continue
-        for claim in payload["claims"]:
-            index.setdefault(claim["id"], []).append(path)
+        # Guarded although check_readable's claims_shape_problem short-circuits
+        # check_all on these shapes first: the index must not depend on its caller
+        # having run that gate, and a bare index here once raised into [internal].
+        for claim in dict_members(payload.get("claims")):
+            if (claim_id := _str_or_none(claim.get("id"))) is not None:
+                index.setdefault(claim_id, []).append(path)
     return index
 
 
@@ -293,6 +306,35 @@ def _claim_refs_in(node: Any) -> list[str]:
         elif isinstance(current, list):
             stack.extend(current)
     return found
+
+
+def _cells_walkable(world: Any) -> bool:
+    """Whether `_cells`, `drivable_cells` and `narrowed_cells` can walk `world`.
+
+    Those three index `cap["id"]` and `oc["id"]` bare, and stay that way on
+    purpose: `brief._cell_counts` reads their raise as "could not be counted" and
+    says so at gate 1. A checker asks this first instead, so a capability with no
+    id, or outcome classes that are not a list of objects, becomes a finding (in
+    check_world_model, which owns the shape) or a skip (everywhere else) rather
+    than an `[internal]` line naming no artifact.
+    """
+    if not isinstance(world, dict):
+        return False
+    capabilities = world.get("capabilities", [])
+    if not isinstance(capabilities, list):
+        return False
+    for cap in capabilities:
+        # Strings, not merely hashable: the cell sets are sorted, and a number
+        # beside a string in one raises TypeError.
+        if not isinstance(cap, dict) or not isinstance(cap.get("id"), str):
+            return False
+        classes = cap.get("outcome_classes", [])
+        if not isinstance(classes, list):
+            return False
+        for oc in classes:
+            if not isinstance(oc, dict) or not isinstance(oc.get("id"), str):
+                return False
+    return True
 
 
 def _cells(world: dict) -> set[tuple[str, str]]:
@@ -459,7 +501,9 @@ RESEAL_FIX = "re-run `rubrica reconcile-seal`, then `score` and `score-seal`"
 
 
 def _dupes(values: list[str]) -> list[str]:
-    return sorted({v for v in values if values.count(v) > 1})
+    # key=str: a hand-edited id can be a number beside strings, and sorting the
+    # two together raises TypeError.
+    return sorted({v for v in values if values.count(v) > 1}, key=str)
 
 
 def _as_list(value: Any) -> list:
@@ -489,6 +533,218 @@ def _str_or_none(value: Any) -> str | None:
     sites keep reporting the original (`cid!r`), not this function's result.
     """
     return value if isinstance(value, str) else None
+
+
+def _hashable(value: Any) -> bool:
+    """Whether `value` can key a set or dict lookup. JSON's only unhashable values
+    are arrays and objects; `x in some_set` raises TypeError on either."""
+    return not isinstance(value, list | dict)
+
+
+def _member(value: Any, container: set | dict) -> bool:
+    """`value in container`, False for a value that cannot be looked up at all.
+
+    A tuple is hashable only if its members are, so a cell pair carrying an
+    array is tested member by member rather than trusted.
+    """
+    if isinstance(value, tuple):
+        if not all(_hashable(v) for v in value):
+            return False
+    elif not _hashable(value):
+        return False
+    return value in container
+
+
+def _ids_or_none(members: Any) -> set | None:
+    """The hashable `id`s of a world-model container's object members, or None
+    when the container is not an array (check_world_model's finding), so the
+    reference check against it is skipped rather than run against nothing."""
+    if not isinstance(members, list):
+        return None
+    return {m["id"] for m in dict_members(members) if "id" in m and _hashable(m["id"])}
+
+
+def _is_number(value: Any) -> bool:
+    """An int or float, never a bool -- the values `>` may compare a bound with."""
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _shape_name(value: Any) -> str:
+    """How a finding names a value of the wrong shape: `null`, `a number`, ..."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, str):
+        return "a string"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, dict):
+        return "an object"
+    return type(value).__name__
+
+
+def _array(doc: dict, key: str, report: Callable[[str, str], None], at: str = "") -> list:
+    """`doc[key]` when it is a list; otherwise `[]`, plus one finding at `/key`
+    when the key is present with the wrong shape.
+
+    For a schema-required array a checker iterates. `_as_list` alone would skip a
+    wrong shape silently, and the T-250 sweep's rule is that a malformed artifact
+    is a finding naming it -- so the one checker that owns the field calls this,
+    and any other reader of the same field stays on `_as_list` so one defect is
+    one line. An *absent* key stays silent, as every reader treated it before:
+    a missing required key is layer 1's finding, and reporting it here would add
+    a line to runs built from minimal fixtures that never carried the field.
+
+    `at` is the pointer of `doc` itself, for a field nested inside an element.
+    """
+    value = doc.get(key)
+    if isinstance(value, list):
+        return value
+    if key not in doc:
+        return []
+    report(
+        f"{at}/{key}", f"`{key}` is {_shape_name(value)}, not an array, so nothing in it was read"
+    )
+    return []
+
+
+def _scalar(
+    doc: dict, key: str, report: Callable[[str, str], None], at: str, expected: str
+) -> None:
+    """One finding when `doc[key]` is present and not of the `expected` kind
+    ("an integer" or "a string"). An absent key stays layer 1's, as in `_array`."""
+    if key not in doc:
+        return
+    value = doc[key]
+    if expected == "a string":
+        ok = isinstance(value, str)
+    else:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    if not ok:
+        report(f"{at}/{key}", f"`{key}` is {_shape_name(value)}, not {expected}")
+
+
+def _objects(items: list, at: str, report: Callable[[str, str], None]) -> list[tuple[int, dict]]:
+    """The (index, member) pairs of `items` that are objects, plus one finding per
+    member that is not. For the one loop that owns an array's elements: before
+    T-250 a non-object member was skipped silently or raised into `[internal]`,
+    and either way check-refs named nothing. Every other loop over the same
+    array keeps `dict_members`, so one defect is one line.
+
+    The pointer is the array's, with the index in the message: a pointer into an
+    element that is not an object would point into something with no fields,
+    and tests/unit/test_refs_planning.py holds that no finding points below an
+    unreadable `gaps` element.
+    """
+    pairs: list[tuple[int, dict]] = []
+    for i, item in enumerate(items):
+        if isinstance(item, dict):
+            pairs.append((i, item))
+        else:
+            report(
+                at,
+                f"element {i} is {_shape_name(item)}, not an object, so nothing in it was read",
+            )
+    return pairs
+
+
+def _object(doc: dict, key: str, report: Callable[[str, str], None], at: str = "") -> dict:
+    """`_array`'s twin for a schema-required object field."""
+    value = doc.get(key)
+    if isinstance(value, dict):
+        return value
+    if key not in doc:
+        return {}
+    report(
+        f"{at}/{key}", f"`{key}` is {_shape_name(value)}, not an object, so nothing in it was read"
+    )
+    return {}
+
+
+def _load_object(path: Path) -> dict | None:
+    """`_load`, with a document that is not an object read as absent.
+
+    Only for the documents check_documents covers: that checker names such a
+    document once, so every other reader may skip it rather than raise on it.
+    """
+    document = _load(path)
+    return document if isinstance(document, dict) else None
+
+
+def _object_documents(run: RunPaths) -> list[Path]:
+    """The documents check_documents holds to being a JSON object.
+
+    Exactly those whose readers had no `is not a JSON object` finding of their
+    own -- each skipped such a document as absent, or raised on it. The claims
+    files (check_readable), the batch plans, the propose and score parts, the
+    instances, the verdicts and the smoke report each already name the shape,
+    and listing them here would print one defect twice; `_null_documents` is
+    the one case those readers miss.
+    """
+    paths = [run.catalogue, run.slices]
+    paths += list_json(run.slices_dir)
+    paths += [run.objective]
+    paths += list_json(run.dispositions_dir)
+    paths += [run.audit, run.triage, run.manifest, run.subjects]
+    paths += list_json(run.contradictions_dir)
+    paths += [run.capabilities_part, run.outcomes_part]
+    paths += list_json(run.interfaces_dir)
+    paths += [run.world_model, run.scenarios, run.coverage_latest]
+    paths += [run.task_dir(s) / "tests" / "expected.json" for s in run.scenario_ids_with_tasks()]
+    return paths
+
+
+def _null_documents(run: RunPaths) -> list[Path]:
+    """Documents whose readers name a non-object one but read `null` as absent.
+
+    `_load` returns None for both, so a `null` instance, verdict or report was
+    skipped as not-yet-written while the file sat on disk.
+    """
+    paths: list[Path] = []
+    for sid in run.scenario_ids_with_instances():
+        paths += [run.seed(sid), run.expected(sid)]
+    paths += list_json(run.verdicts_dir)
+    paths.append(run.report)
+    return paths
+
+
+def check_documents(run: RunPaths) -> list[Finding]:
+    """Every present document in `_object_documents` whose top level is an object.
+
+    The T-250 sweep's one home for this shape. Before it, `[]`, `7` or `"x"` in
+    place of any of these raised out of whichever checker read it first, into an
+    `[internal]` line naming the run root; and a `null` one read as absent, so
+    check-refs exited 0 over a run with a broken artifact in it.
+    """
+    out: list[Finding] = []
+    null_only = set(_null_documents(run))
+    for path in [*_object_documents(run), *sorted(null_only)]:
+        if not path.is_file():
+            continue
+        # read_json rather than _load, because _load cannot tell a `null`
+        # document from an absent one. An unparseable one is check_readable's or
+        # its own checker's finding (the triage parts are outside
+        # _readable_targets and self-guard), so it is skipped here.
+        try:
+            document = read_json(path)
+        except ArtifactError:
+            continue
+        if path in null_only and document is not None:
+            continue
+        if not isinstance(document, dict):
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"{path.name} is {_shape_name(document)}, not a JSON object, so no check "
+                    "that reads it could run",
+                )
+            )
+    return out
 
 
 def _scenarios_by_id(doc: Any) -> dict[str, dict]:
@@ -562,9 +818,13 @@ def check_catalogue(run: RunPaths) -> list[Finding]:
     def report(pointer: str, message: str) -> None:
         out.append(Finding(run.catalogue, "refs", pointer, message))
 
+    # Shape only for `excluded`: check_slices walks it, and this is the
+    # catalogue's owner, so a wrong-shaped one is named once, here.
+    _array(catalogue, "excluded", report)
     candidates = catalogue.get("candidates")
     if not isinstance(candidates, list):
-        return []
+        _array(catalogue, "candidates", report)
+        return out
 
     ids = [c.get("candidate_id") for c in dict_members(candidates)]
     # By paths.segment_key, not exactly: an admitted candidate_id becomes an
@@ -652,14 +912,18 @@ def check_slices(run: RunPaths) -> list[Finding]:
         return [Finding(run.slices, "refs", "", str(exc))]
     if not isinstance(plan, dict):
         return []
-    slice_entries = plan.get("slices")
-    if not isinstance(slice_entries, list):
-        return []
-
     out: list[Finding] = []
 
     def report(pointer: str, message: str) -> None:
         out.append(Finding(run.slices, "refs", pointer, message))
+
+    # The plan's two walked containers: a wrong-shaped one is named here, the
+    # plan's owner, rather than every check over its contents passing silently.
+    _object(plan, "catalogue_facts", report)
+    slice_entries = plan.get("slices")
+    if not isinstance(slice_entries, list):
+        _array(plan, "slices", report)
+        return out
 
     cap_bytes = plan.get("cap_bytes")
 
@@ -752,6 +1016,15 @@ def check_slices(run: RunPaths) -> list[Finding]:
 
         if sid is None:
             continue  # nothing safe to join into a shard path
+        # A string id can still be no usable filename ("", ".", "a/b"):
+        # run.slice_shard would raise UnsafeSegment, which reached cli.py as an
+        # [internal] line naming no artifact. Named here instead, shard skipped.
+        if not is_safe_segment(sid):
+            report(
+                f"{pointer}/id",
+                f"slice id {sid!r} is not a usable filename, so its shard cannot be located",
+            )
+            continue
 
         # Check 4 (missing half): a shard this slice claims must exist on
         # disk. Named at slices_dir, not the nonexistent shard path, mirroring
@@ -1008,6 +1281,17 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
             continue
         if not isinstance(doc, dict):
             continue
+        # The part's two walked containers, named here, the part's owner; without
+        # it a wrong-shaped `dispositions` surfaced only as every candidate of the
+        # slice lacking a disposition, a finding against the directory.
+        for key in ("dispositions", "deficiency_notes"):
+            _array(
+                doc,
+                key,
+                lambda pointer, message, path=path: out.append(
+                    Finding(path, "refs", pointer, message)
+                ),
+            )
         readable_sids.add(sid)
         parts[sid] = doc
 
@@ -1171,11 +1455,16 @@ def check_objective(run: RunPaths) -> list[Finding]:
     catalogue = _load(run.catalogue)
     candidates_by_id = _catalogue_candidates(catalogue)
 
+    out: list[Finding] = []
     review = objective.get("objective_review")
     if not isinstance(review, dict):
-        return []
+        _object(
+            objective,
+            "objective_review",
+            lambda pointer, message: out.append(Finding(run.objective, "refs", pointer, message)),
+        )
+        return out
     surfaces = _as_list(review.get("surfaces"))
-    out: list[Finding] = []
 
     for index, surface in enumerate(surfaces):
         if not isinstance(surface, dict):
@@ -1542,7 +1831,7 @@ def check_manifest(run: RunPaths) -> list[Finding]:
     the reconcile partials that had cited its absent claims, and for instantiate as
     an emitted suite one test short, which check_instances records.
     """
-    manifest = _load(run.manifest)
+    manifest = _load_object(run.manifest)
     if manifest is None:
         return []
     out: list[Finding] = []
@@ -1558,7 +1847,9 @@ def check_manifest(run: RunPaths) -> list[Finding]:
     # makes it a genuine layer-2 check, not defensive tolerance of a run that
     # skipped validate; the try/except is only converting strptime's
     # documented raise into a finding instead of a traceback.
-    created = manifest["created_utc"]
+    # `.get`: a manifest with no created_utc reports through the same finding
+    # below rather than raising KeyError.
+    created = manifest.get("created_utc")
     try:
         datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
     except (TypeError, ValueError):
@@ -1568,8 +1859,14 @@ def check_manifest(run: RunPaths) -> list[Finding]:
         )
 
     registered: dict[str, int] = {}
-    for i, entry in enumerate(manifest["inputs"]):
-        artifact_id = entry["artifact_id"]
+    for i, entry in enumerate(_array(manifest, "inputs", report)):
+        # A non-object entry, an absent id, or an array/object id is layer 1's to
+        # describe; skipped here, since an unhashable id cannot key `registered`.
+        # A number is kept, as before the sweep, so "input 7 has no claims file"
+        # still names it.
+        artifact_id = entry.get("artifact_id") if isinstance(entry, dict) else None
+        if artifact_id is None or not _hashable(artifact_id):
+            continue
         if artifact_id in registered:
             report(
                 f"/inputs/{i}/artifact_id",
@@ -1587,7 +1884,8 @@ def check_manifest(run: RunPaths) -> list[Finding]:
     # dispatched after every member has finished, so a missing file is real.
     if run.claims_dir.is_dir():
         extracted = {path.stem for path in list_json(run.claims_dir)}
-        for artifact_id in sorted(set(registered) - extracted):
+        # key=str: a numeric id beside string ones cannot be sorted otherwise.
+        for artifact_id in sorted(set(registered) - extracted, key=str):
             out.append(
                 Finding(
                     run.claims_dir,
@@ -1615,7 +1913,7 @@ def check_manifest(run: RunPaths) -> list[Finding]:
         payload = _load(path)
         if not isinstance(payload, dict):
             continue
-        declared = payload["artifact_id"]
+        declared = payload.get("artifact_id")
         if declared != path.stem:
             out.append(
                 Finding(
@@ -1635,15 +1933,27 @@ def check_manifest(run: RunPaths) -> list[Finding]:
                     f"artifact_id {declared!r} is not registered in the manifest",
                 )
             )
-        for i, claim in enumerate(payload["claims"]):
-            for j, evidence in enumerate(claim["evidence"]):
-                if evidence["artifact_id"] not in registered:
+        # claims_shape_problem guarantees only `claims[].id`; the evidence below it
+        # is owned here, so a wrong-shaped `evidence` or evidence entry is a finding
+        # against this file rather than a skip or an `[internal]` line.
+
+        def report_claims(pointer: str, message: str, path: Path = path) -> None:
+            out.append(Finding(path, "refs", pointer, message))
+
+        for i, claim in enumerate(_as_list(payload.get("claims"))):
+            if not isinstance(claim, dict):
+                continue
+            at = f"/claims/{i}"
+            evidence_list = _array(claim, "evidence", report_claims, at=at)
+            for j, evidence in _objects(evidence_list, f"{at}/evidence", report_claims):
+                cited = evidence.get("artifact_id")
+                if not _hashable(cited) or cited not in registered:
                     out.append(
                         Finding(
                             path,
                             "refs",
                             f"/claims/{i}/evidence/{j}/artifact_id",
-                            f"evidence cites unregistered artifact: {evidence['artifact_id']}",
+                            f"evidence cites unregistered artifact: {cited}",
                         )
                     )
     return out
@@ -1667,7 +1977,7 @@ def check_inputs(run: RunPaths) -> list[Finding]:
     UnsafeSegment, which cli.py maps to exit 2, and a bad value in a stage output
     is a repairable defect that must arrive as a finding instead.
     """
-    manifest = _load(run.manifest)
+    manifest = _load_object(run.manifest)
     if manifest is None:
         return []
     out: list[Finding] = []
@@ -1677,11 +1987,13 @@ def check_inputs(run: RunPaths) -> list[Finding]:
     # segment_key, because `orders.json` and `Orders.json` are one file on a
     # case-insensitive disk. Reported here, before the per-entry checks, so the
     # line naming the real cause comes first.
-    inputs = manifest["inputs"]
+    # Guarded rather than indexed: check_manifest names a non-array `inputs`, and a
+    # non-object entry is layer 1's -- a raise here would hide every other finding.
+    inputs = _as_list(manifest.get("inputs"))
     named = [
         (i, entry["stored_as"])
         for i, entry in enumerate(inputs)
-        if isinstance(entry["stored_as"], str)
+        if isinstance(entry, dict) and isinstance(entry.get("stored_as"), str)
     ]
     for first_index, first_name, i, stored_as in stored_name_collisions(named):
         case = "" if first_name == stored_as else " (differing only in case)"
@@ -1690,13 +2002,15 @@ def check_inputs(run: RunPaths) -> list[Finding]:
                 run.manifest,
                 "refs",
                 f"/inputs/{i}/stored_as",
-                f"{inputs[i]['artifact_id']!r} is stored as {stored_as!r}, the same file as "
+                f"{inputs[i].get('artifact_id')!r} is stored as {stored_as!r}, the same file as "
                 f"/inputs/{first_index}{case}; one copy replaced the other at intake",
             )
         )
-    for i, entry in enumerate(manifest["inputs"]):
-        artifact_id = entry["artifact_id"]
-        stored_as = entry["stored_as"]
+    for i, entry in enumerate(inputs):
+        if not isinstance(entry, dict):
+            continue
+        artifact_id = entry.get("artifact_id")
+        stored_as = entry.get("stored_as")
         if not is_safe_segment(stored_as):
             out.append(
                 Finding(
@@ -1709,7 +2023,7 @@ def check_inputs(run: RunPaths) -> list[Finding]:
             )
             continue
         path = run.input_file(stored_as)
-        if not path.is_file():
+        if _name_too_long(path) or not path.is_file():
             out.append(
                 Finding(
                     run.manifest,
@@ -1720,26 +2034,27 @@ def check_inputs(run: RunPaths) -> list[Finding]:
             )
             continue
         actual = sha256_of(path)
-        if actual != entry["sha256"]:
+        if actual != entry.get("sha256"):
             out.append(
                 Finding(
                     path,
                     "refs",
                     "",
-                    f"stored bytes hash to {actual} but the manifest records {entry['sha256']} "
+                    f"stored bytes hash to {actual} but the manifest records {entry.get('sha256')} "
                     f"for {artifact_id!r}; the registered copy has been edited since intake, so "
                     "nothing derived from it is attributable to these inputs",
                 )
             )
             continue
         size = path.stat().st_size
-        if size != entry["bytes"]:
+        if size != entry.get("bytes"):
             out.append(
                 Finding(
                     path,
                     "refs",
                     "",
-                    f"stored copy is {size} bytes but the manifest records {entry['bytes']} for "
+                    f"stored copy is {size} bytes but the manifest records "
+                    f"{entry.get('bytes')} for "
                     f"{artifact_id!r}",
                 )
             )
@@ -1778,11 +2093,18 @@ def check_partials(run: RunPaths) -> list[Finding]:
     manifest = _load(run.manifest)
     if not isinstance(manifest, dict):
         return []
+    out: list[Finding] = []
     recorded = manifest.get("partials")
     if not isinstance(recorded, list):
-        return []
+        # Absent stays silent (see above); present with the wrong shape is a
+        # finding, since it would otherwise read as "nothing to check".
+        _array(
+            manifest,
+            "partials",
+            lambda pointer, message: out.append(Finding(run.manifest, "refs", pointer, message)),
+        )
+        return out
 
-    out: list[Finding] = []
     for i, entry in enumerate(recorded):
         if not isinstance(entry, dict):
             out.append(
@@ -1809,6 +2131,16 @@ def check_partials(run: RunPaths) -> list[Finding]:
             )
             continue
         path = run.root / relative
+        if _name_too_long(path):
+            out.append(
+                Finding(
+                    run.manifest,
+                    "refs",
+                    f"/partials/{i}/path",
+                    f"{relative!r} is too long a name for this filesystem",
+                )
+            )
+            continue
         if not path.is_file():
             out.append(
                 Finding(
@@ -1995,41 +2327,71 @@ def check_limits(run: RunPaths) -> list[Finding]:
     isinstance(max_rounds, int):`, which would make a float bound silently
     turn the check into a no-op instead of enforcing it -- the exact
     unenforced-cap defect this task exists to close, not a safer version of
-    it. A malformed document (e.g. a non-numeric bound) raises on the `>`
-    comparison, per this module's documented precondition that layer 1 ran
-    first.
+    it. A malformed document (e.g. a non-numeric bound) used to raise on the
+    `>` comparison -- an `[internal]` line naming no artifact -- so the T-250
+    sweep turned it into a finding: a bound that is not a number is
+    reported against the manifest and its comparisons skipped, and a round that
+    is not a number is skipped (layer 1's to describe). `_is_number` accepts a
+    float, so the float case above is still enforced.
     """
-    manifest = _load(run.manifest)
+    manifest = _load_object(run.manifest)
     if manifest is None:
         return []
-    limits = manifest["limits"]
-    max_rounds = limits["max_rounds"]
-    max_scenarios = limits["max_scenarios"]
     out: list[Finding] = []
 
-    scenarios_doc = _load(run.scenarios)
+    def report_manifest(pointer: str, message: str) -> None:
+        out.append(Finding(run.manifest, "refs", pointer, message))
+
+    # An absent `limits` is reported here, unlike _object's other callers: with
+    # no bound the run's cost is unbounded, which is the defect this checker
+    # exists for, so it cannot be left to a validate nobody ordered first.
+    if "limits" not in manifest:
+        report_manifest(
+            "/limits",
+            "the manifest records no limits, so neither max_rounds nor max_scenarios was enforced",
+        )
+    limits = _object(manifest, "limits", report_manifest)
+    bounds: dict[str, Any] = {}
+    for key in ("max_rounds", "max_scenarios"):
+        value = limits.get(key)
+        if _is_number(value):
+            bounds[key] = value
+        elif isinstance(manifest.get("limits"), dict):  # else _object reported it
+            report_manifest(
+                f"/limits/{key}",
+                f"{key} is {_shape_name(value)}, not a number, so nothing was checked against it",
+            )
+    max_rounds = bounds.get("max_rounds")
+    max_scenarios = bounds.get("max_scenarios")
+
+    scenarios_doc = _load_object(run.scenarios)
     if scenarios_doc is not None:
-        scenarios = scenarios_doc["scenarios"]
+        # check_scenarios names a non-array `scenarios`; silent here so one defect
+        # is one line.
+        scenarios = dict_members(scenarios_doc.get("scenarios"))
 
         def report(pointer: str, message: str) -> None:
             out.append(Finding(run.scenarios, "refs", pointer, message))
 
-        for i, scenario in enumerate(scenarios):
-            if scenario["round"] > max_rounds:
+        for i, scenario in enumerate(_as_list(scenarios_doc.get("scenarios"))):
+            if not isinstance(scenario, dict) or max_rounds is None:
+                continue
+            if _is_number(scenario.get("round")) and scenario["round"] > max_rounds:
                 report(
                     f"/scenarios/{i}/round",
                     f"scenario is tagged round {scenario['round']} but the manifest caps "
                     f"the enrichment loop at max_rounds={max_rounds}",
                 )
-            provenance_round = scenario["provenance"]["round"]
-            if provenance_round > max_rounds:
+            provenance = scenario.get("provenance")
+            provenance_round = provenance.get("round") if isinstance(provenance, dict) else None
+            if _is_number(provenance_round) and provenance_round > max_rounds:
                 report(
                     f"/scenarios/{i}/provenance/round",
                     f"provenance records round {provenance_round} but the manifest caps "
                     f"the enrichment loop at max_rounds={max_rounds}",
                 )
-        open_count = sum(1 for s in scenarios if s["status"] in OPEN_STATUSES)
-        if open_count > max_scenarios:
+        open_count = sum(1 for s in scenarios if _str_or_none(s.get("status")) in OPEN_STATUSES)
+        if max_scenarios is not None and open_count > max_scenarios:
             report(
                 "/scenarios",
                 f"{open_count} scenarios are proposed or active but the manifest caps the "
@@ -2037,8 +2399,20 @@ def check_limits(run: RunPaths) -> list[Finding]:
                 "do not count against it",
             )
 
-    coverage = _load(run.coverage_latest)
-    if coverage is not None and coverage["round"] > max_rounds:
+    coverage = _load_object(run.coverage_latest)
+    if coverage is None:
+        return out
+    if not _is_number(coverage.get("round")):
+        out.append(
+            Finding(
+                run.coverage_latest,
+                "refs",
+                "/round",
+                f"round is {_shape_name(coverage.get('round'))}, not a number, so it was not "
+                "checked against max_rounds",
+            )
+        )
+    elif max_rounds is not None and coverage["round"] > max_rounds:
         out.append(
             Finding(
                 run.coverage_latest,
@@ -2066,7 +2440,7 @@ def check_subjects(run: RunPaths) -> list[Finding]:
     reaches world-model-0.1.json#/$defs/claim_refs, which carries minItems 1. A
     property a deterministic gate already enforces belongs to that gate.
     """
-    cover = _load(run.subjects)
+    cover = _load_object(run.subjects)
     if cover is None:
         return []
     out: list[Finding] = []
@@ -2074,7 +2448,7 @@ def check_subjects(run: RunPaths) -> list[Finding]:
     def report(pointer: str, message: str) -> None:
         out.append(Finding(run.subjects, "refs", pointer, message))
 
-    subjects = _as_list(cover.get("subjects"))
+    subjects = _array(cover, "subjects", report)
     # By paths.segment_key, not exactly: a subject id becomes
     # 01-contradictions/<subject_id>.json, so on a case-insensitive disk `s-auth`
     # and `S-AUTH` are one part and one sweep member overwrites the other.
@@ -2095,6 +2469,9 @@ def check_subjects(run: RunPaths) -> list[Finding]:
         if not isinstance(subject, dict):
             continue
         for j, claim_id in enumerate(_as_list(subject.get("claims"))):
+            if not _hashable(claim_id):
+                report(f"/subjects/{i}/claims/{j}", f"claim id is {_shape_name(claim_id)}")
+                continue
             covered.add(claim_id)
             if claim_id not in known:
                 report(f"/subjects/{i}/claims/{j}", f"no such claim: {claim_id}")
@@ -2133,11 +2510,13 @@ def check_contradiction_parts(run: RunPaths) -> list[Finding]:
     id appear in that subject's claim list. Whether the two claims genuinely
     contradict is semantic, and nothing here judges it.
     """
-    cover = _load(run.subjects)
+    cover = _load_object(run.subjects)
     if cover is None or not run.contradictions_dir.is_dir():
         return []
     out: list[Finding] = []
-    declared = {s["id"] for s in dict_members(cover.get("subjects")) if "id" in s}
+    declared = {
+        s["id"] for s in dict_members(cover.get("subjects")) if "id" in s and _hashable(s["id"])
+    }
     on_disk = set(run.subject_part_ids())
 
     # A part filename that is not a safe path segment cannot be a subject id, so
@@ -2191,7 +2570,8 @@ def check_contradiction_parts(run: RunPaths) -> list[Finding]:
     known = _claim_ids(run)
     seen: list[str] = []
     for path in list_json(run.contradictions_dir):
-        part = _load(path)
+        # _load_object: check_documents names a part that is not an object.
+        part = _load_object(path)
         if part is None:
             continue
         field = _str_or_none(part.get("subject_id"))
@@ -2228,7 +2608,9 @@ def check_contradiction_parts(run: RunPaths) -> list[Finding]:
                 seen.append(contradiction_id)
             for side in ("claim_a", "claim_b"):
                 claim_id = contradiction.get(side)
-                if claim_id not in known:
+                # An array or object side cannot be looked up in `known` at all;
+                # it is reported the way an unknown id is, which it also is.
+                if not _hashable(claim_id) or claim_id not in known:
                     out.append(
                         Finding(
                             path,
@@ -2238,9 +2620,9 @@ def check_contradiction_parts(run: RunPaths) -> list[Finding]:
                         )
                     )
                 elif own is not None and claim_id not in own:
-                    # Reached only after `claim_id in known` succeeded, so the
-                    # value is hashable here and this set membership cannot raise
-                    # TypeError on a list- or dict-valued side.
+                    # Reached only after `_hashable` and `claim_id in known`
+                    # succeeded, so this set membership cannot raise TypeError on a
+                    # list- or dict-valued side.
                     out.append(
                         Finding(
                             path,
@@ -2280,16 +2662,29 @@ def check_outcomes(run: RunPaths) -> list[Finding]:
     direction of its comparison reports anything and the seal stays the only place
     a duplicate outcomes record is ever caught.
     """
-    capabilities = _load(run.capabilities_part)
-    outcomes = _load(run.outcomes_part)
+    capabilities = _load_object(run.capabilities_part)
+    outcomes = _load_object(run.outcomes_part)
     if capabilities is None or outcomes is None:
         return []
     out: list[Finding] = []
-    declared = [c["id"] for c in dict_members(capabilities.get("capabilities")) if "id" in c]
+
+    def reporter(path: Path) -> Callable[[str, str], None]:
+        return lambda pointer, message: out.append(Finding(path, "refs", pointer, message))
+
+    # Hashable ids only: an array or object one cannot enter a set, and its shape
+    # is layer 1's to describe. A number is kept, as before the sweep, so its
+    # "no outcome classes" finding still prints; key=str sorts it beside strings.
+    declared = [
+        c["id"]
+        for c in dict_members(_array(capabilities, "capabilities", reporter(run.capabilities_part)))
+        if c.get("id") is not None and _hashable(c.get("id"))
+    ]
     recorded = {
-        e["capability_id"] for e in dict_members(outcomes.get("outcomes")) if "capability_id" in e
+        e["capability_id"]
+        for e in dict_members(_array(outcomes, "outcomes", reporter(run.outcomes_part)))
+        if e.get("capability_id") is not None and _hashable(e.get("capability_id"))
     }
-    for capability_id in sorted(set(declared) - recorded):
+    for capability_id in sorted(set(declared) - recorded, key=str):
         out.append(
             Finding(
                 run.outcomes_part,
@@ -2308,7 +2703,7 @@ def check_outcomes(run: RunPaths) -> list[Finding]:
                 "unbound one leaves the seal's unreachable holes nothing to account for",
             )
         )
-    for capability_id in sorted(recorded - set(declared)):
+    for capability_id in sorted(recorded - set(declared), key=str):
         out.append(
             Finding(
                 run.outcomes_part,
@@ -2321,8 +2716,16 @@ def check_outcomes(run: RunPaths) -> list[Finding]:
 
 
 def check_world_model(run: RunPaths) -> list[Finding]:
-    """Internal consistency of the world model, including the denominator."""
-    world = _load(run.world_model)
+    """Internal consistency of the world model, including the denominator.
+
+    The owner of the world model's top-level shape in layer 2: each required
+    array or object that is the wrong shape is one finding here (`_array`,
+    `_object`), and every other reader of the same field skips it silently.
+    Elements are guarded too -- a non-object member is skipped, an array or
+    object id is never used as a set key -- so one malformed element cannot hide
+    the rest of the model's findings behind an `[internal]` line (T-250).
+    """
+    world = _load_object(run.world_model)
     if world is None:
         return []
     out: list[Finding] = []
@@ -2331,18 +2734,37 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     def report(pointer: str, message: str) -> None:
         out.append(Finding(path, "refs", pointer, message))
 
+    groups = {
+        group: _array(world, group, report)
+        for group in ("capabilities", "entities", "actors", "goals", "contradictions", "gaps")
+    }
     known_claims = _claim_ids(run)
-    entity_ids = {e["id"] for e in world.get("entities", [])}
-    actor_ids = {a["id"] for a in world.get("actors", [])}
-    collections = {e["collection"] for e in world.get("entities", [])}
+    entities = dict_members(groups["entities"])
+    entity_ids = {e.get("id") for e in entities if _hashable(e.get("id"))}
+    actor_ids = {a.get("id") for a in dict_members(groups["actors"]) if _hashable(a.get("id"))}
+    collections = {e.get("collection") for e in entities if _hashable(e.get("collection"))}
 
+    # This loop owns every group's elements: a non-object one is named here, and
+    # every later loop over the same group skips it.
+    for group in ("contradictions", "gaps"):
+        _objects(groups[group], f"/{group}", report)
     for group in ("capabilities", "entities", "actors", "goals"):
-        ids = [item["id"] for item in world.get(group, [])]
+        ids = [item.get("id") for item in dict_members(groups[group]) if _hashable(item.get("id"))]
         for dupe in _dupes(ids):
             report(f"/{group}", f"duplicate id {dupe!r}")
-        for i, item in enumerate(world.get(group, [])):
-            for j, claim_id in enumerate(item.get("claims", [])):
-                if claim_id not in known_claims:
+        for i, item in _objects(groups[group], f"/{group}", report):
+            # An id that is not a string cannot be referenced by anything, so it is
+            # named here rather than every reference to it reading as dangling.
+            # (`_cells_walkable` already reports a capability's.)
+            if group != "capabilities" and "id" in item and not isinstance(item["id"], str):
+                report(
+                    f"/{group}/{i}/id",
+                    f"id is {_shape_name(item['id'])}, not a string, so nothing can reference it",
+                )
+            # Owned here: a `claims` that is not an array used to be iterated
+            # character by character, or raised; now it is one shape finding.
+            for j, claim_id in enumerate(_array(item, "claims", report, at=f"/{group}/{i}")):
+                if not _hashable(claim_id) or claim_id not in known_claims:
                     report(f"/{group}/{i}/claims/{j}", f"no such claim: {claim_id}")
 
     # The three nested citation sites $defs/invariant, $defs/outcome_class and
@@ -2360,7 +2782,8 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     # each claim entry, because these loops reach shapes nothing reached before.
     # `gaps` in particular was iterated by no loop in this function, so every
     # malformed spelling of it was clean here and an unguarded loop makes it raise
-    # instead. (check_coverage does read `world.get("gaps", [])`, for its hole refs.)
+    # instead. (check_coverage reads the gap ids too, for its hole refs, through
+    # _ids_or_none.)
     # Three measurements, each of a real defect an earlier draft of this block had:
     #
     #   - `"gaps": null` and `"gaps": "x"` raised AttributeError out of a layer-2
@@ -2421,41 +2844,88 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             if claim_id not in known_claims:
                 report(f"/gaps/{i}/claims/{k}", f"no such claim: {claim_id}")
 
-    for i, entity in enumerate(world.get("entities", [])):
-        for j, relation in enumerate(entity.get("relations", [])):
-            if relation["target_entity_id"] not in entity_ids:
+    for i, entity in enumerate(groups["entities"]):
+        if not isinstance(entity, dict):
+            continue
+        at = f"/entities/{i}"
+        relations = _objects(_array(entity, "relations", report, at=at), f"{at}/relations", report)
+        for j, relation in relations:
+            target = relation.get("target_entity_id")
+            if not _hashable(target) or target not in entity_ids:
                 report(
                     f"/entities/{i}/relations/{j}/target_entity_id",
-                    f"no such entity: {relation['target_entity_id']}",
+                    f"no such entity: {target}",
                 )
-        for j, invariant in enumerate(entity.get("invariants", [])):
-            machine = invariant.get("machine")
-            if not machine:
-                continue
+        invariants = _array(entity, "invariants", report, at=at)
+        for j, invariant in _objects(invariants, f"{at}/invariants", report):
+            machine = _object(invariant, "machine", report, at=f"{at}/invariants/{j}")
+            # A missing or non-string `form` is also reported against each seed, as
+            # an unimplemented form, by the existing finding; this names its owner.
+            if machine and not isinstance(machine.get("form"), str):
+                report(
+                    f"{at}/invariants/{j}/machine/form",
+                    f"form is {_shape_name(machine.get('form'))}, not a string",
+                )
+            elif machine and (problem := machine_problem(machine)) is not None:
+                report(
+                    f"{at}/invariants/{j}/machine",
+                    f"{problem}, so the directive is not evaluated against any seed",
+                )
             for key in ("collection", "of"):
                 name = machine.get(key)
-                if name is not None and name not in collections:
+                if name is not None and (not _hashable(name) or name not in collections):
                     report(
                         f"/entities/{i}/invariants/{j}/machine/{key}",
                         f"invariant references undeclared collection: {name}",
                     )
 
-    for i, goal in enumerate(world.get("goals", [])):
-        if goal["actor_id"] not in actor_ids:
-            report(f"/goals/{i}/actor_id", f"no such actor: {goal['actor_id']}")
+    for i, goal in enumerate(groups["goals"]):
+        if not isinstance(goal, dict):
+            continue
+        actor_id = goal.get("actor_id")
+        if not _hashable(actor_id) or actor_id not in actor_ids:
+            report(f"/goals/{i}/actor_id", f"no such actor: {actor_id}")
+        # check_coverage compares these with each goal row only when they are a
+        # list of numbers, so any other shape is named here, against its owner.
+        depths = goal.get("expected_hop_depths")
+        if "expected_hop_depths" in goal and not (
+            isinstance(depths, list) and all(_is_number(d) for d in depths)
+        ):
+            report(
+                f"/goals/{i}/expected_hop_depths",
+                f"expected_hop_depths is {_shape_name(depths)}, not an array of numbers, so "
+                "no goal row's hop depths were checked against it",
+            )
 
-    for i, contradiction in enumerate(world.get("contradictions", [])):
+    for i, contradiction in enumerate(groups["contradictions"]):
+        if not isinstance(contradiction, dict):
+            continue
         for side in ("claim_a", "claim_b"):
-            if contradiction[side] not in known_claims:
-                report(f"/contradictions/{i}/{side}", f"no such claim: {contradiction[side]}")
+            claim_id = contradiction.get(side)
+            if not _hashable(claim_id) or claim_id not in known_claims:
+                report(f"/contradictions/{i}/{side}", f"no such claim: {claim_id}")
 
-    denominator = world.get("denominator", {})
+    denominator = _object(world, "denominator", report)
+    # A wrong-shaped denominator is one finding (_object's), not that plus one
+    # "declared ...=None" line per field below.
+    denominator_readable = isinstance(world.get("denominator", {}), dict)
     # drivable_cells, not _cells: the denominator counts what the suite can be
     # scored against, while _cells stays wide because it resolves references. The
     # seal writes len() of this same function, which is what keeps the field an
     # identity rather than two spellings that can drift.
-    actual_cells = len(drivable_cells(world))
-    if denominator.get("capability_cells") != actual_cells:
+    if not _cells_walkable(world):
+        # Only when `capabilities` itself is an array: a wrong-shaped one was
+        # reported by _array above, and this would be the same defect twice.
+        if isinstance(world.get("capabilities", []), list):
+            report(
+                "/capabilities",
+                "a capability or one of its outcome classes has no usable id, so the "
+                "capability x outcome-class cells could not be counted against "
+                "denominator.capability_cells",
+            )
+    elif denominator_readable and denominator.get("capability_cells") != (
+        actual_cells := len(drivable_cells(world))
+    ):
         # Still one finding, still exit 1, still against this file: when the sealed
         # number is exactly what the older any-`binding.tool` rule gives, the cause
         # is the rule moving under a sealed run, not a stage miscounting, and the
@@ -2472,8 +2942,8 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             f"declared capability_cells={denominator.get('capability_cells')} but the world "
             f"model declares {actual_cells} drivable capability x outcome-class cells{cause}",
         )
-    actual_goals = len(world.get("goals", []))
-    if denominator.get("goals") != actual_goals:
+    actual_goals = len(groups["goals"])
+    if denominator_readable and denominator.get("goals") != actual_goals:
         report(
             "/denominator/goals",
             f"declared goals={denominator.get('goals')} but the world model declares "
@@ -2535,7 +3005,7 @@ def check_input_dispositions(run: RunPaths) -> list[Finding]:
     a coverage judgment behind an exit code -- the threshold
     check_claim_utilisation refuses for a reason its own docstring measures.
     """
-    manifest = _load(run.manifest)
+    manifest = _load_object(run.manifest)
     if manifest is None:
         return []
     declared = [
@@ -2702,7 +3172,10 @@ def _stored_input_paths(run: RunPaths) -> dict[str, Path]:
         stored_as = _str_or_none(entry.get("stored_as"))
         if artifact_id is None or stored_as is None or not is_safe_segment(stored_as):
             continue
-        out[artifact_id] = run.input_file(stored_as)
+        path = run.input_file(stored_as)
+        # Too long a name is check_inputs' finding too; reading it would raise.
+        if not _name_too_long(path):
+            out[artifact_id] = path
     return out
 
 
@@ -3182,7 +3655,7 @@ def check_interfaces(run: RunPaths) -> list[Finding]:
         expected.add(path)
         if service_id in duplicated:
             continue
-        if not path.is_file():
+        if _name_too_long(path) or not path.is_file():
             missing.append(
                 Finding(
                     run.services_part,
@@ -3369,7 +3842,7 @@ def _batch_plan_findings(
     # and a set would hide it.
     owners: dict[str, list[str]] = {}
     batch_ids: list[str] = []
-    for i, batch in enumerate(_as_list(plan.get("batches"))):
+    for i, batch in enumerate(_array(plan, "batches", report)):
         if not isinstance(batch, dict):
             continue
         bid = _str_or_none(batch.get("id"))
@@ -3473,9 +3946,11 @@ def check_batches(run: RunPaths) -> list[Finding]:
     if not rounds:
         return []
     world = _load(run.world_model)
-    cells = _cells(world) if isinstance(world, dict) else None
+    # None (no cell check) rather than a raise when the capabilities cannot be
+    # walked; check_world_model reports that shape against the world model.
+    cells = _cells(world) if _cells_walkable(world) else None
     goal_ids = (
-        {g["id"] for g in dict_members(world.get("goals")) if "id" in g}
+        {g["id"] for g in dict_members(world.get("goals")) if "id" in g and _hashable(g["id"])}
         if isinstance(world, dict)
         else None
     )
@@ -3529,7 +4004,7 @@ def _scenario_part_findings(
             f"declares round {declared_round!r} but sits in round {round_n}'s part directory",
         )
 
-    for i, scenario in enumerate(_as_list(part.get("scenarios"))):
+    for i, scenario in enumerate(_array(part, "scenarios", report)):
         if not isinstance(scenario, dict):
             continue
         sid = _str_or_none(scenario.get("id"))
@@ -3721,7 +4196,7 @@ def _score_part_findings(
     declared_round = part.get("round")
     if declared_round != round_n:
         report("/round", f"declares round {declared_round!r} but is the part for round {round_n}")
-    for i, ruling in enumerate(_as_list(part.get("rulings"))):
+    for i, ruling in enumerate(_array(part, "rulings", report)):
         if not isinstance(ruling, dict):
             continue
         sid = _str_or_none(ruling.get("scenario_id"))
@@ -3752,7 +4227,7 @@ def _score_part_findings(
                 f"/rulings/{i}/duplicate_of",
                 f"folds {sid} onto {target}, which 02-scenarios.json does not carry",
             )
-        elif status_of.get(target) in _DISCARDED_STATUSES:
+        elif _str_or_none(status_of.get(target)) in _DISCARDED_STATUSES:
             report(
                 f"/rulings/{i}/duplicate_of",
                 f"folds {sid} onto {target}, which is itself {status_of[target]} in the sealed "
@@ -3804,9 +4279,16 @@ def check_score_parts(run: RunPaths) -> list[Finding]:
 
 
 def check_scenarios(run: RunPaths) -> list[Finding]:
-    """Scenario references into the world model, and internal consistency."""
-    scenarios_doc = _load(run.scenarios)
-    world = _load(run.world_model)
+    """Scenario references into the world model, and internal consistency.
+
+    The owner of 02-scenarios.json's `scenarios` shape in layer 2 (`_array`).
+    Everything read from the world model is guarded rather than reported: a
+    malformed world model is check_world_model's finding, and a world-model
+    container that cannot be read here leaves the references into it unchecked
+    rather than reported as dangling against a scenario list that may be right.
+    """
+    scenarios_doc = _load_object(run.scenarios)
+    world = _load_object(run.world_model)
     if scenarios_doc is None or world is None:
         return []
     out: list[Finding] = []
@@ -3815,15 +4297,19 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
     def report(pointer: str, message: str) -> None:
         out.append(Finding(path, "refs", pointer, message))
 
-    cells = _cells(world)
-    capability_ids = {cap["id"] for cap in world.get("capabilities", [])}
-    goal_ids = {g["id"] for g in world.get("goals", [])}
-    actor_ids = {a["id"] for a in world.get("actors", [])}
-    scenarios = scenarios_doc.get("scenarios", [])
-    scenario_ids = {s["id"] for s in scenarios}
+    # None for a world-model container this cannot read, which turns the check
+    # that resolves against it off -- see the docstring.
+    cells = _cells(world) if _cells_walkable(world) else None
+    capability_ids = _ids_or_none(world.get("capabilities", []))
+    goal_ids = _ids_or_none(world.get("goals", []))
+    actor_ids = _ids_or_none(world.get("actors", []))
+    scenarios = _array(scenarios_doc, "scenarios", report)
+    members = dict_members(scenarios)
+    scenario_ids = {s.get("id") for s in members if _hashable(s.get("id"))}
 
     declared_version = scenarios_doc.get("denominator_version")
-    world_version = world.get("denominator", {}).get("version")
+    denominator = world.get("denominator", {})
+    world_version = denominator.get("version") if isinstance(denominator, dict) else None
     if declared_version != world_version:
         report(
             "/denominator_version",
@@ -3833,43 +4319,62 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
 
     # By paths.segment_key, not exactly: a scenario id becomes a folder or file
     # name three times over, so a case-only repeat collides on macOS.
-    for first, repeat in duplicate_id_pairs([s["id"] for s in scenarios]):
+    for first, repeat in duplicate_id_pairs([s.get("id") for s in members]):
         if first == repeat:
             report("/scenarios", f"duplicate scenario id {first!r}")
         else:
             report("/scenarios", scenario_case_collision_message(first, repeat))
 
-    for i, scenario in enumerate(scenarios):
-        if scenario["goal_id"] not in goal_ids:
-            report(f"/scenarios/{i}/goal_id", f"no such goal: {scenario['goal_id']}")
-        if scenario["actor_id"] not in actor_ids:
-            report(f"/scenarios/{i}/actor_id", f"no such actor: {scenario['actor_id']}")
+    for i, scenario in _objects(scenarios, "/scenarios", report):
+        at = f"/scenarios/{i}"
+        # The scalars other checkers compare or look up (check_limits, the score
+        # and coverage checks): each skips a wrong-shaped one, so it is named here.
+        _scalar(scenario, "round", report, at, "an integer")
+        _scalar(scenario, "status", report, at, "a string")
+        goal_id = scenario.get("goal_id")
+        if goal_ids is not None and not _member(goal_id, goal_ids):
+            report(f"/scenarios/{i}/goal_id", f"no such goal: {goal_id}")
+        actor_id = scenario.get("actor_id")
+        if actor_ids is not None and not _member(actor_id, actor_ids):
+            report(f"/scenarios/{i}/actor_id", f"no such actor: {actor_id}")
         target = scenario.get("duplicate_of")
-        if target is not None and target not in scenario_ids:
+        if target is not None and not _member(target, scenario_ids):
             report(f"/scenarios/{i}/duplicate_of", f"no such scenario: {target}")
-        for j, ref in enumerate(scenario.get("capability_refs", [])):
-            pair = (ref["capability_id"], ref["outcome_class_id"])
-            if ref["capability_id"] not in capability_ids:
+        capability_refs = _array(scenario, "capability_refs", report, at=at)
+        for j, ref in _objects(capability_refs, f"{at}/capability_refs", report):
+            capability_id = ref.get("capability_id")
+            outcome_class_id = ref.get("outcome_class_id")
+            if capability_ids is not None and not _member(capability_id, capability_ids):
                 report(
                     f"/scenarios/{i}/capability_refs/{j}/capability_id",
-                    f"no such capability: {ref['capability_id']}",
+                    f"no such capability: {capability_id}",
                 )
-            elif pair not in cells:
+            elif (
+                cells is not None
+                and capability_ids is not None
+                and not _member((capability_id, outcome_class_id), cells)
+            ):
                 report(
                     f"/scenarios/{i}/capability_refs/{j}/outcome_class_id",
-                    f"capability {ref['capability_id']} has no outcome class "
-                    f"{ref['outcome_class_id']}",
+                    f"capability {capability_id} has no outcome class {outcome_class_id}",
                 )
-        for j, ref in enumerate(scenario.get("provenance", {}).get("hole_refs", [])):
+        provenance = _object(scenario, "provenance", report, at=at)
+        # `round` is required, and check_limits compares it with max_rounds; an
+        # absent one raised KeyError before T-250.
+        if isinstance(scenario.get("provenance"), dict) and "round" not in provenance:
+            report(f"{at}/provenance", "provenance has no round")
+        _scalar(provenance, "round", report, f"{at}/provenance", "an integer")
+        hole_refs = _array(provenance, "hole_refs", report, at=f"{at}/provenance")
+        for j, ref in enumerate(hole_refs):
             pointer = f"/scenarios/{i}/provenance/hole_refs/{j}"
             try:
                 kind, parts = parse_hole_ref(ref)
             except ValueError as exc:
                 report(pointer, str(exc))
                 continue
-            if kind == "cell" and parts not in cells:
+            if kind == "cell" and cells is not None and parts not in cells:
                 report(pointer, f"hole reference names no real cell: {ref}")
-            if kind == "goal" and parts[0] not in goal_ids:
+            if kind == "goal" and goal_ids is not None and parts[0] not in goal_ids:
                 report(pointer, f"hole reference names no real goal: {ref}")
     return out
 
@@ -3925,9 +4430,18 @@ def _check_matrix_arithmetic(
 
 
 def check_coverage(run: RunPaths) -> list[Finding]:
-    """Coverage matrices against the world model and the scenario list."""
-    coverage = _load(run.coverage_latest)
-    world = _load(run.world_model)
+    """Coverage matrices against the world model and the scenario list.
+
+    The owner of latest.json's top-level shape in layer 2: a wrong-shaped
+    `capability_matrix`, `goal_matrix` or `holes` is one finding here (`_object`,
+    `_array`), and a malformed row is skipped. The world model and the scenario
+    list are read with guards and never reported on -- check_world_model and
+    check_scenarios own those -- and a world-model container this cannot read
+    turns off the check that resolves against it, since a cell or goal cannot be
+    called invented against a list nobody could read (T-250).
+    """
+    coverage = _load_object(run.coverage_latest)
+    world = _load_object(run.world_model)
     if coverage is None or world is None:
         return []
     out: list[Finding] = []
@@ -3936,12 +4450,18 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     def report(pointer: str, message: str) -> None:
         out.append(Finding(path, "refs", pointer, message))
 
-    cells = _cells(world)
-    goal_ids = {g["id"] for g in world.get("goals", [])}
-    gap_ids = {g["id"] for g in world.get("gaps", [])}
-    scenarios_doc = _load(run.scenarios) or {"scenarios": []}
-    scenario_ids = {s["id"] for s in scenarios_doc.get("scenarios", [])}
-    live_ids = {s["id"] for s in scenarios_doc.get("scenarios", []) if s["status"] in OPEN_STATUSES}
+    walkable = _cells_walkable(world)
+    cells = _cells(world) if walkable else None
+    goal_ids = _ids_or_none(world.get("goals", []))
+    gap_ids = _ids_or_none(world.get("gaps", []))
+    scenarios_doc = _load_object(run.scenarios) or {"scenarios": []}
+    scenario_members = dict_members(scenarios_doc.get("scenarios", []))
+    scenario_ids = {s["id"] for s in scenario_members if "id" in s and _hashable(s["id"])}
+    live_ids = {
+        s["id"]
+        for s in scenario_members
+        if "id" in s and _hashable(s["id"]) and _str_or_none(s.get("status")) in OPEN_STATUSES
+    }
 
     def check_live_credit(pointer: str, label: str, ids: list[str]) -> None:
         """A row marked covered must be credited to a scenario that still counts.
@@ -3967,16 +4487,18 @@ def check_coverage(run: RunPaths) -> list[Finding]:
         scenario still exercises it. Only a row whose every credit is dead has
         lost its coverage.
         """
-        if ids and not (set(ids) & live_ids):
+        if ids and not ({i for i in ids if _hashable(i)} & live_ids):
+            crediting = ", ".join(sorted(map(str, ids)))
             report(
                 pointer,
                 f"{label} is marked covered but every scenario crediting it "
-                f"({', '.join(sorted(ids))}) is rejected or a duplicate, so no accepted scenario "
+                f"({crediting}) is rejected or a duplicate, so no accepted scenario "
                 "exercises it; a rejection reopens the row, so the score stage must recompute "
                 "coverage and justify the row as a hole",
             )
 
-    world_version = world.get("denominator", {}).get("version")
+    denominator = world.get("denominator", {})
+    world_version = denominator.get("version") if isinstance(denominator, dict) else None
     if coverage.get("denominator_version") != world_version:
         report(
             "/denominator_version",
@@ -3984,8 +4506,20 @@ def check_coverage(run: RunPaths) -> list[Finding]:
             f"{coverage.get('denominator_version')} but the world model is at {world_version}",
         )
 
-    matrix = coverage.get("capability_matrix", {})
-    matrix_cells = matrix.get("cells", [])
+    matrix = _object(coverage, "capability_matrix", report)
+    raw_cells = _as_list(matrix.get("cells", []))
+    # (index in the file, row) for each row whose two ids are strings: nothing
+    # else can name a cell, and cell_ref and sorted below need strings. The index
+    # is kept so a pointer still names the row's real position. Layer 1 names
+    # the rows skipped here.
+    indexed_cells = [
+        (i, c)
+        for i, c in enumerate(raw_cells)
+        if isinstance(c, dict)
+        and isinstance(c.get("capability_id"), str)
+        and isinstance(c.get("outcome_class_id"), str)
+    ]
+    matrix_cells = [c for _, c in indexed_cells]
     seen = {(c["capability_id"], c["outcome_class_id"]) for c in matrix_cells}
     # drivable_cells here and `cells` (wide) for the hole refs below, which is the
     # whole point of the split. The matrix is the SCORED surface, so it enumerates
@@ -3993,7 +4527,9 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # ref only has to resolve. Compared against the wide set, a correctly narrowed
     # matrix reported one 'matrix omits cell' per undrivable cell -- 37 of them on
     # run-20260827-070444, every one of them fabricated.
-    drivable = drivable_cells(world)
+    # With capabilities that cannot be walked (check_world_model's finding) both
+    # directions are skipped: `seen` stands in for the drivable set.
+    drivable = drivable_cells(world) if walkable else seen
     for missing in sorted(drivable - seen):
         report("/capability_matrix/cells", f"matrix omits cell {cell_ref(*missing)}")
     # `seen - drivable` rather than `seen - cells`: a matrix row on an undrivable
@@ -4012,10 +4548,10 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # is the same cause, so each points at the one world-model finding that
     # explains it and names the fix, rather than repeating it ~100 times. Not
     # suppressed: each row is still wrong until the run is re-scored.
-    old_seal = sealed_before_narrowing(world)
+    old_seal = walkable and sealed_before_narrowing(world)
     narrowed = narrowed_cells(world) if old_seal else set()
     for extra in sorted(seen - drivable):
-        if extra in cells:
+        if cells is not None and extra in cells:
             pointer_note = (
                 " (sealed before the drivable rule narrowed; see the "
                 "/denominator/capability_cells finding on 01-world-model.json)"
@@ -4029,9 +4565,9 @@ def check_coverage(run: RunPaths) -> list[Finding]:
             )
         else:
             report("/capability_matrix/cells", f"matrix invents cell {cell_ref(*extra)}")
-    for i, cell in enumerate(matrix_cells):
-        for j, sid in enumerate(cell.get("scenario_ids", [])):
-            if sid not in scenario_ids:
+    for i, cell in indexed_cells:
+        for j, sid in enumerate(_as_list(cell.get("scenario_ids", []))):
+            if not _member(sid, scenario_ids):
                 report(f"/capability_matrix/cells/{i}/scenario_ids/{j}", f"no such scenario: {sid}")
         if cell.get("covered") and not cell.get("scenario_ids"):
             report(
@@ -4043,30 +4579,56 @@ def check_coverage(run: RunPaths) -> list[Finding]:
             check_live_credit(
                 f"/capability_matrix/cells/{i}",
                 f"cell {cell_ref(cell['capability_id'], cell['outcome_class_id'])}",
-                cell.get("scenario_ids", []),
+                _as_list(cell.get("scenario_ids", [])),
             )
+    # Every row in the file counts toward `total`, a malformed one as uncovered,
+    # so the arithmetic is still over the document as written.
     _check_matrix_arithmetic(
-        report, "/capability_matrix", [bool(c.get("covered")) for c in matrix_cells], matrix
+        report,
+        "/capability_matrix",
+        [isinstance(c, dict) and bool(c.get("covered")) for c in raw_cells],
+        matrix,
     )
 
-    goal_matrix = coverage.get("goal_matrix", {})
-    rows = goal_matrix.get("rows", [])
+    goal_matrix = _object(coverage, "goal_matrix", report)
+    raw_rows = _as_list(goal_matrix.get("rows", []))
+    # (index, row) for each row whose fields indexed below have the shapes they
+    # are indexed as, the cell matrix's reason; the rest are layer 1's to name.
+    indexed_rows = [
+        (i, r)
+        for i, r in enumerate(raw_rows)
+        if isinstance(r, dict)
+        and isinstance(r.get("goal_id"), str)
+        and isinstance(r.get("scenario_ids"), list)
+        and all(_hashable(sid) for sid in r["scenario_ids"])
+        and isinstance(r.get("hop_depths_expected"), list)
+        and isinstance(r.get("hop_depths_present"), list)
+        and all(_is_number(d) for d in r["hop_depths_expected"] + r["hop_depths_present"])
+        and "covered" in r
+    ]
+    rows = [r for _, r in indexed_rows]
     seen_goals = {r["goal_id"] for r in rows}
-    for missing_goal in sorted(goal_ids - seen_goals):
-        report("/goal_matrix/rows", f"matrix omits goal {missing_goal}")
-    for invented_goal in sorted(seen_goals - goal_ids):
-        report("/goal_matrix/rows", f"matrix invents goal {invented_goal}")
+    if goal_ids is not None:
+        for missing_goal in sorted(goal_ids - seen_goals, key=str):
+            report("/goal_matrix/rows", f"matrix omits goal {missing_goal}")
+        for invented_goal in sorted(seen_goals - goal_ids):
+            report("/goal_matrix/rows", f"matrix invents goal {invented_goal}")
 
-    goals_by_id = {g["id"]: g for g in world["goals"]}
-    hop_by_scenario = {s["id"]: s["hop_depth"] for s in scenarios_doc["scenarios"]}
-    for i, row in enumerate(rows):
+    goals_by_id = {
+        g["id"]: g for g in dict_members(world.get("goals", [])) if "id" in g and _hashable(g["id"])
+    }
+    hop_by_scenario = {
+        s["id"]: s.get("hop_depth") for s in scenario_members if "id" in s and _hashable(s["id"])
+    }
+    for i, row in indexed_rows:
         for j, sid in enumerate(row["scenario_ids"]):
             if sid not in scenario_ids:
                 report(f"/goal_matrix/rows/{i}/scenario_ids/{j}", f"no such scenario: {sid}")
         goal = goals_by_id.get(row["goal_id"])
         expected_depths: set[int] = set()
-        if goal is not None:
-            expected_depths = set(goal["expected_hop_depths"])
+        declared_depths = goal.get("expected_hop_depths") if goal is not None else None
+        if isinstance(declared_depths, list) and all(_is_number(d) for d in declared_depths):
+            expected_depths = set(declared_depths)
             if set(row["hop_depths_expected"]) != expected_depths:
                 report(
                     f"/goal_matrix/rows/{i}/hop_depths_expected",
@@ -4109,23 +4671,26 @@ def check_coverage(run: RunPaths) -> list[Finding]:
                 f"/goal_matrix/rows/{i}", f"goal {row['goal_id']}", row["scenario_ids"]
             )
     _check_matrix_arithmetic(
-        report, "/goal_matrix", [bool(r.get("covered")) for r in rows], goal_matrix
+        report,
+        "/goal_matrix",
+        [isinstance(r, dict) and bool(r.get("covered")) for r in raw_rows],
+        goal_matrix,
     )
 
     hole_refs: set[str] = set()
-    for i, hole in enumerate(coverage.get("holes", [])):
+    for i, hole in _objects(_array(coverage, "holes", report), "/holes", report):
         try:
-            kind, parts = parse_hole_ref(hole["ref"])
+            kind, parts = parse_hole_ref(hole.get("ref"))
         except ValueError as exc:
             report(f"/holes/{i}/ref", str(exc))
             continue
-        if kind == "cell" and parts not in cells:
+        if kind == "cell" and cells is not None and parts not in cells:
             report(f"/holes/{i}/ref", f"hole names no real cell: {hole['ref']}")
-        if kind == "goal" and parts[0] not in goal_ids:
+        if kind == "goal" and goal_ids is not None and parts[0] not in goal_ids:
             report(f"/holes/{i}/ref", f"hole names no real goal: {hole['ref']}")
         hole_refs.add(hole["ref"])
         gap_id = hole.get("gap_id")
-        if gap_id is not None and gap_id not in gap_ids:
+        if gap_id is not None and gap_ids is not None and not _member(gap_id, gap_ids):
             report(f"/holes/{i}/gap_id", f"no such gap: {gap_id}")
 
     # Every uncovered row must be justified, and no justified row may be
@@ -4134,10 +4699,12 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     uncovered = {
         cell_ref(c["capability_id"], c["outcome_class_id"])
         for c in matrix_cells
-        if not c["covered"]
+        if not c.get("covered")
     } | {goal_ref(r["goal_id"]) for r in rows if not r["covered"]}
     covered = {
-        cell_ref(c["capability_id"], c["outcome_class_id"]) for c in matrix_cells if c["covered"]
+        cell_ref(c["capability_id"], c["outcome_class_id"])
+        for c in matrix_cells
+        if c.get("covered")
     } | {goal_ref(r["goal_id"]) for r in rows if r["covered"]}
     for ref in sorted(uncovered - hole_refs):
         report("/holes", f"{ref} is uncovered but no hole justifies it")
@@ -4197,7 +4764,15 @@ def resolve_pointer(document: Any, pointer: str) -> Any:
             # both and silently resolved. Anything else is "does not resolve",
             # exactly like an out-of-range index, so the caller's own finding
             # names the claims file or instance that holds the pointer.
-            if not _ARRAY_INDEX.fullmatch(token) or int(token) >= len(current):
+            #
+            # The length test comes before int(): past 4300 digits int() raises
+            # ValueError (Python's int-string limit), and a token with more digits
+            # than len(current) has cannot be in range anyway (T-250).
+            if (
+                not _ARRAY_INDEX.fullmatch(token)
+                or len(token) > len(str(len(current)))
+                or int(token) >= len(current)
+            ):
                 return UNSET
             current = current[int(token)]
         else:
@@ -4273,7 +4848,8 @@ def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
     for entity in dict_members(world.get("entities")):
         for invariant in dict_members(entity.get("invariants")):
             machine = invariant.get("machine")
-            if not machine:
+            # A directive evaluate cannot run is check_world_model's finding.
+            if not machine or machine_problem(machine) is not None:
                 continue
             try:
                 violations = evaluate_invariant(machine, collections)
@@ -4349,6 +4925,15 @@ def _check_reachability(
                 f"{pointer}/grounded_in/seed_pointer",
                 "seed_pointer is missing or not a string, so it cannot be resolved in this "
                 "scenario's seed",
+            )
+            continue
+        # resolve_pointer raises on a non-empty pointer without a leading "/";
+        # that is this assertion's defect, so it is named here.
+        if seed_pointer and not seed_pointer.startswith("/"):
+            report(
+                f"{pointer}/grounded_in/seed_pointer",
+                f"seed_pointer {seed_pointer!r} is not a JSON pointer (no leading '/'), so it "
+                "cannot be resolved in this scenario's seed",
             )
             continue
         resolved = resolve_pointer(seed, seed_pointer)
@@ -4495,7 +5080,8 @@ def check_instances(run: RunPaths) -> list[Finding]:
         # one is, because score has not ruled on it yet, and so is a
         # `duplicate`, because dedupe folded it into another scenario.
         status = scenario.get("status")
-        if status not in JUDGED_STATUSES:
+        # _str_or_none: an array status is unhashable and `in` a frozenset raises.
+        if _str_or_none(status) not in JUDGED_STATUSES:
             out.append(
                 Finding(
                     run.instance_dir(sid),
@@ -4711,8 +5297,9 @@ def check_suite(run: RunPaths) -> list[Finding]:
     where an ungated document can legitimately arrive. Tolerating a missing key
     is what turns that into an ordinary finding instead of a traceback.
     """
-    scenarios_doc = _load(run.scenarios) or {"scenarios": []}
-    by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
+    # _scenarios_by_id rather than a bare comprehension: 02-scenarios.json's shape
+    # is check_documents' and check_scenarios' to report, never this checker's.
+    by_id = _scenarios_by_id(_load(run.scenarios))
     out: list[Finding] = []
 
     for sid in run.scenario_ids_with_tasks():
@@ -4724,7 +5311,7 @@ def check_suite(run: RunPaths) -> list[Finding]:
         scenario = by_id.get(sid)
         if scenario is None:
             out.append(Finding(task, "refs", "", f"no scenario named {sid} was proposed"))
-        elif scenario.get("status") not in JUDGED_STATUSES:
+        elif _str_or_none(scenario.get("status")) not in JUDGED_STATUSES:
             out.append(
                 Finding(
                     task,
@@ -4735,7 +5322,8 @@ def check_suite(run: RunPaths) -> list[Finding]:
                 )
             )
 
-        contract = _load(task / "tests" / "expected.json")
+        # _load_object: check_documents names a contract that is not an object.
+        contract = _load_object(task / "tests" / "expected.json")
         if contract is not None and contract.get("scenario_id") != sid:
             out.append(
                 Finding(
@@ -4770,9 +5358,40 @@ def _malformed_task_results(task: dict) -> str | None:
             return "a result is not an object"
         if "role" not in result:
             return "a result has no role"
-        if result.get("scored") and "reward" not in result:
-            return "a scored result has no reward"
+        # Types too, not only presence: smoke.comparable puts `role` in a set (an
+        # array there is unhashable) and task_flags compares `reward` with `>=`
+        # (a string there raises), so presence alone still crashed check_report.
+        if not isinstance(result["role"], str):
+            return "a result's role is not a string"
+        if result.get("scored"):
+            if "reward" not in result:
+                return "a scored result has no reward"
+            if not _finite_number(result["reward"]):
+                return "a scored result's reward is not a finite number"
     return None
+
+
+def _finite_number(value: object) -> bool:
+    """Whether `value` is an int or float, not a bool, and neither NaN nor infinite."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _name_too_long(path: Path) -> bool:
+    """Whether the OS refuses `path` as too long a name (ENAMETOOLONG).
+
+    Path.is_file re-raises that errno rather than answering False, so a
+    300-character id from an artifact joined into a path escaped a checker as an
+    OSError, which cli.py maps to exit 2: a stage defect surfacing as "retrying
+    cannot help". Any other OSError (a permission error, say) still raises, since
+    that one really is the run's and not the stage's.
+    """
+    try:
+        path.is_file()
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return True
+        raise
+    return False
 
 
 def check_report(run: RunPaths) -> list[Finding]:
@@ -4834,11 +5453,14 @@ def check_report(run: RunPaths) -> list[Finding]:
             f"{manifest.get('run_id')!r}",
         )
 
-    agents = report.get("agents") or []
+    # _as_list / _str_or_none / _object-style guards through the rest of this
+    # function: a truthy non-list `agents` or `tasks`, a non-object `summary`, or
+    # an array where an id belongs each raised here before T-250.
+    agents = _as_list(report.get("agents"))
     roles = tuple(
         role
         for role in smoke.ROLES
-        if role in {agent.get("role") for agent in agents if isinstance(agent, dict)}
+        if role in {_str_or_none(agent.get("role")) for agent in dict_members(agents)}
     )
     for role in smoke.REQUIRED_ROLES:
         if role not in roles:
@@ -4848,23 +5470,22 @@ def check_report(run: RunPaths) -> list[Finding]:
                 + ("a trivial suite" if role == "weak_baseline" else "broken gold labels"),
             )
 
-    scenarios_doc = _load(run.scenarios) or {"scenarios": []}
-    by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
+    by_id = _scenarios_by_id(_load(run.scenarios))
     emitted = set(run.scenario_ids_with_tasks())
 
-    tasks = [task for task in report.get("tasks") or [] if isinstance(task, dict)]
+    tasks = dict_members(report.get("tasks"))
     named: list[str] = []
     well_formed_tasks: list[dict] = []
     for i, task in enumerate(tasks):
         sid = task.get("scenario_id")
         named.append(sid)
-        scenario = by_id.get(sid)
+        scenario = by_id.get(sid) if _hashable(sid) else None
         if scenario is None:
             report_finding(
                 f"/tasks/{i}/scenario_id",
                 f"the report ran {sid!r}, which no scenario in 02-scenarios.json proposes",
             )
-        elif scenario.get("status") not in JUDGED_STATUSES:
+        elif _str_or_none(scenario.get("status")) not in JUDGED_STATUSES:
             report_finding(
                 f"/tasks/{i}/scenario_id",
                 f"the report ran {sid!r}, whose status is {scenario.get('status')!r}; only a "
@@ -4877,7 +5498,9 @@ def check_report(run: RunPaths) -> list[Finding]:
                 "that was never emitted describes nothing",
             )
 
-        declared = {r.get("role") for r in task.get("results") or [] if isinstance(r, dict)}
+        declared = {
+            role for r in dict_members(task.get("results")) if _hashable(role := r.get("role"))
+        }
         for role in roles:
             if role not in declared:
                 report_finding(
@@ -4908,6 +5531,7 @@ def check_report(run: RunPaths) -> list[Finding]:
     # reported above, via the ghost-scenario branch), and None does not compare
     # against str -- sorting the raw set would raise before that finding's
     # message could be read.
+    named = [sid for sid in named if _hashable(sid)]
     for sid in sorted(set(named), key=str):
         if named.count(sid) > 1:
             report_finding(
@@ -4923,7 +5547,9 @@ def check_report(run: RunPaths) -> list[Finding]:
         )
 
     expected_summary = smoke.summarize(well_formed_tasks, roles)
-    declared_summary = report.get("summary") or {}
+    declared_summary = report.get("summary")
+    if not isinstance(declared_summary, dict):
+        declared_summary = {}
     for key, value in expected_summary.items():
         if declared_summary.get(key) != value:
             report_finding(
@@ -4960,6 +5586,9 @@ def check_all(run: RunPaths) -> list[Finding]:
     if unreadable:
         return unreadable
     findings: list[Finding] = []
+    # First, so a document that is not an object is named before any checker
+    # that reads it skips it as absent.
+    findings.extend(check_documents(run))
     findings.extend(check_catalogue(run))
     findings.extend(check_slices(run))
     findings.extend(check_disposition_parts(run))

@@ -1,6 +1,6 @@
 import pytest
 
-from rubrica.invariants import InvariantForm, evaluate
+from rubrica.invariants import InvariantForm, evaluate, machine_problem
 
 JOBS = {
     "jobs": [
@@ -303,3 +303,37 @@ def test_violation_messages_are_deterministic():
     m = {"form": "unique", "collection": "jobs", "field": "job_id"}
     collections = {"jobs": [{"job_id": 1}, {"job_id": 1}, {"job_id": 2}, {"job_id": 2}]}
     assert evaluate(m, collections) == evaluate(m, collections)
+
+
+# -- machine_problem (T-250) --------------------------------------------
+_COUNT = {
+    "form": "count",
+    "collection": "jobs",
+    "field": "event_count",
+    "of": "job_events",
+    "local_key": "job_id",
+    "foreign_key": "job_id",
+}
+
+
+def test_machine_problem_is_none_for_a_directive_evaluate_can_run():
+    assert machine_problem(_COUNT) is None
+    assert evaluate(_COUNT, JOBS) == []
+
+
+@pytest.mark.parametrize("field", ["collection", "field", "of", "local_key", "foreign_key"])
+@pytest.mark.parametrize("shape", [None, [], {}, 7, ["jobs"]])
+def test_machine_problem_names_a_field_evaluate_would_raise_on(field, shape):
+    """Each of these raised TypeError or KeyError out of evaluate into an
+    `[internal]` check-refs line; refs now asks this first and skips the directive."""
+    machine = {**_COUNT, field: shape}
+    assert field in (machine_problem(machine) or "")
+
+
+def test_machine_problem_leaves_an_unknown_form_to_evaluate():
+    """An unknown form keeps its existing InvariantForm finding, so it is not a
+    problem here; a non-string form no longer raises TypeError at the lookup."""
+    assert machine_problem({"form": "nope"}) is None
+    for form in ("nope", ["count"], None):
+        with pytest.raises(InvariantForm):
+            evaluate({"form": form}, JOBS)

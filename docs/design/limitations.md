@@ -3085,78 +3085,107 @@ the thing to settle first is what `run-summary` should render once
 `claim_utilisation` no longer raises, because that marker is what the prior ruling
 was protecting.
 
-### `check_coverage` and `_claim_index` read their containers unguarded, and a gate has a findings channel where a report does not
+### `check-refs` checkers raised on a malformed artifact instead of naming it — closed
 
-Two readers in `refs.py`, both live, both surfaced while the reports beside them
-were being widened.
+A layer-2 checker that indexed a malformed artifact bare — `payload["claims"]`,
+`.get` on a document that was a list, a `for` over a field that was a number, a
+`>` between a bound and a string — raised, and `cli.py`'s catch-all turned the
+raise into exit 1 with one `[internal]` line naming the run root. Two things were
+lost each time: every other finding in the run, and the name of the artifact at
+fault, so the orchestrator's one repair attempt had nothing to aim at. Measured
+when this was parked with `"gaps": "nope"` on a run carried through `score`, with
+`"claims": 7` and an id-less claim in a claims file, and with `["not", "a",
+"dict"]` and `"nope"` in place of `manifest.json`. Measured again before T-250: a
+probe that put each of `null`, `[]`, `{}`, `7` and `"x"` in place of every JSON
+artifact of a full toy run, and of every top-level field in it, raised in 99 cases
+— counting only the first raise of each, so a later checker could still raise once
+the first was fixed, and several did — and a `null` document read as absent, so
+check-refs exited 0 over a run with a broken artifact in it.
 
-`check_coverage` builds `gap_ids = {g["id"] for g in world.get("gaps", [])}`, and
-spells the world model's `goals` and the scenario list the same way. Measured
-with `"gaps": "nope"` on a toy run carried through **`score`**, not merely through
-`reconcile-seal`: `TypeError: string indices must be integers` out of that
-comprehension, because iterating a string yields characters that then get indexed.
-The precondition is not incidental and the neighbouring entry is why it is spelled
-out — `claim_utilisation` needs only `01-claims/` and a world model, so a sealed
-run reaches it, while `check_coverage` loads `coverage_latest` *and*
-`world_model` and then returns `[]` if either is `None` — so with
-`03-coverage/latest.json` absent it never reaches the comprehension that raises,
-whatever the world model holds. Measured both ways: at `reconcile-seal` the same
-mutation yields zero findings and no exception.
+**Closed by a three-part sweep, and the rule it established is the ruling.** No
+checker `refs.check_all` runs may raise on artifact data; a malformed artifact is
+a finding naming that artifact, and check-refs carries on so every other finding
+prints. T-249 did the gate-3 files (`check_verdicts`, `check_instances`) and
+coverage's `pct`; T-244 made every recursive walk over artifact data safe on deep
+nesting; T-250 guarded the rest — every remaining bare index, `.get` on a value
+not known to be an object, iteration over a value not known to be a list, set or
+dict lookup on a value that may be an array, and comparison on an unchecked
+number (down to the smoke report's `role` and `reward`, which `smoke`'s own
+arithmetic indexes) — and an id joined into a path that is no usable filename
+(a slice id like `""` or `"a/b"`) or too long a name for the filesystem (a
+300-character service id or `stored_as`, which `Path.is_file` re-raises and
+`cli.py` used to map to exit 2). Where a guard would otherwise have skipped a
+malformed value silently, it reports one. No finding on a well-shaped artifact
+changed, and a numeric id still gets the finding it got before the sweep. On a
+malformed one a few did, on purpose, where the old line was the defect itself: a
+`claims` that is a string used to be read character by character into one
+`no such claim` per letter, and now is one shape finding at its own pointer; a
+goal's malformed `expected_hop_depths` used to surface as a hop-depth mismatch
+against `03-coverage/latest.json`, and is now named against the world model that
+holds it. How it is spelled:
 
-`_claim_index` does `payload["claims"]` and then `claim["id"]` with no guard on
-either, so each shape in the entry above raises out of layer 2 as well — measured
-at those two lines. What makes it worth a line rather than a shrug is its
-neighbour: `_claims_by_artifact`, the next reader of `01-claims/` in the file
-(`_claim_ids` sits between them and only delegates), guards both —
-`_as_list` on the array, `isinstance(claim, dict)` on each member — and that
-function is *new*, added to this module by the same change that forced read
-coverage. So one reader of `01-claims/` here is total and the older one is not, and
-the guarded one was written a few lines down from the unguarded one without it
-being touched.
+- **One owner per shape.** A document that is not an object is named once, by
+  `check_documents`, at the front of `check_all`; every other reader of it treats
+  it as absent. A walked top-level container of the wrong shape is named once, by
+  the checker that owns that artifact (`_array`, `_object`), and every other
+  reader skips it silently — so one defect is one line. The same holds one level
+  down: a nested array or object a checker walks (a claim's `evidence`, an
+  element's `claims`, a scenario's `provenance`, a directive's `machine`), and
+  each member of a walked array that is not an object, is named once by the loop
+  that owns it, at the array's pointer with the index in the message.
+- **An invariant directive that cannot be evaluated is the world model's
+  finding**, from `invariants.machine_problem`, and is not evaluated against any
+  seed; a non-object seed record is skipped by the invariants and named once by
+  `_check_seed_conformance`.
+- **A world-model container that cannot be read turns its reference checks
+  off.** That is the answer to the question this entry used to leave open, which
+  findings a partially-walked world model should still produce: a cell or goal is
+  never called "invented" against a list nobody could read. The cell functions
+  `brief._cell_counts` reads a raise from stay as they were; refs asks
+  `_cells_walkable` before calling them.
+- **An absent required key stays silent**, as it was before — it is layer 1's
+  finding — with one exception: `check_limits` reports an absent `limits`,
+  because a run with no bound is the defect that checker exists to catch.
 
-**Ruled out of scope rather than overlooked, on the distinction the entry above
-turns on.** A layer-2 checker that raises degrades to an exit 1 carrying one
-`[internal]` finding — measured, for every shape named here — which is a bad
-finding but is still a finding, in a channel `check-refs` has and a report does
-not. So the reports promise is *breached* by the cases above and merely *served
-badly* by these, and only the breach was in scope. Nor did that change widen
-this path: it touched `utilisation.py`'s world-model walk and added the
-`inputs_seen` checker, and left every reader here as it was. It did notice —
-`check_world_model` carries a parenthesis saying `check_coverage` does read the
-world model's `gaps` — which is how a comment ends up recording an open hole and
-this file ends up recording the ruling on it.
+`tests/unit/test_refs_shape_fuzz.py` pins it. For each artifact check-refs reads
+in a built run — a full toy run through emit, a run through `triage-seal`, and the
+smoke state's report — it replaces the whole document, and separately each
+top-level field, with each of those five shapes, and asserts exit 0 or 1, no
+`[internal]` line, no traceback, and on exit 1 a finding naming that artifact.
+Measured both ways: putting back one guard (the `_array` on `02-scenarios.json`'s
+`scenarios` in `check_scenarios`) turns its case red with two `[internal]` lines.
+Shapes below the top level are pinned by name in the same file: a list of nested
+fields (`NESTED`) — the sites a depth-4 probe over every artifact found raising or
+passing silently, plus the invariant directive's fields — each of which must exit
+1 with a finding naming its artifact under every wrong shape; a seed pointer with
+no leading `/`; a JSON pointer array index past Python's 4300-digit int limit,
+which now "resolves to nothing" against the claims file that holds it; and a seed
+record that is not an object, named once, as "record is not an object", against
+`seed.json`; a wrong-typed `role` or `reward` in `07-report.json`; a slice id that
+is no usable filename; and a 300-character id joined into a path. Measured both
+ways for the nested list too: putting `_as_list` back on the world-model
+elements' `claims` turns four of its cases red, and removing the slice-id,
+`reward` or `role` guard turns four, three and two cases red.
 
-**`check_input_dispositions` reads `manifest.json` the same way, and that one is
-this branch's.** `_load` returns whatever the document holds, so the
-`manifest.get("inputs")` at the top of that checker raises AttributeError on a
-manifest that is a list, a string or a number — measured, `["not", "a", "dict"]`
-and `"nope"` in place of the manifest. A hand-edit is the *more* reachable half of
-this class here rather than the less, since gate 1 is where a human is invited to
-edit a partial and re-read the brief, and this branch's own tests do exactly that.
+**What the fuzz accepts at exit 0, and why that is not a hole.** Three kinds,
+each listed in the test rather than inferred: an empty value of the field's own
+type, which is a legal document; a field layer 2 never iterates or indexes, whose
+wrong shape cannot break a check and which `validate` names; and the triage
+record's and audit's `deficiencies`, `projections` and `objective_review`, which
+are read as empty when malformed by a ruling two other tests pin — naming them
+would change what `intake --run` admits, and that is not a shape question.
 
-The partial half of the same read **was** closed, and saying which half and why is
-the point of recording the other: `check_input_dispositions` guards `part` with
-`isinstance(part, dict)` instead of `is None`, because for `01-entities.json` and
-`01-goals.json` it is the only layer-2 reader there is — nothing older raised
-first, so the guard closes the instance rather than moving it. The manifest read
-is the mirror case: `check_manifest` indexes the same document earlier in
-`check_all` and raises `TypeError: list indices must be integers` on it
-— measured, through `check_all` — so a guard at this checker's read alone would change nothing a
-`check-refs` caller can observe, and would be a fix asserted in prose that the
-exit code does not show. The same holds for `01-capabilities.json` and
-`01-outcomes.json`, which `check_outcomes` reads unguarded before this checker is
-reached; that reader predates the closure of [the read-coverage
-variance](findings.md#the-read-coverage-variance) and is the class this entry
-already parks.
-
-Reachable only by a hand-edit or a tampered artifact: measured, layer 1 exits 1
-on every one of these shapes at the stage that wrote it — `validate --stage
-extract` for the claims spellings, `validate --stage reconcile-seal` for the
-`gaps` ones — which lowers the priority without closing it, per this file's own
-convention. The fix is `_as_list` plus an
-`isinstance` at each site, which is how the rest of the module already spells
-this; its only real cost is deciding which findings a partially-walked world model
-should still produce, and nobody has measured that.
+**Still true, and the reason the neighbouring entry stays open.** A gate has a
+findings channel that a report does not. That is why this was a fix to
+check-refs and not to the reports: `claim-utilisation` and `gate-brief` on a
+malformed claims file are the parked entry above, untouched here, and
+`claim_utilisation` is still reached inside `check_all` only behind
+`check_readable`'s claims-shape short-circuit. The waivers file is the one
+deliberate raise left, exit 2, for the reason `check_all`'s docstring gives.
+Every shape here was reachable only by a hand-edit or a tampered artifact — layer
+1 exits 1 on each at the stage that wrote it — which is what made it parked; a
+hand-edit at a gate is the workflow this design invites, which is what made it
+worth closing.
 
 ### A new nested `claims` array would be seen by the generic walks and missed by every site list
 

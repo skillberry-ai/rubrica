@@ -144,18 +144,24 @@ def test_a_non_numeric_coverage_pct_exits_one_not_two(tmp_path, capsys):
     assert "'half'" in out
 
 
-def test_an_unexpected_exception_exits_one_with_a_finding_on_stdout(tmp_path, capsys):
+def test_an_unexpected_exception_exits_one_with_a_finding_on_stdout(tmp_path, capsys, monkeypatch):
     """A 1 with an empty stdout makes the orchestrator retry blind.
 
-    refs.py and emit.py both document the layer-1 precondition that makes these
-    unreachable in the happy path. When a caller runs check-refs without
-    validate, the KeyError must still arrive as a line naming the run and the
-    exception rather than a bare exit code.
+    The check-refs sweep (T-244, T-249, T-250) made every checker guard its
+    inputs, so no artifact can drive a KeyError out any more -- a manifest with
+    no `limits`, the case this test used to write, is now an ordinary finding.
+    What is checked here is cli.py's catch-all, so the KeyError is raised inside
+    a real checker, where a future unguarded read would raise it: the line must
+    still name the run and the exception rather than leave a bare exit code.
     """
+    from rubrica import refs
+
     run = _seeded_run(tmp_path)
-    manifest = minimal_manifest()
-    del manifest["limits"]
-    write_json(run.manifest, manifest)
+
+    def explode(_run):
+        raise KeyError("limits")
+
+    monkeypatch.setattr(refs, "check_limits", explode)
 
     assert main(["check-refs", "--run", str(run.root)]) == 1
     captured = capsys.readouterr()
