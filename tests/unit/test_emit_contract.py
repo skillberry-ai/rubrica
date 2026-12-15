@@ -8,6 +8,7 @@ import pytest
 
 from rubrica.artifacts import write_json
 from rubrica.emit import bindings, call_spec, emit_run, to_contract
+from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica.suite.verify import CONTRACT
 from tests.builders import (
@@ -269,9 +270,9 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
 
 
 def test_an_artifact_capability_beside_the_toy_tools_changes_no_tool_test(tmp_path):
-    """emit refuses an artifact test per scenario, not per run. An artifact-bound
-    capability that no toy scenario names leaves every toy package byte for byte
-    as it was, and gives no finding."""
+    """emit refuses a run only when an active scenario names an artifact-bound
+    capability. One that no toy scenario names leaves every toy package byte for
+    byte as it was, and gives no finding."""
     run = build_toy_run(tmp_path / "runs")
     emitted, findings = emit_run(run)
     assert findings == []
@@ -418,8 +419,8 @@ def test_the_cli_gives_a_finding_not_an_internal_line_for_another_kind(tmp_path,
 
 def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tmp_path):
     """Any artifact-bound capability ref makes the scenario an artifact test, so a
-    scenario that names one beside a tool capability gets the one refusal on its
-    instance directory, before its oracle is read, and no package."""
+    run with a scenario that names one beside a tool capability is refused, exit
+    2, before its oracle is read, and gets no package."""
     world = _world_with_other_kind("artifact", services=True)
     run = RunPaths(tmp_path)
     run.root.mkdir(parents=True, exist_ok=True)
@@ -434,11 +435,10 @@ def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tm
     # Not an oracle at all: the refusal comes before emit reads it.
     run.expected("scn-001").write_text("not json", encoding="utf-8")
     write_json(run.verdict("scn-001"), minimal_verdict())
-    emitted, findings = emit_run(run)
-    assert emitted == []
-    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
-        (run.instance_dir("scn-001"), "emit", "")
-    ]
-    assert "its scenario names capability 'cap-other'" in findings[0].message
-    assert "emit does not write artifact tests yet" in findings[0].message
-    assert not run.task_dir("scn-001").exists()
+    with pytest.raises(UsageError) as raised:
+        emit_run(run)
+    message = str(raised.value)
+    assert message.startswith(f"{run.scenarios} ")
+    assert "scn-001 (cap-other)" in message
+    assert "emit does not write artifact tests yet" in message
+    assert not run.suite_dir.exists()

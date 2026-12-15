@@ -18,6 +18,7 @@ import pytest
 
 from rubrica import emit, refs, review, summary
 from rubrica.artifacts import read_json, write_json
+from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.refs import check_all, check_verdicts
 from rubrica.validate import validate_artifact, validate_stage
@@ -428,17 +429,15 @@ def test_readers_use_minimum_found_in_review(tmp_path):
 
 
 def test_readers_use_minimum_found_in_emit(tmp_path):
-    """emit still refuses an artifact test, with its message and before it reads
-    the verdict, so a rules verdict cannot raise there. Its provenance for a tool
+    """emit still refuses an artifact run, exit 2 and before it reads any
+    verdict, so a rules verdict cannot raise there. Its provenance for a tool
     scenario is unchanged."""
     run = _artifact_run(tmp_path)
-    emitted, findings = emit.emit_run(run)
-    assert emitted == []
-    assert [(f.artifact, f.layer) for f in findings] == [
-        (run.instance_dir(sid), "emit") for sid in sorted(ARTIFACT_SIDS)
-    ]
-    for finding in findings:
-        assert "emit does not write artifact tests yet" in finding.message
+    with pytest.raises(UsageError) as raised:
+        emit.emit_run(run)
+    assert "emit does not write artifact tests yet" in str(raised.value)
+    for sid in ARTIFACT_SIDS:
+        assert f"{sid} (cap-plan)" in str(raised.value)
 
     tool = _tool_run(tmp_path / "tool")
     emitted, findings = emit.emit_run(tool)

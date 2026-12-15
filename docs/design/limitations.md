@@ -1832,11 +1832,16 @@ denominator, the worklist and the matrix; a system binding never is, and
 own. "The drivable rule narrowed to tools listed in `services`" below has the
 rule and the consumers. What is still open:
 
-- **The emitter writes tool tests only.** `emit` refuses every active scenario
-  that names an artifact-bound capability, with one finding against its instance
-  directory ("emit does not write artifact tests yet", exit 1), before it reads
-  any of the instance's files. So an artifact run is scored and gated, and ships
-  no artifact test until the artifact emitter exists; it is not built yet. A
+- **The emitter writes tool tests only.** `emit` refuses a run in which an
+  active scenario names an artifact-bound capability. It exits 2, with one line
+  on stderr that names `02-scenarios.json` and each such scenario ("emit does
+  not write artifact tests yet, and no re-dispatch fixes this"). It does so
+  right after it reads the world model and the scenario list, so it reads no
+  instance file and changes nothing in `06-suite/`. Exit 2 and not exit 1,
+  because exit 1 tells the orchestrator that one re-dispatch of a stage can
+  repair the run, and no stage can repair this. So an artifact run is scored
+  and gated, and ships no artifact test until the artifact emitter exists; it
+  is not built yet. A
   tool scenario's `expected.json` can still name a capability bound to an
   artifact type or a system, in a `tool_called` or `tool_not_called` assertion
   or a trajectory operation. Each such entry is one finding on that file, which

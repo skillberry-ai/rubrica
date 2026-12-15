@@ -316,9 +316,10 @@ becomes an instance only if
 `rb-score` left it `active`, and from there the run's later stages address
 instances rather than scenarios: `rb-challenge` writes one verdict per instance,
 and `emit` compiles one Harbor package per tool instance whose verdict accepted
-it. `emit` refuses an artifact instance with a finding, since the artifact
-emitter is not built yet. `RunPaths.scenario_ids_with_instances` is how the
-rest of the run asks which scenarios got that far.
+it. `emit` refuses, with exit 2, a run in which an active scenario names an
+artifact-bound capability, since the artifact emitter is not built yet.
+`RunPaths.scenario_ids_with_instances` is how the rest of the run asks which
+scenarios got that far.
 
 ## manifest
 

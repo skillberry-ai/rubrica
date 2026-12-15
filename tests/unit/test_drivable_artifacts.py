@@ -21,6 +21,7 @@ import pytest
 
 from rubrica import brief, cli, emit, pack, reconcile, refs, rounds, summary
 from rubrica.artifacts import read_json, sha256_of, write_json
+from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from tests.artifact_graphs import TOY_PACK
 from tests.toy import build_toy_run
@@ -482,20 +483,36 @@ def test_tool_only_run_prints_only_the_three_old_classes(tmp_path):
 
 # -- emit ---------------------------------------------------------------
 @pytest.mark.parametrize("expected", [None, "[]"], ids=["no-expected", "expected-not-read"])
-def test_emit_refuses_an_artifact_bound_test_before_reading_expected(
+def test_emit_refuses_an_artifact_run_before_it_reads_or_writes_anything(
     tmp_path, monkeypatch, capsys, expected
 ):
-    """emit writes tool tests only, and `call_spec` reads `binding["tool"]`, so
-    an artifact test is refused before any of its files is read. The instance
-    files are written by hand here: a seed, a task and an accepted verdict, and
-    no `expected.json` -- or, in the second case, an `expected.json` that would
-    crash the tool path (`[]` has no `.get`), to show that emit never reads it."""
-    run = build_toy_artifact_run(tmp_path, upto="score-seal")
+    """emit writes tool tests only, and no stage can repair that, so an artifact
+    run is a usage error: exit 2, with one line on stderr that names
+    02-scenarios.json and each active scenario that names an artifact-bound
+    capability. The refusal comes after the world model and the scenario list
+    are read, and before anything else: no instance file and no template is
+    read, and 06-suite is left as it was.
+
+    The instance files are written by hand here: a seed, a task and an accepted
+    verdict, and no `expected.json` -- or, in the second case, an
+    `expected.json` that would crash the tool path (`[]` has no `.get`), to
+    show that emit never reads it. The template folder is empty, so a template
+    read before the refusal would give its own exit 2. Measured before: each
+    active scenario got an exit-1 finding on its instance directory, which the
+    orchestrator reads as a stage defect that one re-dispatch can repair."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="score-seal")
     write_json(run.seed("scn-plan"), {"schema_version": "0.1", "collections": {"areas": []}})
     write_json(run.instance_dir("scn-plan") / "task.json", {"contract": "rubrica-task/v1"})
     write_json(run.verdict("scn-plan"), {"verdict": "accept"})
     if expected is not None:
         run.expected("scn-plan").write_text(expected, encoding="utf-8")
+    # A package an earlier emit left: a refusal must not prune it.
+    stale = run.task_dir("scn-old") / "task.toml"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale\n", encoding="utf-8")
+    empty = tmp_path / "no-templates"
+    empty.mkdir()
+    monkeypatch.setenv("RUBRICA_SUITE_DIR", str(empty))
 
     read: list = []
     real_load = emit._load
@@ -505,19 +522,22 @@ def test_emit_refuses_an_artifact_bound_test_before_reading_expected(
         return real_load(path, *args, **kwargs)
 
     monkeypatch.setattr(emit, "_load", spy)
-    emitted, findings = emit.emit_run(run)
+    with pytest.raises(UsageError) as raised:
+        emit.emit_run(run)
 
-    assert emitted == []
-    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
-        (run.instance_dir("scn-plan"), "emit", "")
-    ]
-    assert "emit does not write artifact tests yet" in findings[0].message
-    assert "cap-plan" in findings[0].message
-    assert run.expected("scn-plan") not in read
-    assert run.verdict("scn-plan") not in read
-    assert not run.task_dir("scn-plan").exists()
+    message = str(raised.value)
+    assert "\n" not in message
+    assert message.startswith(f"{run.scenarios} ")
+    assert "scn-plan (cap-plan), scn-quiet (cap-plan)" in message
+    assert "emit does not write artifact tests yet" in message
+    assert "no re-dispatch fixes this" in message
+    assert read == [run.world_model, run.scenarios]
+    assert sorted(p.name for p in run.suite_dir.iterdir()) == ["scn-old"]
+    assert stale.read_text(encoding="utf-8") == "stale\n"
 
     capsys.readouterr()
-    assert cli.main(["emit", "--run", str(run.root)]) == 1
-    out = capsys.readouterr().out
-    assert "emit does not write artifact tests yet" in out
+    assert cli.main(["emit", "--run", str(run.root)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"error: {message}\n"
+    assert stale.read_text(encoding="utf-8") == "stale\n"

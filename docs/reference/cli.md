@@ -1598,12 +1598,17 @@ exit 1.
 A missing or unreadable suite template (`verify.py` or `test.sh` in the
 folder `RUBRICA_SUITE_DIR` names, or in the installed package data) is exit 2,
 and emit checks it before touching anything, so nothing in `06-suite/` changes.
+`emit` writes tool tests only, so a run in which an active scenario names an
+artifact-bound capability is exit 2 too. Its one line on stderr names
+`02-scenarios.json` and each such scenario, with the first artifact-bound
+capability it names ("emit does not write artifact tests yet, and no
+re-dispatch fixes this"). emit checks this right after it reads the world model
+and the scenario list, before it reads any instance file or a template, so
+nothing in `06-suite/` changes. It is not exit 1, because no stage can repair
+it until the artifact emitter exists.
 
 Each finding names the upstream artifact to change, and an instance with any
-finding gets no package. `emit` writes tool tests only. An active scenario that
-names an artifact-bound capability gets one finding against its instance
-directory ("emit does not write artifact tests yet"), before any of the
-instance's files is read. Against `04-instances/<sid>/expected.json`, a
+finding gets no package. Against `04-instances/<sid>/expected.json`, a
 `tool_called` or `tool_not_called` assertion, or a trajectory operation, is
 refused when its capability declares no binding (`declares no binding`), or when
 it is bound to an artifact type or a system (`bound to an artifact type`, `bound

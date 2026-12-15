@@ -331,8 +331,8 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
         for ref in scenario.get("capability_refs", [])
     ]
     # The count the verdict has, named by its own field, as review names it. emit
-    # refuses an artifact test before it reads the verdict, so this is the tool
-    # count on every package emit writes today.
+    # refuses a run with an artifact test before it reads any verdict, so this is
+    # the tool count on every package emit writes today.
     found_field = MINIMUM_FOUND_FIELDS[minimum_found_unit(verdict) or "tool_calls"]
     lines = [
         "# Provenance",
@@ -401,6 +401,51 @@ def _unreadable_instance(run: RunPaths, sid: str, seed: Any | None, expected: An
     return f"instance {sid} " + " and ".join(clauses)
 
 
+def _refuse_artifact_tests(run: RunPaths, world: dict[str, Any], scenarios: Any) -> None:
+    """Raise UsageError if an active scenario names an artifact-bound capability.
+
+    emit writes tool tests only: an artifact instance has no expected.json, and
+    call_spec reads binding["tool"], which an artifact binding does not have. No
+    stage can repair that, so it is exit 2, as a setup problem is, and not a
+    per-instance finding (exit 1), which the orchestrator re-dispatches a stage
+    for. Any artifact-bound capability is enough, so a scenario that mixes kinds
+    (check-refs' finding) is refused too, rather than half translated. Every
+    active scenario in 02-scenarios.json counts, in its order there, whether or
+    not its instance exists yet. The one line names each with the first
+    artifact-bound capability it names.
+    """
+    artifact_bound = {
+        cap["id"]
+        for cap in world.get("capabilities", [])
+        if isinstance(cap, dict)
+        and isinstance(cap.get("id"), str)
+        and binding_kind(cap) == "artifact"
+    }
+    named: list[str] = []
+    for scenario in scenarios:
+        if not isinstance(scenario, dict) or scenario.get("status") != "active":
+            continue
+        refs = scenario.get("capability_refs", [])
+        artifact_cap = next(
+            (
+                ref["capability_id"]
+                for ref in (refs if isinstance(refs, list) else [])
+                if isinstance(ref, dict)
+                and isinstance(ref.get("capability_id"), str)
+                and ref["capability_id"] in artifact_bound
+            ),
+            None,
+        )
+        if artifact_cap is not None:
+            named.append(f"{scenario.get('id')} ({artifact_cap})")
+    if named:
+        raise UsageError(
+            f"{run.scenarios} names an artifact-bound capability in active scenario(s) "
+            f"{', '.join(named)}; emit does not write artifact tests yet, and no re-dispatch "
+            "fixes this. Nothing in 06-suite was changed"
+        )
+
+
 def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     """Write a Harbor package for every accepted instance, and prune the rest.
 
@@ -432,10 +477,12 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     the cost is bounded to one re-run, which is the right trade against shipping
     a test that looks accepted and is not.
 
-    An artifact test -- an active scenario that names an artifact-bound
-    capability -- gets one finding and no package, before any of its instance
-    files is read: emit writes tool tests only, and the artifact emitter is not
-    built yet.
+    A run with an artifact test -- an active scenario that names an
+    artifact-bound capability -- is refused with a UsageError (exit 2) as soon as
+    the world model and the scenario list are read, and before anything else is
+    read or written: emit writes tool tests only, the artifact emitter is not
+    built yet, and no re-dispatch of a stage can change that. An exit-1 finding
+    would tell the orchestrator that one re-dispatch can repair it.
     """
     world = _load(run.world_model)
     if world is None:
@@ -448,16 +495,10 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     if scenarios_doc is None:
         return [], [Finding(run.root, "emit", "", "no scenario list: emit needs 02-scenarios.json")]
     by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
+    _refuse_artifact_tests(run, world, scenarios_doc.get("scenarios", []))
     # Before the loop below deletes or writes anything: a bad template folder is
     # a setup error (exit 2), and it must leave 06-suite exactly as it was.
     templates = _read_templates()
-    artifact_bound = {
-        cap["id"]
-        for cap in world.get("capabilities", [])
-        if isinstance(cap, dict)
-        and isinstance(cap.get("id"), str)
-        and binding_kind(cap) == "artifact"
-    }
 
     emitted: list[str] = []
     findings: list[Finding] = []
@@ -465,37 +506,6 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     for sid in run.scenario_ids_with_instances():
         scenario = by_id.get(sid)
         if scenario is None or scenario.get("status") != "active":
-            continue
-
-        # An artifact test, refused before any of its files is read. emit writes
-        # tool tests only: an artifact instance has no expected.json, and
-        # call_spec reads binding["tool"], which an artifact binding does not
-        # have. Any artifact-bound capability is enough, so a scenario that mixes
-        # kinds (check-refs' finding) is refused here too rather than half
-        # translated. A finding rather than a silent skip, so the run does not
-        # read as a complete suite; it names the instance, as a missing verdict
-        # does.
-        artifact_cap = next(
-            (
-                ref.get("capability_id")
-                for ref in scenario.get("capability_refs", [])
-                if isinstance(ref, dict)
-                and isinstance(ref.get("capability_id"), str)
-                and ref["capability_id"] in artifact_bound
-            ),
-            None,
-        )
-        if artifact_cap is not None:
-            findings.append(
-                Finding(
-                    run.instance_dir(sid),
-                    "emit",
-                    "",
-                    f"instance {sid} is an artifact test: its scenario names capability "
-                    f"{artifact_cap!r}, which is bound to artifact types; emit does not write "
-                    "artifact tests yet, so this instance gets no package",
-                )
-            )
             continue
 
         verdict = _load(run.verdict(sid))
