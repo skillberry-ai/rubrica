@@ -629,9 +629,14 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _gate_number(self, raw: str) -> int:
-        if not raw.isdigit() or int(raw) not in brief.GATES:
-            raise ConsoleError(f"gates are {brief.GATES}")
-        return int(raw)
+        # Match the segment against each gate's ASCII spelling, never str.isdigit:
+        # isdigit accepts "²" (which int() then rejects, a 500) and "١" / "２" /
+        # "01" (which int() reads as a gate the URL never spelled, so a POST could
+        # approve gate 1 from "%D9%A1"). Same trap as T-247's array index in refs.py.
+        for gate in brief.GATES:
+            if raw == str(gate):
+                return gate
+        raise ConsoleError(f"gates are {brief.GATES}")
 
     def _log(self, job_id: str) -> dict:
         job = self.console.job(job_id)
