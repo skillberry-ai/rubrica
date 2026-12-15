@@ -1231,9 +1231,9 @@ part of the number unless a letter or digit sits before it, so "job-42" and the
 range "10-40" still satisfy `42` and `40`. Ids and names keep the plain
 letter-or-digit boundary.
 
-Only a scenario that is not artifact-bound has one. `check-refs` reports an
-`expected.json` in an artifact scenario's instance, and `validate --stage
-instantiate` looks for an `expected.json` only in an instance without a
+Only a scenario that is not artifact-bound has an `expected.json`. `check-refs`
+reports an `expected.json` in an artifact scenario's instance, and `validate
+--stage instantiate` looks for an `expected.json` only in an instance without a
 `task.json`.
 
 ## `artifact-task`
