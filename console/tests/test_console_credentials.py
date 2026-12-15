@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 
 import pytest
@@ -457,7 +458,7 @@ def _import_over_kept(store, tmp_path, env):
 
 @pytest.mark.parametrize(
     "raw, kind",
-    [({"X-Team": "evil-abc"}, "dict"), (["X-Team: evil-abc"], "list")],
+    [({"X-Team": "evil-abc"}, "is an object,"), (["X-Team: evil-abc"], "is a list,")],
     ids=["dict", "list"],
 )
 def test_import_refuses_custom_headers_that_are_not_a_string(store, tmp_path, raw, kind):
@@ -593,14 +594,14 @@ def test_type_matrix_stored_file_load_refuses_and_view_marks(store, field, value
         store.load()
     message = str(err.value)
     assert str(store.path) in message and named in message
-    assert type(value).__name__ in message and "s3cret-in-a-list" not in message
+    assert credentials.json_type_words(value) in message and "s3cret-in-a-list" not in message
     view = store.view()
     assert view["error"] == message
     if mark:
-        assert type(value).__name__ in view[mark]
+        assert credentials.json_type_words(value) in view[mark]
     else:
         assert [r.get("problem") for r in view["headers"]] == [
-            f"has a {type(value).__name__} value, not a string"
+            f"has {credentials.json_type_words(value)} value, not a string"
         ]
     # Never read as blank: a stored secret of the wrong type is still "set".
     if field == "secret":
@@ -653,7 +654,7 @@ def test_type_matrix_form_body_update_refuses_and_saves_nothing(store, field, va
         named, value = "header row 1", value[0]
     assert named in message and "s3cret-in-a-list" not in message
     if field != "auth_kind":
-        assert type(value).__name__ in message
+        assert credentials.json_type_words(value) in message
     assert store.path.read_text(encoding="utf-8") == before
 
 
@@ -678,7 +679,7 @@ def test_type_matrix_settings_import_refuses_and_leaves_the_file(store, tmp_path
         store.import_claude_settings(settings)
     message = str(err.value)
     assert str(settings) in message and variable in message
-    assert type(value).__name__ in message and "s3cret-in-a-list" not in message
+    assert credentials.json_type_words(value) in message and "s3cret-in-a-list" not in message
     assert store.path.read_text(encoding="utf-8") == before
 
 
@@ -687,8 +688,74 @@ def test_type_matrix_settings_env_of_the_wrong_type_is_refused_by_type(store, tm
     # `or {}` read a `false` or `[]` env as no env, reported as a missing token.
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({"env": env}))
-    with pytest.raises(CredentialError, match=f"env is a {type(env).__name__}"):
+    with pytest.raises(CredentialError, match=f"env is {credentials.json_type_words(env)}"):
         store.import_claude_settings(settings)
+
+
+# T-257: the refusals above used to write `type(x).__name__`, so a user read "is a
+# int, not a string" or "has a dict value". The matrix tests now compare against
+# `json_type_words` itself, so this one pins the words independently of the helper.
+# "a list" is not here: Python's name for a list and the JSON word are the same
+# word, so it cannot tell the two wordings apart. `\b` keeps "a string" and
+# "a boolean" from matching "a str" and "a bool".
+_PYTHON_WORDS = re.compile(r"\ban? (int|bool|dict|str|float|NoneType)\b")
+
+
+def _refusals(store, tmp_path, value) -> list[str]:
+    """Every credentials refusal a wrong-typed `value` can produce, one per entry point."""
+    out = []
+
+    def caught(call):
+        try:
+            call()
+        except CredentialError as exc:
+            out.append(str(exc))
+
+    for build, _named, _mark in STORED.values():
+        _write_raw(store, build(value))
+        caught(store.load)
+        out.append(json.dumps(store.view()))
+    _write_raw(store, GOOD_FILE)
+    for build, _named in FORM.values():
+        caught(lambda build=build: store.update(build(value)))
+    settings = tmp_path / "settings.json"
+    for variable, env in IMPORT.items():
+        settings.write_text(json.dumps({"env": {**env, variable: value}}))
+        caught(lambda: store.import_claude_settings(settings))
+    settings.write_text(json.dumps({"env": value}))
+    caught(lambda: store.import_claude_settings(settings))
+    settings.write_text(json.dumps(value))
+    caught(lambda: store.import_claude_settings(settings))
+    return out
+
+
+@pytest.mark.parametrize("value", _wrong())
+def test_type_refusals_use_json_words_never_python_type_names(store, tmp_path, value):
+    messages = _refusals(store, tmp_path, value)
+    assert messages
+    for message in messages:
+        assert not _PYTHON_WORDS.search(message), message
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (1, "a number"),
+        (0, "a number"),
+        (True, "a boolean"),
+        ({"k": 1}, "an object"),
+        ([1], "a list"),
+    ],
+)
+def test_type_refusals_say_the_json_type_in_plain_words(store, tmp_path, value, words):
+    _write_raw(store, {**GOOD_FILE, "secret": value})
+    with pytest.raises(CredentialError, match=f"secret is {words}, not a string"):
+        store.load()
+    _write_raw(store, {**GOOD_FILE, "headers": {"X-A": value}})
+    assert [r.get("problem") for r in store.view()["headers"]] == [
+        f"has {words} value, not a string"
+    ]
+    assert credentials.json_type_words(value) == words
 
 
 @pytest.mark.parametrize("blank", [None, ""], ids=["null", "empty"])
@@ -706,7 +773,7 @@ def test_null_and_empty_still_mean_blank_everywhere(store, tmp_path, blank):
 
 
 @pytest.mark.parametrize(
-    "headers, kind", [(["X-A: evil-value"], "list"), ("X-A: evil-value", "str")]
+    "headers, kind", [(["X-A: evil-value"], "a list"), ("X-A: evil-value", "a string")]
 )
 @pytest.mark.parametrize(
     "rows", [[], [{"name": "", "value": ""}]], ids=["no-rows", "only-blank-rows"]
@@ -719,6 +786,6 @@ def test_save_with_no_rows_over_bad_stored_headers_is_refused(store, headers, ki
     with pytest.raises(CredentialError) as err:
         store.update({"base_url": "https://gw.example", "headers": rows})
     message = str(err.value)
-    assert str(store.path) in message and f"headers is a {kind}, not an object" in message
+    assert str(store.path) in message and f"headers is {kind}, not an object" in message
     assert "add the header rows again" in message and "evil" not in message
     assert store.path.read_bytes() == before

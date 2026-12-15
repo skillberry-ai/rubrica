@@ -57,15 +57,36 @@ class CredentialError(Exception):
     """A credentials request the console refuses; shown to the human."""
 
 
-def _blank(value: object) -> bool:
+def blank(value: object) -> bool:
     """True for a missing (None), null or "" value -- the only values that are blank.
 
     Every field at every entry point asks this instead of `value or default`: that
     read a stored `[]`, `{}`, `false` or `0` as blank, so load accepted it, the view
     marked nothing, and a gateway token went to the default API. Anything else goes
-    to the checks, which name its type.
+    to the checks, which name its type. The one copy: jobs.py asks it too.
     """
     return value is None or (isinstance(value, str) and value == "")
+
+
+def json_type_words(value: object) -> str:
+    """A JSON value's type in the words a request's author used: "a number", not "a int".
+
+    The one copy, shared by every refusal the console words by type (here, jobs.py
+    and server.py), so no message says "a int" or "a dict". `bool` is tested before
+    the numbers because it is an `int` subclass. Only the type is named, never the
+    value, which may be a secret.
+    """
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "an object"
+    if isinstance(value, str):
+        return "a string"
+    return f"a {type(value).__name__}"
 
 
 def _header_problem(name: object, value: object) -> str | None:
@@ -81,7 +102,7 @@ def _header_problem(name: object, value: object) -> str | None:
     if ":" in name or any(c.isspace() for c in name):
         return "is not a header name"
     if not isinstance(value, str):
-        return f"has a {type(value).__name__} value, not a string"
+        return f"has {json_type_words(value)} value, not a string"
     if not value.strip():
         return "has no value"
     if "\n" in value or "\r" in value:
@@ -95,10 +116,10 @@ def _base_url_problem(value: object) -> str | None:
     Refused rather than given `https://`: a guessed scheme is a guess about where
     the secret is sent, the same reason a bad header is refused, not coerced.
     """
-    if _blank(value):
+    if blank(value):
         return None
     if not isinstance(value, str):
-        return f"is a {type(value).__name__}, not a string"
+        return f"is {json_type_words(value)}, not a string"
     # Anywhere, not only at the start: import passed "https://gw.example.com\n"
     # through unstripped, the scheme check passed it, and every dispatch sent the
     # newline as part of ANTHROPIC_BASE_URL.
@@ -116,10 +137,10 @@ def _secret_problem(value: object) -> str | None:
     break inside one reached ANTHROPIC_AUTH_TOKEN as-is; either way every dispatch
     answered 401 with nothing saying why. Never quotes the value.
     """
-    if _blank(value):
+    if blank(value):
         return None
     if not isinstance(value, str):
-        return f"is a {type(value).__name__}, not a string"
+        return f"is {json_type_words(value)}, not a string"
     if any(c.isspace() for c in value):
         return "has a space or line break in it"
     return None
@@ -134,7 +155,7 @@ def _headers_problem(headers: object) -> str | None:
     """
     if headers is None or isinstance(headers, dict):
         return None
-    return f"is a {type(headers).__name__}, not an object"
+    return f"is {json_type_words(headers)}, not an object"
 
 
 def _check_fields(
@@ -244,7 +265,7 @@ class Store:
         # instead of it quietly reading as "no headers". Only missing or null is
         # "no headers" -- and `""`, the one blank every field shares.
         headers = data.get("headers")
-        if _blank(headers):
+        if blank(headers):
             headers = {}
         kind = data.get("auth_kind")
         # A list or object here made the membership test raise TypeError
@@ -257,9 +278,9 @@ class Store:
         # check, so a gateway token was sent to the default API with nothing marked.
         base_url, secret = data.get("base_url"), data.get("secret")
         return Credentials(
-            base_url="" if _blank(base_url) else base_url,
+            base_url="" if blank(base_url) else base_url,
             auth_kind=kind,
-            secret="" if _blank(secret) else secret,
+            secret="" if blank(secret) else secret,
             headers=dict(headers) if isinstance(headers, dict) else headers,
         )
 
@@ -301,15 +322,15 @@ class Store:
         # refused, so the human sees what to fix; anything else is shown blank.
         # A secret is never shown, and one that is not a string gets no hint for
         # the reason a header value does not.
-        # `_blank`, not truthiness: a stored `[]` or `false` secret is something
+        # `blank`, not truthiness: a stored `[]` or `false` secret is something
         # stored, not "not set", and it gets its mark below like a list does.
         base_url, secret = creds.base_url, creds.secret
         out = {
             **Credentials(auth_kind=creds.auth_kind).view(),
-            "configured": not _blank(secret),
+            "configured": not blank(secret),
             "base_url": base_url if isinstance(base_url, str) else "",
             "secret_hint": ""
-            if _blank(secret)
+            if blank(secret)
             else (_hint(secret) if isinstance(secret, str) else "set"),
             "headers": rows,
             "error": error,
@@ -370,7 +391,7 @@ class Store:
         # quietly kept the stored one. Only missing, null or "" is blank.
         if "base_url" in body:
             base_url = body.get("base_url")
-            if _blank(base_url):
+            if blank(base_url):
                 base_url = ""
             elif isinstance(base_url, str):
                 base_url = base_url.strip()
@@ -379,13 +400,13 @@ class Store:
             base_url = current.base_url
             _check_fields(base_url, "", {}, where=str(self.path))
         kind = body.get("auth_kind")
-        if _blank(kind):
+        if blank(kind):
             kind = current.auth_kind
         # The type first: `[] in dict` raises TypeError, a 500 instead of this.
         if not isinstance(kind, str) or kind not in _ENV_FOR_KIND:
             raise CredentialError("auth_kind must be auth_token or api_key")
         typed_secret = body.get("secret")
-        if _blank(typed_secret):
+        if blank(typed_secret):
             typed_secret = ""  # nosec B105 -- "keep the stored secret", not a password
         elif isinstance(typed_secret, str):
             # Only a string is stripped; whitespace alone still means "keep".
@@ -405,7 +426,7 @@ class Store:
                     " a blank secret field keeps it, so type a new one"
                 )
         rows = body.get("headers")
-        if _blank(rows):
+        if blank(rows):
             # Not in the form at all: keep the stored headers as they are -- but a
             # bad one would be written straight back, so refuse as `load` does.
             _check_fields("", "", current.headers, where=str(self.path))
@@ -415,22 +436,22 @@ class Store:
             # not an object, used to be passed over and `{}` saved -- wiping every
             # stored header on a request only an API client could send.
             if not isinstance(rows, list):
-                raise CredentialError(f"headers is a {type(rows).__name__}, not a list of rows")
+                raise CredentialError(f"headers is {json_type_words(rows)}, not a list of rows")
             headers = {}
             for number, row in enumerate(rows, start=1):
                 if not isinstance(row, dict):
                     raise CredentialError(
-                        f"header row {number} is a {type(row).__name__}, not an object"
+                        f"header row {number} is {json_type_words(row)}, not an object"
                     )
                 name, typed = row.get("name"), row.get("value")
-                name = "" if _blank(name) else name
-                typed = "" if _blank(typed) else typed
+                name = "" if blank(name) else name
+                typed = "" if blank(typed) else typed
                 # Refused rather than `str()`-ed: a list name became the header
                 # "['X-Team']". Named by type only, as the stored checks are.
                 for part, got in (("name", name), ("value", typed)):
                     if not isinstance(got, str):
                         raise CredentialError(
-                            f"a header row's {part} is a {type(got).__name__}, not a string"
+                            f"a header row's {part} is {json_type_words(got)}, not a string"
                         )
                 name = name.strip()
                 if not name:
@@ -494,12 +515,12 @@ class Store:
             raise CredentialError(f"cannot read {settings}: {exc}") from exc
         if not isinstance(data, dict):
             raise CredentialError(
-                f"cannot read {settings}: it is a {type(data).__name__}, not an object"
+                f"cannot read {settings}: it is {json_type_words(data)}, not an object"
             )
         # Not `or {}`: an `env` of `false`, `0` or `[]` read as "no env" and was
         # reported as a missing token rather than as the wrong type it is.
         env = data.get("env")
-        if _blank(env):
+        if blank(env):
             env = {}
         # Checked here rather than left to the `.get` calls below: a string, list
         # or number there raised AttributeError, which the server does not catch,
@@ -507,18 +528,18 @@ class Store:
         # named, never the value, since the value may be a secret.
         if not isinstance(env, dict):
             raise CredentialError(
-                f"cannot read {settings}: its env is a {type(env).__name__}, not an object"
+                f"cannot read {settings}: its env is {json_type_words(env)}, not an object"
             )
         token, key = env.get("ANTHROPIC_AUTH_TOKEN"), env.get("ANTHROPIC_API_KEY")
         # Present means not blank, not truthy: a `[]` or `false` token used to be
         # passed over for the API key (or read as no secret at all) instead of
         # being refused by type below.
-        has_token = not _blank(token)
-        if not has_token and _blank(key):
+        has_token = not blank(token)
+        if not has_token and blank(key):
             raise CredentialError(f"{settings} has no ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY")
         headers = _import_headers(env.get("ANTHROPIC_CUSTOM_HEADERS"), settings)
         base_url = env.get("ANTHROPIC_BASE_URL")
-        if _blank(base_url):
+        if blank(base_url):
             base_url = ""
         secret = token if has_token else key
         # Held to the same checks as the form and `load`, or this would save a file
@@ -557,7 +578,7 @@ def _import_headers(raw: object, settings: Path) -> dict[str, str]:
         return {}
     label = f"{settings}: ANTHROPIC_CUSTOM_HEADERS"
     if not isinstance(raw, str):
-        raise CredentialError(f"{label} is a {type(raw).__name__}, not a string")
+        raise CredentialError(f"{label} is {json_type_words(raw)}, not a string")
     headers: dict[str, str] = {}
     for number, line in enumerate(raw.splitlines(), start=1):
         if not line.strip():

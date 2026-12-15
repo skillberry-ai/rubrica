@@ -253,6 +253,29 @@ def test_gate_feedback_is_recorded_and_leaves_the_gate_open(console, run):
     assert any("check s-002" in line for line in history)
 
 
+# str.isdigit accepts every one of these: "²" made int() raise (a 500), and the
+# other three were read as gates 1, 2 and 1 though the URL never spelled one.
+@pytest.mark.parametrize("raw", ["%C2%B2", "%D9%A1", "%EF%BC%92", "01"])
+def test_a_gate_number_that_is_not_ascii_digits_names_no_gate(console, run, raw):
+    name = run.root.name
+    before = run.decisions.read_bytes() if run.decisions.exists() else None
+    with _serving(console) as port:
+        replies = [
+            _req(port, "GET", f"/api/runs/{name}/gate/{raw}"),
+            _req(port, "GET", f"/runs/{name}/gate/{raw}", token=None),
+            _req(port, "POST", f"/api/runs/{name}/gates/{raw}/approve", {"note": "signed off"}),
+            _req(port, "POST", f"/api/runs/{name}/gates/{raw}/feedback", {"note": "look again"}),
+        ]
+        still = _req(port, "GET", f"/api/runs/{name}/gate/1")
+    for status, _, body in replies:
+        assert status == 409, body
+        assert f"gates are {brief.GATES}".encode() in body
+    after = run.decisions.read_bytes() if run.decisions.exists() else None
+    assert after == before
+    assert still[0] == 200
+    assert json.loads(still[2])["text"] == brief.gate_brief(run, 1)
+
+
 def test_delete_needs_the_name_typed_back(console, run):
     path = f"/api/runs/{run.root.name}/delete"
     with _serving(console) as port:

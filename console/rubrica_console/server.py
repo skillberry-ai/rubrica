@@ -46,6 +46,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from rubrica import brief, summary, survey, target_brief, validate, waivers
 from rubrica.paths import RunPaths
 from rubrica_console import credentials, pipeline
+from rubrica_console.credentials import json_type_words
 from rubrica_console.jobs import Console, ConsoleError, Options
 
 DEFAULT_HOST = "127.0.0.1"
@@ -215,21 +216,6 @@ def _budget(raw: object) -> str | None:
     return text[:-2] if text.endswith(".0") else text
 
 
-def _type_name(value: object) -> str:
-    """A JSON value's type in the words a request's author used: `list`, not `list[str]`."""
-    if isinstance(value, bool):
-        return "a boolean"
-    if isinstance(value, int | float):
-        return "a number"
-    if isinstance(value, list):
-        return "a list"
-    if isinstance(value, dict):
-        return "an object"
-    if isinstance(value, str):
-        return "a string"
-    return f"a {type(value).__name__}"
-
-
 def _text(body: dict, name: str) -> str:
     """A request field that must be a string, as given; missing or null is "".
 
@@ -242,7 +228,7 @@ def _text(body: dict, name: str) -> str:
     if raw is None:
         return ""
     if not isinstance(raw, str):
-        raise ConsoleError(f"{name} is {_type_name(raw)}, not a string")
+        raise ConsoleError(f"{name} is {json_type_words(raw)}, not a string")
     return raw
 
 
@@ -629,9 +615,14 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _gate_number(self, raw: str) -> int:
-        if not raw.isdigit() or int(raw) not in brief.GATES:
-            raise ConsoleError(f"gates are {brief.GATES}")
-        return int(raw)
+        # Match the segment against each gate's ASCII spelling, never str.isdigit:
+        # isdigit accepts "²" (which int() then rejects, a 500) and "١" / "２" /
+        # "01" (which int() reads as a gate the URL never spelled, so a POST could
+        # approve gate 1 from "%D9%A1"). Same trap as T-247's array index in refs.py.
+        for gate in brief.GATES:
+            if raw == str(gate):
+                return gate
+        raise ConsoleError(f"gates are {brief.GATES}")
 
     def _log(self, job_id: str) -> dict:
         job = self.console.job(job_id)
@@ -755,7 +746,7 @@ class Handler(BaseHTTPRequestHandler):
             if raw is None:
                 return []
             if not isinstance(raw, list):
-                raise ConsoleError(f"{name} is {_type_name(raw)}, not a list")
+                raise ConsoleError(f"{name} is {json_type_words(raw)}, not a list")
             return raw
 
         include = [inside(p) for p in paths("include")]
