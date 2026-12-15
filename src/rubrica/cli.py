@@ -665,6 +665,18 @@ def _usage_crash(command: str, exc: BaseException) -> int:
     return USAGE
 
 
+def _backstop_crash(run_arg: str, command: str, exc: BaseException) -> int:
+    """The backstop for a pre-net block that read what a stage wrote.
+
+    `intake --run` and `adopt-projection` read the run folder, so an exception
+    nothing named there may be a stage defect: it exits 1 with one `[backstop]`
+    finding against the run folder, never 2, and the traceback on stderr.
+    """
+    traceback.print_exc(file=sys.stderr)
+    root = Path(run_arg)
+    return _report([_crash_finding(root, command, exc, BACKSTOP_LAYER, _backstop_advice(root))])
+
+
 # The verdict's file name when --out is not given. In the task directory, beside
 # the four files it was computed from, and not one of them.
 CALIBRATION = "calibration.json"
@@ -1148,15 +1160,7 @@ def main(argv: list[str] | None = None) -> int:
                 # instead, because nothing here can tell the two apart. Every
                 # named failure keeps its own, better message; a test that sees
                 # `[backstop]` treats it as a crash still to be named.
-                traceback.print_exc(file=sys.stderr)
-                root = Path(args.run)
-                return _report(
-                    [
-                        _crash_finding(
-                            root, "intake --run", exc, BACKSTOP_LAYER, _backstop_advice(root)
-                        )
-                    ]
-                )
+                return _backstop_crash(args.run, "intake --run", exc)
             if findings:
                 print(format_findings(findings))
                 return FINDINGS
@@ -1240,15 +1244,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return USAGE
         except Exception as exc:
-            traceback.print_exc(file=sys.stderr)
-            root = Path(args.run)
-            return _report(
-                [
-                    _crash_finding(
-                        root, "adopt-projection", exc, BACKSTOP_LAYER, _backstop_advice(root)
-                    )
-                ]
-            )
+            return _backstop_crash(args.run, "adopt-projection", exc)
         if findings:
             print(format_findings(findings))
             return FINDINGS

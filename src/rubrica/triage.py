@@ -18,11 +18,10 @@ chosen so a reader cannot mistake "structurally sound" for "accepted".
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from rubrica import digest as digest_module
-from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError, read_json, sha256_of, write_json
+from rubrica.artifacts import ArtifactError, loads_or_none, read_json, sha256_of, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.intake import (
@@ -158,17 +157,13 @@ def check_acceptance(path: Path, acceptance: dict) -> list[Finding]:
 
     pointers = _strings(acceptance.get("pointers_required"), report, "pointers_required")
     if pointers:
-        try:
-            document = json.loads(text)
-        # RecursionError alongside JSONDecodeError, matching
-        # digest.digest_for_path and intake._json_or_none: a manufactured
-        # projection is a file a human wrote outside the run, so nothing has
-        # vetted its nesting depth, and CPython's decoder raises RecursionError
-        # rather than JSONDecodeError on a pathologically nested one. The
-        # shared tuple also covers an integer over 4300 digits, a plain
-        # ValueError that escaped here before T-253.
-        except NOT_JSON_ERRORS:
-            document = None
+        # loads_or_none, not a bare json.loads, matching digest.digest_for_path
+        # and intake._json_or_none: a manufactured projection is a file a human
+        # wrote outside the run, so nothing has vetted its nesting depth, and
+        # CPython's decoder raises RecursionError rather than JSONDecodeError on
+        # a pathologically nested one. The shared tuple also covers an integer
+        # over 4300 digits, a plain ValueError that escaped here before T-253.
+        document = loads_or_none(text)
         for pointer in pointers:
             if document is None:
                 report(f"pointer {pointer!r} does not resolve: the file is not valid JSON")
