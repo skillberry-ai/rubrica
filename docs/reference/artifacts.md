@@ -1177,9 +1177,12 @@ its input types (see [the target pack](#the-target-pack)). Each collection must
 be one that an input type declares, and each record must have every required
 field and no field that is neither required nor optional. An optional field may
 be missing. There is no type check, since an input type names its fields only,
-and no invariant is evaluated, since invariants belong to entities. When the
-run's pack is missing or not usable, the seed is not checked, and the pack's
-own finding says why.
+and no invariant is evaluated, since invariants belong to entities. A seed
+that is not a JSON object, a `collections` that is not an object, a collection
+that is not a list and a record that is not an object each get the finding a
+tool scenario's seed gets, in the same words. When the run's pack is missing or
+not usable, the seed is not checked against it, and the pack's own finding says
+why; a seed that is not a JSON object is still named.
 
 **Seed conformance is one-directional.** `check-refs` verifies every
 collection, field, and type a seed *does* declare against the world model

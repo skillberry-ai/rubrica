@@ -5675,10 +5675,17 @@ def _check_artifact_seed_conformance(report, records: dict[str, dict], seed: Any
     optional. A missing optional field is not a finding. There is no type check,
     since an input type declares only the names of its fields.
 
-    It never raises, so a seed that layer 1 would reject gives what it can.
+    It never raises, so a seed that layer 1 would reject gives what it can. A
+    wrong shape it reads gets the tool rule's finding, in the same words: a
+    `collections` that is not an object, a collection that is not a list, and a
+    record that is not an object. A seed that is not an object is
+    _check_artifact_instance's finding.
     """
-    collections = seed.get("collections") if isinstance(seed, dict) else None
+    if not isinstance(seed, dict):
+        return
+    collections = seed.get("collections", {})
     if not isinstance(collections, dict):
+        report("/collections", "collections is not an object")
         return
     for name in sorted(set(collections) - set(records)):
         report(
@@ -5687,14 +5694,18 @@ def _check_artifact_seed_conformance(report, records: dict[str, dict], seed: Any
         )
     for name, rows in sorted(collections.items()):
         fields = records.get(name)
-        if fields is None or not isinstance(rows, list):
+        if fields is None:
+            continue
+        if not isinstance(rows, list):
+            report(f"/collections/{name}", f"collection {name!r} is not a list of records")
             continue
         required = set(fields["required"])
         declared = required | set(fields["optional"])
         for i, record in enumerate(rows):
-            if not isinstance(record, dict):
-                continue
             pointer = f"/collections/{name}/{i}"
+            if not isinstance(record, dict):
+                report(pointer, "record is not an object")
+                continue
             for missing in sorted(required - set(record)):
                 report(pointer, f"record is missing required field {missing!r}")
             for extra in sorted(set(record) - declared):
@@ -6031,14 +6042,15 @@ def _check_artifact_instance(
     """An artifact scenario's instance: its file set, its seed, its task, its references.
 
     The file set is checked first and always: seed.json, task.json,
-    reference_a.json and reference_b.json, and no expected.json. A missing seed
-    is layer 1's finding, as it is for a tool instance. The rest needs the run's
-    target pack, so it is skipped when `target` is None: check_world_model
-    reports a run with no pack, and check_pack (or check_readable) a run whose
-    pack is not usable (pack_state).
-    A file that is not parseable JSON is check_readable's finding, and is skipped
-    here; one that cannot be read at all still raises, for cli.py's exit 2. One
-    that parses but nests too deep for the checks to walk is one finding on it.
+    reference_a.json and reference_b.json, and no expected.json. Then the seed's
+    shape, also always: as for a tool instance, a missing seed is layer 1's
+    finding, and one that is not a JSON object is a finding on it. The rest
+    needs the run's target pack, so it is skipped when `target` is None:
+    check_world_model reports a run with no pack, and check_pack (or
+    check_readable) a run whose pack is not usable (pack_state). A file that is
+    not parseable JSON is check_readable's finding, and is skipped here; one
+    that cannot be read at all still raises, for cli.py's exit 2. One that
+    parses but nests too deep for the checks to walk is one finding on it.
 
     A task that the verifier accepts is then held to check-refs' own rules
     (_artifact_task_problems): its selectors' types, its grounded literals and
@@ -6070,12 +6082,17 @@ def _check_artifact_instance(
                     "reference_b.json",
                 )
             )
+    # A seed that is not an object gets the tool instance's finding, in its
+    # words, and with or without a usable pack: its shape is not a pack type.
+    # A `null` one is check_documents' finding (_null_documents).
+    seed_path = run.seed(sid)
+    seed = _read_file(seed_path)
+    if seed is not UNSET and seed is not None and not isinstance(seed, dict):
+        out.append(Finding(seed_path, "refs", "", f"{seed_path.name} is not a JSON object"))
     if target is None:
         return
 
-    seed_path = run.seed(sid)
-    seed = _read_file(seed_path)
-    if seed is not UNSET:
+    if isinstance(seed, dict):
 
         def report(pointer: str, message: str) -> None:
             out.append(Finding(seed_path, "refs", pointer, message))

@@ -545,18 +545,30 @@ def test_an_unparseable_seed_skips_seed_grounding_and_the_vocabulary(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "seed",
-    [{"schema_version": "0.1"}, {"schema_version": "0.1", "collections": []}, []],
+    "seed, own",
+    [
+        ({"schema_version": "0.1"}, []),
+        ({"schema_version": "0.1", "collections": []}, ["/collections"]),
+        ([], [""]),
+    ],
     ids=["no-collections", "collections-a-list", "seed-a-list"],
 )
-def test_a_seed_with_no_collections_object_skips_seed_grounding_and_the_vocabulary(tmp_path, seed):
-    """Layer 1 reports a seed with no `collections` object. It is read as no seed
-    at all, so each seed literal does not also get "does not resolve" on
-    task.json, and each vocabulary value "does not occur in the seed"."""
+def test_a_seed_with_no_collections_object_skips_seed_grounding_and_the_vocabulary(
+    tmp_path, seed, own
+):
+    """Layer 1 reports a seed with no `collections` object. check-refs names a
+    `collections` or a seed of the wrong shape on the seed itself, in the words
+    it uses for a tool seed, and leaves an absent `collections` to layer 1, as
+    for a tool seed. Either way the seed is read as no seed at all, so each seed
+    literal does not also get "does not resolve" on task.json, and each
+    vocabulary value "does not occur in the seed"."""
     run = _run(tmp_path)
     _edit_task(run, PLAN, _ungroundable_task)
     write_json(run.seed(PLAN), seed)
-    assert _rows(check_all(run)) == [(run.artifact_task(PLAN), "refs", _SCHEMA_ROW)]
+    assert _rows(check_all(run)) == [
+        *[(run.seed(PLAN), "refs", pointer) for pointer in own],
+        (run.artifact_task(PLAN), "refs", _SCHEMA_ROW),
+    ]
 
 
 # -- planted defects, through the command ------------------------------------------------

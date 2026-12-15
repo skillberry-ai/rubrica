@@ -48,6 +48,7 @@ from rubrica import cli
 from rubrica.emit import emit_run
 from rubrica.refs import UNSET, resolve_pointer
 from tests.toy import build_toy_run
+from tests.toy_artifact import build_toy_artifact_run
 from tests.unit.test_refs_states import build_state
 
 SHAPES: tuple[object, ...] = (None, [], {}, 7, "x")
@@ -92,6 +93,17 @@ ARTIFACTS: dict[str, tuple[str, ...]] = {
     ),
     # The smoke report, which only the state table's last state carries.
     "smoke": ("07-report.json",),
+    # build_toy_artifact_run through challenge: the files only an artifact run
+    # has, and the manifest, whose `pack` field only this run carries. The kinds
+    # a tool-only run has too are fuzzed on the full run.
+    "artifact": (
+        "manifest.json",
+        "00-pack/target.json",
+        "04-instances/scn-plan/seed.json",
+        "04-instances/scn-plan/task.json",
+        "04-instances/scn-plan/reference_a.json",
+        "04-instances/scn-plan/reference_b.json",
+    ),
 }
 
 # JSON files a built run holds that layer 2 parses (check_readable) but never
@@ -118,6 +130,9 @@ NOT_WALKED: dict[str, frozenset[str]] = {
     "03-score/*.json": frozenset({"schema_version", "holes", "verdict"}),
     "03-coverage/latest.json": frozenset({"schema_version", "progress", "verdict"}),
     "04-instances/*/seed.json": frozenset({"schema_version"}),
+    # The verifier holds task_id to a non-empty string, and nothing ties it to
+    # the scenario id, so "x" is a task_id layer 2 accepts.
+    "04-instances/*/task.json": frozenset({"task_id"}),
     "04-instances/*/expected.json": frozenset({"schema_version", "answer_reference", "completion"}),
     "05-verdicts/*.json": frozenset(
         {
@@ -157,7 +172,13 @@ def runs(tmp_path_factory) -> dict[str, Path]:
     assert emitted and not findings, findings
     triage = build_toy_run(tmp_path_factory.mktemp("triage") / "runs", upto="triage-seal")
     smoke = build_state(tmp_path_factory.mktemp("smoke") / "run", "smoke")
-    return {"full": full.root, "triage": triage.root, "smoke": smoke.root}
+    artifact = build_toy_artifact_run(tmp_path_factory.mktemp("artifact") / "runs")
+    return {
+        "full": full.root,
+        "triage": triage.root,
+        "smoke": smoke.root,
+        "artifact": artifact.root,
+    }
 
 
 def _check_refs(root: Path) -> tuple[int, str, str]:
@@ -224,6 +245,12 @@ def test_the_artifact_list_covers_every_json_file_layer_two_reads(runs, base):
     }
     if base == "smoke":
         read = {rel for rel in read if rel == "07-report.json"}
+    if base == "artifact":
+        read = {
+            rel
+            for rel in read
+            if not any(fnmatch(rel, _sibling_pattern(listed)) for listed in ARTIFACTS["full"])
+        }
     assert read <= covered, sorted(read - covered)
 
 
@@ -325,7 +352,31 @@ def _same_kind(before: object, shape: object) -> bool:
 
 @pytest.mark.parametrize(("rel", "pointer"), NESTED, ids=[f"{r}#{p}" for r, p in NESTED])
 def test_a_wrong_shape_below_the_top_level_is_a_finding_naming_the_artifact(runs, rel, pointer):
-    root = runs["full"]
+    failures = _nested_failures(runs["full"], rel, pointer)
+    assert not failures, "\n".join(failures)
+
+
+# NESTED's twin for the artifact run: the fields below the top level of its own
+# files that a checker walks. The manifest's pack record, and an artifact seed's
+# collection and record, which _check_artifact_seed_conformance walks.
+NESTED_ARTIFACT: tuple[tuple[str, str], ...] = (
+    ("manifest.json", "/pack/files"),
+    ("04-instances/scn-plan/seed.json", "/collections/areas"),
+    ("04-instances/scn-plan/seed.json", "/collections/areas/0"),
+)
+
+
+@pytest.mark.parametrize(
+    ("rel", "pointer"), NESTED_ARTIFACT, ids=[f"{r}#{p}" for r, p in NESTED_ARTIFACT]
+)
+def test_a_wrong_shape_below_the_top_level_of_an_artifact_file_is_named(runs, rel, pointer):
+    failures = _nested_failures(runs["artifact"], rel, pointer)
+    assert not failures, "\n".join(failures)
+
+
+def _nested_failures(root: Path, rel: str, pointer: str) -> list[str]:
+    """Each wrong shape at `pointer` in `root`/`rel`: check-refs must exit 1, raise
+    nothing, and name the artifact. The original bytes are restored."""
     path = root / rel
     original_bytes = path.read_bytes()
     before = resolve_pointer(json.loads(original_bytes), pointer)
@@ -348,7 +399,7 @@ def test_a_wrong_shape_below_the_top_level_is_a_finding_naming_the_artifact(runs
                 failures.append(f"{label} but no finding names {rel}\n{out}")
     finally:
         path.write_bytes(original_bytes)
-    assert not failures, "\n".join(failures)
+    return failures
 
 
 def test_a_seed_pointer_without_a_leading_slash_is_a_finding_naming_the_instance(runs):

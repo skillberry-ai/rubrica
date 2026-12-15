@@ -525,3 +525,22 @@ def test_a_tool_scenario_on_an_unbound_capability_keeps_its_file_set_finding(tmp
 
     assert [(f.artifact, f.pointer) for f in findings] == [(run.artifact_task("scn-open"), "")]
     assert "task.json belongs only in an artifact scenario's" in findings[0].message
+
+
+@pytest.mark.parametrize("payload", ["[]", "7", '"x"'], ids=["an-array", "a-number", "a-string"])
+def test_an_artifact_seed_that_is_not_an_object_gets_the_tool_seeds_finding(tmp_path, payload):
+    """The same finding, in the same words and on the same file, as a tool
+    instance's seed gets. Measured before: no finding, and check-refs exited 0.
+    A `null` seed is check_documents' finding for either kind."""
+    tool = build_toy_run(tmp_path / "tool", upto="instantiate")
+    tool.seed("scn-open").write_text(payload, encoding="utf-8")
+    (tool_finding,) = check_all(tool)
+
+    run = _run(tmp_path / "artifact")
+    run.seed(PLAN).write_text(payload, encoding="utf-8")
+
+    assert _rows(check_all(run)) == [
+        (run.seed(PLAN), tool_finding.layer, tool_finding.pointer, tool_finding.message)
+    ]
+    assert tool_finding.artifact == tool.seed("scn-open")
+    assert tool_finding.message == "seed.json is not a JSON object"
