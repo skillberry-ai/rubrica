@@ -410,12 +410,13 @@ field is a finding against the manifest, worded as malformed, and nothing in
 `files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
 a `files` value that is not a sha256 (at `/pack/files/<name>`).
 
-A run's pack is in one of three states (`refs.pack_state`): no pack (no
-`pack` field and no `00-pack/`), recorded and usable, or not usable. It is
-usable when the field is well formed, `00-pack/` holds each file it records
-with the sha256 it records and no other entry, and the copy's `target.json`
-parses and passes the checks `intake` makes. Any finding above, or a
-`target.json` that does not parse, makes it not usable. So does a `00-pack/`
+A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
+field and no `00-pack/`), recorded and usable, or not usable. It is usable when
+the field is well formed, `00-pack/` holds each file it records with the sha256
+it records and no other entry but a `__pycache__`, and the copy's `target.json`
+parses and passes the checks `intake` makes. Each finding the paragraph above
+lists makes it not usable, and so does a `target.json` that does not parse
+(`check-refs`' parse finding on that file). Those findings include a `00-pack/`
 in a run whose manifest has no `pack` field: nothing records which pack it is.
 Then `check-refs` compares nothing in the run with the pack's types: not the
 denominator, not the artifact bindings, not the coverage matrix's artifact
