@@ -1094,8 +1094,11 @@ usable, no artifact-bound capability is in any class: gate 1's excluded block
 and gate 2's drivability block each print one line in their place ("the run's
 target pack is not usable (check-refs names why, against the manifest or
 00-pack/), so no artifact capability is counted"), and gate 1 gives no action on
-`01-world-model.json` for them. `run-summary` says the same under its
-drivability table. A world model
+`01-world-model.json` for them. Gate 1's block then counts only the
+capabilities that are not artifact-bound, and says so. It prints no "NOTHING IS
+DRIVABLE" banner, even when none of those is drivable: whether the suite has
+capability coverage is not known until the pack is repaired. `run-summary` says
+the same under its drivability table. A world model
 that is missing, not JSON, or unreadable prints "not computed" in place of the
 numbers, and the brief still exits 0.
 

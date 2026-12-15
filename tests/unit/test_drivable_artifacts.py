@@ -568,32 +568,94 @@ def test_gate_1_says_the_pack_is_not_usable_and_gives_no_world_model_action(tmp_
     assert _WORLD_MODEL_ACTION not in text
 
 
+def _add_fetch(run: RunPaths, binding: dict | None) -> None:
+    """Add a capability `cap-fetch` beside cap-plan, with `binding` (or none)."""
+    world = _world(run)
+    fetch = {
+        "id": "cap-fetch",
+        "operation": "planner.fetch",
+        "params": [],
+        "outcome_classes": [{"id": "oc-fetch-ok", "kind": "success", "claims": []}],
+        "claims": [],
+        "confidence": "high",
+    }
+    if binding is not None:
+        fetch["binding"] = binding
+    world["capabilities"].append(fetch)
+    write_json(run.world_model, world)
+
+
 def test_gate_1_still_reports_a_tool_capability_beside_them(tmp_path):
     """Only the artifact-bound capabilities are left out. An unbound capability
-    beside them is excluded with its own action, as on a tool run."""
+    beside them is excluded with its own action, as on a tool run. The counts
+    say that they are of the capabilities that are not artifact-bound, and no
+    banner says that nothing is drivable: whether cap-plan is drivable is not
+    known while the pack is not usable. Measured before: "*** NOTHING IS
+    DRIVABLE: 0 of 1 capabilities declare binding.tool. ***" and "the suite it
+    leads to has no capability coverage", on a world model of 2 capabilities."""
     run = build_toy_artifact_run(tmp_path / "runs", upto="reconcile-seal")
-    world = _world(run)
-    world["capabilities"].append(
-        {
-            "id": "cap-fetch",
-            "operation": "planner.fetch",
-            "params": [],
-            "outcome_classes": [{"id": "oc-fetch-ok", "kind": "success", "claims": []}],
-            "claims": [],
-            "confidence": "high",
-        }
-    )
-    write_json(run.world_model, world)
+    _add_fetch(run, None)
     _edit_a_module(run)
 
     block = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER)
 
     assert block[0] == f"  {brief.PACK_NOT_USABLE_LINE}"
-    assert "  *** NOTHING IS DRIVABLE: 0 of 1 capabilities declare binding.tool. ***" in block
-    assert "  0 of 1 capability x outcome-class cells count toward the denominator" in block
+    assert not any("***" in line for line in block), block
+    assert (
+        "  0 of the 1 capabilities that are not artifact-bound are drivable; "
+        "1 are excluded below" in block
+    )
+    assert (
+        "  0 of 1 capability x outcome-class cells of those capabilities count toward "
+        "the denominator" in block
+    )
     assert any(line.startswith("  cap-fetch  1 cell") for line in block)
     assert not any("cap-plan" in line for line in block)
     assert any(line.startswith(f"  {_WORLD_MODEL_ACTION}: add binding.tool") for line in block)
+    for line in block[1:3]:
+        assert len(line) <= 100, line
+
+
+def test_gate_1_counts_a_drivable_tool_capability_beside_them_as_one_of_the_others(tmp_path):
+    """Measured before: "all 1 capabilities are drivable", of a world model of 2."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="reconcile-seal")
+    assert "services" not in _world(run), "so any binding.tool is drivable"
+    _add_fetch(run, {"tool": "fetch", "fixed_args": {}})
+    _edit_a_module(run)
+
+    block = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER)
+
+    assert block == [
+        f"  {brief.PACK_NOT_USABLE_LINE}",
+        "  all 1 capabilities that are not artifact-bound are drivable",
+        "  1 of 1 capability x outcome-class cells of those capabilities count toward "
+        "the denominator",
+    ]
+
+
+def test_gate_1_still_prints_the_banner_when_nothing_is_drivable_for_a_known_reason(tmp_path):
+    """The same world model with a usable pack, and cap-plan bound to an input
+    type: it is known not to be drivable, so the banner is as it was."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="reconcile-seal")
+    _rebind(run, {"kind": "artifact", "artifact_types": ["item", "brief"]})
+    _add_fetch(run, None)
+    assert refs.pack_state(run).status == refs.PACK_USABLE
+
+    block = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER)
+
+    assert f"  {brief.PACK_NOT_USABLE_LINE}" not in block
+    banner = [line for line in block if line.startswith("  ***")]
+    assert banner == [
+        "  *** NOTHING IS DRIVABLE: 0 of 2 capabilities are drivable, by class: ***",
+        f"  ***   {brief.OFF_PACK}: 1 ***",
+        f"  ***   {brief.UNBOUND}: 1 ***",
+        "  *** No cell is drivable, so no scenario can exercise a capability against the "
+        "target. ***",
+        '  *** If nothing else is closable either, propose-batches exits 0 with "no '
+        'closable holes". ***',
+        "  *** That is NOT a converged run: the suite it leads to has no capability coverage. ***",
+    ]
+    assert "  0 of 3 capability x outcome-class cells count toward the denominator" in block
 
 
 def test_gate_2_says_the_pack_is_not_usable_and_counts_no_artifact_capability(tmp_path):

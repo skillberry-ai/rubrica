@@ -570,13 +570,21 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
     # is drivable is not known: run_output_types is empty, so each would read as
     # off-pack, with an action on 01-world-model.json that would not help. So
     # they get the one line, and the block goes on over the other capabilities
-    # alone, as if the world model declared only those.
-    if pack_not_usable(run, world):
+    # alone, as if the world model declared only those. Its counts say so
+    # (`of_those`), and it prints no "NOTHING IS DRIVABLE" banner: the banner
+    # says the suite has no capability coverage, and that is not known while an
+    # artifact capability may be drivable once the pack is repaired. Measured
+    # before: "0 of 1 capabilities declare binding.tool" and "no capability
+    # coverage", on a world model of 2. A run with no artifact-bound capability,
+    # or with a usable pack, never takes this branch, so its text is unchanged.
+    left_out = bool(pack_not_usable(run, world))
+    if left_out:
         lines.append(f"  {PACK_NOT_USABLE_LINE}")
         capabilities = [cap for cap in capabilities if binding_kind(cap) != "artifact"]
         if not capabilities:
             return lines
         world = {**world, "capabilities": capabilities}
+    of_those = " that are not artifact-bound" if left_out else ""
     # `_mapping(cap.get("binding"))` rather than `cap.get("binding", {})`, for the
     # reason drivable_cells records: an explicit `binding: null` is what a
     # hand-edit at this gate produces, and the second spelling returns None and
@@ -627,11 +635,11 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
     if not excluded:
         # Stated rather than omitted, for the reconcile sweep's reason: rendering
         # "every capability is drivable" as silence hides a strong claim.
-        lines.append(f"  all {len(capabilities)} capabilities are drivable")
-    elif drivable:
+        lines.append(f"  all {len(capabilities)} capabilities{of_those} are drivable")
+    elif drivable or left_out:
         lines.append(
-            f"  {drivable} of {len(capabilities)} capabilities are drivable; "
-            f"{len(excluded)} are excluded below"
+            f"  {drivable} of {'the ' if left_out else ''}{len(capabilities)} "
+            f"capabilities{of_those} are drivable; {len(excluded)} are excluded below"
         )
         if off_tool:
             lines.append(f"  ({off_tool} of them are bound, but not to any tool in services)")
@@ -740,8 +748,8 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
     else:
         drivable_count, declared = counts
         lines.append(
-            f"  {drivable_count} of {declared} capability x outcome-class cells count "
-            "toward the denominator"
+            f"  {drivable_count} of {declared} capability x outcome-class cells "
+            f"{'of those capabilities ' if left_out else ''}count toward the denominator"
         )
 
     if not excluded:
