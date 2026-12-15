@@ -166,6 +166,10 @@ MUTATIONS: tuple[tuple[str, object, object], ...] = (
     # not JSONDecodeError. T-243 moved its catch into read_json itself.
     ("catalogue is nested too deeply", b"[" * 100000, None),
     ("triage is nested too deeply", None, b"[" * 100000),
+    # An integer past CPython's 4300-digit limit: a plain ValueError, which
+    # intake.read_stage_record re-raised as exit 2 until T-253.
+    ("catalogue has a 5000-digit number", b'{"x": ' + b"1" * 5000 + b"}", None),
+    ("triage has a 5000-digit number", None, b'{"x": ' + b"1" * 5000 + b"}"),
 )
 
 
@@ -218,6 +222,8 @@ EXPECTED_EXIT: dict[str, tuple[int, int]] = {
     "triage is not UTF-8": (1, 1),
     "catalogue is nested too deeply": (1, 1),
     "triage is nested too deeply": (1, 1),
+    "catalogue has a 5000-digit number": (1, 1),
+    "triage has a 5000-digit number": (1, 1),
 }
 
 
@@ -457,3 +463,129 @@ def test_a_too_deeply_nested_world_model_is_one_finding_naming_it(tmp_path, argv
     assert len(lines) == 1, f"{argv}: {lines}"
     assert "01-world-model.json" in lines[0], f"{argv}: names the wrong file: {lines[0]}"
     assert "Traceback" not in captured.err, f"{argv}: {captured.err}"
+
+
+def _deep(depth: int = 3000) -> list:
+    value: object = 7
+    for _ in range(depth):
+        value = [value]
+    return value  # type: ignore[return-value]
+
+
+def _plant_undeclared_field(run, sid: str) -> None:
+    """A second, ordinary finding in another instance, so a test can show the deep
+    value no longer hides the rest of the run behind one [internal] line."""
+    seed = read_json(run.seed(sid))
+    seed["collections"]["tickets"][0]["planted_extra"] = 1
+    write_json(run.seed(sid), seed)
+
+
+def _check_refs_lines(run, capsys) -> list[str]:
+    code = cli.main(["check-refs", "--run", str(run.root)])
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    assert "Traceback" not in captured.err, captured.err
+    lines = captured.out.strip().splitlines()
+    assert lines, "exit 1 with empty stdout"
+    assert not any(line.startswith("[internal]") for line in lines), lines
+    return lines
+
+
+def test_a_deeply_nested_seed_value_is_a_finding_naming_that_seed(tmp_path, capsys):
+    """T-244: a 3,000-deep ticket_id passes validate, but invariants._frozen (under
+    the toy's `unique` ticket_id invariant) recursed once per level, so check-refs
+    raised RecursionError: one [internal] line against the run root, a traceback,
+    and every other finding hidden. _frozen now walks with its own stack."""
+    from tests.toy import SIDS, build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="instantiate")
+    deep_sid, other_sid = SIDS[0], SIDS[1]
+    seed = read_json(run.seed(deep_sid))
+    seed["collections"]["tickets"][0]["ticket_id"] = _deep()
+    write_json(run.seed(deep_sid), seed)
+    _plant_undeclared_field(run, other_sid)
+
+    lines = _check_refs_lines(run, capsys)
+    deep_seed = str(run.seed(deep_sid))
+    assert any(line.split(" ", 1)[1].startswith(deep_seed) for line in lines), lines
+    assert any(str(run.seed(other_sid)) in line and "planted_extra" in line for line in lines)
+
+
+def test_a_deeply_nested_value_in_a_reconcile_partial_does_not_crash_check_refs(tmp_path, capsys):
+    """T-244: refs._claim_refs_in walked a reconcile partial one Python frame per
+    level, so a stray value nested 3,000 deep in 01-goals.json (read_json accepts
+    it) crashed check-refs the same way. It is a loop now: the partial is still
+    walked, the findings against it name 01-goals.json, and the rest still print."""
+    from tests.toy import SIDS, build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="instantiate")
+    goals = run.root / "01-goals.json"
+    doc = read_json(goals)
+    doc["stray"] = _deep()
+    write_json(goals, doc)
+    _plant_undeclared_field(run, SIDS[1])
+
+    lines = _check_refs_lines(run, capsys)
+    assert any(str(goals) in line for line in lines), lines
+    assert any(str(run.seed(SIDS[1])) in line and "planted_extra" in line for line in lines)
+
+
+def test_a_recursion_error_inside_an_invariant_is_a_finding_naming_the_seed(
+    tmp_path, capsys, monkeypatch
+):
+    """T-244's backstop in refs._check_invariants: _frozen no longer recurses, but a
+    handler comparing or printing a value nested past the interpreter's limit
+    still could. Forced here, since no seed read_json accepts reaches it today."""
+    from rubrica import refs
+    from tests.toy import SIDS, build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="instantiate")
+    _plant_undeclared_field(run, SIDS[1])
+
+    def boom(machine, collections):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(refs, "evaluate_invariant", boom)
+    lines = _check_refs_lines(run, capsys)
+    nested = [line for line in lines if "nested too deeply to evaluate" in line]
+    assert nested, lines
+    assert all(str(run.seed(SIDS[0]).parent.parent) in line for line in nested), nested
+    assert any(line.split(" ", 1)[1].startswith(str(run.seed(SIDS[0]))) for line in nested)
+    assert any("planted_extra" in line for line in lines), lines
+
+
+@pytest.mark.parametrize(
+    ("label", "text", "expected"),
+    [
+        ("over-long number", '{"x": ' + "1" * 5000 + "}", "a number has too many digits"),
+        ("ordinary syntax error", "{not json", "Expecting property name"),
+    ],
+    ids=["over-long-number", "syntax-error"],
+)
+@pytest.mark.parametrize(
+    "argv",
+    [["validate", "--stage", "extract"], ["check-refs"]],
+    ids=["validate", "check-refs"],
+)
+def test_an_undecodable_claims_file_is_a_finding_naming_it(
+    tmp_path, argv, label, text, expected, capsys
+):
+    """T-251: an integer literal over CPython's 4300-digit limit makes json.loads
+    raise a plain ValueError rather than JSONDecodeError. Before read_json caught
+    it, validate and check-refs reached cli.py's catch-all: an [internal] finding
+    against the run root. The ordinary syntax error rides along to show its own
+    decoder message survived the new branch."""
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    claims = run.claims_dir / "api-json.json"
+    assert claims.is_file()
+    claims.write_text(text, encoding="utf-8")
+    code = cli.main([argv[0], "--run", str(run.root), *argv[1:]])
+    captured = capsys.readouterr()
+    assert code == 1, f"{argv}/{label}: exit {code}: {captured}"
+    naming = [line for line in captured.out.splitlines() if "api-json.json" in line]
+    assert naming, f"{argv}/{label}: no finding names the file: {captured.out}"
+    assert any(expected in line for line in naming), f"{argv}/{label}: {naming}"
+    assert "[internal]" not in captured.out, f"{argv}/{label}: {captured.out}"
+    assert "Traceback" not in captured.err, f"{argv}/{label}: {captured.err}"

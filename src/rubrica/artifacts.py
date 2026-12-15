@@ -33,6 +33,32 @@ class ArtifactError(Exception):
     """Raised when an artifact is missing or is not readable JSON."""
 
 
+# Everything json.loads raises for text that is not usable JSON, in one place.
+# ValueError covers three causes: JSONDecodeError (a subclass), UnicodeDecodeError
+# for a caller that decodes bytes inline, and CPython's int-conversion guard -- an
+# integer literal over 4300 digits makes json.loads raise a *plain* ValueError,
+# "Exceeds the limit (4300 digits) for integer string conversion". RecursionError
+# is the fourth: a document nested too deep (measured: '[' * 100000). Before this
+# tuple the list was spelled out at eight sites with five different sets, and the
+# corpus readers caught only JSONDecodeError and RecursionError, so one corpus
+# file holding '{"n": ' + '1' * 5000 + '}' made `rubrica survey` exit 2 with no
+# catalogue and no file named (measured, T-253). A corpus is arbitrary real-world
+# files; a long id or a data dump is not exotic.
+NOT_JSON_ERRORS: tuple[type[BaseException], ...] = (ValueError, RecursionError)
+
+
+def loads_or_none(text: str) -> Any | None:
+    """Parse `text`, or None when it is not usable JSON (see NOT_JSON_ERRORS).
+
+    A document that *is* the JSON literal `null` also gives None; a caller that
+    must tell the two apart catches NOT_JSON_ERRORS itself.
+    """
+    try:
+        return json.loads(text)
+    except NOT_JSON_ERRORS:
+        return None
+
+
 def read_json(path: Path | str) -> Any:
     """Read one artifact, raising ArtifactError with the path on any failure."""
     path = Path(path)
@@ -67,6 +93,17 @@ def read_json(path: Path | str) -> Any:
         # had just failed. Caught here once, so validate, check-refs and every
         # other read_json caller name the file instead of patching it locally.
         raise ArtifactError(f"malformed JSON in {path}: nested too deeply to decode") from exc
+    except NOT_JSON_ERRORS as exc:
+        # Must stay after the two branches above, which NOT_JSON_ERRORS also
+        # covers. What is left is CPython's int-conversion guard: an integer
+        # literal over 4300 digits (measured: '{"x": ' + '1' * 5000 + '}') makes
+        # json.loads raise a plain ValueError, "Exceeds the limit (4300 digits)
+        # for integer string conversion", which reached cli.py's catch-all the
+        # same way deep nesting did. The limit is deliberately not raised with
+        # sys.set_int_max_str_digits: it guards against a quadratic-time parse.
+        raise ArtifactError(
+            f"malformed JSON in {path}: a number has too many digits to decode"
+        ) from exc
 
 
 def read_json_or_none(path: Path | str, *, quiet: bool = False) -> Any | None:

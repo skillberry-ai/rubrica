@@ -36,7 +36,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from rubrica.artifacts import ArtifactError, read_json, write_json
+from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError, read_json, write_json
 from rubrica.emit import AGENT_TIMEOUT_SEC, VERIFIER_TIMEOUT_SEC
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
@@ -492,7 +492,9 @@ def verify_package(
         return completed.returncode, None, _refusal_note(out_dir, completed)
     try:
         reward = json.loads(reward_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    # The shared list, so a reward.json nested too deep is the same "unreadable"
+    # note as a cut-off one rather than a RecursionError escaping smoke.
+    except (OSError, *NOT_JSON_ERRORS) as exc:
         return completed.returncode, None, f"verifier wrote an unreadable reward.json: {exc}"
     if not isinstance(reward, dict):
         return completed.returncode, None, "verifier wrote a reward.json that is not an object"
@@ -510,7 +512,7 @@ def _refusal_note(out_dir: Path, completed: subprocess.CompletedProcess) -> str:
     if detail.is_file():
         try:
             payload = json.loads(detail.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, *NOT_JSON_ERRORS):
             payload = None
         if isinstance(payload, dict) and payload.get("error"):
             return str(payload["error"])

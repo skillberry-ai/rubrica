@@ -19,7 +19,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rubrica import phase as phase_mod
-from rubrica.artifacts import ArtifactError, canonical_bytes, read_json, sha256_of, write_json
+from rubrica.artifacts import (
+    NOT_JSON_ERRORS,
+    ArtifactError,
+    canonical_bytes,
+    loads_or_none,
+    read_json,
+    sha256_of,
+    write_json,
+)
 from rubrica.digest import is_message_list
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
@@ -117,11 +125,14 @@ def _json_or_none(path: Path):
     # `adopt-projection` reaches it through triage.check_acceptance -- and
     # neither cli.py dispatch block catches RecursionError, so it escaped
     # main() as a traceback: exit 1 with empty stdout, the shape the exit-code
-    # contract forbids.
+    # contract forbids. The parse itself goes through artifacts.loads_or_none,
+    # whose shared NOT_JSON_ERRORS also covers the over-4300-digit integer that
+    # json.loads rejects with a plain ValueError (T-253).
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
+    return loads_or_none(text)
 
 
 def classify(path: Path) -> str:
@@ -523,8 +534,9 @@ def _check_container_element(candidate: dict, run: RunPaths) -> tuple[bytes, str
     raw = container_file.read_bytes()
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError) as exc:
-        # ValueError covers JSONDecodeError and UnicodeDecodeError alike.
+    except NOT_JSON_ERRORS as exc:
+        # The shared list: its ValueError covers JSONDecodeError,
+        # UnicodeDecodeError and the over-long-integer guard alike.
         raise ArtifactError(
             f"container file {container_file} is not valid JSON ({type(exc).__name__}); "
             "the corpus changed since survey, so re-run survey"
@@ -885,10 +897,21 @@ def read_stage_record(path: Path, consequence: str) -> tuple[object, list[Findin
         # RecursionError is read_json's own now (a pathologically nested
         # document; see _json_or_none above), so it arrives here as the cause
         # of an ArtifactError like the other two content failures.
+        # The over-long-integer ValueError (T-251's branch in read_json) is a
+        # content failure too: before T-253 this check listed only the other
+        # three, so a 00-catalogue.json holding a 5000-digit number re-raised
+        # here and exited 2 where a cut-off one gives this exit-1 finding.
+        # NOT_JSON_ERRORS covers all four; a missing file's cause is
+        # FileNotFoundError, which it does not, so that still re-raises.
         cause = exc.__cause__
-        if not isinstance(cause, (json.JSONDecodeError, UnicodeDecodeError, RecursionError)):
+        if not isinstance(cause, NOT_JSON_ERRORS):
             raise
-        detail = "nested too deeply to decode" if isinstance(cause, RecursionError) else str(cause)
+        if isinstance(cause, RecursionError):
+            detail = "nested too deeply to decode"
+        elif isinstance(cause, (json.JSONDecodeError, UnicodeDecodeError)):
+            detail = str(cause)
+        else:
+            detail = "a number has too many digits to decode"
     return None, [
         Finding(
             path,

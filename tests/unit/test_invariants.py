@@ -1,6 +1,6 @@
 import pytest
 
-from rubrica.invariants import InvariantForm, evaluate
+from rubrica.invariants import InvariantForm, evaluate, machine_problem
 
 JOBS = {
     "jobs": [
@@ -260,6 +260,29 @@ def test_unique_groups_on_a_list_or_object_within_key(group):
     assert evaluate(m, repeated) == [f"events.n has duplicate value(s) [1] within queue=={group!r}"]
 
 
+# -- unique over deeply nested values ------------------------------------
+# T-244: _frozen once recursed one Python frame per level, so a seed value
+# nested 3,000 deep (valid JSON, passes layer 1) raised RecursionError out of
+# check-refs. Both directions: a deep duplicate is still caught, and two deep
+# values differing only at the bottom are still told apart.
+def _nested(leaf, depth=3000):
+    value = leaf
+    for _ in range(depth):
+        value = [value] if depth % 2 else {"k": value}
+    return value
+
+
+@pytest.mark.parametrize("depth", [3000, 3001], ids=["objects", "lists"])
+def test_unique_walks_a_deeply_nested_value_without_recursing(depth):
+    m = {"form": "unique", "collection": "tickets", "field": "ticket_id"}
+    same = {"tickets": [{"ticket_id": _nested(1, depth)}, {"ticket_id": _nested(1, depth)}]}
+    violations = evaluate(m, same)
+    assert len(violations) == 1
+    assert "duplicate" in violations[0]
+    differ = {"tickets": [{"ticket_id": _nested(1, depth)}, {"ticket_id": _nested(2, depth)}]}
+    assert evaluate(m, differ) == []
+
+
 # -- boundaries ---------------------------------------------------------
 def test_an_absent_collection_yields_no_violations():
     """Collection presence is refs.py's job, not this module's.
@@ -280,3 +303,37 @@ def test_violation_messages_are_deterministic():
     m = {"form": "unique", "collection": "jobs", "field": "job_id"}
     collections = {"jobs": [{"job_id": 1}, {"job_id": 1}, {"job_id": 2}, {"job_id": 2}]}
     assert evaluate(m, collections) == evaluate(m, collections)
+
+
+# -- machine_problem (T-250) --------------------------------------------
+_COUNT = {
+    "form": "count",
+    "collection": "jobs",
+    "field": "event_count",
+    "of": "job_events",
+    "local_key": "job_id",
+    "foreign_key": "job_id",
+}
+
+
+def test_machine_problem_is_none_for_a_directive_evaluate_can_run():
+    assert machine_problem(_COUNT) is None
+    assert evaluate(_COUNT, JOBS) == []
+
+
+@pytest.mark.parametrize("field", ["collection", "field", "of", "local_key", "foreign_key"])
+@pytest.mark.parametrize("shape", [None, [], {}, 7, ["jobs"]])
+def test_machine_problem_names_a_field_evaluate_would_raise_on(field, shape):
+    """Each of these raised TypeError or KeyError out of evaluate into an
+    `[internal]` check-refs line; refs now asks this first and skips the directive."""
+    machine = {**_COUNT, field: shape}
+    assert field in (machine_problem(machine) or "")
+
+
+def test_machine_problem_leaves_an_unknown_form_to_evaluate():
+    """An unknown form keeps its existing InvariantForm finding, so it is not a
+    problem here; a non-string form no longer raises TypeError at the lookup."""
+    assert machine_problem({"form": "nope"}) is None
+    for form in ("nope", ["count"], None):
+        with pytest.raises(InvariantForm):
+            evaluate({"form": form}, JOBS)

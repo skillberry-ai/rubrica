@@ -51,8 +51,22 @@ def _records(collections: dict[str, Any], name: str) -> list[dict[str, Any]]:
     An absent collection is refs.py's finding to report; duplicating it here
     would double-count one defect in the check-refs output.
     """
+    return [record for _, record in _indexed(collections, name)]
+
+
+def _indexed(collections: dict[str, Any], name: str) -> list[tuple[int, dict[str, Any]]]:
+    """The object records in a collection, each with its position in the seed.
+
+    A record that is not an object is skipped: refs._check_seed_conformance
+    already reports it once as "record is not an object" against seed.json, and
+    `_field`'s `.get` on it would raise into an [internal] line (T-250). The
+    position is the original one, so `tickets[2]` still names the third record
+    even when an earlier one was skipped.
+    """
     value = collections.get(name)
-    return value if isinstance(value, list) else []
+    if not isinstance(value, list):
+        return []
+    return [(i, record) for i, record in enumerate(value) if isinstance(record, dict)]
 
 
 def _field(record: dict[str, Any], name: str) -> Any:
@@ -66,7 +80,8 @@ def evaluate(machine: dict[str, Any], collections: dict[str, Any]) -> list[str]:
     holds (or that there was nothing in the seed to check it against).
     """
     form = machine.get("form")
-    handler = _HANDLERS.get(form)
+    # isinstance first: an array or object `form` cannot key the table at all.
+    handler = _HANDLERS.get(form) if isinstance(form, str) else None
     if handler is None:
         raise InvariantForm(f"unimplemented invariant form: {form!r}")
     return handler(machine, collections)
@@ -75,7 +90,7 @@ def evaluate(machine: dict[str, Any], collections: dict[str, Any]) -> list[str]:
 def _compare(m: dict[str, Any], collections: dict[str, Any]) -> list[str]:
     out: list[str] = []
     coll, left_name, op = m["collection"], m["left"], m["op"]
-    for i, record in enumerate(_records(collections, coll)):
+    for i, record in _indexed(collections, coll):
         left = _field(record, left_name)
         if left is MISSING:
             out.append(f"{coll}[{i}] has no field {left_name!r}")
@@ -107,7 +122,7 @@ def _related(m: dict[str, Any], collections: dict[str, Any], key: Any) -> list[d
 def _count(m: dict[str, Any], collections: dict[str, Any]) -> list[str]:
     out: list[str] = []
     coll, field, local_key = m["collection"], m["field"], m["local_key"]
-    for i, record in enumerate(_records(collections, coll)):
+    for i, record in _indexed(collections, coll):
         declared = _field(record, field)
         key = _field(record, local_key)
         if declared is MISSING:
@@ -129,7 +144,7 @@ def _join(m: dict[str, Any], collections: dict[str, Any]) -> list[str]:
     out: list[str] = []
     coll, field, local_key = m["collection"], m["field"], m["local_key"]
     order_by, source_field, sep = m["order_by"], m["source_field"], m["separator"]
-    for i, record in enumerate(_records(collections, coll)):
+    for i, record in _indexed(collections, coll):
         declared = _field(record, field)
         key = _field(record, local_key)
         if declared is MISSING:
@@ -169,11 +184,41 @@ def _frozen(value: Any) -> Any:
     seed. Lists become tuples and objects become frozensets of their items,
     recursively, so equality is still Python's `==` (as `values.count` used)
     rather than a JSON string's, which would split `1` from `1.0`.
+
+    An explicit stack rather than recursion (T-244): the same lone `[internal]`
+    line came back as RecursionError for a seed value nested ~1,000+ levels
+    deep, which is valid JSON and passes `validate --stage instantiate`. Each
+    container is visited twice -- once to push its children, once (after they
+    are frozen) to build itself from their results -- so depth costs heap, not
+    Python frames.
     """
-    if isinstance(value, list):
-        return tuple(_frozen(v) for v in value)
-    if isinstance(value, dict):
-        return frozenset((k, _frozen(v)) for k, v in value.items())
+    frozen: dict[int, Any] = {}  # id(container) -> its frozen form
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    while stack:
+        current, children_done = stack.pop()
+        if isinstance(current, list):
+            if children_done:
+                frozen[id(current)] = tuple(_lookup(frozen, v) for v in current)
+            else:
+                stack.append((current, True))
+                stack.extend((v, False) for v in current)
+        elif isinstance(current, dict):
+            if children_done:
+                frozen[id(current)] = frozenset((k, _lookup(frozen, v)) for k, v in current.items())
+            else:
+                stack.append((current, True))
+                stack.extend((v, False) for v in current.values())
+    return _lookup(frozen, value)
+
+
+def _lookup(frozen: dict[int, Any], value: Any) -> Any:
+    """`value`'s frozen form: a container's from `frozen`, a scalar as itself.
+
+    Keyed on id() because the containers are unhashable; every one stays alive in
+    the seed for the whole of `_frozen`, so no id is reused mid-walk.
+    """
+    if isinstance(value, list | dict):
+        return frozen[id(value)]
     return value
 
 
@@ -184,7 +229,7 @@ def _unique(m: dict[str, Any], collections: dict[str, Any]) -> list[str]:
     # Keyed on the frozen group key; each entry keeps the original key so
     # messages show the value as the seed wrote it, not its frozen form.
     groups: dict[Any, tuple[Any, list[Any]]] = {}
-    for i, record in enumerate(_records(collections, coll)):
+    for i, record in _indexed(collections, coll):
         value = _field(record, field)
         if value is MISSING:
             out.append(f"{coll}[{i}] has no field {field!r}")
@@ -219,6 +264,57 @@ def _unique(m: dict[str, Any], collections: dict[str, Any]) -> list[str]:
             if not ascending:
                 out.append(f"{coll}.{field} is not strictly increasing{where}")
     return out
+
+
+# The string fields each form's handler indexes or looks up, from
+# world-model-0.1.json's $defs/machine. `machine_problem` checks them first.
+_STRING_FIELDS: dict[str, tuple[str, ...]] = {
+    "compare": ("collection", "left"),
+    "count": ("collection", "field", "of", "local_key", "foreign_key"),
+    "join": (
+        "collection",
+        "field",
+        "of",
+        "source_field",
+        "separator",
+        "order_by",
+        "local_key",
+        "foreign_key",
+    ),
+    "unique": ("collection", "field"),
+}
+
+
+def machine_problem(machine: Any) -> str | None:
+    """Why `evaluate` cannot run `machine`, or None when it can (T-250).
+
+    The handlers index their fields bare, and a field that is an array or an
+    object raises TypeError at a dict lookup, so before this a malformed
+    directive escaped check-refs as one `[internal]` line naming no artifact.
+    refs.check_world_model reports the problem against the world model, and
+    refs skips evaluating the directive. An unknown `form` is not a problem here:
+    `evaluate` raises InvariantForm for it, which check-refs already reports.
+    """
+    if not isinstance(machine, dict):
+        return "machine is not an object"
+    form = machine.get("form")
+    if not isinstance(form, str) or form not in _STRING_FIELDS:
+        return None
+    for name in _STRING_FIELDS[form]:
+        if not isinstance(machine.get(name), str):
+            return f"{form} directive's `{name}` is missing or not a string"
+    if form == "compare":
+        op = machine.get("op")
+        if not isinstance(op, str) or op not in OPS:
+            return "compare directive's `op` is not one of " + ", ".join(OPS)
+        right = machine.get("right")
+        if not isinstance(right, dict) or not (
+            "literal" in right or isinstance(right.get("field"), str)
+        ):
+            return "compare directive's `right` is not an object with a `literal` or `field`"
+    if form == "unique" and "within" in machine and not isinstance(machine["within"], str):
+        return "unique directive's `within` is not a string"
+    return None
 
 
 _HANDLERS: dict[Any, Callable[[dict[str, Any], dict[str, Any]], list[str]]] = {

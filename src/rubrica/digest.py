@@ -25,6 +25,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from rubrica.artifacts import NOT_JSON_ERRORS
+
 # Named so a skill can cite them and a test can prove each is reachable.
 TRACE_HEURISTICS: tuple[str, ...] = (
     "status",
@@ -709,7 +711,7 @@ def digest_for_path(path: Path, kind: str, *, body_chars: int) -> dict:
         return result
     try:
         payload = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+    except NOT_JSON_ERRORS:
         # Not JSON and not a kind we have a reader for: give triage the prose
         # digest rather than nothing, and let it decline if that is not enough.
         # RecursionError alongside JSONDecodeError: survey.py's "no
@@ -717,6 +719,9 @@ def digest_for_path(path: Path, kind: str, *, body_chars: int) -> dict:
         # 200,000-deep [[[...]]]) reaches here uncaught by anything upstream,
         # and CPython's json decoder raises RecursionError rather than
         # JSONDecodeError for that shape. The module's own contract is never
-        # to raise; this is that contract's other half.
+        # to raise; this is that contract's other half. The shared tuple also
+        # covers the plain ValueError json.loads raises for an integer over
+        # 4300 digits (measured: '{"n": ' + '1' * 5000 + '}', T-253), which
+        # escaped here before and took the whole survey down with exit 2.
         return _prose_digest(text, body_chars)
     return digest_for_payload(payload, kind, body_chars=body_chars)
