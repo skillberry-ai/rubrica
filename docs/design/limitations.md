@@ -1856,13 +1856,15 @@ rule and the consumers. What is still open:
   nothing more.
 - **No skill writes an artifact run yet.** `rb-reconcile-capabilities` writes
   tool bindings only. `rb-propose` counts hop depth in tool calls, and
-  `rb-instantiate` writes `seed.json` and `expected.json` only. Two skills
-  mention an artifact-bound capability, and only to limit one value to it:
-  `rb-reconcile-outcomes` says that `exempt` is for such a capability, and
-  `rb-challenge` says that a verdict on a scenario of such capabilities records
-  `minimum_rules_found`. So every artifact binding, artifact scenario and
-  artifact instance that the checks read today was written by hand or by a
-  script, as the toy artifact run in `tests/toy_artifact.py` is. The code
+  `rb-instantiate` writes `seed.json` and `expected.json` only. One skill
+  mentions an artifact-bound capability, and only to limit one value to it:
+  `rb-reconcile-outcomes` says that `exempt` is for such a capability.
+  `rb-challenge` does not name `minimum_rules_found`: it reads the scenarios,
+  the seed and the expected file, and none of them says that a scenario is
+  artifact-bound, so it cannot tell when to write that field. So every artifact
+  binding, artifact scenario and artifact instance that the checks read today
+  was written by hand or by a script, as the toy artifact run in
+  `tests/toy_artifact.py` is. The code
   stages count such a run, and `check-refs` checks it. The skill changes are
   parked because each one needs a real dispatch of the changed skill, and the
   record of that dispatch belongs in the skill's `exercise.md`.

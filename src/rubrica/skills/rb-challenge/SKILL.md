@@ -157,10 +157,7 @@ approval prompt that `claude -p` cannot answer.
 directory you judged and the filename you write), `uniquely_determined`,
 `derivable_without_guessing`, `minimum_tool_calls_found`, `verdict` and
 `notes`. All seven are required; an incomplete verdict is a validation
-failure, not a smaller verdict. For a scenario whose capabilities are
-artifact-bound, write `minimum_rules_found` (the fewest rules a correct
-output must chain) and leave out `minimum_tool_calls_found`. Two fields are
-conditional:
+failure, not a smaller verdict. Two fields are conditional:
 
 - **`alternative_answers`** -- an array of `{answer, world_consistent_reason}`
   objects. Required, with at least one entry, whenever
