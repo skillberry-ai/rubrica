@@ -458,6 +458,13 @@ def _names_an_undeclared_capability(world, plan):
     plan["capability_refs"].append({"capability_id": "cap-missing", "outcome_class_id": "oc-x"})
 
 
+def _names_an_unbound_capability(world, plan):
+    unbound = copy.deepcopy(FETCH)
+    del unbound["binding"]
+    world["capabilities"].append(unbound)
+    plan["capability_refs"].append(dict(CELL_FETCH))
+
+
 @pytest.mark.parametrize(
     "edit, pointer, words",
     [
@@ -471,14 +478,20 @@ def _names_an_undeclared_capability(world, plan):
             "/scenarios/0/capability_refs/1/capability_id",
             "no such capability: cap-missing",
         ),
+        (
+            _names_an_unbound_capability,
+            "/scenarios/0/capability_refs",
+            "cap-fetch, which has no binding of a known kind",
+        ),
     ],
-    ids=["mixed-kinds", "undeclared-capability"],
+    ids=["mixed-kinds", "undeclared-capability", "artifact-and-unbound"],
 )
 def test_a_scenario_with_no_binding_kind_gets_no_finding_on_its_instance(
     tmp_path, edit, pointer, words
 ):
-    """scenario_binding_kind is None for a scenario that mixes binding kinds or
-    names a capability the world model does not declare. The defect is in
+    """scenario_binding_kind is None for a scenario that mixes binding kinds,
+    names a capability the world model does not declare, or names an
+    artifact-bound capability and one with no binding. The defect is in
     02-scenarios.json, and check_scenarios names it there. Measured before: the
     instance took the tool branch, so its correct task.json, reference_a.json
     and reference_b.json each got "belongs only in an artifact scenario's

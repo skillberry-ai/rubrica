@@ -88,6 +88,20 @@ def _mixes_binding_kinds(world, scenarios):
     scenarios["scn-plan"]["capability_refs"].append(dict(CELL_FETCH))
 
 
+def _artifact_next_to_unbound(world, scenarios):
+    unbound = copy.deepcopy(FETCH)
+    del unbound["binding"]
+    world["capabilities"].append(unbound)
+    scenarios["scn-plan"]["capability_refs"].append(dict(CELL_FETCH))
+
+
+def _artifact_next_to_unbound_in_a_tool_calls_goal(world, scenarios):
+    """The scenario's unit is then tool_calls, as its goal's is, so only the rule
+    on the capabilities it names can name the defect."""
+    _artifact_next_to_unbound(world, scenarios)
+    _artifact_scenario_in_a_tool_calls_goal(world, scenarios)
+
+
 def _exempt_next_to_success(world, scenarios):
     scenarios["scn-plan"]["capability_refs"].append(dict(CELL_QUIET))
 
@@ -121,6 +135,16 @@ def _artifact_scenario_in_a_tool_calls_goal(world, scenarios):
             ("scn-plan", "binding kind", "artifact (cap-plan)", "tool (cap-fetch)"),
         ),
         (
+            _artifact_next_to_unbound,
+            "/scenarios/0/capability_refs",
+            ("scn-plan", "artifact-bound capability cap-plan", "cap-fetch", "no binding"),
+        ),
+        (
+            _artifact_next_to_unbound_in_a_tool_calls_goal,
+            "/scenarios/0/capability_refs",
+            ("scn-plan", "artifact-bound capability cap-plan", "cap-fetch", "no binding"),
+        ),
+        (
             _exempt_next_to_success,
             "/scenarios/0/capability_refs",
             ("scn-plan", "exempt", "cell:cap-plan/oc-plan-quiet", "cell:cap-plan/oc-plan-ok"),
@@ -138,6 +162,8 @@ def _artifact_scenario_in_a_tool_calls_goal(world, scenarios):
     ],
     ids=[
         "two-binding-kinds",
+        "artifact-next-to-unbound",
+        "artifact-next-to-unbound-in-a-tool-calls-goal",
         "exempt-next-to-success",
         "tool-scenario-in-a-rules-goal",
         "artifact-scenario-in-a-tool-calls-goal",

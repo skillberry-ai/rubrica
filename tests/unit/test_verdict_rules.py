@@ -193,10 +193,27 @@ def _mixing_binding_kinds(run) -> None:
     write_json(run.scenarios, doc)
 
 
+def _naming_an_unbound_capability(run) -> None:
+    """scn-plan names the toy's artifact-bound cap-plan and a capability with no binding."""
+    world = read_json(run.world_model)
+    unbound = copy.deepcopy(FETCH)
+    del unbound["binding"]
+    world["capabilities"].append(unbound)
+    write_json(run.world_model, world)
+    doc = read_json(run.scenarios)
+    doc["scenarios"][0]["capability_refs"].append(dict(CELL_FETCH))
+    write_json(run.scenarios, doc)
+
+
 @pytest.mark.parametrize(
     "edit",
-    [_without_a_world_model, _naming_an_undeclared_capability, _mixing_binding_kinds],
-    ids=["no-world-model", "undeclared-capability", "mixed-binding-kinds"],
+    [
+        _without_a_world_model,
+        _naming_an_undeclared_capability,
+        _mixing_binding_kinds,
+        _naming_an_unbound_capability,
+    ],
+    ids=["no-world-model", "undeclared-capability", "mixed-binding-kinds", "artifact-and-unbound"],
 )
 def test_the_unit_check_is_skipped_when_the_unit_cannot_be_known(tmp_path, edit):
     """With no world model, or a scenario that names a capability the world model
@@ -209,7 +226,9 @@ def test_the_unit_check_is_skipped_when_the_unit_cannot_be_known(tmp_path, edit)
     check_scenarios reports it against 02-scenarios.json, and does not check its
     unit against its goal's. Measured before: its rules verdict got "records
     minimum_tool_calls_found, not minimum_rules_found", a finding no re-dispatch
-    of challenge could fix."""
+    of challenge could fix. So does a scenario that names an artifact-bound
+    capability and a capability with no binding: it is not artifact-bound, and it
+    is not a tool scenario either."""
     run = _artifact_run(tmp_path)
     edit(run)
     assert check_verdicts(run) == []

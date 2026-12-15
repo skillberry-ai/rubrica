@@ -1105,7 +1105,10 @@ the rules it combines; for every other scenario it counts tool calls.
 
 - The capabilities it names have one binding kind. Two kinds, for example an
   artifact-bound capability and a tool-bound one, are a finding at
-  `/scenarios/<i>/capability_refs`.
+  `/scenarios/<i>/capability_refs`. So is an artifact-bound capability next to
+  a capability with no binding of a known kind: such a scenario is neither an
+  artifact scenario nor a tool one. A scenario with this finding is not held to
+  the third rule, since its unit is not defined.
 - An `exempt` cell is not next to a cell that is not exempt: a scenario is
   exempt only when every cell it names is exempt. A finding at
   `/scenarios/<i>/capability_refs`.
@@ -1253,8 +1256,9 @@ artifact scenario is one whose capabilities are all artifact-bound
 `seed.json` and `expected.json`. `check-refs` reports each file in an instance
 that belongs to the other kind, and each of `task.json`, `reference_a.json` and
 `reference_b.json` that an artifact instance lacks. A scenario whose binding
-kind cannot be known (one that mixes kinds, or names a capability the world
-model does not declare) is reported against `02-scenarios.json`, and its
+kind cannot be known (one that mixes kinds, names a capability the world
+model does not declare, or names an artifact-bound capability next to one with
+no binding of a known kind) is reported against `02-scenarios.json`, and its
 instance gets no file-set finding: which files it should hold is not known.
 Such an instance with a `task.json` gets no other check either. One without a
 `task.json` gets the tool checks, as before. A missing `seed.json` or
@@ -1327,9 +1331,10 @@ missing. `check-refs` reads the scenario's unit from the world model. A verdict
 whose count is in the other unit is one finding at that field, and that count
 is not compared with the hop depth. The unit cannot be known when no world
 model can be read, when the scenario is not in `02-scenarios.json`, when it
-names a capability the world model does not declare, or when it names
-capabilities of two binding kinds. Then the verdict is not held to a unit, and
-its count is compared with the hop depth in its own unit.
+names a capability the world model does not declare, when it names
+capabilities of two binding kinds, or when it names an artifact-bound
+capability next to one with no binding of a known kind. Then the verdict is not
+held to a unit, and its count is compared with the hop depth in its own unit.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the

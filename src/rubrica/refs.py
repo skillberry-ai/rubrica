@@ -570,16 +570,21 @@ def scenario_hop_unit(world: dict, scenario: dict) -> str:
 def _kind_unknown(world: dict, scenario: dict) -> bool:
     """Whether `scenario`'s binding kind cannot be known, for a cause check_scenarios reports.
 
-    Two causes: it names a capability the world model does not declare, which
-    has no binding to read, or it names capabilities of two or more known
-    binding kinds. check_scenarios reports each against 02-scenarios.json. A
-    capability that is declared but unbound is not a cause: it is known not to
+    Three causes: it names a capability the world model does not declare, which
+    has no binding to read; it names capabilities of two or more known binding
+    kinds; or it names an artifact-bound capability and a capability with no
+    binding of a known kind, so it is neither an artifact scenario nor a tool
+    one. check_scenarios reports each against 02-scenarios.json. A capability
+    that is declared but unbound is not a cause on its own: it is known not to
     be artifact-bound, and a tool run's scenario may name one. It never raises.
     """
     named = _named_capabilities(world, scenario)
     if any(cap is None for cap in named):
         return True
-    return len({kind for cap in named if (kind := binding_kind(cap)) is not None}) > 1
+    kinds = {kind for cap in named if (kind := binding_kind(cap)) is not None}
+    if len(kinds) > 1:
+        return True
+    return "artifact" in kinds and scenario_binding_kind(world, scenario) != "artifact"
 
 
 def _known_hop_unit(world: dict | None, scenario: dict | None) -> str | None:
@@ -588,8 +593,9 @@ def _known_hop_unit(world: dict | None, scenario: dict | None) -> str | None:
     It cannot be known with no world model, with no scenario, or when the
     scenario's binding kind cannot be known (_kind_unknown): it names a
     capability the world model does not declare, so whether every capability
-    is artifact-bound is not known, or it names capabilities of two binding
-    kinds, whose unit check_scenarios does not check either. It never raises.
+    is artifact-bound is not known; it names capabilities of two binding kinds;
+    or it names an artifact-bound capability next to one with no binding. The
+    unit of the last two check_scenarios does not check either. It never raises.
     """
     if world is None or not isinstance(scenario, dict) or _kind_unknown(world, scenario):
         return None
@@ -4979,8 +4985,11 @@ def _check_scenario_kinds(
 
     1. Every capability it names has the same binding kind, because the kind
        decides how the scenario is driven and what its hop depth counts. Only
-       known kinds count here: a capability with no binding, or with a kind
-       layer 1 rejects, is not a second kind.
+       known kinds count as a second kind: a capability with no binding, or
+       with a kind layer 1 rejects, is not one. But such a capability next to
+       an artifact-bound one is a finding of this rule too: every capability an
+       artifact scenario names must be artifact-bound, and a tool scenario
+       names no artifact-bound capability, so the scenario is neither.
     2. An `exempt` cell is not next to a cell that is not exempt. A scenario is
        exempt only when every cell it names is exempt.
     3. Its hop unit (`scenario_hop_unit`) is its goal's (`goal_hop_unit`).
@@ -4991,7 +5000,8 @@ def _check_scenario_kinds(
     declare already has its own finding in check_scenarios, so it adds nothing
     here: rules 1 and 2 skip such a cell, and rule 3 is not checked for a
     scenario that names a missing capability or goal. Rule 3 is not checked for
-    a scenario that breaks rule 1 either, because its unit is not defined. A run
+    a scenario that breaks rule 1 either, because its unit is not defined, so
+    such a scenario has the one finding of rule 1. A run
     written before binding kinds existed has only tool bindings, no exempt class
     and no hop_unit, so every scenario and every goal counts tool calls and none
     of the three can fire.
@@ -5008,6 +5018,11 @@ def _check_scenario_kinds(
         ids = ids_by_kind.setdefault(kind, [])
         if cap["id"] not in ids:
             ids.append(cap["id"])
+    unbound: list[str] = []
+    for cap in named:
+        if cap is not None and binding_kind(cap) is None and cap["id"] not in unbound:
+            unbound.append(cap["id"])
+    artifact_and_unbound = "artifact" in ids_by_kind and bool(unbound)
     if len(ids_by_kind) > 1:
         kinds = [
             f"{kind} ({', '.join(ids_by_kind[kind])})"
@@ -5020,6 +5035,15 @@ def _check_scenario_kinds(
             f"{_and_join(kinds)}; every capability a scenario names must have the same "
             "binding kind, because the kind decides how the scenario is driven and what its "
             "hop depth counts",
+        )
+    elif artifact_and_unbound:
+        report(
+            f"/scenarios/{i}/capability_refs",
+            f"scenario {sid} names artifact-bound capability "
+            f"{_and_join(ids_by_kind['artifact'])} and {_and_join(unbound)}, "
+            f"which {'has' if len(unbound) == 1 else 'have'} no binding of a known kind; every "
+            "capability an artifact scenario names must be artifact-bound, because the kind "
+            "decides how the scenario is driven and what its hop depth counts",
         )
 
     exempt: list[str] = []
@@ -5055,7 +5079,7 @@ def _check_scenario_kinds(
         )
 
     goal = goals.get(_str_or_none(scenario.get("goal_id")))
-    if goal is None or None in named or len(ids_by_kind) > 1:
+    if goal is None or None in named or len(ids_by_kind) > 1 or artifact_and_unbound:
         return
     unit = scenario_hop_unit(world, scenario)
     goal_unit = goal_hop_unit(goal)
@@ -6419,8 +6443,9 @@ def check_instances(run: RunPaths) -> list[Finding]:
             _check_artifact_instance(out, run, sid, target)
             continue
         # A tool or system instance holds no artifact file. When the scenario's
-        # kind cannot be known (it mixes kinds, or names a capability the world
-        # model does not declare) the file set its instance should hold is not
+        # kind cannot be known (_kind_unknown: it mixes kinds, names a capability
+        # the world model does not declare, or names an artifact-bound capability
+        # next to an unbound one) the file set its instance should hold is not
         # known either, and the defect is in 02-scenarios.json, which
         # check_scenarios names. So that instance gets no file-set finding: one
         # would blame a correct file, and no re-dispatch of instantiate could
@@ -6540,8 +6565,9 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     scenario's hops. The world model decides the unit, so the unit cannot be
     known when no world model can be read, when the scenario is not in
     02-scenarios.json, when it names a capability the world model does not
-    declare, or when it names capabilities of two binding kinds
-    (_known_hop_unit). Then this check is skipped, since a guessed unit blamed
+    declare, when it names capabilities of two binding kinds, or when it names
+    an artifact-bound capability next to one with no binding (_known_hop_unit).
+    Then this check is skipped, since a guessed unit blamed
     every good verdict in the other one, and the count is compared with the hop
     depth in its own unit. A tool verdict is therefore checked as it was before
     units existed.
