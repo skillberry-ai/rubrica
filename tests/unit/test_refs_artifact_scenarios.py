@@ -24,6 +24,7 @@ import copy
 import pytest
 
 from rubrica.artifacts import read_json, write_json
+from rubrica.cli import main
 from rubrica.paths import RunPaths
 from rubrica.refs import (
     HOP_UNITS,
@@ -317,3 +318,32 @@ def test_goal_hop_unit():
     assert goal_hop_unit({"id": "g", "hop_unit": "rules"}) == "rules"
     # A value layer 1 rejects counts as the default, and does not raise.
     assert goal_hop_unit({"id": "g", "hop_unit": ["rules"]}) == "tool_calls"
+
+
+def test_a_ref_without_an_outcome_class_id_never_matches_a_class_without_an_id(tmp_path, capsys):
+    """A ref with no `outcome_class_id` and an outcome class with no `id` both read
+    as None. The exempt rule matched the two (None == None) and then indexed the
+    class's absent id, so KeyError reached cli.py as one [internal] line against
+    the run root. Now the rule matches only a string `outcome_class_id`.
+
+    The class with no id is check_world_model's one finding. With it, the cells
+    cannot be counted, so check_scenarios does not resolve the ref's cell: that
+    is main's guard, and this test pins that it is the only line."""
+    run = build_toy_artifact_run(tmp_path, upto="propose-seal")
+    world = read_json(run.world_model)
+    del world["capabilities"][0]["outcome_classes"][0]["id"]
+    write_json(run.world_model, world)
+    doc = read_json(run.scenarios)
+    del doc["scenarios"][0]["capability_refs"][0]["outcome_class_id"]
+    write_json(run.scenarios, doc)
+
+    code = main(["check-refs", "--run", str(run.root)])
+
+    captured = capsys.readouterr()
+    assert code == 1, captured.out + captured.err
+    assert "[internal]" not in captured.out, captured.out
+    assert "Traceback" not in captured.err
+    findings = check_all(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.world_model, "/capabilities")], [
+        f.message for f in findings
+    ]

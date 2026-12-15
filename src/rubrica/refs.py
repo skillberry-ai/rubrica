@@ -4834,13 +4834,17 @@ def _check_scenario_kinds(
     exempt: list[str] = []
     not_exempt: list[str] = []
     for ref, cap in zip(refs, named, strict=True):
-        if cap is None:
+        # A ref whose outcome_class_id is not a string names no cell. Without this
+        # test, a ref with no outcome_class_id matched a class with no id (None ==
+        # None), and the class's absent id raised KeyError below.
+        oc_id = ref.get("outcome_class_id") if cap is not None else None
+        if not isinstance(oc_id, str):
             continue
         outcome_class = next(
             (
                 oc
                 for oc in _as_list(cap.get("outcome_classes"))
-                if isinstance(oc, dict) and oc.get("id") == ref.get("outcome_class_id")
+                if isinstance(oc, dict) and oc.get("id") == oc_id
             ),
             None,
         )
