@@ -96,58 +96,13 @@ all: a call it needed that your scenario never declared, an oracle it believes i
 wrong, or its own self-reported anchoring. In those the `notes` carry the entire
 reason, and the reason is what you act on.
 
-Either way, act by changing the *world*, not the question. Given an alternative
-answer, find what in the seed makes it answerable and remove that -- then check
-that the alternative is now plainly *wrong* rather than merely less attractive. A
-near-miss that is still a correct answer is the defect; a near-miss that is now
-incorrect is a distractor, which is what you wanted in the first place. Given a
-reason instead, fix the thing the reason names: an oracle the adversary derived
-differently from the same seed is an `expected.json` to re-derive from the seed
-rather than defend, and an anchored reading is a world that has to be worth
-re-attacking rather than one to leave unchanged.
-
-What you may not do, in either shape, is narrow the scenario: the
-`discriminating_fact`, the `user_intent` and everything else in
-`02-scenarios.json` stay exactly as they are. `rb-propose` owns the scenario and
-`rb-score` owns its status, and rewriting the fact to dodge an alternative
-answers a different test than the one that was approved. And if the notice
-carries neither an alternative nor a reason you can act on, report that the
-notice is empty -- do **not** invent an alternative answer to have something to
-remove, which is the confabulation this section forbids, arriving through a door
-that looks official.
-
-**Overwrite all three files in place, at the paths you already wrote.**
-`seed.json`, `expected.json` and `rationale.md` under
-`04-instances/<scenario_id>/` are what `rb-emit` compiles and what the next
-`rb-challenge` reads, so a repair written anywhere else is a repair nothing
-sees: no variant filename, no second directory, and no copy kept of the seed you
-are replacing -- that history lives in the verdict and in version control, not
-in the instance directory.
-
-Rewrite `rationale.md` rather than appending to it, since it explains the world
-that now exists -- and what it owes follows the shape of the notice, because a
-rationale can only be held to what the notice actually carried:
-
-- **Given an alternative answer**, name that answer and say what in the rebuilt
-  seed makes it wrong now. That sentence is the only place a reviewer can tell a
-  closed ambiguity from a reworded one.
-- **Given only a reason**, name that reason and say what you changed in response
-  to it. A reviewer's question is the same one either way -- *was the thing the
-  adversary objected to actually fixed?* -- and for a missing capability
-  reference, a disputed oracle or a contaminated reading, the reason and the
-  change are what answer it.
-
-Neither branch is the weaker one, and neither is satisfied by recording that a
-re-seed happened. What is forbidden is borrowing the other branch's obligation:
-do not name an alternative answer the notice did not contain.
-
-Then run `validate --stage instantiate` and `check-refs` exactly as on a first
-pass.
-
-You get one re-seed. A second `re-seed` verdict sends the scenario down the
-rejection path instead, so a repair that adds a distractor without eliminating
-the alternative -- or that leaves the reason the notice named unaddressed -- has
-spent the entire budget.
+**Your earlier instance is not on disk, and it is not yours to read.** Before a
+`re-seed` re-dispatch, the dispatcher moves the `seed.json`, `expected.json` and
+`rationale.md` you wrote last time out of your instance directory and keeps them
+aside, somewhere your dispatch cannot open. So your directory is empty, as it was
+on your first dispatch. Do not go looking for the earlier files, and do not try to
+remember them -- you have no memory of writing them. What you build the new
+instance from, and how, is the last part of section 3, *Re-seeding*.
 
 **The fan-out boundary, and why the file boundary alone cannot hold it
 here.** In an earlier fan-out stage, isolation is mostly a matter of which
@@ -491,6 +446,70 @@ artifacts that validate and mean nothing.
    should have been rejected. Nothing gates this file, so it is only ever as
    good as you choose to make it. Keep it about your own world: a rationale
    that mentions another scenario is the fan-out leak section 1 describes.
+
+**Re-seeding.** On a `re-seed` re-dispatch you build a fresh instance, not a
+repaired one. The earlier seed was moved aside before you were dispatched (section
+1), so there is nothing to edit. Build the new seed, `expected.json` and
+`rationale.md` from what a first pass has -- the world model and your scenario --
+plus the verdict text appended to this prompt, by running the six steps above
+again from step 1, with that verdict text as one more input.
+
+Change the world, not the question. Given alternative answers, treat each one as a
+near-miss you owe the new world: design it into step 2's distractor set so that, in
+the seed you build, each alternative answer the verdict names is plainly *wrong* --
+a distractor that fails the question for a reason you can state in one clause --
+and not merely less attractive than the answer. Then, in step 4, check each of
+them against the finished seed the way you check every other distractor. A
+near-miss that is still a correct answer is the defect; a near-miss that is now
+incorrect is a distractor, which is what you wanted in the first place.
+
+Given only a reason -- `alternative_answers` empty, the `notes` carrying the whole
+of it -- act on it the same way: build the new world so the thing the reason names
+no longer holds. An oracle the adversary derived differently is an `expected.json`
+to derive again from the new seed in step 4, not one to defend, and an anchored
+reading calls for a world worth attacking afresh.
+
+What you may not do, in either shape, is narrow the scenario: the
+`discriminating_fact`, the `user_intent` and everything else in
+`02-scenarios.json` stay exactly as they are. `rb-propose` owns the scenario and
+`rb-score` owns its status, and rewriting the fact to dodge an alternative
+answers a different test than the one that was approved. And if the notice
+carries neither an alternative nor a reason you can act on, report that the
+notice is empty -- do **not** invent an alternative answer to build a world
+against, which is the confabulation section 1 forbids, arriving through a door
+that looks official.
+
+**Write the three files at the same three paths a first pass writes.**
+`seed.json`, `expected.json` and `rationale.md` under
+`04-instances/<scenario_id>/` are what `rb-emit` compiles and what the next
+`rb-challenge` reads, so a world written anywhere else is a world nothing sees:
+no variant filename and no second directory. Keeping the earlier attempt is the
+dispatcher's job, not yours.
+
+`rationale.md` explains the world that now exists, and what it owes follows the
+shape of the notice, because a rationale can only be held to what the notice
+actually carried:
+
+- **Given alternative answers**, name each one and say what in the new seed
+  makes it wrong. That sentence is the only place a reviewer can tell a closed
+  ambiguity from a reworded one.
+- **Given only a reason**, name that reason and say what the new world does
+  about it. A reviewer's question is the same one either way -- *was the thing
+  the adversary objected to actually fixed?* -- and for a missing capability
+  reference, a disputed oracle or a contaminated reading, the reason and the
+  answer to it are what settle it.
+
+Neither branch is the weaker one, and neither is satisfied by recording that a
+re-seed happened. What is forbidden is borrowing the other branch's obligation:
+do not name an alternative answer the notice did not contain.
+
+Then run `validate --stage instantiate` and `check-refs` exactly as on a first
+pass.
+
+You get one re-seed. A second `re-seed` verdict sends the scenario down the
+rejection path instead, so a new world that adds a distractor without making the
+alternative wrong -- or that leaves the reason the notice named unaddressed -- has
+spent the entire budget.
 
 ## 4. Invariants
 

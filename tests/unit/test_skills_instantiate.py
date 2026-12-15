@@ -279,3 +279,88 @@ def test_it_keeps_answer_contains_to_literals_a_correct_answer_cannot_reword():
         "no Method paragraph limits `answer_contains` to a literal a correct answer must carry "
         "verbatim and rules out a descriptive phrase a correct answer could reword"
     )
+
+
+# --- the re-seed rebuild ------------------------------------------------------
+#
+# Since the dispatcher moves a re-seeded member's earlier seed, oracle and
+# rationale aside before it dispatches (and denies the member that folder), the
+# member meets an empty slot. The skill used to tell it to find and remove
+# something in that seed and overwrite the files "in place" -- instructions
+# about a file it can no longer see. The owner's ruling: rebuild from what the
+# contract reads plus the verdict text in the prompt. All three tests scope to
+# Method, the section that now owns the re-seed's how-to.
+
+
+def reseed_paragraphs() -> list[str]:
+    """Method paragraphs that talk about a re-seed or its verdict text."""
+    return [
+        para
+        for para in paragraphs(method_body())
+        if "re-seed" in para.lower() or "verdict" in para.lower()
+    ]
+
+
+def test_a_reseed_rebuilds_from_the_world_model_scenario_and_verdict():
+    """The rebuild instruction: one Method paragraph names a re-seed, says the
+    instance is built fresh, and names all three sources it is built from.
+
+    Measured both ways in a /tmp copy under RUBRICA_SKILLS_DIR: red with the
+    "Re-seeding." paragraph deleted; green with it reworded to "When you are
+    dispatched to re-seed, start over: make a brand-new seed and oracle out of
+    your scenario and the world model, together with the verdict text quoted
+    into the prompt, going through all six steps again".
+    """
+    fresh = ("fresh", "rebuild", "new seed", "brand-new", "from scratch", "start over")
+    owning = [
+        para
+        for para in reseed_paragraphs()
+        if "re-seed" in para.lower()
+        and any(word in para.lower() for word in fresh)
+        and "world model" in para.lower()
+        and "scenario" in para.lower()
+        and "verdict" in para.lower()
+    ]
+    assert owning, (
+        "no Method paragraph tells a re-seeded member to build a fresh instance from the "
+        "world model, its scenario and the verdict text in its prompt"
+    )
+
+
+def test_a_reseed_makes_each_alternative_answer_plainly_wrong():
+    """The rule that turns an alternative answer into a distractor rather than
+    a second correct answer, stated in the paragraph that handles alternatives.
+
+    Measured both ways in a /tmp copy under RUBRICA_SKILLS_DIR: red with the
+    "Change the world, not the question." paragraph deleted; green with it
+    reworded to "Build the new world so every alternative the verdict lists is
+    clearly incorrect in it: a distractor, never a second right answer".
+    """
+    owning = [
+        para
+        for para in paragraphs(method_body())
+        if "alternative" in para.lower()
+        and ("wrong" in para.lower() or "incorrect" in para.lower())
+        and "distractor" in para.lower()
+        and ("each" in para.lower() or "every" in para.lower())
+    ]
+    assert owning, (
+        "no Method paragraph says each alternative answer the verdict names must be plainly "
+        "wrong in the new seed -- a distractor, not a second correct answer"
+    )
+
+
+def test_a_reseed_is_not_told_to_edit_a_seed_it_cannot_see():
+    """The old wording assumed the earlier seed was on disk. It is not, so no
+    instruction may tell the member to edit it, remove something from it, or
+    overwrite it in place -- and the skill must not point at the folder the
+    dispatcher keeps it in, which is denied to the stage anyway.
+    """
+    skill = load(SKILL)
+    scoped = (method_body() + "\n" + section_body(skill, SECTIONS[0])).lower()
+    stale = ("in place", "remove that", "the seed you are replacing", "version control")
+    found = [phrase for phrase in stale if phrase in scoped]
+    assert not found, f"the re-seed prose still assumes the earlier seed is readable: {found}"
+    assert "superseded" not in skill.body.lower(), (
+        "the skill must not reference the dispatcher's superseded/ folder"
+    )

@@ -3960,6 +3960,10 @@ cannot anchor on its earlier judgment. A short-lived alternative — telling bot
 skills to read their earlier output before overwriting it — was reverted: no
 `reads` names that file, the dispatch prompt forbids reading outside `reads`,
 and reading it is the anchoring this experiment is trying to observe.
+`rb-instantiate`'s re-seed prose now matches the empty slot: it rebuilds the seed,
+oracle and rationale from the world model, its scenario and the verdict text in
+its prompt, so each alternative answer is plainly wrong in the new world, rather
+than telling the member to edit in place a seed it can no longer see.
 
 **What is still not signalled.** The new verdict or instance carries nothing
 saying it replaced an earlier one; only the presence of a `superseded/` folder
