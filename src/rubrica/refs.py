@@ -2328,17 +2328,18 @@ class PackState:
 
     `status` is one of three:
 
-    - PACK_NONE: the manifest records no pack. It has no `pack` field, or there
-      is no manifest to read.
+    - PACK_NONE: the run has no pack. The manifest has no `pack` field and
+      the run has no 00-pack/, or there is no manifest to read.
     - PACK_USABLE: the manifest records a pack, its record is well formed,
       00-pack/ holds each file it records with the sha256 it records and no
       other entry but a __pycache__, and the copy's target.json parses and
       passes pack.target_problems. `target` is that target.
     - PACK_UNUSABLE: the manifest records a pack, but one of those does not
-      hold, or the manifest is not a JSON object. `target` is None. The cause is
-      a finding against the manifest or 00-pack/ (`findings`, which check_pack
-      reports), or check_readable's for a target.json that does not parse, or
-      check_documents' for a manifest that is not an object.
+      hold; or the run has a 00-pack/ that the manifest does not record (no
+      `pack` field); or the manifest is not a JSON object. `target` is None.
+      The cause is a finding against the manifest or 00-pack/ (`findings`,
+      which check_pack reports), or check_readable's for a target.json that
+      does not parse, or check_documents' for a manifest that is not an object.
 
     One notion for every reader: when the pack is not usable, no checker
     compares the run with the pack's types, and the seal, the loop and the
@@ -2381,9 +2382,12 @@ def _examine_pack(run: RunPaths) -> PackState:
         return PackState(PACK_UNUSABLE)
     entries = list_dir(run.pack_dir)
     if "pack" not in manifest:
+        # A copy that nothing records is not usable: which pack it is cannot be
+        # checked, so no checker compares the run with its types, and this is
+        # the one line.
         if run.pack_dir.exists():
             return PackState(
-                PACK_NONE,
+                PACK_UNUSABLE,
                 findings=(
                     Finding(
                         run.pack_dir,
@@ -3572,10 +3576,11 @@ def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], Non
     of the run's pack: a type the pack does not have is a name nothing defines,
     and an input type is what the target reads, not what it writes.
 
-    By the run's pack_state. With no pack recorded (the manifest has no `pack`
-    field), an artifact binding gets one finding that says so, and its types are
-    not checked. With a pack that is not usable (a malformed record, a copy that
-    is not what the record says, or a target that is not usable), no binding
+    By the run's pack_state. With no pack (the manifest has no `pack` field,
+    and the run has no 00-pack/), an artifact binding gets one finding that says
+    so, and its types are not checked. With a pack that is not usable (a
+    malformed record, a copy that is not what the record says or that nothing
+    records, or a target that is not usable), no binding
     gets a finding: check_pack names the one cause against the manifest or
     00-pack/, and a finding here would blame the world model for it.
     Nothing reads the pack unless a capability is artifact-bound, so a tool-only

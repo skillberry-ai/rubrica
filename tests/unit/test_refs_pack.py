@@ -509,3 +509,26 @@ def test_a_pack_copy_that_is_not_usable_is_blamed_only_on_00_pack(tmp_path, defe
     assert check_world_model(run) == []
     assert check_coverage(run) == []
     assert check_instances(run) == []
+
+
+def test_a_pack_copy_with_no_pack_field_is_blamed_only_on_00_pack(tmp_path):
+    """The manifest's `pack` field is deleted and 00-pack/ is left in place. The
+    copy is in the run, but nothing records it, so the pack is not usable: the
+    one line is on 00-pack/, and no checker compares the run with the pack's
+    types. Measured before: that line, plus the binding and the denominator on
+    01-world-model.json and one "matrix scores undrivable cell" per artifact cell
+    on 03-coverage/latest.json."""
+    run = build_toy_artifact_run(tmp_path / "runs")
+    assert check_all(run) == [], "the baseline this case is measured against"
+    _no_pack_field(run)
+
+    findings = check_all(run)
+
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.pack_dir, "")], [
+        f"{f.artifact}#{f.pointer}: {f.message}" for f in findings
+    ]
+    assert "the manifest has no pack field" in findings[0].message
+    assert run_pack_target(run) is None
+    assert check_world_model(run) == []
+    assert check_coverage(run) == []
+    assert check_instances(run) == []

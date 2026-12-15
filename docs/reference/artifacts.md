@@ -410,12 +410,14 @@ field is a finding against the manifest, worded as malformed, and nothing in
 `files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
 a `files` value that is not a sha256 (at `/pack/files/<name>`).
 
-A run's pack is in one of three states (`refs.pack_state`): no pack recorded
-(no `pack` field), recorded and usable, or recorded but not usable. It is
+A run's pack is in one of three states (`refs.pack_state`): no pack (no
+`pack` field and no `00-pack/`), recorded and usable, or not usable. It is
 usable when the field is well formed, `00-pack/` holds each file it records
 with the sha256 it records and no other entry, and the copy's `target.json`
 parses and passes the checks `intake` makes. Any finding above, or a
-`target.json` that does not parse, makes it not usable. Then `check-refs`
+`target.json` that does not parse, makes it not usable. So does a `00-pack/`
+in a run whose manifest has no `pack` field: nothing records which pack it
+is. Then `check-refs`
 compares nothing in the run with the pack's types: not the denominator, not
 the artifact bindings, not the coverage matrix's artifact cells, and not an
 artifact instance's seed, task or references. The finding on the manifest or on
@@ -913,8 +915,8 @@ one source.
 have, or one of its input types, is a finding at
 `/capabilities/<i>/binding/artifact_types/<j>`: a capability is bound to what
 the target writes, its output types. An artifact binding in a run with no
-target pack (the manifest has no `pack` field) is one finding at
-`/capabilities/<i>/binding`. In a run whose pack is recorded but not usable
+target pack (the manifest has no `pack` field, and the run has no `00-pack/`)
+is one finding at `/capabilities/<i>/binding`. In a run whose pack is not usable
 ([the manifest's `pack` field](#the-manifests-pack-field)), the bindings get no
 finding, and neither does `denominator.capability_cells`: `check-refs` names the
 cause against the manifest or `00-pack/`.
