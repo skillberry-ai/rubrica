@@ -7,6 +7,8 @@ layer 2 will report *after* a fan-out has been paid for.
 
 from __future__ import annotations
 
+import re
+
 from rubrica.skills import SECTIONS, load, section_body, skills_dir
 from rubrica.suite.verify import ASSERTION_KINDS, DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.validate import STAGE_ARTIFACTS
@@ -363,4 +365,806 @@ def test_a_reseed_is_not_told_to_edit_a_seed_it_cannot_see():
     assert not found, f"the re-seed prose still assumes the earlier seed is readable: {found}"
     assert "superseded" not in skill.body.lower(), (
         "the skill must not reference the dispatcher's superseded/ folder"
+    )
+
+
+# --- llm_judge authoring (method step 5, Invariant 9) ------------------------
+#
+# Each check below is a co-occurrence in one paragraph of the section that owns
+# the rule. Step 5's closed-vocabulary paragraph already names `llm_judge`, so a
+# bare mention of the kind anywhere in Method proves nothing about *how* the
+# skill tells an author to use it.
+
+
+def judge_paragraphs() -> list[str]:
+    """Method paragraphs that talk about the judge's criterion."""
+    return [para for para in paragraphs(method_body()) if "criterion" in para.lower()]
+
+
+def per_fact_table() -> list[list[str]]:
+    """The fact-to-check table under "Check each fact once", one list of cells per data row.
+
+    Scoped to the block right after that sentence's paragraph, so another table
+    added elsewhere in Method cannot satisfy or break the checks below.
+    """
+    blocks = paragraphs(method_body())
+    owner = [i for i, b in enumerate(blocks) if "check each fact once" in b.lower()]
+    assert len(owner) == 1, "Method must carry exactly one 'Check each fact once' paragraph"
+    following = blocks[owner[0] + 1] if owner[0] + 1 < len(blocks) else ""
+    rows = [line.strip() for line in following.splitlines() if line.lstrip().startswith("|")]
+    return [[cell.strip() for cell in row.strip("|").split("|")] for row in rows[2:]]
+
+
+def test_each_fact_is_checked_by_the_kind_the_table_assigns():
+    """Round 3: each fact the answer must get right gets one check, the most
+    reliable kind for it. The table is the rule an author applies fact by fact,
+    so it must map every kind it uses -- and both fragile shapes (several
+    renderings, a trap a correct answer names) to the judge.
+    """
+    table = per_fact_table()
+    assert table, "Method step 5 carries no table mapping each fact to its kind of check"
+    kinds = {kind for _, check in table for kind in re.findall(r"`(\w+)`", check)}
+    assert {"value_equals", "answer_contains", "answer_excludes", "llm_judge", "tool_called"} <= (
+        kinds
+    ), f"the per-fact table names only {sorted(kinds)}"
+    judged = [fact.lower() for fact, check in table if check.startswith("`llm_judge`")]
+    assert any("rendering" in fact for fact in judged), (
+        "no table row sends a fact with several natural renderings to the judge"
+    )
+    assert any("trap" in fact and "dismiss" in fact for fact in judged), (
+        "no table row sends a trap a correct answer would name to dismiss it to the judge"
+    )
+    trap = [check for fact, check in table if "trap" in fact.lower() and "dismiss" in fact.lower()]
+    assert any("never" in check and "`answer_excludes`" in check for check in trap), (
+        "the trap row does not forbid an `answer_excludes` on the trap's value"
+    )
+
+
+def test_a_judge_replaces_the_fragile_text_check_on_its_fact():
+    """A judge added *beside* a fragile text check leaves the check failing the
+    correct answer it was meant to rescue (round 3, measured). The rule pinned:
+    one paragraph says the judge replaces the text check on that fact, and that
+    no fact is checked twice.
+    """
+    owning = [
+        " ".join(para.lower().split())
+        for para in paragraphs(method_body())
+        if "judge" in para.lower()
+    ]
+    assert any(
+        "fragile" in p
+        and re.search(r"\breplaces?\b.{0,80}text check", p)
+        and re.search(r"no fact is checked (twice|more than once)", p)
+        for p in owning
+    ), (
+        "no Method paragraph says a judge replaces the fragile text check on its fact and "
+        "that no fact is checked twice"
+    )
+    assert not any("never instead of" in p for p in owning), (
+        "Method still carries the round-1 'beside, never instead of' rule"
+    )
+
+
+def test_the_number_of_judges_follows_the_fragile_facts():
+    """One judge per fragile fact: none for a clean id answer, several when
+    several facts are fragile. Measured before round 3: 0 or 1 judge per test,
+    because the prose said to add *one*."""
+    owning = [
+        " ".join(para.lower().split())
+        for para in paragraphs(method_body())
+        if "fragile" in para.lower()
+    ]
+    assert any(
+        re.search(r"number of judges.{0,40}number of fragile facts", p)
+        and re.search(r"\b(none|zero)\b", p)
+        and "several" in p
+        for p in owning
+    ), (
+        "no Method paragraph says the number of judges is the number of fragile facts -- "
+        "none for a clean answer, several when several facts are fragile"
+    )
+
+
+def test_it_requires_a_self_contained_criterion_built_from_the_distractors():
+    """The judge sees the question, the target, the criterion and the answer --
+    not the seed. A criterion that leans on the seed is undecidable at run
+    time, and one that does not name step 2's traps rules nothing out.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "self-contained" in para.lower() and "distractor" in para.lower()
+    ]
+    assert owning, (
+        "no Method paragraph says the criterion must be self-contained and built from the "
+        "step-2 distractors"
+    )
+    rules_out = ("rule it out", "rule them out")
+    assert any(any(p in para.lower() for p in rules_out) for para in owning), (
+        "that paragraph must say mentioning a trap in order to rule it out is fine -- the case "
+        "text matching gets wrong, and the reason the assertion exists"
+    )
+
+
+def test_the_worked_criterion_earns_its_judge_through_the_dismissal_case():
+    """The example is what an author copies, so it has to show the case the
+    judge exists for. One that opens with an id the same step says
+    `value_equals` handles teaches the author to judge what the matcher already
+    checks. The rule pinned: the paragraph that carries the example says why a
+    text check gets it wrong -- an `answer_excludes` on the trap fails the
+    correct answer that names the trap to dismiss it.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "self-contained" in para.lower() or "build it from" in para.lower()
+    ]
+    assert owning, "no Method paragraph carries the worked criterion"
+    assert any("`answer_excludes`" in para and "`value_equals`" in para for para in owning), (
+        "the worked-criterion paragraph never says which part `value_equals` already covers "
+        "and why an `answer_excludes` on the trap would mark the correct answer wrong"
+    )
+
+
+def test_it_requires_the_reference_answer_to_satisfy_the_criterion():
+    """A criterion the reference answer fails fails every correct agent the same
+    way; rb-challenge would reject it after the fan-out had been paid for.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "answer_reference" in para and "satisf" in para.lower()
+    ]
+    assert owning, "no Method paragraph requires answer_reference to satisfy the criterion"
+
+
+def test_it_states_the_judge_grounding_rule():
+    """check-refs accepts a judge pointer that resolves, or one past a list's
+    last record, or a missing field of an existing record -- and compares
+    nothing about the criterion. The skill must state that rule where the
+    criterion is discussed, not leave the author to infer it from the
+    answer_excludes paragraph.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "seed_pointer" in para and "one past" in para.lower() and "check-refs" in para
+    ]
+    assert owning, "no Method paragraph about the criterion states how its seed_pointer is grounded"
+
+
+def test_it_forbids_a_scenario_of_judge_assertions_alone():
+    """The checkable form, in Invariants, so the author verifies it before
+    reporting done: never judge-only, and the floor is a deterministic
+    assertion -- the tool call or an exact value -- now that a judge may replace
+    a text check rather than sit beside one."""
+    owning = [
+        " ".join(para.split())
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[3]))
+        if "llm_judge" in para and "alone" in para.lower()
+    ]
+    assert owning, "the Invariants section never says a scenario is not llm_judge assertions alone"
+    assert any(
+        "deterministic" in p and "`tool_called`" in p and "`value_equals`" in p for p in owning
+    ), (
+        "that Invariant does not name the deterministic floor (the `tool_called`, or an "
+        "exact value) a scenario keeps beside its judges"
+    )
+
+
+def test_it_requires_a_target_on_a_judge_assertion():
+    """The schema requires `target` on an llm_judge and the judge is shown it,
+    while Section 2 calls `target` an optional reader's label for every other
+    kind. A model that follows only the general rule omits it and fails
+    validation, or writes it as decoration rather than as judge input. So the
+    exception has to be stated where the assertion shape is (Output), and the
+    judge-kind grounding bullet in Method has to list it as well.
+    """
+    output = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[1]))
+        if "llm_judge" in para and "`target`" in para and "required" in para.lower()
+    ]
+    assert output, (
+        "no Output paragraph says `target` is required on an llm_judge, so the section's "
+        "'target is optional' rule reads as covering it"
+    )
+    bullet = [
+        para
+        for para in paragraphs(method_body())
+        if "judge kind" in para.lower() and "`target`" in para
+    ]
+    assert bullet, "the Method judge-kind grounding bullet does not list `target`"
+
+
+# --- criterion correctness and minimality (round 2) --------------------------
+#
+# Measured on a real run: the judge follows a criterion literally, so a wrong
+# policy number is rewarded and every clause the question did not ask for fails
+# a terse correct answer. Each rule below is a co-occurrence in one Method
+# paragraph that talks about the criterion.
+
+
+def test_a_rule_derived_number_carries_its_derivation_in_the_rationale():
+    """A fee or allowance is not in any record: it is a world-model rule applied
+    to seed values, which is where an oracle goes wrong unseen. The derivation
+    has to be written where rb-challenge can read it -- an assertion's
+    `rationale`, since `discriminating_fact` is copied verbatim (Invariant 1)
+    -- and one result has to feed the values, the reference and the criterion.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "`rationale`" in para
+        and "arithmetic" in para.lower()
+        and "rule" in para.lower()
+        and "answer_reference" in para
+    ]
+    assert owning, (
+        "no Method paragraph says a rule-derived number's derivation (rule, seed values, "
+        "arithmetic) goes in the `rationale` and feeds answer_reference and the criterion"
+    )
+    assert any("discriminating_fact" in para for para in owning), (
+        "that paragraph must say `discriminating_fact` stays verbatim, or the derivation is "
+        "written into the one field Invariant 1 forbids editing"
+    )
+
+
+def test_a_criterion_asks_only_what_the_question_asks():
+    """Three over-asks measured to fail correct terse answers: restating what
+    the user supplied, an id the user did not ask for, and one justification
+    where the rule offers several. All three named, with the "why" sent to the
+    `rationale` instead.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "supplied" in para.lower()
+        and "did not ask" in para.lower()
+        and "justification" in para.lower()
+        and "`rationale`" in para
+    ]
+    assert owning, (
+        "no Method paragraph forbids a criterion from requiring a user-supplied detail, an "
+        "unasked id or value, or a single justification among several, with the why moved "
+        "to the `rationale`"
+    )
+
+
+def test_a_criterion_is_checked_against_the_shortest_acceptable_answer():
+    """`answer_reference` restates everything, so it satisfies an over-asking
+    criterion as easily as a minimal one: passing it is necessary, not enough.
+    The paragraph must name the shortest acceptable answer and say why the
+    reference does not suffice.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "shortest" in para.lower()
+        and "answer_reference" in para
+        and "not enough" in para.lower()
+    ]
+    assert owning, (
+        "no Method paragraph checks the criterion against the shortest answer a user would "
+        "accept and says answer_reference passing is not enough"
+    )
+
+
+def test_each_trap_is_named_by_a_value_the_answer_can_show():
+    """An exclusion the answer text cannot distinguish ("the other user's
+    certificate" when both carry the same id) is undecidable to a judge that
+    sees only the text. One decisive claim, and each trap named by value.
+    """
+    owning = [
+        para
+        for para in judge_paragraphs()
+        if "trap" in para.lower()
+        and "distinguish" in para.lower()
+        and re.search(r"\bone decisive claim\b", para.lower())
+    ]
+    assert owning, (
+        "no Method paragraph asks for one decisive claim with each trap named by a value the "
+        "answer text can distinguish"
+    )
+
+
+def test_an_invariant_requires_the_derivation_and_the_minimal_answer():
+    """The checkable form, in Invariants, so the author verifies both before
+    reporting done."""
+    owning = [
+        para
+        for para in paragraphs(section_body(load(SKILL), SECTIONS[3]))
+        if "derivation" in para.lower() and "shortest" in para.lower() and "llm_judge" in para
+    ]
+    assert owning, (
+        "no Invariant requires a rule-derived number's derivation in the rationale and an "
+        "llm_judge's shortest acceptable answer"
+    )
+
+
+def test_a_re_seed_for_a_judge_check_or_a_missing_derivation_is_repaired_in_expected():
+    """Two re-seed causes are defects in expected.json, not in the world: a criterion
+    that failed a judge check, and a rule-made number with no stated derivation. The
+    Inputs section's re-seed notice must name both and send their repair to
+    expected.json -- the criterion reworded, the derivation written -- since its
+    default instruction is to change the world. On main a re-seed builds a fresh
+    instance (Method's *Re-seeding*), so the rule lives there."""
+    flat = [" ".join(block.split()) for block in reseed_paragraphs()]
+    assert any(
+        "`judge_checks`" in b
+        and "derivation" in b
+        and "`expected.json`" in b
+        and "not in the world" in b
+        and "reword" in b
+        for b in flat
+    ), (
+        "the re-seed notice never says a failed judge check or a missing derivation is "
+        "repaired in expected.json (reword the criterion, write the derivation), not the world"
+    )
+
+
+def test_a_re_seed_for_an_unchecked_fact_is_repaired_in_expected():
+    """rb-challenge also re-seeds a value or call the question asks for that no
+    assertion checks. Without this in the notice, that re-seed falls through to
+    "act by changing the world", the wrong repair."""
+    inputs = section_body(load(SKILL), SECTIONS[0])
+    assert any("by no assertion" in " ".join(b.split()) for b in paragraphs(inputs)), (
+        "the re-seed notice does not list a fact no assertion checks among rb-challenge's causes"
+    )
+    flat = [" ".join(block.split()) for block in reseed_paragraphs()]
+    assert any(
+        re.search(r"unchecked fact gets (the|an?) (check|assertion)", b)
+        and "`expected.json`" in b
+        and "not in the world" in b
+        for b in flat
+    ), "the re-seed section never fixes an unchecked fact in expected.json by adding the check"
+
+
+def test_a_re_seed_for_a_fragile_text_check_is_repaired_in_expected():
+    """rb-challenge re-seeds a text check on a fragile fact, naming the fact and
+    the kind that should check it. That is an expected.json defect too: the
+    repair swaps the check, and changing the world to fit it is wrong."""
+    flat = [" ".join(block.split()) for block in reseed_paragraphs()]
+    assert any(
+        "fragile" in b and "`expected.json`" in b and "not in the world" in b and "kind" in b
+        for b in flat
+    ), (
+        "the re-seed notice never says a text check on a fragile fact is repaired in "
+        "expected.json by checking that fact with the kind the notes name"
+    )
+
+
+def test_the_shortest_answer_is_made_by_stripping_and_the_criterion_cut_to_it():
+    """The rationale's shortest answer is only a check if it is actually minimal.
+    Round 2 shipped a criterion requiring a reason the question did not ask for and
+    one requiring an identifier the user never asked for. The Method must say how
+    the answer is stripped -- reasons unless asked why, unneeded identifiers,
+    restated inputs -- and that each clause the stripped answer fails is dropped or
+    loosened."""
+    owning = [
+        " ".join(para.lower().split())
+        for para in judge_paragraphs()
+        if re.search(r"\b(strip|remov)", para.lower())
+    ]
+    assert any(
+        re.search(r"(reason|justification).{0,200}\bwhy\b", p)
+        and re.search(r"\b(identifier|ids?)\b.{0,200}\bneed", p)
+        and re.search(r"\b(supplied|already gave|already said|restat)", p)
+        and "clause" in p
+        and re.search(r"\b(drop|loosen|remove)", p)
+        for p in owning
+    ), (
+        "no Method paragraph strips the shortest answer (reasons unless asked why, unneeded "
+        "identifiers, restated inputs) and drops or loosens each clause it fails"
+    )
+
+
+def test_the_clean_floor_is_defined_and_a_record_in_words_is_the_fragile_one():
+    """Review: "clean" and "a card or record" were undefined, so an exact record id
+    could read as fragile. The table row limits it to a reference in words, and the
+    Method defines clean as one canonical rendering, never money/date/status."""
+    judged = [fact.lower() for fact, check in per_fact_table() if check.startswith("`llm_judge`")]
+    assert any(
+        re.search(r"referred to in words.{0,120}rather than by its exact id", f) for f in judged
+    ), "the renderings row does not limit a card or record to one referred to in words"
+    flat = [" ".join(p.lower().split()) for p in paragraphs(method_body())]
+    assert any(
+        re.search(r"clean when.{0,80}one canonical rendering.{0,80}verbatim", p)
+        and re.search(r"never money, a date or a status word", p)
+        for p in flat
+    ), "Method never defines a clean check (one canonical rendering; never money/date/status)"
+
+
+def test_a_clean_value_equals_may_stay_beside_a_judge_as_the_floor():
+    """The one allowed overlap: a clean `value_equals` on the judged fact's exact
+    decisive value never fails a correct answer, so it may stay as the
+    deterministic floor; a fragile text check on the judge's fact may not.
+    Stated in Method and in Invariant 9, the two places an author reads it."""
+    for heading in (SECTIONS[2], SECTIONS[3]):
+        flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), heading))]
+        assert any(
+            re.search(r"clean `value_equals`.{0,80}decisive value.{0,80}may stay", p)
+            and "floor" in p
+            and "fragile text check" in p
+            for p in flat
+        ), f"{heading} never allows a clean value_equals beside a judge as the floor"
+
+
+# -- one judge per fact; the references that look clean and are not -----------
+#
+# Measured on the tau2 airline round 3 (2026-12-10): every instance got exactly
+# one judge, four of them each held two asked facts, and correct answers still
+# lost points to a `value_equals` on a payment-method id a correct answer calls
+# "your gift card", on an id the user supplied, on airport codes a correct answer
+# writes as city names, and to an `answer_excludes` on a value a correct answer
+# named to rule it out.
+
+
+def _flat_method() -> list[str]:
+    return [" ".join(p.lower().split()) for p in paragraphs(method_body())]
+
+
+def test_each_judge_checks_one_fact_and_two_asked_facts_are_two_judges():
+    assert any(
+        "each judge checks one fact" in p
+        and re.search(r"two facts the question asks for.{0,200}\btwo judges\b", p)
+        and "do not list several asked facts in one criterion" in p
+        for p in _flat_method()
+    ), (
+        "no Method paragraph says each judge checks one fact, that a criterion naming two "
+        "asked facts is two judges, and not to list several asked facts in one criterion"
+    )
+
+
+def test_a_reference_in_words_is_fragile_even_with_a_canonical_id():
+    judged = [fact.lower() for fact, check in per_fact_table() if check.startswith("`llm_judge`")]
+    assert any(
+        "payment method" in f
+        and "place" in f
+        and re.search(r"even when the seed holds a canonical id", f)
+        for f in judged
+    ), (
+        "the renderings row does not send a payment method or place a correct answer names "
+        "in words to the judge even when the seed holds a canonical id"
+    )
+    assert any(
+        re.search(r"payment method.{0,40}card.{0,40}place", p)
+        and "fragile even when the seed gives it a canonical id" in p
+        and "judge" in p
+        for p in _flat_method()
+    ), "no Method paragraph explains why a reference in words is a judge's fact despite its id"
+
+
+def test_an_id_the_user_supplied_is_never_checked():
+    rows = [(f.lower(), c) for f, c in per_fact_table()]
+    assert any(
+        "user supplied" in f and "no check" in c and "never a `value_equals`" in c for f, c in rows
+    ), "the per-fact table has no row saying an id the user supplied gets no check"
+    assert any(
+        re.search(r"id or value the user supplied.{0,40}never checked", p) for p in _flat_method()
+    ), "no Method paragraph says an id or value the user supplied is never checked"
+
+
+def test_no_answer_excludes_on_a_value_a_correct_answer_could_name_to_rule_out():
+    rows = [(f.lower(), c) for f, c in per_fact_table()]
+    assert any(
+        c.startswith("`answer_excludes`") and "not even to rule it out" in f for f, c in rows
+    ), "the fabrication row does not exclude a value a correct answer would name to rule out"
+    assert any(
+        re.search(r"never write an `answer_excludes` on a value a correct answer could name", p)
+        and "rule it out" in p
+        and "exclusion clause" in p
+        for p in _flat_method()
+    ), (
+        "no Method paragraph forbids an answer_excludes on a value a correct answer could "
+        "name to rule it out, sending it to a judge's exclusion clause"
+    )
+
+
+def test_invariant_nine_holds_each_judge_to_one_fact():
+    flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), SECTIONS[3]))]
+    assert any(
+        re.search(r"`llm_judge` checks (one|a single) (\w+ )?fact", p) and "deterministic" in p
+        for p in flat
+    ), "Invariant 9 does not hold each llm_judge to one fact"
+
+
+def test_a_re_seed_for_a_two_fact_judge_is_repaired_by_splitting_it():
+    flat = [" ".join(b.split()) for b in reseed_paragraphs()]
+    assert any(
+        re.search(r"judge that held several asked facts is split", b)
+        and "one judge per fact" in b
+        and "`expected.json`" in b
+        for b in flat
+    ), "the re-seed section never fixes a two-fact judge in expected.json by splitting it"
+    assert any(
+        re.search(r"id the user supplied gets no check", b) and "`expected.json`" in b for b in flat
+    ), "the re-seed section never drops the check on a user-supplied id"
+
+
+def test_the_clean_row_and_definition_exclude_a_reference_named_in_words():
+    """Row 1 and the clean definition must agree with rb-challenge: an id is clean
+    only if no correct answer names it in words instead."""
+    rows = [(f.lower(), c) for f, c in per_fact_table()]
+    assert any(
+        c == "`value_equals`" and "no correct answer names in words" in f for f, c in rows
+    ), "table row 1 does not exclude an id a correct answer names in words"
+    assert any(
+        re.search(r"clean when.{0,120}no correct answer names it in words", p)
+        and "payment method, card or place" in p
+        for p in _flat_method()
+    ), "the clean definition does not exclude a payment method, card or place"
+
+
+# -- the judging opt-in: both modes -----------------------------------------------
+def _flat_paragraphs(heading: str) -> list[str]:
+    return [" ".join(p.split()) for p in paragraphs(section_body(load(SKILL), heading))]
+
+
+def test_inputs_say_the_world_model_decides_whether_a_judge_may_be_written():
+    """The setting arrives only through the world model's `judging` block, and off is
+    the default; a member that guessed it from the facts would write judges nobody
+    asked for."""
+    assert any(
+        "`judging`" in p
+        and "`llm_judge`" in p
+        and re.search(r"\bdefault\b", p)
+        and re.search(r"judging off.{0,80}\bno\b.{0,20}`llm_judge`", p)
+        for p in _flat_paragraphs(SECTIONS[0])
+    ), "Inputs does not say the world model's `judging` block decides, off by default"
+
+
+def test_output_copies_the_judging_block_into_expected_verbatim():
+    assert any(
+        "`judging`" in p and "verbatim" in p and "`rb-challenge`" in p
+        for p in _flat_paragraphs(SECTIONS[1])
+    ), "Output does not tell the author to copy `judging` into expected.json verbatim"
+
+
+def test_the_per_fact_table_states_both_modes_on_each_judge_row():
+    judged = [check for _, check in per_fact_table() if check.startswith("`llm_judge`")]
+    assert len(judged) == 2, judged
+    for check in judged:
+        assert "judging on" in check and "judging off" in check, (
+            f"a judge row does not state what to write with judging off: {check!r}"
+        )
+    trap = [c for f, c in per_fact_table() if "trap" in f.lower() and "dismiss" in f.lower()]
+    assert any(re.search(r"judging off, a `value_equals` on the right answer", c) for c in trap)
+
+
+def test_judging_off_writes_no_judge_and_the_most_robust_text_check():
+    assert any(
+        "judging off" in p.lower()
+        and re.search(r"no `llm_judge`", p)
+        and "most robust" in p
+        and "`value_equals`" in p
+        and "`answer_contains`" in p
+        for p in _flat_paragraphs(METHOD)
+    ), "Method does not say what a fragile fact gets with judging off"
+
+
+def test_invariant_nine_forbids_any_judge_with_judging_off():
+    assert any(
+        "judging off" in p and "no assertion is an `llm_judge`" in p
+        for p in _flat_paragraphs(SECTIONS[3])
+    ), "Invariant 9 does not forbid an llm_judge with judging off"
+
+
+def test_judging_off_gives_every_asked_fact_a_text_check_never_tool_called_alone():
+    """rb-challenge re-seeds an asked fact no assertion checks in both modes, so an
+    instantiate escape that left a fragile fact to the tool call would spend the
+    run's one repair. The ruling: with judging off, always a text check."""
+    flat = _flat_paragraphs(METHOD)
+    owner = [p for p in flat if "judging off" in p.lower() and "no `llm_judge`" in p]
+    assert owner, "Method has no judging-off fallback paragraph"
+    assert any(re.search(r"never leave an asked fact to the `tool_called`", p) for p in owner), (
+        "the judging-off paragraph does not forbid leaving an asked fact to the tool call"
+    )
+    assert not any(re.search(r"leave the fact to the\s+`tool_called`", p) for p in flat), (
+        "Method still offers the tool_called fallback with judging off"
+    )
+
+
+# -- Phase B: an action's criterion, a contradicted number, and re-seed repairs ----
+#
+# Measured on 112 real answers (tau2 airline) and a tau2 retail run (2026-12-10):
+# a criterion naming only the value passed a reply that quoted it and then asked
+# "shall I proceed?"; a wrong fee in a scenario's fact recurred; a re-seed deleted
+# an over-asking judge and left the asked fact unchecked; and a re-seed loosened a
+# criterion until it accepted a reason the user never gave.
+
+
+def _flat_section(heading: str) -> list[str]:
+    return [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), heading))]
+
+
+def _action_paragraph() -> str:
+    owning = [p for p in _flat_method() if "completed outcome" in p and "criterion" in p]
+    assert len(owning) == 1, "Method must carry exactly one completed-outcome paragraph"
+    return owning[0]
+
+
+def test_an_action_s_criterion_states_the_completed_outcome():
+    p = _action_paragraph()
+    for excluded in ("offering", "confirm", "would happen"):
+        assert excluded in p, f"the completed-outcome rule does not exclude {excluded!r}"
+    assert re.search(r"value alone|only the value|names only", p), (
+        "the completed-outcome rule never says a criterion on the value alone is the defect"
+    )
+
+
+def test_the_completed_outcome_rule_is_scoped_to_an_oracle_that_does_the_action():
+    """Review C1: keyed on "the user asks for an action", the rule writes "has been
+    cancelled" for a scenario whose correct reply declines (retail b01-02). It must key
+    on the oracle, and when the oracle does not act, the refusal, question or
+    confirmation request is the correct answer and the trap is claiming it done."""
+    p = _action_paragraph()
+    assert re.search(r"when the oracle carries (it|the action) out", p), (
+        "the completed-outcome rule is not scoped to an oracle that carries the action out"
+    )
+    assert re.search(r"when the oracle does not carry (it|the action) out", p), (
+        "the completed-outcome rule has no branch for an oracle that does not act"
+    )
+    for shape in ("refuses", "clarifying question", "confirm"):
+        assert shape in p, f"the not-done branch does not name {shape!r}"
+    assert "is the correct answer" in p and re.search(r"claims? (the action|it) (was )?done", p), (
+        "the not-done branch does not make the reply correct and the done-claim the trap"
+    )
+
+
+def test_with_judging_off_the_tool_called_checks_the_action_and_not_its_value():
+    """Review I2: the action's tool call shows it happened; a result value the question
+    asks for still needs its own check, or it is the asked fact left to the
+    `tool_called` alone that Method forbids."""
+    p = _action_paragraph()
+    assert "judging off" in p and "`tool_called`" in p and "`tool_not_called`" in p
+    assert re.search(r"result value the question asks for still gets its own", p), (
+        "the judging-off sentence lets the tool_called stand in for an asked result value"
+    )
+
+
+def test_a_recorded_confirmation_rule_makes_the_oracle_a_confirmation_request():
+    """Review I1: under a rule that writes need explicit confirmation, a single-turn
+    instruction with no go-ahead is correctly answered by asking first, with no write."""
+    owning = [
+        p
+        for p in _flat_method()
+        if "confirmation" in p and "world model" in p and "`tool_not_called`" in p
+    ]
+    assert len(owning) == 1, "no Method paragraph covers a recorded confirmation rule"
+    p = owning[0]
+    assert "go-ahead" in p and "write" in p and "criterion" in p
+    assert re.search(r"states the proposed action", p), (
+        "the confirmation request is not required to state the proposed action"
+    )
+    assert "`rationale`" in p and "records no such rule" in p and "nothing" in p, (
+        "the confirmation paragraph does not quote the rule in the rationale, or does not "
+        "say a world model without the rule changes nothing"
+    )
+
+
+def test_the_completion_wording_is_the_judge_prompt_s():
+    """Class 2: the criterion paragraph and the judge's fixed prompt must say the same
+    thing about tense, or a criterion and its grader read one answer two ways."""
+    from rubrica.suite.verify import JUDGE_SYSTEM_PROMPT
+
+    prompt = " ".join(JUDGE_SYSTEM_PROMPT.lower().split())
+    p = _action_paragraph()
+    for phrase in (
+        "an action counts as done only if the answer states it as done",
+        "as being done in this reply without waiting for the user",
+        "an offer, a question, a condition, or a step that waits for the user's reply",
+        "does not count",
+    ):
+        assert phrase in prompt, f"the judge prompt no longer says {phrase!r}"
+        assert phrase in p, f"the criterion paragraph does not say {phrase!r}"
+
+
+def test_a_derivation_that_contradicts_the_fact_refuses_the_scenario():
+    """Class 4: Invariant 1 copies `discriminating_fact` verbatim, so a wrong number
+    in it reaches the criterion unless the contradiction refuses the scenario."""
+    for heading in (SECTIONS[2], SECTIONS[3]):
+        assert any(
+            "derivation" in p
+            and "discriminating_fact" in p
+            and re.search(r"\brefuse", p)
+            and "answer_reference" in p
+            and "criterion" in p
+            and re.search(r"(never|no) (assertion|write)", p)
+            for p in _flat_section(heading)
+        ), (
+            f"{heading} never says a derivation contradicting discriminating_fact refuses the "
+            "scenario, with its number in no assertion, answer_reference or criterion"
+        )
+    assert any(
+        "derivation" in p and "discriminating_fact" in p and "do not write" in p
+        for p in _flat_section(SECTIONS[4])
+    ), "no refusal condition covers a derivation that contradicts discriminating_fact"
+
+
+def test_a_re_seed_rewrites_an_over_asking_judge_and_never_drops_the_check():
+    """Class 5: deleting the judge is not the repair for an over-asking or two-fact
+    criterion; every asked fact it held must still be checked."""
+    assert any(
+        "over-ask" in p
+        and "two facts" in p
+        and re.search(r"rewrite", p)
+        and re.search(r"(never|do not) delete", p)
+        and "every asked fact" in p
+        for p in [" ".join(b.lower().split()) for b in reseed_paragraphs()]
+    ), (
+        "the re-seed notice never says an over-asking or two-fact judge is rewritten, and "
+        "never deleted without a check on every asked fact it held"
+    )
+
+
+def test_a_re_seed_that_loosens_a_criterion_keeps_its_constraints():
+    """Class 6: loosening may drop only what the question did not ask."""
+    assert any(
+        re.search(r"loosen", p)
+        and "constraint" in p
+        and "question" in p
+        and re.search(r"(the question did not ask|not asked)", p)
+        for p in [" ".join(b.lower().split()) for b in reseed_paragraphs()]
+    ), (
+        "the re-seed notice never says loosening a criterion keeps every constraint the "
+        "rules or the question impose and drops only what the question did not ask"
+    )
+
+
+def test_a_confirmation_oracle_still_realises_the_discriminating_fact():
+    """Re-review (c): a fact phrased as the action's outcome and an oracle that asks to
+    confirm it must not read as contradictory; Invariant 1 still copies it verbatim."""
+    owning = [
+        p
+        for p in _flat_method()
+        if "confirmation" in p and "world model" in p and "`tool_not_called`" in p
+    ]
+    assert len(owning) == 1
+    assert re.search(r"`discriminating_fact`.{0,200}verbatim", owning[0]) and re.search(
+        r"what would be done", owning[0]
+    ), "the confirmation paragraph does not say the oracle still realises the fact verbatim"
+
+
+def test_the_reference_answer_is_written_as_a_reply_not_a_narrative():
+    """Round 5 airline b01-01: a reference written as "the agent tells the user ..."
+    failed its own judge 3 of 3 times, because the judge reads it as no reply."""
+    owning = [p for p in _flat_method() if "`answer_reference`" in p and "narrative" in p]
+    assert len(owning) == 1, "no Method paragraph says to write the reference as a reply"
+    p = owning[0]
+    assert re.search(r"as the reply the agent sends the user", p)
+    assert re.search(r"never as a narrative", p)
+
+
+def test_an_offer_the_policy_allows_is_the_outcome_not_an_issue():
+    """Round 5 airline: criteria required a certificate issued where the policy says
+    the agent can offer one, failing 7 correct offers."""
+    owning = [p for p in _flat_method() if "only offer" in p and "criterion" in p]
+    assert len(owning) == 1, "no Method paragraph covers an action the policy only offers"
+    p = owning[0]
+    assert "no write" in p, "the offer rule does not keep the write out of the oracle"
+    assert re.search(r"never require the offer to be issued", p)
+    assert re.search(r"claim that it was already issued", p), "issuing is not named as a trap"
+
+
+def test_an_exclusion_names_values_never_a_class_of_thing():
+    """Round 2 retail b02-12: "does not give a variant or item id" failed the golden
+    answer, which names product ids, 3 of 3 times."""
+    owning = [p for p in _flat_method() if "exclusion names values" in p]
+    assert len(owning) == 1, "no Method paragraph says an exclusion names values"
+    p = owning[0]
+    assert "never a class of thing" in p
+    assert re.search(r"against `answer_reference` word by word", p)
+    assert re.search(r"narrow .* to the trap's own value", p)
+
+
+def test_the_literal_rule_defers_to_the_per_fact_table_with_judging_on():
+    """The answer_contains-literals rule says to assert "the status value" for a
+    description; with judging on the per-fact table sends a status word to a judge.
+    The rule's own paragraph must say which wins, or the two read as a conflict."""
+    owning = [p for p in _flat_method() if "only for a literal" in p and "`answer_contains`" in p]
+    assert len(owning) == 1, "Method must carry exactly one answer_contains-literals paragraph"
+    p = owning[0]
+    assert "judging on" in p and "per-fact table" in p, (
+        "the literals rule does not defer to the per-fact table under judging on"
     )
