@@ -364,10 +364,9 @@ def service_tool_names(world: dict) -> set[str] | None:
         return None
     return {
         tool["name"]
-        for service in _as_list(world["services"])
-        if isinstance(service, dict)
-        for tool in _as_list(service.get("tools"))
-        if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+        for service in dict_members(world["services"])
+        for tool in dict_members(service.get("tools"))
+        if isinstance(tool.get("name"), str)
     }
 
 
@@ -480,6 +479,44 @@ def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+# The three lookups below were each written out by hand at two or three sites
+# (check_audit and check_triage share the first two; check_disposition_parts,
+# check_objective and check_triage the third). One home each, for the reason
+# artifacts.dict_members gives: copies of one guard drift apart.
+
+
+def _deficiency_ids(doc: dict) -> set[str]:
+    """Every string `deficiency_id` among `doc["deficiencies"]`'s dict members."""
+    return {_str_or_none(d.get("deficiency_id")) for d in dict_members(doc.get("deficiencies"))} - {
+        None
+    }
+
+
+def _projected_candidate_ids(doc: dict) -> set[str]:
+    """Every string `candidate_id` some `doc["projections"][].sources[]` names."""
+    return {
+        _str_or_none(source.get("candidate_id"))
+        for projection in dict_members(doc.get("projections"))
+        for source in dict_members(projection.get("sources"))
+    } - {None}
+
+
+def _catalogue_candidates(catalogue: Any) -> dict[str, dict]:
+    """The catalogue's candidates keyed by `candidate_id`, string ids only.
+
+    `{}` for a catalogue that is not a dict. A duplicate id keeps the last
+    candidate carrying it -- the dict comprehension's own behaviour, and what
+    every site this replaced did.
+    """
+    if not isinstance(catalogue, dict):
+        return {}
+    return {
+        cid: c
+        for c in dict_members(catalogue.get("candidates"))
+        if isinstance(cid := c.get("candidate_id"), str)
+    }
+
+
 def check_catalogue(run: RunPaths) -> list[Finding]:
     """Conditional constraints over 00-catalogue.json that layer 1 cannot state.
 
@@ -500,7 +537,7 @@ def check_catalogue(run: RunPaths) -> list[Finding]:
     if not isinstance(candidates, list):
         return []
 
-    ids = [c.get("candidate_id") for c in candidates if isinstance(c, dict)]
+    ids = [c.get("candidate_id") for c in dict_members(candidates)]
     # By paths.segment_key, not exactly: an admitted candidate_id becomes an
     # artifact id and a file under 00-inputs/, so on a case-insensitive disk
     # `orders-capture` and `Orders-Capture` are one file and intake's second
@@ -601,7 +638,7 @@ def check_slices(run: RunPaths) -> list[Finding]:
     # than left to corrupt every check below that addresses a shard by id --
     # two entries sharing one id would otherwise both resolve to the same
     # shard file and their shard/bytes findings would look like agreement.
-    raw_ids = [s.get("id") for s in slice_entries if isinstance(s, dict)]
+    raw_ids = [s.get("id") for s in dict_members(slice_entries)]
     for dup in _dupes([i for i in raw_ids if isinstance(i, str)]):
         report("/slices", f"slice id {dup!r} is used by more than one slice")
 
@@ -616,8 +653,8 @@ def check_slices(run: RunPaths) -> list[Finding]:
     if isinstance(catalogue_candidates, list):
         known_ids = {
             cid
-            for c in catalogue_candidates
-            if isinstance(c, dict) and isinstance(cid := c.get("candidate_id"), str)
+            for c in dict_members(catalogue_candidates)
+            if isinstance(cid := c.get("candidate_id"), str)
         }
     else:
         known_ids = None
@@ -888,9 +925,7 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
     # it here rather than importing that check's own tables keeps this
     # checker independent of check_slices' internal shape.
     slice_candidates: dict[str, set[str]] = {}
-    for entry in slice_entries:
-        if not isinstance(entry, dict):
-            continue
+    for entry in dict_members(slice_entries):
         sid = _str_or_none(entry.get("id"))
         if sid is not None:
             slice_candidates[sid] = set(str_members(entry.get("candidate_ids")))
@@ -900,9 +935,7 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
     # what it subtracted from the shards, and this checker must agree with what was
     # dispatched rather than with what a re-resolution says should have been.
     slice_deferred: dict[str, set[str]] = {}
-    for entry in slice_entries:
-        if not isinstance(entry, dict):
-            continue
+    for entry in dict_members(slice_entries):
         sid = _str_or_none(entry.get("id"))
         if sid is not None:
             slice_deferred[sid] = {
@@ -1040,11 +1073,7 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
     # every one of its own candidates as separately uncovered.
     catalogue = _load(run.catalogue)
     if isinstance(catalogue, dict):
-        catalogue_ids = {
-            cid
-            for c in _as_list(catalogue.get("candidates"))
-            if isinstance(c, dict) and isinstance(cid := c.get("candidate_id"), str)
-        }
+        catalogue_ids = set(_catalogue_candidates(catalogue))
         uncheckable: set[str] = set()
         for sid in missing_slices:
             uncheckable |= slice_candidates.get(sid, set())
@@ -1111,13 +1140,7 @@ def check_objective(run: RunPaths) -> list[Finding]:
     # repeat -- reading it through _load, silently None on failure, matches
     # check_triage's identical treatment of the same artifact.
     catalogue = _load(run.catalogue)
-    candidates_by_id: dict[str, dict] = {}
-    if isinstance(catalogue, dict):
-        candidates_by_id = {
-            cid: c
-            for c in _as_list(catalogue.get("candidates"))
-            if isinstance(c, dict) and isinstance(cid := c.get("candidate_id"), str)
-        }
+    candidates_by_id = _catalogue_candidates(catalogue)
 
     review = objective.get("objective_review")
     if not isinstance(review, dict):
@@ -1228,23 +1251,13 @@ def check_audit(run: RunPaths) -> list[Finding]:
         return []
 
     out: list[Finding] = []
-    deficiency_ids = {
-        _str_or_none(d.get("deficiency_id"))
-        for d in _as_list(audit.get("deficiencies"))
-        if isinstance(d, dict)
-    } - {None}
+    deficiency_ids = _deficiency_ids(audit)
     projections = _as_list(audit.get("projections"))
     # Strong, exactly like check_triage's own needs_projection check:
     # projections[].sources[] does name a candidate, so this checks the
     # decline's own candidate is sourced, not merely that some projection
     # exists for something else.
-    projected_candidate_ids = {
-        _str_or_none(source.get("candidate_id"))
-        for projection in projections
-        if isinstance(projection, dict)
-        for source in _as_list(projection.get("sources"))
-        if isinstance(source, dict)
-    } - {None}
+    projected_candidate_ids = _projected_candidate_ids(audit)
 
     # Clause 3: every projection's closes names a real deficiency.
     for index, projection in enumerate(projections):
@@ -1290,8 +1303,7 @@ def check_audit(run: RunPaths) -> list[Finding]:
         # flagged before it ran.
         noted_candidate_ids = {
             _str_or_none(note.get("candidate_id"))
-            for note in _as_list(part.get("deficiency_notes"))
-            if isinstance(note, dict)
+            for note in dict_members(part.get("deficiency_notes"))
         } - {None}
 
         for index, entry in enumerate(_as_list(part.get("dispositions"))):
@@ -1348,32 +1360,16 @@ def check_triage(run: RunPaths) -> list[Finding]:
     # schema-validated yet -- check_all has no ordering guarantee that layer 1
     # has already rejected the document check_triage is reading.
     dispositions = _as_list(triage.get("dispositions"))
-    deficiency_ids = {
-        _str_or_none(d.get("deficiency_id"))
-        for d in _as_list(triage.get("deficiencies"))
-        if isinstance(d, dict)
-    } - {None}
+    deficiency_ids = _deficiency_ids(triage)
     projections = _as_list(triage.get("projections"))
     # Strong form, for needs_projection only: the candidate a decline names must
     # actually be sourced by some projection, not merely coexist with an
     # unrelated one. digest_insufficient stays weak (see the comment at its
     # check below) because deficiencies[] carries no candidate-reference field
     # to check against -- projections[].sources[] does, so this one can be tight.
-    projected_candidate_ids = {
-        _str_or_none(source.get("candidate_id"))
-        for projection in projections
-        if isinstance(projection, dict)
-        for source in _as_list(projection.get("sources"))
-        if isinstance(source, dict)
-    } - {None}
+    projected_candidate_ids = _projected_candidate_ids(triage)
 
-    candidates = {}
-    if isinstance(catalogue, dict):
-        candidates = {
-            c["candidate_id"]: c
-            for c in _as_list(catalogue.get("candidates"))
-            if isinstance(c, dict) and isinstance(c.get("candidate_id"), str)
-        }
+    candidates = _catalogue_candidates(catalogue)
 
     seen: set[str | None] = set()
     admits = 0
@@ -1878,10 +1874,8 @@ def check_admitted_inputs(run: RunPaths) -> list[Finding]:
 
     admits = [
         entry
-        for entry in _as_list(triage.get("dispositions"))
-        if isinstance(entry, dict)
-        and entry.get("disposition") == "admit"
-        and isinstance(entry.get("candidate_id"), str)
+        for entry in dict_members(triage.get("dispositions"))
+        if entry.get("disposition") == "admit" and isinstance(entry.get("candidate_id"), str)
     ]
     # intake.admit_sort_key, imported rather than respelled here, for the
     # reason its own docstring gives: this replay must produce the *identical*
@@ -1897,8 +1891,8 @@ def check_admitted_inputs(run: RunPaths) -> list[Finding]:
 
     registered = {
         entry["artifact_id"]
-        for entry in _as_list(manifest.get("inputs"))
-        if isinstance(entry, dict) and isinstance(entry.get("artifact_id"), str)
+        for entry in dict_members(manifest.get("inputs"))
+        if isinstance(entry.get("artifact_id"), str)
     }
 
     out: list[Finding] = []
@@ -1938,8 +1932,8 @@ def check_admitted_inputs(run: RunPaths) -> list[Finding]:
         declared = manifest_phase.get("deferred_count")
         actual = sum(
             1
-            for entry in _as_list(triage.get("dispositions"))
-            if isinstance(entry, dict) and entry.get("disposition") == phase.DEFER
+            for entry in dict_members(triage.get("dispositions"))
+            if entry.get("disposition") == phase.DEFER
         )
         if declared != actual:
             out.append(
@@ -2055,7 +2049,7 @@ def check_subjects(run: RunPaths) -> list[Finding]:
     # By paths.segment_key, not exactly: a subject id becomes
     # 01-contradictions/<subject_id>.json, so on a case-insensitive disk `s-auth`
     # and `S-AUTH` are one part and one sweep member overwrites the other.
-    for first, repeat in duplicate_id_pairs([s.get("id") for s in subjects if isinstance(s, dict)]):
+    for first, repeat in duplicate_id_pairs([s.get("id") for s in dict_members(subjects)]):
         if first == repeat:
             report("/subjects", f"duplicate subject id {first!r}")
         else:
@@ -2262,15 +2256,9 @@ def check_outcomes(run: RunPaths) -> list[Finding]:
     if capabilities is None or outcomes is None:
         return []
     out: list[Finding] = []
-    declared = [
-        c["id"]
-        for c in _as_list(capabilities.get("capabilities"))
-        if isinstance(c, dict) and "id" in c
-    ]
+    declared = [c["id"] for c in dict_members(capabilities.get("capabilities")) if "id" in c]
     recorded = {
-        e["capability_id"]
-        for e in _as_list(outcomes.get("outcomes"))
-        if isinstance(e, dict) and "capability_id" in e
+        e["capability_id"] for e in dict_members(outcomes.get("outcomes")) if "capability_id" in e
     }
     for capability_id in sorted(set(declared) - recorded):
         out.append(
@@ -2523,8 +2511,8 @@ def check_input_dispositions(run: RunPaths) -> list[Finding]:
         return []
     declared = [
         entry["artifact_id"]
-        for entry in _as_list(manifest.get("inputs"))
-        if isinstance(entry, dict) and isinstance(entry.get("artifact_id"), str)
+        for entry in dict_members(manifest.get("inputs"))
+        if isinstance(entry.get("artifact_id"), str)
     ]
     by_artifact = _claims_by_artifact(run)
 
@@ -2680,9 +2668,7 @@ def _stored_input_paths(run: RunPaths) -> dict[str, Path]:
     if not isinstance(manifest, dict):
         return {}
     out: dict[str, Path] = {}
-    for entry in _as_list(manifest.get("inputs")):
-        if not isinstance(entry, dict):
-            continue
+    for entry in dict_members(manifest.get("inputs")):
         artifact_id = _str_or_none(entry.get("artifact_id"))
         stored_as = _str_or_none(entry.get("stored_as"))
         if artifact_id is None or stored_as is None or not is_safe_segment(stored_as):
@@ -3188,9 +3174,7 @@ def check_interfaces(run: RunPaths) -> list[Finding]:
         declared = {
             name
             for name in (
-                _str_or_none(tool.get("name"))
-                for tool in _as_list(service.get("tools"))
-                if isinstance(tool, dict)
+                _str_or_none(tool.get("name")) for tool in dict_members(service.get("tools"))
             )
             if name is not None
         }
@@ -3620,9 +3604,7 @@ def _scenario_round_findings(run: RunPaths, round_n: int) -> list[Finding]:
     # restating it here as an own-batch violation would report one plan defect
     # twice and send the repair at a part instead of at the partition.
     owners: dict[str, str] = {}
-    for batch in _as_list(plan.get("batches")):
-        if not isinstance(batch, dict):
-            continue
+    for batch in dict_members(plan.get("batches")):
         bid = _str_or_none(batch.get("id"))
         if bid is None:
             continue
@@ -3783,8 +3765,8 @@ def check_score_parts(run: RunPaths) -> list[Finding]:
     if isinstance(sealed, dict):
         status_of = {
             s["id"]: s.get("status")
-            for s in _as_list(sealed.get("scenarios"))
-            if isinstance(s, dict) and isinstance(s.get("id"), str)
+            for s in dict_members(sealed.get("scenarios"))
+            if isinstance(s.get("id"), str)
         }
     out: list[Finding] = []
     for round_n in rounds:
@@ -4142,6 +4124,10 @@ _TYPE_CHECKS: dict[str, Any] = {
 }
 
 
+# The explicit [0-9] class is load-bearing: re's \d is Unicode-wide.
+_ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
 def resolve_pointer(document: Any, pointer: str) -> Any:
     """Resolve an RFC 6901 JSON Pointer, returning UNSET if it does not exist.
 
@@ -4161,7 +4147,15 @@ def resolve_pointer(document: Any, pointer: str) -> Any:
                 return UNSET
             current = current[token]
         elif isinstance(current, list):
-            if not token.isdigit() or int(token) >= len(current):
+            # RFC 6901 allows an array index of "0" or [1-9][0-9]* in ASCII only,
+            # and str.isdigit() is the wrong test both ways -- the trap paths.py's
+            # _ROUND_PART comment measures. U+00B2 passes isdigit() and makes
+            # int() raise a bare ValueError, which surfaced as an [internal]
+            # check-refs finding against the run folder; "01" and U+0663 pass
+            # both and silently resolved. Anything else is "does not resolve",
+            # exactly like an out-of-range index, so the caller's own finding
+            # names the claims file or instance that holds the pointer.
+            if not _ARRAY_INDEX.fullmatch(token) or int(token) >= len(current):
                 return UNSET
             current = current[int(token)]
         else:

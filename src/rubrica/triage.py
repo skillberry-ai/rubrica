@@ -25,7 +25,13 @@ from rubrica import digest as digest_module
 from rubrica.artifacts import ArtifactError, read_json, sha256_of, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
-from rubrica.intake import _unique_artifact_id, classify, planned_stored_name, stored_name
+from rubrica.intake import (
+    _unique_artifact_id,
+    classify,
+    planned_stored_name,
+    read_stage_record,
+    stored_name,
+)
 from rubrica.paths import RunPaths, segment_key
 from rubrica.refs import UNSET, resolve_pointer
 
@@ -233,7 +239,16 @@ def adopt_projection(
     if not run.catalogue.is_file():
         raise UsageError(f"no catalogue at {run.catalogue}; this run was not minted by survey")
 
-    triage_record = read_json(run.triage)
+    # A file that does not parse is a finding naming it, worded like the
+    # non-object one just below, rather than read_json's ArtifactError, which
+    # cli.py maps to exit 2: triage-seal assembled this file, so a cut-off one
+    # is a stage defect, and a stage defect must never surface as 2 (T-173's
+    # ruling). Missing or unreadable still raises -- see read_stage_record.
+    triage_record, unparseable = read_stage_record(
+        run.triage, "adopt-projection cannot find the projection it was asked to adopt"
+    )
+    if unparseable:
+        return unparseable
     # The door before every `.get` below, and the reason it is separate from
     # the `projections` check that follows: `null` is a legitimate JSON
     # document, so read_json returns None for it and `.get` raised
@@ -369,7 +384,13 @@ def adopt_projection(
     if check_only:
         return []
 
-    catalogue = read_json(run.catalogue)
+    # Unparseable is a finding for the triage record's reason above; survey
+    # wrote this file, and gate 0 invites a human to hand-edit it.
+    catalogue, unparseable = read_stage_record(
+        run.catalogue, "adopt-projection cannot append the adopted candidate to it"
+    )
+    if unparseable:
+        return unparseable
     # The catalogue's own top-level door, identical in kind to the triage
     # record's above and measured on the same four shapes: `catalogue.get`
     # below raised AttributeError out of main() at exit 1 with empty stdout.

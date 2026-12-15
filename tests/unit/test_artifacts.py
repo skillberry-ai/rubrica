@@ -54,6 +54,18 @@ def test_read_malformed_artifact_names_the_path(tmp_path):
         read_json(path)
 
 
+def test_read_too_deeply_nested_artifact_names_the_path(tmp_path):
+    """T-243: CPython's decoder raises RecursionError, not JSONDecodeError, on
+    deep nesting; read_json turns it into the ArtifactError naming the file, so
+    validate and check-refs report that file instead of the run root."""
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100000, encoding="utf-8")
+    with pytest.raises(ArtifactError, match="nested too deeply") as caught:
+        read_json(path)
+    assert str(path) in str(caught.value)
+    assert isinstance(caught.value.__cause__, RecursionError)
+
+
 def test_failed_write_leaves_the_previous_content_intact(tmp_path):
     path = tmp_path / "a.json"
     write_json(path, {"keep": True})

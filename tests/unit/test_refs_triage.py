@@ -485,3 +485,60 @@ def test_a_run_that_defers_everything_and_admits_nothing_is_still_a_scoping_fail
     )
     messages = [f.message for f in refs.check_triage(run)]
     assert any("no candidate was admitted" in m for m in messages)
+
+
+_NEEDS_PROJECTION = (
+    "a needs_projection decline must be sourced by a projection naming this candidate, "
+    "or its remedy is unstated"
+)
+
+
+@pytest.mark.parametrize("shape", ["oops", 5, ["oops"]], ids=["string", "int", "list-of-string"])
+@pytest.mark.parametrize(
+    ("field", "audit_expected", "triage_expected"),
+    [
+        # No usable deficiency: the baseline projection's closes no longer resolves.
+        (
+            "deficiencies",
+            [("00-audit.json", "/projections/0/closes/0", "no such deficiency 'def-1'")],
+            [("00-triage.json", "/projections/0/closes", "no such deficiency 'def-1'")],
+        ),
+        # No usable projection, and so no projection sources the needs_projection
+        # decline. check_audit reads declines from staged parts only, which this
+        # fixture has none of, so it has nothing to say.
+        (
+            "projections",
+            [],
+            [("00-triage.json", "/dispositions/0/reason_code", _NEEDS_PROJECTION)],
+        ),
+        (
+            "sources",
+            [],
+            [("00-triage.json", "/dispositions/0/reason_code", _NEEDS_PROJECTION)],
+        ),
+    ],
+)
+def test_audit_and_triage_read_malformed_deficiencies_and_projections_alike(
+    tmp_path, field, shape, audit_expected, triage_expected
+):
+    """check_audit and check_triage build their deficiency and projected-candidate
+    id sets through one shared helper each, so a malformed container must drop the
+    same members in both -- pinned to the findings both produced before the two
+    hand-written copies were folded into one.
+    """
+
+    def mutate(triage, catalogue):
+        if field == "sources":
+            triage["projections"][0]["sources"] = shape
+        else:
+            triage[field] = shape
+
+    run = _run_with(tmp_path, mutate, decline_code="needs_projection")
+    write_json(run.audit, read_json(run.triage))
+
+    def seen(findings):
+        assert {f.layer for f in findings} <= {"refs"}
+        return [(f.artifact.name, f.pointer, f.message) for f in findings]
+
+    assert seen(refs.check_audit(run)) == audit_expected
+    assert seen(refs.check_triage(run)) == triage_expected

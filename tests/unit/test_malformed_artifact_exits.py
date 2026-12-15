@@ -32,6 +32,7 @@ is asserted in each module's own test file.
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -152,7 +153,72 @@ MUTATIONS: tuple[tuple[str, object, object], ...] = (
         lambda c: c["policy"].update(digest_body_chars=True),
         None,
     ),
+    # Not a JSON document at all. A `bytes` mutator replaces the file's whole
+    # content rather than editing the parsed dict: a cut-off hand-edit, and a
+    # byte that is not UTF-8. Before T-240 intake --run and adopt-projection
+    # exited 2 on these, while a `null` document exited 1 and validate called
+    # the same file a stage defect.
+    ("catalogue is cut off", b'{"x":', None),
+    ("catalogue is not UTF-8", b'{"x": "\xff"}', None),
+    ("triage is cut off", None, b'{"x":'),
+    ("triage is not UTF-8", None, b'{"x": "\xff"}'),
+    # Nested past what CPython's decoder can recurse through: RecursionError,
+    # not JSONDecodeError. T-243 moved its catch into read_json itself.
+    ("catalogue is nested too deeply", b"[" * 100000, None),
+    ("triage is nested too deeply", None, b"[" * 100000),
 )
+
+
+# The exact exit each mutation gives `(intake --run, adopt-projection)`, measured
+# and then pinned, so a mutation that drifts from one code to another -- a cut-off
+# file going back to 2, a named finding turning into a silent 0 -- goes red here
+# rather than hiding inside "any of 0, 1 or 2". A 0 means the mutation touches
+# nothing that command reads or relies on: adopt-projection never reads the
+# catalogue's request block, and intake --run never reads a projection. The one
+# deliberate 2 is "triage projections carries a string": a list holding no
+# projection object is the caller naming a projection that does not exist, a
+# usage error, unlike "triage projections is a string", where the record itself
+# is malformed. Every content defect that stops a command is a 1; 2 is kept for
+# what really is usage or the filesystem, which the unreadable and missing cases
+# further down pin.
+EXPECTED_EXIT: dict[str, tuple[int, int]] = {
+    "catalogue has no request.target": (1, 0),
+    "catalogue has no request.limits": (1, 0),
+    "catalogue has no created_utc": (1, 0),
+    "catalogue request is a string": (1, 0),
+    "catalogue target is a string": (1, 0),
+    "catalogue target.name is blank": (1, 0),
+    "catalogue max_rounds is zero": (1, 0),
+    "catalogue max_scenarios is a string": (1, 0),
+    "catalogue created_utc is not a stamp": (1, 0),
+    "catalogue created_utc is a number": (1, 0),
+    "catalogue root_index is out of range": (1, 0),
+    "catalogue root_index is a string": (1, 0),
+    "triage priority is a string on one admit": (0, 0),
+    "triage candidate_id is null on one admit": (1, 0),
+    "triage deficiencies carries a string": (1, 0),
+    "triage projections carries a string": (0, 2),
+    "triage projections is a string": (0, 1),
+    "triage dispositions is a string": (1, 0),
+    "triage objective_review is a string": (0, 0),
+    "triage recommended_objective is a string": (0, 0),
+    "triage sources is a string": (0, 1),
+    "triage closes carries a list": (1, 1),
+    "triage acceptance has no classifies_as": (0, 1),
+    "triage must_contain carries a number": (0, 1),
+    "triage pointers_required carries a number": (0, 1),
+    "catalogue candidates is a string": (1, 1),
+    "catalogue candidates carries a string": (1, 0),
+    "catalogue candidate_id is a list": (0, 0),
+    "catalogue policy is a string": (0, 1),
+    "catalogue digest_body_chars is a bool": (0, 1),
+    "catalogue is cut off": (1, 1),
+    "catalogue is not UTF-8": (1, 1),
+    "triage is cut off": (1, 1),
+    "triage is not UTF-8": (1, 1),
+    "catalogue is nested too deeply": (1, 1),
+    "triage is nested too deeply": (1, 1),
+}
 
 
 def _run(tmp_path, label):
@@ -193,11 +259,16 @@ def _run(tmp_path, label):
     catalogue_mutator, triage_mutator = next(
         (c, t) for candidate_label, c, t in MUTATIONS if candidate_label == label
     )
-    if triage_mutator is not None:
-        triage_mutator(triage)
-    write_json(run.triage, triage)
+    if isinstance(triage_mutator, bytes):
+        run.triage.write_bytes(triage_mutator)
+    else:
+        if triage_mutator is not None:
+            triage_mutator(triage)
+        write_json(run.triage, triage)
 
-    if catalogue_mutator is not None:
+    if isinstance(catalogue_mutator, bytes):
+        run.catalogue.write_bytes(catalogue_mutator)
+    elif catalogue_mutator is not None:
         catalogue = read_json(run.catalogue)
         catalogue_mutator(catalogue)
         write_json(run.catalogue, catalogue)
@@ -230,18 +301,11 @@ def _assert_no_backstop(label, out: str) -> None:
 
 @pytest.mark.parametrize("label", LABELS)
 def test_intake_run_never_escapes_main_on_a_malformed_artifact(tmp_path, label, capsys):
-    """Exit 1 with lines on stdout, or exit 2 -- never a traceback out of main().
-
-    Exit 2 is accepted for *some* mutations here on purpose: a triage record
-    whose only admit names a null candidate_id can legitimately reach the
-    "nothing was admitted" path, and the run-level failures cli.py maps to 2
-    are not what this asserts. What it asserts is that main() returns an int
-    and that a 1 is never silent.
-    """
+    """The exact exit EXPECTED_EXIT pins, a 1 never silent, never a backstop."""
     run = _run(tmp_path, label)
     code = cli.main(["intake", "--run", str(run.root)])
     captured = capsys.readouterr()
-    assert code in (0, 1, 2), f"{label}: main() returned {code!r}"
+    assert code == EXPECTED_EXIT[label][0], f"{label}: main() returned {code!r}: {captured}"
     if code == 1:
         assert captured.out.strip(), f"{label}: exit 1 with empty stdout"
     _assert_no_backstop(label, captured.out)
@@ -276,10 +340,73 @@ def test_adopt_projection_never_escapes_main_on_a_malformed_artifact(tmp_path, l
         ]
     )
     captured = capsys.readouterr()
-    assert code in (0, 1, 2), f"{label}: main() returned {code!r}"
+    assert code == EXPECTED_EXIT[label][1], f"{label}: main() returned {code!r}: {captured}"
     if code == 1:
         assert captured.out.strip(), f"{label}: exit 1 with empty stdout"
     _assert_no_backstop(label, captured.out)
+
+
+UNPARSEABLE = [label for label, c, t in MUTATIONS if isinstance(c, bytes) or isinstance(t, bytes)]
+
+
+def _command(tmp_path, run, command) -> list[str]:
+    if command == "intake --run":
+        return ["intake", "--run", str(run.root)]
+    return [
+        "adopt-projection",
+        "--run",
+        str(run.root),
+        "--projection",
+        "prj-1",
+        "--file",
+        str(_projection_source(tmp_path)),
+    ]
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("label", UNPARSEABLE)
+@pytest.mark.parametrize("command", ["intake --run", "adopt-projection"])
+def test_an_unparseable_ingestion_file_is_one_finding_naming_it(tmp_path, label, command, capsys):
+    """T-240: a cut-off or non-UTF-8 00-triage.json / 00-catalogue.json is one
+    exit-1 finding against *that* file, and nothing in the run is written."""
+    run = _run(tmp_path, label)
+    broken = run.catalogue if label.startswith("catalogue") else run.triage
+    before = _snapshot(run.root)
+    code = cli.main(_command(tmp_path, run, command))
+    captured = capsys.readouterr()
+    assert code == 1, f"{label}/{command}: exit {code}: {captured}"
+    lines = captured.out.strip().splitlines()
+    assert len(lines) == 1, f"{label}/{command}: {lines}"
+    assert str(broken) in lines[0], f"{label}/{command}: names the wrong file: {lines[0]}"
+    assert _snapshot(run.root) == before, f"{label}/{command}: wrote into the run"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+@pytest.mark.parametrize("which", ["triage", "catalogue"])
+@pytest.mark.parametrize("command", ["intake --run", "adopt-projection"])
+def test_an_unreadable_or_missing_ingestion_file_is_still_a_2(tmp_path, which, command, capsys):
+    """The other side of the line T-240 drew: chmod 000 and a deleted file are
+    the filesystem, not a stage's content, so they stay exit 2."""
+    # A mutation both commands run clean on (EXPECTED_EXIT pins it at 0, 0), so
+    # the 2 below can only come from the permission or the missing file.
+    run = _run(tmp_path, "triage priority is a string on one admit")
+    target = getattr(run, which)
+    target.chmod(0o000)
+    try:
+        code = cli.main(_command(tmp_path, run, command))
+    finally:
+        target.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, f"{which}/{command} chmod 000: exit {code}: {captured}"
+    assert captured.out == ""
+    target.unlink()
+    code = cli.main(_command(tmp_path, run, command))
+    captured = capsys.readouterr()
+    assert code == 2, f"{which}/{command} missing: exit {code}: {captured}"
+    assert captured.out == ""
 
 
 @pytest.mark.parametrize("label", LABELS)
@@ -307,3 +434,26 @@ def test_validate_survey_and_triage_never_escape_main(tmp_path, label, capsys):
         assert code in (0, 1, 2), f"{label}/{stage}: main() returned {code!r}"
         if code == 1:
             assert captured.out.strip(), f"{label}/{stage}: exit 1 with empty stdout"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["validate", "--stage", "reconcile-seal"], ["check-refs"]],
+    ids=["validate", "check-refs"],
+)
+def test_a_too_deeply_nested_world_model_is_one_finding_naming_it(tmp_path, argv, capsys):
+    """T-243: `[` * 100000 makes CPython's decoder raise RecursionError. Before
+    read_json caught it, validate and check-refs reached cli.py's catch-all: a
+    traceback, and an [internal] finding against the run root whose advice was
+    to run `rubrica validate` -- the command that had just failed."""
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    run.world_model.write_text("[" * 100000, encoding="utf-8")
+    code = cli.main([argv[0], "--run", str(run.root), *argv[1:]])
+    captured = capsys.readouterr()
+    assert code == 1, f"{argv}: exit {code}: {captured}"
+    lines = captured.out.strip().splitlines()
+    assert len(lines) == 1, f"{argv}: {lines}"
+    assert "01-world-model.json" in lines[0], f"{argv}: names the wrong file: {lines[0]}"
+    assert "Traceback" not in captured.err, f"{argv}: {captured.err}"

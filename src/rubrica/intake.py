@@ -859,6 +859,46 @@ def _registration_from_catalogue(run: RunPaths, catalogue: dict) -> tuple[dict, 
     return values, out
 
 
+def read_stage_record(path: Path, consequence: str) -> tuple[object, list[Finding]]:
+    """Read 00-catalogue.json or 00-triage.json for intake --run or adopt-projection.
+
+    Returns `(document, [])`, or `(None, [finding])` when the file is there and
+    readable but its *content* is not a JSON document: it does not parse, it is
+    not UTF-8, or it nests too deep for the decoder. That is one exit-1 finding
+    naming the file, worded like the `null`-document finding each caller already
+    returns, because survey and the triage family wrote this file and a stage
+    defect must never surface as 2 (T-173's ruling). Before this helper,
+    read_json's ArtifactError for a cut-off file reached cli.py's
+    `(UsageError, ArtifactError, OSError)` catch and exited 2, while a `null`
+    one exited 1 and `validate --stage triage-seal` called the same file a
+    stage defect -- three answers for one broken file.
+
+    Where the line falls, and why: only the content is a finding. A missing
+    file (read_json's ArtifactError from FileNotFoundError) is re-raised, and a
+    PermissionError or any other OSError propagates untouched, so cli.py still
+    maps both to exit 2 -- no stage re-dispatch fixes a deleted file or a chmod.
+    `consequence` finishes the sentence, naming what the caller cannot do.
+    """
+    try:
+        return read_json(path), []
+    except ArtifactError as exc:
+        # RecursionError is read_json's own now (a pathologically nested
+        # document; see _json_or_none above), so it arrives here as the cause
+        # of an ArtifactError like the other two content failures.
+        cause = exc.__cause__
+        if not isinstance(cause, (json.JSONDecodeError, UnicodeDecodeError, RecursionError)):
+            raise
+        detail = "nested too deeply to decode" if isinstance(cause, RecursionError) else str(cause)
+    return None, [
+        Finding(
+            path,
+            "internal",
+            "",
+            f"expected a JSON object, found unparseable text ({detail}); {consequence}",
+        )
+    ]
+
+
 def admit_from_triage(run: RunPaths) -> list[Finding]:
     """Register every admitted candidate and write the manifest.
 
@@ -880,12 +920,24 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
             "artifacts stay diffable"
         )
 
+    # Unparseable content is a finding, not exit 2 -- see read_stage_record.
+    # Ahead of check_triage, not after it: check_triage reads both files
+    # through read_json_or_none, so a cut-off catalogue reaches it as "absent"
+    # and could come back as reference findings against 00-triage.json -- a 1
+    # naming the wrong artifact. The catalogue first, matching the order of
+    # the null-document loop below.
+    consequence = "intake --run cannot read the admitted candidates from it"
+    catalogue, unparseable = read_stage_record(run.catalogue, consequence)
+    if unparseable:
+        return unparseable
+    triage, unparseable = read_stage_record(run.triage, consequence)
+    if unparseable:
+        return unparseable
+
     findings = check_triage(run)
     if findings:
         return findings
 
-    catalogue = read_json(run.catalogue)
-    triage = read_json(run.triage)
     # check_triage lets a non-object document, or a non-list candidates /
     # dispositions value, through, and the .get() and iteration below would
     # then raise AttributeError/TypeError -- which cli.py's intake --run block

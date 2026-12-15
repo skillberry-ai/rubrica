@@ -322,19 +322,14 @@ def _top_key(candidate: dict) -> tuple:
     not one directory at a time, so this groups by `root_index` alone and
     lets `_split_tree` discover the directories underneath. Same two
     fallbacks as `_group_key`, for the same reason.
+
+    Derived from `_group_key` rather than restating its branches, so the
+    slicer and provenance cannot disagree about which candidates group
+    together: a corpus key drops its trailing `dirname`, every other key is
+    used as is.
     """
-    origin = candidate.get("origin")
-    if origin == "container_element":
-        container = candidate.get("container")
-        container_id = container.get("candidate_id") if isinstance(container, dict) else None
-        if isinstance(container_id, str) and container_id:
-            return ("container", container_id)
-        return ("solo", candidate.get("candidate_id", ""))
-    path = candidate.get("path")
-    root_index = candidate.get("root_index")
-    if isinstance(path, str) and isinstance(root_index, int) and not isinstance(root_index, bool):
-        return ("corpus", root_index)
-    return ("solo", candidate.get("candidate_id", ""))
+    key = _group_key(candidate)
+    return key[:2] if key[0] == "corpus" else key
 
 
 def _top_label(key: tuple) -> str:
