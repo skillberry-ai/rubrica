@@ -403,7 +403,13 @@ finding.
 `00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
 missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
-check `intake` makes are each a finding that names the file. A file in
+check `intake` makes are each a finding that names the file. A malformed
+field is a finding against the manifest, worded as malformed, and nothing in
+`00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
+`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
+a `files` value that is not a sha256 (at `/pack/files/<name>`). Such a pack
+counts as not usable, so the denominator, the artifact bindings and the
+coverage matrix's artifact cells are not checked against it. A file in
 `00-pack/` that cannot be read, or that is not a regular file (a FIFO, a
 directory or a device), is exit 2, naming the file: `target.json`, or a file
 the field records. That is exit 2 as for any file of the run that cannot be
@@ -898,7 +904,8 @@ the target writes, its output types. An artifact binding in a run with no
 target pack (the manifest has no `pack` field), or with a pack whose target
 is not usable, is one finding at `/capabilities/<i>/binding` that says which
 of the two it is; `check-refs` reports why a pack's target is not usable
-against `00-pack/`.
+against `00-pack/`. A malformed `pack` field gives no finding here: it is the
+manifest's own finding.
 
 **`exempt` is for an artifact-bound capability only:** an exception in the
 rule applies, so the rule must not be applied. For example, an input below the

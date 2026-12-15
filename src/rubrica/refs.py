@@ -2293,7 +2293,9 @@ def check_pack(run: RunPaths) -> list[Finding]:
     copy's target.json must pass pack.target_problems: the checks intake made
     with read_pack_target, so intake and check-refs cannot disagree about a
     target. A run with neither the field nor 00-pack/ has no pack, and that is
-    not a finding.
+    not a finding. A malformed field is one finding against the manifest for
+    each defect (_pack_record_problems), and no file in 00-pack/ is blamed for
+    it.
 
     A target.json that does not parse is check_readable's finding, so it is not
     checked here. A file in 00-pack/ that cannot be read, or that is not a
@@ -2307,9 +2309,8 @@ def check_pack(run: RunPaths) -> list[Finding]:
     manifest = _load(run.manifest)
     if not isinstance(manifest, dict):
         return []
-    record = manifest.get("pack")
     entries = list_dir(run.pack_dir)
-    if not isinstance(record, dict):
+    if "pack" not in manifest:
         if run.pack_dir.exists():
             return [
                 Finding(
@@ -2321,23 +2322,32 @@ def check_pack(run: RunPaths) -> list[Finding]:
                 )
             ]
         return []
+    # A malformed record is named against the manifest, once per defect, and
+    # nothing in 00-pack/ is blamed for it.
+    out = [
+        Finding(run.manifest, "refs", pointer, message)
+        for pointer, message in _pack_record_problems(manifest)
+    ]
+    record = manifest["pack"]
+    if not isinstance(record, dict):
+        return out
     if not run.pack_dir.is_dir():
         return [
+            *out,
             Finding(
                 run.pack_dir,
                 "refs",
                 "",
                 "the manifest records a target pack, but the run has no 00-pack/ directory",
-            )
+            ),
         ]
-    out: list[Finding] = []
     recorded = record.get("files")
-    recorded = recorded if isinstance(recorded, dict) else {}
     known = pack.PACK_FILES + pack.OPTIONAL_FILES
-    for name, digest in recorded.items():
+    for name, digest in recorded.items() if isinstance(recorded, dict) else ():
         # A name outside the pack's files is layer 1's finding (the schema's
-        # propertyNames), and it is never joined into a path here.
-        if name not in known:
+        # propertyNames), and it is never joined into a path here. A digest
+        # that is not a sha256 is _pack_record_problems' finding above.
+        if name not in known or not _is_sha256(digest):
             continue
         path = run.pack_dir / name
         # exists() and not is_file(): a path that is there but is not a regular
@@ -2365,7 +2375,9 @@ def check_pack(run: RunPaths) -> list[Finding]:
                     "pack has changed since intake",
                 )
             )
-    for path in entries:
+    # With `files` not an object nothing is recorded, so no entry is called
+    # unrecorded: the record's own finding above is the one line.
+    for path in entries if isinstance(recorded, dict) else ():
         if path.name not in recorded and path.name != "__pycache__":
             out.append(
                 Finding(
@@ -2389,6 +2401,79 @@ def check_pack(run: RunPaths) -> list[Finding]:
         for problem in pack.target_problems(target)
     ]
     return out
+
+
+# A recorded digest, as manifest-0.1.json's $defs/sha256 has it.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
+
+
+def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
+    """-> (pointer, message) for each malformed part of the manifest's `pack` field.
+
+    [] when the field is absent or well formed. A `pack` that is not an object
+    is one problem at /pack, and a `files` that is absent or not an object one
+    at /pack or /pack/files: nothing below either can be read. Otherwise each
+    `files` value that is not a sha256 is one problem at its own pointer, with
+    the name escaped by RFC 6901. Each is worded as malformed, never as absent:
+    the field is there. A pack with a malformed record is a pack that is not
+    usable, so no checker compares the run's artifacts with its types
+    (_pack_types_unknown). It never raises.
+    """
+    if "pack" not in manifest:
+        return []
+    record = manifest["pack"]
+    malformed = "the manifest's pack field is malformed"
+    if not isinstance(record, dict):
+        return [
+            (
+                "/pack",
+                f"{malformed}: it is {_shape_name(record)}, not an object, so nothing records "
+                "which files of the target pack intake copied into 00-pack/",
+            )
+        ]
+    if "files" not in record:
+        return [
+            (
+                "/pack",
+                f"{malformed}: it has no files, so nothing records which files of the target "
+                "pack intake copied into 00-pack/",
+            )
+        ]
+    files = record["files"]
+    if not isinstance(files, dict):
+        return [
+            (
+                "/pack/files",
+                f"{malformed}: its files is {_shape_name(files)}, not an object, so nothing "
+                "records the sha256 of each file in 00-pack/",
+            )
+        ]
+    return [
+        (
+            _json_pointer(("pack", "files", name)),
+            f"{malformed}: it records {_json(digest)} for {name}, which is not a sha256 (64 "
+            "lowercase hex digits), so the copy of that file cannot be checked against it",
+        )
+        for name, digest in files.items()
+        if not _is_sha256(digest)
+    ]
+
+
+def _pack_types_unknown(run: RunPaths) -> bool:
+    """Whether the manifest records a target pack whose types no checker can read.
+
+    True when the manifest's `pack` field is there but malformed
+    (_pack_record_problems). check_pack names it against the manifest, so every
+    comparison that depends on the pack's types is skipped: the denominator,
+    the artifact bindings and the matrix's artifact cells. Each would blame the
+    world model or the coverage file for the manifest's defect. It never raises.
+    """
+    manifest = read_json_or_none(run.manifest, quiet=True)
+    return isinstance(manifest, dict) and bool(_pack_record_problems(manifest))
 
 
 def _read_pack_copy(path: Path) -> bytes:
@@ -2432,18 +2517,21 @@ def _pack_copy_target(run: RunPaths) -> Any:
 def run_pack_target(run: RunPaths) -> dict | None:
     """-> the run copy's target.json, or None. It never raises.
 
-    The target, when the manifest has a pack field and the copy's target.json
-    passes pack.target_problems. None for a run without a pack, and for a copy
-    whose target.json is missing, cannot be read, is not a regular file, does
-    not parse or fails a check: check_readable and check_pack report each of
-    those. It reads target.json with _read_pack_copy, so a FIFO there does not
-    block it: the seal, the loop and the reports call it too. It does not
-    compare hashes, because a changed copy is check_pack's finding. A caller
-    that must tell "no pack" from "a pack that is not usable" reads the
-    manifest's pack field itself.
+    The target, when the manifest has a well-formed pack field and the copy's
+    target.json passes pack.target_problems. None for a run without a pack, for
+    a malformed pack field, and for a copy whose target.json is missing, cannot
+    be read, is not a regular file, does not parse or fails a check:
+    check_readable and check_pack report each of those. It reads target.json
+    with _read_pack_copy, so a FIFO there does not block it: the seal, the loop
+    and the reports call it too. It does not compare hashes, because a changed
+    copy is check_pack's finding. A caller that must tell "no pack" from "a pack
+    that is not usable" reads the manifest's pack field itself.
     """
     manifest = read_json_or_none(run.manifest, quiet=True)
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("pack"), dict):
+    if not isinstance(manifest, dict) or "pack" not in manifest:
+        return None
+    # A malformed record is a pack that is not usable (_pack_record_problems).
+    if _pack_record_problems(manifest):
         return None
     # The checks sit inside the catch too, as a backstop: pack.target_problems
     # never raises, and a target it missed must still not raise out of here.
@@ -3325,8 +3413,12 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     # scored against, while _cells stays wide because it resolves references. The
     # seal writes len() of this same function, which is what keeps the field an
     # identity rather than two spellings that can drift. The seal passes the same
-    # run_output_types too.
+    # run_output_types too. When the run records a pack whose types no checker
+    # can read (_pack_types_unknown), whether an artifact cell is drivable is
+    # not known, so a world model with an artifact binding is not held to a
+    # count: check_pack names the cause.
     output_types = run_output_types(run)
+    count_unknown = _pack_types_unknown(run) and bool(_artifact_capability_ids(world))
     if not _cells_walkable(world):
         # Only when `capabilities` itself is an array: a wrong-shaped one was
         # reported by _array above, and this would be the same defect twice.
@@ -3337,8 +3429,11 @@ def check_world_model(run: RunPaths) -> list[Finding]:
                 "capability x outcome-class cells could not be counted against "
                 "denominator.capability_cells",
             )
-    elif denominator_readable and denominator.get("capability_cells") != (
-        actual_cells := len(drivable_cells(world, output_types=output_types))
+    elif (
+        denominator_readable
+        and not count_unknown
+        and denominator.get("capability_cells")
+        != (actual_cells := len(drivable_cells(world, output_types=output_types)))
     ):
         # Still one finding, still exit 1, still against this file: when the sealed
         # number is exactly what the older any-`binding.tool` rule gives, the cause
@@ -3364,6 +3459,15 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             f"{actual_goals}",
         )
     return out
+
+
+def _artifact_capability_ids(world: dict) -> set[str]:
+    """-> the string ids of the world model's artifact-bound capabilities. It never raises."""
+    return {
+        cap["id"]
+        for cap in dict_members(world.get("capabilities"))
+        if isinstance(cap.get("id"), str) and binding_kind(cap) == "artifact"
+    }
 
 
 # Outcome kinds that are results of a tool call, so they are not for an
@@ -3393,6 +3497,8 @@ def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], Non
     no `pack` field has no pack at all. A run with the field but no usable target
     has a pack that check_pack reports against 00-pack/. run_pack_target gives
     None in both cases, so the manifest's field is read here to tell them apart.
+    A malformed field gives no finding here: check_pack names it against the
+    manifest (_pack_record_problems).
     Nothing reads the pack unless a capability is artifact-bound, so a tool-only
     run gives the same findings as before.
 
@@ -3430,7 +3536,11 @@ def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], Non
         return
 
     manifest = _load(run.manifest)
-    has_pack = isinstance(manifest, dict) and isinstance(manifest.get("pack"), dict)
+    has_pack = isinstance(manifest, dict) and "pack" in manifest
+    if has_pack and _pack_record_problems(manifest):
+        # The manifest's finding (check_pack). The bindings wait for a record
+        # that says which pack the run has.
+        return
     target = run_pack_target(run) if has_pack else None
     for i, capability in artifact_bound:
         if target is None:
@@ -5167,7 +5277,13 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # suppressed: each row is still wrong until the run is re-scored.
     old_seal = walkable and sealed_before_narrowing(world, output_types=output_types)
     narrowed = narrowed_cells(world, output_types=output_types) if old_seal else set()
+    # With a pack whose types no checker can read (_pack_types_unknown), whether
+    # an artifact cell is drivable is not known, so its row is not called
+    # undrivable: check_pack names the cause.
+    unknown = _artifact_capability_ids(world) if _pack_types_unknown(run) else set()
     for extra in sorted(seen - drivable):
+        if cells is not None and extra in cells and extra[0] in unknown:
+            continue
         if cells is not None and extra in cells:
             pointer_note = (
                 " (sealed before the drivable rule narrowed; see the "

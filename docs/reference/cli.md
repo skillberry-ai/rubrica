@@ -284,7 +284,9 @@ other entry there is named in a finding and never read. It is exit 2 and not a
 finding, as for any file of the run that cannot be read: no re-dispatch makes
 it readable. A file there that is missing, or edited since intake, is a
 finding, exit 1. check-refs refuses such a file before it reads it, so a FIFO
-that no process writes to cannot hang the command.
+that no process writes to cannot hang the command. A malformed `pack` field in
+the manifest is one finding against `manifest.json` for each defect, and none
+against `00-pack/`, the world model or the coverage file.
 
 A `00-pack/target.json`, `task.json` or `reference_*.json` that parses but nests
 too deep for the checks to walk is one finding on that file (`<name> nests

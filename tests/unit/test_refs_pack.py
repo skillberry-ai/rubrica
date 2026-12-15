@@ -308,3 +308,91 @@ def test_a_target_nested_too_deep_is_a_finding_and_the_reports_exit_clean(tmp_pa
     assert "[internal]" not in captured.out
     assert "Traceback" not in captured.err
     assert page.is_file()
+
+
+# -- a manifest pack field of the wrong shape ------------------------------------
+# Each is one finding against the manifest, worded as malformed and never as
+# absent. A malformed record counts as a pack that is not usable, so 00-pack/,
+# the world model, the coverage file and the instances get no finding from it.
+# The full toy artifact run is used, so every checker that reads the pack runs.
+
+
+def _set_pack(value):
+    def edit(manifest):
+        manifest["pack"] = value
+
+    return edit
+
+
+def _set_files(value):
+    def edit(manifest):
+        manifest["pack"]["files"] = value
+
+    return edit
+
+
+def _drop_files(manifest):
+    del manifest["pack"]["files"]
+
+
+def _set_digest(name, value):
+    def edit(manifest):
+        manifest["pack"]["files"][name] = value
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "edit, pointer, words",
+    [
+        (_set_pack([]), "/pack", "is an array, not an object"),
+        (_set_pack(7), "/pack", "is a number, not an object"),
+        (_set_pack("x"), "/pack", "is a string, not an object"),
+        (_set_pack(None), "/pack", "is null, not an object"),
+        (_set_files([]), "/pack/files", "is an array, not an object"),
+        (_set_files(7), "/pack/files", "is a number, not an object"),
+        (_set_files(None), "/pack/files", "is null, not an object"),
+        (_drop_files, "/pack", "has no files"),
+        (_set_digest("render_output.py", 7), "/pack/files/render_output.py", "not a sha256"),
+        (_set_digest("target.json", None), "/pack/files/target.json", "not a sha256"),
+        (_set_digest("target.json", "ABC"), "/pack/files/target.json", "not a sha256"),
+        # A name layer 1 refuses (the schema's propertyNames), with RFC 6901 escapes.
+        (_set_digest("a/b~c", []), "/pack/files/a~1b~0c", "not a sha256"),
+    ],
+    ids=[
+        "pack-an-array",
+        "pack-a-number",
+        "pack-a-string",
+        "pack-null",
+        "files-an-array",
+        "files-a-number",
+        "files-null",
+        "files-absent",
+        "digest-a-number",
+        "digest-null",
+        "digest-not-hex",
+        "digest-of-an-escaped-name",
+    ],
+)
+def test_a_malformed_pack_field_is_one_finding_on_the_manifest(tmp_path, edit, pointer, words):
+    """Measured before: `pack` not an object gave "the manifest has no pack field"
+    against 00-pack/, "the run has no target pack" against the world model, a
+    denominator finding and one "matrix scores undrivable cell" per artifact
+    cell. `files` not an object was read as {}, so each file in 00-pack/ got "is
+    not recorded". A digest that is not a sha256 got "the copy hashes to ...".
+    """
+    run = build_toy_artifact_run(tmp_path / "runs")
+    assert check_all(run) == [], "the baseline this case is measured against"
+    manifest = read_json(run.manifest)
+    edit(manifest)
+    write_json(run.manifest, manifest)
+
+    findings = check_all(run)
+
+    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
+        (run.manifest, "refs", pointer)
+    ], [f"{f.artifact.name}#{f.pointer}: {f.message}" for f in findings]
+    assert "malformed" in findings[0].message
+    assert words in findings[0].message
+    assert "absent" not in findings[0].message
+    assert "no pack field" not in findings[0].message
