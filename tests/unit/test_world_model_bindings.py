@@ -190,9 +190,12 @@ def test_binding_checks(tmp_path, edit, pointer, words):
 
 
 def test_artifact_binding_without_a_pack_is_a_finding(tmp_path):
-    """Two different defects, so two different messages. A run with no `pack`
-    field has no pack at all. A run whose pack target fails its check has a pack
-    that cannot be used, and check_pack reports why against the copy."""
+    """Two different defects, so two different answers. A run with no `pack`
+    field has no pack at all: one finding against the binding. A run whose pack
+    target fails its check has a pack that cannot be used: check_pack reports why
+    against the copy, and that is the one finding. The world model is not
+    blamed for it, neither at the binding nor at the denominator, whose sealed
+    count still has the artifact cells."""
     run = build_toy_artifact_run(tmp_path / "no-pack", upto="reconcile-seal")
     manifest = read_json(run.manifest)
     del manifest["pack"]
@@ -217,16 +220,12 @@ def test_artifact_binding_without_a_pack_is_a_finding(tmp_path):
     manifest = read_json(run.manifest)
     manifest["pack"]["files"]["target.json"] = sha256_of(run.pack_target)
     write_json(run.manifest, manifest)
-    world = read_json(run.world_model)
-    _keep_the_count_true(run, world)
-    write_json(run.world_model, world)
 
     findings = check_all(run)
-    assert [f.artifact for f in findings] == [run.pack_target, run.world_model], [
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.pack_target, "")], [
         f.message for f in findings
     ]
-    assert findings[1].pointer == "/capabilities/0/binding"
-    assert "the run's target pack is not usable" in findings[1].message
+    assert "role 'middle'" in findings[0].message
 
 
 def test_exempt_has_a_label():

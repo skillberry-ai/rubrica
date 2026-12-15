@@ -403,14 +403,26 @@ finding.
 `00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
 missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
-check `intake` makes are each a finding that names the file. A malformed
+check `intake` makes are each a finding that names the file. So is a field
+that records no `target.json` in a run whose `00-pack/` has none. A malformed
 field is a finding against the manifest, worded as malformed, and nothing in
 `00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
 `files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
-a `files` value that is not a sha256 (at `/pack/files/<name>`). Such a pack
-counts as not usable, so the denominator, the artifact bindings and the
-coverage matrix's artifact cells are not checked against it. A file in
-`00-pack/` that cannot be read, or that is not a regular file (a FIFO, a
+a `files` value that is not a sha256 (at `/pack/files/<name>`).
+
+A run's pack is in one of three states (`refs.pack_state`): no pack recorded
+(no `pack` field), recorded and usable, or recorded but not usable. It is
+usable when the field is well formed, `00-pack/` holds each file it records
+with the sha256 it records and no other entry, and the copy's `target.json`
+parses and passes the checks `intake` makes. Any finding above, or a
+`target.json` that does not parse, makes it not usable. Then `check-refs`
+compares nothing in the run with the pack's types: not the denominator, not
+the artifact bindings, not the coverage matrix's artifact cells, and not an
+artifact instance's seed, task or references. The finding on the manifest or on
+`00-pack/` is the one line, so a repair goes to the pack and not to the world
+model or the coverage file. The seal, the loop and the reports read the same
+state, so with a pack that is not usable they count no artifact cell as
+drivable. A file in `00-pack/` that cannot be read, or that is not a regular file (a FIFO, a
 directory or a device), is exit 2, naming the file: `target.json`, or a file
 the field records. That is exit 2 as for any file of the run that cannot be
 read, since no re-dispatch makes it readable. `check_pack` and
@@ -901,11 +913,11 @@ one source.
 have, or one of its input types, is a finding at
 `/capabilities/<i>/binding/artifact_types/<j>`: a capability is bound to what
 the target writes, its output types. An artifact binding in a run with no
-target pack (the manifest has no `pack` field), or with a pack whose target
-is not usable, is one finding at `/capabilities/<i>/binding` that says which
-of the two it is; `check-refs` reports why a pack's target is not usable
-against `00-pack/`. A malformed `pack` field gives no finding here: it is the
-manifest's own finding.
+target pack (the manifest has no `pack` field) is one finding at
+`/capabilities/<i>/binding`. In a run whose pack is recorded but not usable
+([the manifest's `pack` field](#the-manifests-pack-field)), the bindings get no
+finding, and neither does `denominator.capability_cells`: `check-refs` names the
+cause against the manifest or `00-pack/`.
 
 **`exempt` is for an artifact-bound capability only:** an exception in the
 rule applies, so the rule must not be applied. For example, an input below the

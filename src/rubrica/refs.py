@@ -2295,7 +2295,8 @@ def check_pack(run: RunPaths) -> list[Finding]:
     target. A run with neither the field nor 00-pack/ has no pack, and that is
     not a finding. A malformed field is one finding against the manifest for
     each defect (_pack_record_problems), and no file in 00-pack/ is blamed for
-    it.
+    it. The findings are _examine_pack's, and a pack with any of them is not
+    usable (pack_state).
 
     A target.json that does not parse is check_readable's finding, so it is not
     checked here. A file in 00-pack/ that cannot be read, or that is not a
@@ -2306,22 +2307,88 @@ def check_pack(run: RunPaths) -> list[Finding]:
     edited since intake is a finding, exit 1. Each file is read with
     _read_pack_copy, so none is opened for a blocking read.
     """
+    return list(_examine_pack(run).findings)
+
+
+# The three states of a run's target pack (PackState.status).
+PACK_NONE = "none"
+PACK_USABLE = "usable"
+PACK_UNUSABLE = "unusable"
+
+
+@dataclass(frozen=True)
+class PackState:
+    """The run's target pack, as every reader of it sees it (pack_state).
+
+    `status` is one of three:
+
+    - PACK_NONE: the manifest records no pack. It has no `pack` field, or there
+      is no manifest to read.
+    - PACK_USABLE: the manifest records a pack, its record is well formed,
+      00-pack/ holds each file it records with the sha256 it records and no
+      other entry but a __pycache__, and the copy's target.json parses and
+      passes pack.target_problems. `target` is that target.
+    - PACK_UNUSABLE: the manifest records a pack, but one of those does not
+      hold, or the manifest is not a JSON object. `target` is None. The cause is
+      a finding against the manifest or 00-pack/ (`findings`, which check_pack
+      reports), or check_readable's for a target.json that does not parse, or
+      check_documents' for a manifest that is not an object.
+
+    One notion for every reader: when the pack is not usable, no checker
+    compares the run with the pack's types, and the seal, the loop and the
+    reports count no artifact cell as drivable (run_output_types).
+    """
+
+    status: str
+    target: dict | None = None
+    findings: tuple[Finding, ...] = ()
+
+
+def pack_state(run: RunPaths) -> PackState:
+    """-> the run's PackState. It never raises.
+
+    A file of the copy that cannot be read, or that is not a regular file, makes
+    the pack PACK_UNUSABLE here, and check_pack's exit 2. A manifest that cannot
+    be read does too.
+    """
+    # Deliberate, as run_pack_target's catch was: the seal, the loop and the
+    # reports read the state, and a report must state what it could not read
+    # rather than raise. check_pack calls _examine_pack itself, so a file that
+    # cannot be read is still exit 2 there.
+    try:
+        return _examine_pack(run)
+    except Exception:
+        return PackState(PACK_UNUSABLE)
+
+
+def _examine_pack(run: RunPaths) -> PackState:
+    """-> the run's PackState, with check_pack's findings. See check_pack for the rules.
+
+    A file of the copy that cannot be read, or that is not a regular file, is
+    _read_pack_copy's UsageError, so check_pack can exit 2 on it.
+    """
     manifest = _load(run.manifest)
+    if manifest is None:
+        return PackState(PACK_NONE)
     if not isinstance(manifest, dict):
-        return []
+        # check_documents' finding. Whether a pack is recorded cannot be read.
+        return PackState(PACK_UNUSABLE)
     entries = list_dir(run.pack_dir)
     if "pack" not in manifest:
         if run.pack_dir.exists():
-            return [
-                Finding(
-                    run.pack_dir,
-                    "refs",
-                    "",
-                    "00-pack/ is in the run, but the manifest has no pack field, so nothing "
-                    "records which pack intake copied there",
-                )
-            ]
-        return []
+            return PackState(
+                PACK_NONE,
+                findings=(
+                    Finding(
+                        run.pack_dir,
+                        "refs",
+                        "",
+                        "00-pack/ is in the run, but the manifest has no pack field, so nothing "
+                        "records which pack intake copied there",
+                    ),
+                ),
+            )
+        return PackState(PACK_NONE)
     # A malformed record is named against the manifest, once per defect, and
     # nothing in 00-pack/ is blamed for it.
     out = [
@@ -2330,17 +2397,17 @@ def check_pack(run: RunPaths) -> list[Finding]:
     ]
     record = manifest["pack"]
     if not isinstance(record, dict):
-        return out
+        return PackState(PACK_UNUSABLE, findings=tuple(out))
     if not run.pack_dir.is_dir():
-        return [
-            *out,
+        out.append(
             Finding(
                 run.pack_dir,
                 "refs",
                 "",
                 "the manifest records a target pack, but the run has no 00-pack/ directory",
-            ),
-        ]
+            )
+        )
+        return PackState(PACK_UNUSABLE, findings=tuple(out))
     recorded = record.get("files")
     known = pack.PACK_FILES + pack.OPTIONAL_FILES
     for name, digest in recorded.items() if isinstance(recorded, dict) else ():
@@ -2388,19 +2455,39 @@ def check_pack(run: RunPaths) -> list[Finding]:
                     "record; intake copies only the pack's own files",
                 )
             )
-    target = _pack_copy_target(run)
-    if target is UNSET:
-        return out
-    out += [
-        Finding(
-            run.pack_target,
-            "refs",
-            "",
-            f"{problem}; intake refuses a pack whose target has this problem",
+    # A record without target.json, and no copy of one: nothing else names it,
+    # and without a target the pack is not usable.
+    if (
+        isinstance(recorded, dict)
+        and "target.json" not in recorded
+        and not run.pack_target.exists()
+    ):
+        out.append(
+            Finding(
+                run.manifest,
+                "refs",
+                "/pack/files",
+                "the manifest's pack field records no target.json, and 00-pack/ has none, so "
+                "the run's pack has no target; intake copies and records the target.json of "
+                "every pack",
+            )
         )
-        for problem in pack.target_problems(target)
-    ]
-    return out
+    target = _pack_copy_target(run)
+    if target is not UNSET:
+        out += [
+            Finding(
+                run.pack_target,
+                "refs",
+                "",
+                f"{problem}; intake refuses a pack whose target has this problem",
+            )
+            for problem in pack.target_problems(target)
+        ]
+    # UNSET is a target.json that is missing (named above) or does not parse
+    # (check_readable's finding). A target that is not an object fails a check.
+    if out or not isinstance(target, dict):
+        return PackState(PACK_UNUSABLE, findings=tuple(out))
+    return PackState(PACK_USABLE, target=target)
 
 
 # A recorded digest, as manifest-0.1.json's $defs/sha256 has it.
@@ -2466,14 +2553,16 @@ def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
 def _pack_types_unknown(run: RunPaths) -> bool:
     """Whether the manifest records a target pack whose types no checker can read.
 
-    True when the manifest's `pack` field is there but malformed
-    (_pack_record_problems). check_pack names it against the manifest, so every
+    True when the pack is PACK_UNUSABLE (pack_state): its record is malformed,
+    00-pack/ is not what the record says, or the copy's target.json is not
+    usable. The cause is named against the manifest or 00-pack/, so every
     comparison that depends on the pack's types is skipped: the denominator,
     the artifact bindings and the matrix's artifact cells. Each would blame the
-    world model or the coverage file for the manifest's defect. It never raises.
+    world model or the coverage file for that one defect. An instance's checks
+    against the pack are skipped too, since run_pack_target is None. It never
+    raises.
     """
-    manifest = read_json_or_none(run.manifest, quiet=True)
-    return isinstance(manifest, dict) and bool(_pack_record_problems(manifest))
+    return pack_state(run).status == PACK_UNUSABLE
 
 
 def _read_pack_copy(path: Path) -> bytes:
@@ -2515,41 +2604,26 @@ def _pack_copy_target(run: RunPaths) -> Any:
 
 
 def run_pack_target(run: RunPaths) -> dict | None:
-    """-> the run copy's target.json, or None. It never raises.
+    """-> the run copy's target.json when the pack is usable, else None. It never raises.
 
-    The target, when the manifest has a well-formed pack field and the copy's
-    target.json passes pack.target_problems. None for a run without a pack, for
-    a malformed pack field, and for a copy whose target.json is missing, cannot
-    be read, is not a regular file, does not parse or fails a check:
-    check_readable and check_pack report each of those. It reads target.json
-    with _read_pack_copy, so a FIFO there does not block it: the seal, the loop
-    and the reports call it too. It does not compare hashes, because a changed
-    copy is check_pack's finding. A caller that must tell "no pack" from "a pack
-    that is not usable" reads the manifest's pack field itself.
+    pack_state's target: None for a run without a pack, and for a pack that is
+    not usable (PACK_UNUSABLE), which check_readable or check_pack reports. It
+    reads every file of the copy with _read_pack_copy, so a FIFO there does not
+    block it: the seal, the loop and the reports call it too. A caller that
+    must tell "no pack" from "a pack that is not usable" reads pack_state.
     """
-    manifest = read_json_or_none(run.manifest, quiet=True)
-    if not isinstance(manifest, dict) or "pack" not in manifest:
-        return None
-    # A malformed record is a pack that is not usable (_pack_record_problems).
-    if _pack_record_problems(manifest):
-        return None
-    # The checks sit inside the catch too, as a backstop: pack.target_problems
-    # never raises, and a target it missed must still not raise out of here.
-    try:
-        target = _pack_copy_target(run)
-        if not isinstance(target, dict) or pack.target_problems(target):
-            return None
-    except Exception:  # deliberate: it never raises, as the docstring says
-        return None
-    return target
+    return pack_state(run).target
 
 
 def run_output_types(run: RunPaths) -> frozenset[str]:
     """-> the output types of the run's target pack, or frozenset(). It never raises.
 
     Empty when run_pack_target is None: a run without a pack, or with a pack
-    copy that is not usable. Then no artifact binding is drivable, which is the
-    honest count, and check_world_model reports the cause against the binding.
+    that is not usable. Then no artifact binding is drivable, which is the
+    honest count. Without a pack, check_world_model reports the cause against
+    the binding. A pack that is not usable is named against the manifest or
+    00-pack/, and the checks that depend on its types are skipped
+    (_pack_types_unknown).
 
     Every consumer of the drivable rule that holds a RunPaths calls this once
     and passes the result on as `output_types`, so the seal, the checks, the
@@ -3492,13 +3566,12 @@ def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], Non
     of the run's pack: a type the pack does not have is a name nothing defines,
     and an input type is what the target reads, not what it writes.
 
-    Without a usable pack, an artifact binding gets one finding that says which
-    of two causes it is, and its types are not checked. A run whose manifest has
-    no `pack` field has no pack at all. A run with the field but no usable target
-    has a pack that check_pack reports against 00-pack/. run_pack_target gives
-    None in both cases, so the manifest's field is read here to tell them apart.
-    A malformed field gives no finding here: check_pack names it against the
-    manifest (_pack_record_problems).
+    By the run's pack_state. With no pack recorded (the manifest has no `pack`
+    field), an artifact binding gets one finding that says so, and its types are
+    not checked. With a pack that is not usable (a malformed record, a copy that
+    is not what the record says, or a target that is not usable), no binding
+    gets a finding: check_pack names the one cause against the manifest or
+    00-pack/, and a finding here would blame the world model for it.
     Nothing reads the pack unless a capability is artifact-bound, so a tool-only
     run gives the same findings as before.
 
@@ -3535,24 +3608,19 @@ def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], Non
     if not artifact_bound:
         return
 
-    manifest = _load(run.manifest)
-    has_pack = isinstance(manifest, dict) and "pack" in manifest
-    if has_pack and _pack_record_problems(manifest):
-        # The manifest's finding (check_pack). The bindings wait for a record
-        # that says which pack the run has.
+    state = pack_state(run)
+    if state.status == PACK_UNUSABLE:
+        # check_pack names the cause against the manifest or 00-pack/. The
+        # bindings wait for a pack whose types can be read.
         return
-    target = run_pack_target(run) if has_pack else None
+    target = state.target
     for i, capability in artifact_bound:
         if target is None:
-            cause = (
-                "the run's target pack is not usable (check-refs reports why against 00-pack/)"
-                if has_pack
-                else "the run has no target pack (the manifest has no pack field)"
-            )
             report(
                 f"/capabilities/{i}/binding",
-                f"capability {capability.get('id')} is bound to artifact types, but {cause}, "
-                "so nothing says which artifact types the target writes",
+                f"capability {capability.get('id')} is bound to artifact types, but the run "
+                "has no target pack (the manifest has no pack field), so nothing says which "
+                "artifact types the target writes",
             )
             continue
         outputs = pack.output_types(target)
@@ -5965,8 +6033,9 @@ def _check_artifact_instance(
     The file set is checked first and always: seed.json, task.json,
     reference_a.json and reference_b.json, and no expected.json. A missing seed
     is layer 1's finding, as it is for a tool instance. The rest needs the run's
-    target pack, so it is skipped when `target` is None: check_pack and
-    check_world_model already report a run whose pack is missing or not usable.
+    target pack, so it is skipped when `target` is None: check_world_model
+    reports a run with no pack, and check_pack (or check_readable) a run whose
+    pack is not usable (pack_state).
     A file that is not parseable JSON is check_readable's finding, and is skipped
     here; one that cannot be read at all still raises, for cli.py's exit 2. One
     that parses but nests too deep for the checks to walk is one finding on it.

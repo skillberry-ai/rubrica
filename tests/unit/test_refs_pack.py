@@ -19,7 +19,14 @@ from rubrica.cli import main
 from rubrica.intake import intake
 from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.paths import RunPaths
-from rubrica.refs import check_all, check_pack, run_pack_target
+from rubrica.refs import (
+    check_all,
+    check_coverage,
+    check_instances,
+    check_pack,
+    check_world_model,
+    run_pack_target,
+)
 from tests.artifact_graphs import TOY_PACK
 from tests.toy_artifact import build_toy_artifact_run, nest_deeply
 from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
@@ -87,6 +94,15 @@ def _no_pack_dir(run):
     return run.pack_dir, "no 00-pack"
 
 
+def _no_target_recorded_or_copied(run):
+    """Nothing else names this: no recorded file is missing and no entry is extra."""
+    manifest = read_json(run.manifest)
+    del manifest["pack"]["files"]["target.json"]
+    write_json(run.manifest, manifest)
+    run.pack_target.unlink()
+    return run.manifest, "records no target.json, and 00-pack/ has none"
+
+
 def _bad_role(run):
     _edit_copy_target(run, lambda t: t["artifact_types"]["summary"].update(role="middle"))
     return run.pack_target, "role 'middle'"
@@ -119,6 +135,7 @@ def _too_deep(run):
         _extra_file,
         _no_pack_field,
         _no_pack_dir,
+        _no_target_recorded_or_copied,
         _bad_role,
         _bad_single_valued_edges,
         _bad_contract,
@@ -396,3 +413,99 @@ def test_a_malformed_pack_field_is_one_finding_on_the_manifest(tmp_path, edit, p
     assert words in findings[0].message
     assert "absent" not in findings[0].message
     assert "no pack field" not in findings[0].message
+
+
+# -- a pack copy that is recorded but not usable -----------------------------------
+# The manifest records a pack, but 00-pack/ is not what it records, or its
+# target.json is not usable. Then no checker compares the run with the pack's
+# types: not the denominator, not the artifact bindings, not the matrix's
+# artifact cells, and not an instance's seed, task or references. The one place
+# the cause is named is 00-pack/. The full toy artifact run is used, so every
+# checker that reads the pack runs.
+
+
+def _rename_summary(target):
+    target["artifact_types"]["note"] = target["artifact_types"].pop("summary")
+
+
+def _planted_type_edit(run):
+    """target.json still passes its checks, but no longer has the bound type
+    `summary`, and the manifest's sha256 is not updated."""
+    target = read_json(run.pack_target)
+    _rename_summary(target)
+    write_json(run.pack_target, target)
+    return [(run.pack_target, "changed since intake")]
+
+
+def _planted_module_edit(run):
+    return [_edit_file(run)]
+
+
+def _planted_parse_failure(run):
+    run.pack_target.write_text("{", encoding="utf-8")
+    return [(run.pack_target, "malformed JSON")]
+
+
+def _missing_target(run):
+    run.pack_target.unlink()
+    return [(run.pack_target, "has no such file")]
+
+
+def _missing_module(run):
+    return [_delete_file(run)]
+
+
+def _extra_entry(run):
+    return [_extra_file(run)]
+
+
+def _failing_target_rehashed(run):
+    _bad_role(run)
+    return [(run.pack_target, "role 'middle'")]
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        _planted_type_edit,
+        _planted_module_edit,
+        _planted_parse_failure,
+        _missing_target,
+        _missing_module,
+        _extra_entry,
+        _failing_target_rehashed,
+    ],
+    ids=[
+        "edited-target",
+        "edited-module",
+        "target-does-not-parse",
+        "missing-target",
+        "missing-module",
+        "extra-file",
+        "target-fails-a-check",
+    ],
+)
+def test_a_pack_copy_that_is_not_usable_is_blamed_only_on_00_pack(tmp_path, defect):
+    """Measured before, with the edited, missing or failing target: a
+    capability_cells mismatch and a binding finding against 01-world-model.json,
+    "matrix scores undrivable cell" for each artifact cell against
+    03-coverage/latest.json, and, with the edited one, findings on the task and
+    references checked against the edited types. Each of the three parts is
+    called on its own too: check_all stops at a target.json that does not parse,
+    but each part still reads the pack."""
+    run = build_toy_artifact_run(tmp_path / "runs")
+    assert check_all(run) == [], "the baseline this case is measured against"
+
+    expected = defect(run)
+
+    findings = check_all(run)
+    assert [f.artifact for f in findings] == [path for path, _ in expected], [
+        f"{f.artifact}#{f.pointer}: {f.message}" for f in findings
+    ]
+    for finding, (_, words) in zip(findings, expected, strict=True):
+        assert words in finding.message
+        assert finding.artifact.is_relative_to(run.pack_dir)
+    assert run_pack_target(run) is None
+    assert check_world_model(run) == []
+    assert check_coverage(run) == []
+    assert check_instances(run) == []
