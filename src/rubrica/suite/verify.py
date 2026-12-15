@@ -246,15 +246,49 @@ def _contains(answer, value):
     return value.lower() in answer.lower()
 
 
+# A value shaped like a number: an optional sign, digits, and digit groups
+# joined by "." or "," ("3", "-40", "3.5", "1,300"). Only these get the
+# longer-number rule in _delimited; an id or a name keeps the plain
+# alphanumeric boundary it always had.
+_NUMBER_SHAPED = re.compile(r"[+-]?\d+(?:[.,]\d+)*")
+
+
+def _inside_longer_number(haystack, index, end, needle):
+    """Whether the match haystack[index:end] is part of a longer number.
+
+    "1,300" holds "300" and "3.5" holds "3" with only a "," or "." between them,
+    and neither is an alphanumeric, so the plain boundary test credited both. A
+    "." or "," counts as part of the number only with a digit on its far side,
+    which keeps a sentence-ending "the count is 3." and a list "3, 4 and 5"
+    delimited. A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a
+    letter or digit sits before it, as in the id "job-42" or the range "10-40".
+    """
+    before = haystack[index - 1] if index > 0 else ""
+    before2 = haystack[index - 2] if index > 1 else ""
+    after = haystack[end] if end < len(haystack) else ""
+    after2 = haystack[end + 1] if end + 1 < len(haystack) else ""
+    if before in ".," and before and before2.isdigit():
+        return True
+    if before in "-+" and before and needle[0].isdigit() and not before2.isalnum():
+        return True
+    return bool(after in ".," and after and after2.isdigit())
+
+
 def _delimited(answer, value):
-    """Whether `value` occurs in `answer` not flanked by an alphanumeric.
+    """Whether `value` occurs in `answer` as a whole token.
 
     This is what separates value_equals from answer_contains: an answer of
-    "job 13 failed" must not satisfy an asserted count of "3".
+    "job 13 failed" must not satisfy an asserted count of "3". A match flanked
+    by an alphanumeric is never delimited. A number-shaped value is also not
+    delimited inside a longer number: "1,300" does not satisfy "300", "3.5"
+    does not satisfy "3", "-40" does not satisfy "40", while "3.5", "-40" and
+    "1,300" each still satisfy themselves. rb-instantiate relies on this to rule
+    out a near-miss answer.
     """
     haystack, needle = answer.lower(), value.lower()
     if not needle:
         return False
+    numeric = _NUMBER_SHAPED.fullmatch(needle) is not None
     start = 0
     while True:
         index = haystack.find(needle, start)
@@ -263,7 +297,11 @@ def _delimited(answer, value):
         before = haystack[index - 1] if index > 0 else ""
         after_index = index + len(needle)
         after = haystack[after_index] if after_index < len(haystack) else ""
-        if not before.isalnum() and not after.isalnum():
+        if (
+            not before.isalnum()
+            and not after.isalnum()
+            and not (numeric and _inside_longer_number(haystack, index, after_index, needle))
+        ):
             return True
         start = index + 1
 

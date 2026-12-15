@@ -1076,6 +1076,12 @@ scenario's — the reachability gate cannot resolve a pointer into a sibling's
 seed); `tool_called` and `tool_not_called` instead require a `capability_id`
 and forbid `grounded_in`.
 
+`value_equals` is scored as a whole token, case-insensitively: a match next to a
+letter or digit does not count, and a number-shaped value does not count inside
+a longer number either, so "1,300" does not satisfy `300`, "3.5" does not
+satisfy `3` and "-40" does not satisfy `40`, while each of those values still
+satisfies itself. A sentence-ending "3." and a list "3, 4" still satisfy `3`.
+
 ## `verdict`
 
 - **Schema:** `src/rubrica/schema/verdict-0.1.json`

@@ -11,7 +11,10 @@ import json
 import pytest
 
 from rubrica.suite.verify import (
+    CONTRACT,
+    _delimited,
     call_matches,
+    main,
     parse_transcript,
     score_assertions,
     values_equal,
@@ -245,6 +248,78 @@ def test_value_equals_is_satisfied_at_a_punctuation_boundary():
 def test_value_equals_is_satisfied_at_the_end_of_the_answer():
     score, _ = score_assertions("the count was 3", [], [_assertion("value_equals", value="3")])
     assert score == 1.0
+
+
+# A wrong number that contains the right digits used to satisfy value_equals,
+# because ".", "," and "-" are not alphanumeric and so counted as boundaries.
+NEAR_MISSES = [
+    ("there were 1,300 failed jobs", "300"),
+    ("the rate was 3.5 per hour", "3"),
+    ("job 90420.7 failed", "90420"),
+    ("balance is -40", "40"),
+    ("version 2.0 released", "2"),
+]
+
+EXACT_MATCHES = [
+    ("the count is 3.", "3"),
+    ("3, 4 and 5", "3"),
+    ("job 3 failed", "3"),
+    ("the rate was 3.5", "3.5"),
+    ("balance is -40", "-40"),
+    ("there were 1,300 jobs", "1,300"),
+    # Ids and names keep the plain alphanumeric boundary.
+    ("job-42 failed", "42"),
+    ("the host is prod0.", "prod0"),
+    ("ran job-42.", "job-42"),
+]
+
+
+@pytest.mark.parametrize(("answer", "value"), NEAR_MISSES)
+def test_delimited_rejects_a_match_inside_a_longer_number(answer, value):
+    assert _delimited(answer, value) is False
+
+
+@pytest.mark.parametrize(("answer", "value"), EXACT_MATCHES)
+def test_delimited_accepts_a_whole_token(answer, value):
+    assert _delimited(answer, value) is True
+
+
+@pytest.mark.parametrize(
+    ("answer", "value"),
+    [("the rate was 13.5", "3.5"), ("rate 3.55", "3.5"), ("12,1,300", "1,300")],
+)
+def test_a_punctuated_value_does_not_match_inside_a_longer_number(answer, value):
+    assert _delimited(answer, value) is False
+
+
+def _verify_run(tmp_path, answer, value):
+    """Run the verifier entrypoint end to end over one value_equals assertion."""
+    contract = {
+        "contract": CONTRACT,
+        "scenario_id": "scn-001",
+        "completion": {"status": "ok", "nonempty_answer": True},
+        "assertions": [{"id": "a0", "kind": "value_equals", "value": value, "rationale": "r"}],
+        "trajectory": {"match": "subset", "operations": [{"tool": "t", "args": {}}]},
+        "weights": {"assertions": 0.8, "trajectory": 0.2},
+    }
+    (tmp_path / "expected.json").write_text(json.dumps(contract))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "transcript.jsonl").write_text(_transcript(_result(answer)))
+    out = tmp_path / "out"
+    argv = ["--expected", str(tmp_path / "expected.json"), "--agent-logs", str(logs)]
+    assert main([*argv, "--out", str(out)]) == 0
+    return json.loads((out / "reward.json").read_text())["assertions"]
+
+
+@pytest.mark.parametrize(("answer", "value"), NEAR_MISSES)
+def test_a_verify_run_scores_a_near_miss_zero(tmp_path, answer, value):
+    assert _verify_run(tmp_path, answer, value) == 0.0
+
+
+@pytest.mark.parametrize(("answer", "value"), EXACT_MATCHES)
+def test_a_verify_run_scores_the_exact_value_one(tmp_path, answer, value):
+    assert _verify_run(tmp_path, answer, value) == 1.0
 
 
 def test_tool_not_called_fails_when_the_call_was_made():
