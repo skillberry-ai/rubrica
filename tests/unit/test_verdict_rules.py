@@ -12,6 +12,8 @@ tool-only run reads as it did before.
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from rubrica import emit, refs, review, summary
@@ -22,6 +24,7 @@ from rubrica.validate import validate_artifact, validate_stage
 from tests.builders import minimal_rules_verdict, minimal_verdict
 from tests.toy import SIDS, build_toy_run, toy_verdict
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, toy_artifact_verdict
+from tests.unit.test_refs_artifact_scenarios import CELL_FETCH, FETCH
 
 
 def _schema_findings(tmp_path, payload) -> list[Finding]:
@@ -178,17 +181,34 @@ def _naming_an_undeclared_capability(run) -> None:
     write_json(run.scenarios, doc)
 
 
+def _mixing_binding_kinds(run) -> None:
+    """scn-plan names the toy's artifact-bound cap-plan and a tool-bound capability."""
+    world = read_json(run.world_model)
+    world["capabilities"].append(copy.deepcopy(FETCH))
+    world["denominator"]["capability_cells"] += 1
+    write_json(run.world_model, world)
+    doc = read_json(run.scenarios)
+    doc["scenarios"][0]["capability_refs"].append(dict(CELL_FETCH))
+    write_json(run.scenarios, doc)
+
+
 @pytest.mark.parametrize(
     "edit",
-    [_without_a_world_model, _naming_an_undeclared_capability],
-    ids=["no-world-model", "undeclared-capability"],
+    [_without_a_world_model, _naming_an_undeclared_capability, _mixing_binding_kinds],
+    ids=["no-world-model", "undeclared-capability", "mixed-binding-kinds"],
 )
 def test_the_unit_check_is_skipped_when_the_unit_cannot_be_known(tmp_path, edit):
     """With no world model, or a scenario that names a capability the world model
     does not declare, nothing tells whether the scenario counts rules. The unit
     check used to fall back to tool calls, and so blamed every good rules
     verdict, and no finding named the cause. Now it is skipped, and the count is
-    compared with the hop depth in its own unit: scn-plan claims hop depth 2."""
+    compared with the hop depth in its own unit: scn-plan claims hop depth 2.
+
+    A scenario that names capabilities of two binding kinds has no unit either:
+    check_scenarios reports it against 02-scenarios.json, and does not check its
+    unit against its goal's. Measured before: its rules verdict got "records
+    minimum_tool_calls_found, not minimum_rules_found", a finding no re-dispatch
+    of challenge could fix."""
     run = _artifact_run(tmp_path)
     edit(run)
     assert check_verdicts(run) == []

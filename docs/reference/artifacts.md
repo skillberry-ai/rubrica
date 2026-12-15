@@ -1230,7 +1230,12 @@ artifact scenario is one whose capabilities are all artifact-bound
 `reference_a.json` and `reference_b.json`. A tool scenario's instance holds
 `seed.json` and `expected.json`. `check-refs` reports each file in an instance
 that belongs to the other kind, and each of `task.json`, `reference_a.json` and
-`reference_b.json` that an artifact instance lacks. A missing `seed.json` or
+`reference_b.json` that an artifact instance lacks. A scenario whose binding
+kind cannot be known (one that mixes kinds, or names a capability the world
+model does not declare) is reported against `02-scenarios.json`, and its
+instance gets no file-set finding: which files it should hold is not known.
+Such an instance with a `task.json` gets no other check either. One without a
+`task.json` gets the tool checks, as before. A missing `seed.json` or
 `expected.json` is layer 1's finding, as before. Layer 1 skips the
 `expected.json` of a tool instance with a stray `task.json`, so
 `check_instances` gives that instance only its stray-file findings, and none on
@@ -1299,9 +1304,10 @@ read as a tool verdict, so its finding is that `minimum_tool_calls_found` is
 missing. `check-refs` reads the scenario's unit from the world model. A verdict
 whose count is in the other unit is one finding at that field, and that count
 is not compared with the hop depth. The unit cannot be known when no world
-model can be read, when the scenario is not in `02-scenarios.json`, or when it
-names a capability the world model does not declare. Then the verdict is not
-held to a unit, and its count is compared with the hop depth in its own unit.
+model can be read, when the scenario is not in `02-scenarios.json`, when it
+names a capability the world model does not declare, or when it names
+capabilities of two binding kinds. Then the verdict is not held to a unit, and
+its count is compared with the hop depth in its own unit.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the

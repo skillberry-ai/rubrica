@@ -18,6 +18,7 @@ finding.
 
 from __future__ import annotations
 
+import copy
 import os
 
 import pytest
@@ -27,7 +28,14 @@ from rubrica.calibrate import TASK_FILES, calibrate
 from rubrica.cli import main
 from rubrica.pack import load_pack
 from rubrica.paths import RunPaths
-from rubrica.refs import check_all, run_pack_target
+from rubrica.refs import (
+    check_all,
+    check_instances,
+    drivable_cells,
+    run_output_types,
+    run_pack_target,
+    scenario_binding_kind,
+)
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_stage
 from tests.builders import minimal_artifact_task, minimal_expected
@@ -38,6 +46,7 @@ from tests.toy_artifact import (
     nest_deeply,
     nest_reached_by,
 )
+from tests.unit.test_refs_artifact_scenarios import CELL_FETCH, FETCH
 from tests.unit.test_refs_states import SID, build_state
 
 _running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -435,3 +444,84 @@ def test_run_paths_name_the_artifact_instance_files(tmp_path):
         path.name for path in (run.reference_a(PLAN), run.reference_b(PLAN))
     )
     assert sorted(names) == sorted(TASK_FILES)
+
+
+# -- a scenario whose binding kind is not known -------------------------------------
+
+
+def _mixes_binding_kinds(world, plan):
+    world["capabilities"].append(copy.deepcopy(FETCH))
+    plan["capability_refs"].append(dict(CELL_FETCH))
+
+
+def _names_an_undeclared_capability(world, plan):
+    plan["capability_refs"].append({"capability_id": "cap-missing", "outcome_class_id": "oc-x"})
+
+
+@pytest.mark.parametrize(
+    "edit, pointer, words",
+    [
+        (
+            _mixes_binding_kinds,
+            "/scenarios/0/capability_refs",
+            "names capabilities of more than one binding kind",
+        ),
+        (
+            _names_an_undeclared_capability,
+            "/scenarios/0/capability_refs/1/capability_id",
+            "no such capability: cap-missing",
+        ),
+    ],
+    ids=["mixed-kinds", "undeclared-capability"],
+)
+def test_a_scenario_with_no_binding_kind_gets_no_finding_on_its_instance(
+    tmp_path, edit, pointer, words
+):
+    """scenario_binding_kind is None for a scenario that mixes binding kinds or
+    names a capability the world model does not declare. The defect is in
+    02-scenarios.json, and check_scenarios names it there. Measured before: the
+    instance took the tool branch, so its correct task.json, reference_a.json
+    and reference_b.json each got "belongs only in an artifact scenario's
+    instance", and a re-dispatch of instantiate could not fix them."""
+    run = _run(tmp_path)
+    world = read_json(run.world_model)
+    doc = read_json(run.scenarios)
+    plan = doc["scenarios"][0]
+    assert plan["id"] == PLAN
+    edit(world, plan)
+    # Kept true, so the edit gives no denominator finding.
+    world["denominator"]["capability_cells"] = len(
+        drivable_cells(world, output_types=run_output_types(run))
+    )
+    write_json(run.world_model, world)
+    write_json(run.scenarios, doc)
+    assert scenario_binding_kind(world, plan) is None
+
+    findings = check_all(run)
+
+    on_scenarios = [(f.pointer, f.message) for f in findings if f.artifact == run.scenarios]
+    assert [p for p, _ in on_scenarios] == [pointer], on_scenarios
+    assert words in on_scenarios[0][1]
+    instance = run.instance_dir(PLAN)
+    on_instance = [f for f in findings if instance in (f.artifact, *f.artifact.parents)]
+    assert on_instance == [], _rows(on_instance)
+
+
+def test_a_tool_scenario_on_an_unbound_capability_keeps_its_file_set_finding(tmp_path):
+    """A scenario that names an unbound capability has no binding kind either, but
+    check_scenarios does not report it: an unbound capability is known not to be
+    artifact-bound, and a tool run's scenario may name one. So its instance is a
+    tool instance, and a stray task.json there is still a finding."""
+    run = build_toy_run(tmp_path / "runs", upto="instantiate")
+    world = read_json(run.world_model)
+    del world["capabilities"][0]["binding"]
+    write_json(run.world_model, world)
+    scenario = next(s for s in read_json(run.scenarios)["scenarios"] if s["id"] == "scn-open")
+    assert scenario["capability_refs"][0]["capability_id"] == world["capabilities"][0]["id"]
+    assert scenario_binding_kind(world, scenario) is None
+    write_json(run.artifact_task("scn-open"), minimal_artifact_task())
+
+    findings = check_instances(run)
+
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.artifact_task("scn-open"), "")]
+    assert "task.json belongs only in an artifact scenario's" in findings[0].message
