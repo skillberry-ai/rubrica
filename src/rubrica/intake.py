@@ -428,9 +428,21 @@ def copy_pack(pack: Path, run: RunPaths) -> dict:
     file, with no error, and a FIFO or a directory raised shutil's own OSError,
     not a PackError.
     """
+    return _write_pack(_read_pack(pack), run)
+
+
+def _read_pack(pack: Path) -> dict[str, bytes]:
+    """-> {name: bytes} for each pack file at `pack`, checked, or a PackError.
+
+    The read half of copy_pack. intake() calls it before it mints the run, so
+    a pack file that cannot be read mints nothing.
+    """
     pack = Path(pack)
-    names = _pack_files(pack)
-    contents = {name: read_pack_file(pack / name) for name in names}
+    return {name: read_pack_file(pack / name) for name in _pack_files(pack)}
+
+
+def _write_pack(contents: dict[str, bytes], run: RunPaths) -> dict:
+    """Write the bytes _read_pack read into run.pack_dir -> the manifest's pack field."""
     run.pack_dir.mkdir()
     files = {}
     for name, data in contents.items():
@@ -776,8 +788,9 @@ def intake(
     called, exactly where it ran before the split: a bad --target-name or
     --max-rounds must mint nothing, not a run directory with no manifest.
 
-    `pack`, when given, is a target pack's directory. It is checked before the
-    run is minted too, and then copied into the run as 00-pack/.
+    `pack`, when given, is a target pack's directory. It is checked and read
+    before the run is minted too, and the bytes read are then written into the
+    run as 00-pack/.
     """
     if not inputs:
         raise UsageError("intake needs at least one input artifact")
@@ -825,10 +838,12 @@ def intake(
     if collisions:
         raise UsageError("intake refused: " + "; ".join(_collision_message(*c) for c in collisions))
     # The pack is the person's input too, so a refused one is a PackError (exit
-    # 2) that mints nothing. copy_pack checks it again as it copies it.
-    if pack is not None:
-        pack = Path(pack)
-        _pack_files(pack)
+    # 2) that mints nothing. Its bytes are read here, before mint_run, and the
+    # copy below writes these bytes. So a file that changes after the check,
+    # for example one that becomes unreadable or stops being a regular file, is
+    # refused here as well. Read after mint_run, as it was, such a file left a
+    # run with 00-inputs/ filled and no manifest.
+    pack_contents = _read_pack(pack) if pack is not None else None
 
     run, stamp = mint_run(runs_dir, now=now)
     run.inputs_dir.mkdir(parents=True)
@@ -855,7 +870,7 @@ def intake(
         max_rounds=max_rounds,
         max_scenarios=max_scenarios,
         created=stamp,
-        pack=copy_pack(pack, run) if pack is not None else None,
+        pack=_write_pack(pack_contents, run) if pack_contents is not None else None,
     )
     return run
 

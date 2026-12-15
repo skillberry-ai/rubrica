@@ -172,6 +172,35 @@ def test_intake_refuses_a_pack_file_that_is_not_a_regular_file(tmp_path, capsys,
 
 
 @pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+def test_intake_mints_no_run_when_the_copy_cannot_read_a_pack_file(
+    tmp_path, monkeypatch, capsys, name
+):
+    """On --input: a pack file can change after the check, and then the copy's
+    own read refuses it. Here that read raises PackError for one file. Then it
+    is exit 2, and the runs directory holds no new entry. Measured before: exit
+    2, and the runs directory held a run with 00-inputs/ filled and no
+    manifest, since the copy ran after the run was minted and nothing removed
+    it."""
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    real_read = intake.read_pack_file
+
+    def read_or_refuse(path):
+        if path.name == name:
+            raise PackError(f"{path} stopped being a regular file")
+        return real_read(path)
+
+    monkeypatch.setattr(intake, "read_pack_file", read_or_refuse)
+    code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(TOY_PACK)))
+
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert captured.err == f"error: {TOY_PACK / name} stopped being a regular file\n"
+    assert list(runs_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
 @pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
 def test_intake_run_refuses_a_pack_file_that_is_not_a_regular_file(tmp_path, capsys, make, name):
     """On --run: exit 2 by name, and the run is left as it was. A FIFO is never waited on."""

@@ -153,7 +153,8 @@ left as it was. A run that already holds a `00-pack/` is exit 2 on
 `--run --pack` too, and the directory is left alone. Intake reads each pack file
 as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
 no process writes to cannot hang the command. A file that stops being a regular
-file after the check is refused too, by the copy's own read.
+file after the check is refused too, by the copy's own read. On `--input` that
+read comes before the run is minted, so then too nothing is minted.
 
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
