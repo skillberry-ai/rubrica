@@ -2342,8 +2342,10 @@ class PackState:
       does not parse, or check_documents' for a manifest that is not an object.
 
     One notion for every reader: when the pack is not usable, no checker
-    compares the run with the pack's types, and the seal, the loop and the
-    reports count no artifact cell as drivable (run_output_types).
+    compares the run with the pack's types; the seals and the loop refuse,
+    exit 2, when a capability is artifact-bound (refuse_an_unusable_pack); and
+    the reports say that the pack is not usable and count no artifact capability
+    (pack_not_usable).
     """
 
     status: str
@@ -2637,10 +2639,55 @@ def run_output_types(run: RunPaths) -> frozenset[str]:
 
     Every consumer of the drivable rule that holds a RunPaths calls this once
     and passes the result on as `output_types`, so the seal, the checks, the
-    loop and the reports cannot disagree about which artifact cells count.
+    loop and the reports cannot disagree about which artifact cells count. The
+    seals and the loop refuse a pack that is not usable first, and the reports
+    say so (pack_not_usable), so none of them uses the empty set in silence.
     """
     target = run_pack_target(run)
     return frozenset() if target is None else pack.output_types(target)
+
+
+def pack_not_usable(run: RunPaths, world: Any) -> list[str]:
+    """-> the ids of `world`'s artifact-bound capabilities when the run's pack is
+    not usable (PACK_UNUSABLE), in document order, else []. It never raises.
+
+    For the readers of run_output_types that are not checks: the seals, the loop
+    and the reports. With a pack that is not usable, run_output_types is empty,
+    so each would count no artifact cell as drivable, and say nothing about why.
+    A writer refuses (refuse_an_unusable_pack), and a report says so and counts
+    no artifact capability. Keyed on an artifact-bound capability, so a tool-only
+    run is never affected. `world` may be anything a hand-edit left.
+    """
+    ids: list[str] = []
+    if not isinstance(world, dict):
+        return ids
+    for cap in dict_members(world.get("capabilities")):
+        cap_id = cap.get("id")
+        if isinstance(cap_id, str) and binding_kind(cap) == "artifact" and cap_id not in ids:
+            ids.append(cap_id)
+    if not ids or pack_state(run).status != PACK_UNUSABLE:
+        return []
+    return ids
+
+
+def refuse_an_unusable_pack(run: RunPaths, world: Any, *, writer: str) -> None:
+    """Raise UsageError when the run's pack is not usable and a capability is artifact-bound.
+
+    For a writer that counts artifact cells (reconcile-seal, propose-batches,
+    score-seal), called before it writes anything. Without it each counted no
+    artifact cell as drivable and wrote a count, a worklist or a matrix that is
+    wrong once the pack is repaired, with nothing to say why. Exit 2 and not a
+    finding: the cause is the pack, which no re-dispatch of a stage repairs, and
+    check-refs names it against the manifest or 00-pack/.
+    """
+    ids = pack_not_usable(run, world)
+    if ids:
+        raise UsageError(
+            f"{run.pack_dir}: the run's target pack is not usable, so {writer} cannot tell "
+            f"whether the cells of artifact-bound capability {_and_join(ids)} are drivable, "
+            f"and writes nothing; `rubrica check-refs --run {run.root}` names why, against "
+            "the manifest or 00-pack/"
+        )
 
 
 def check_partials(run: RunPaths) -> list[Finding]:

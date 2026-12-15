@@ -2715,7 +2715,9 @@ absent) follows the rule this entry describes. An artifact binding is drivable w
 its `artifact_types` is not empty and every type in it is an output type of the
 run's target pack — a type with the role `output`, or with no role, in the run's
 copy `00-pack/target.json`. An input type, a type the pack does not have, or a run
-with no usable pack makes it not drivable. A system binding names an endpoint or a
+with no usable pack makes it not drivable; with a pack that is not usable,
+`reconcile-seal`, `propose-batches` and `score-seal` refuse (exit 2) rather than
+count it so. A system binding names an endpoint or a
 function the agent cannot call, so it is never drivable. The pack's output types
 come from `refs.run_output_types`. Each consumer above that holds a run calls it
 once and passes the result on as `output_types`; the ones that hold only a world

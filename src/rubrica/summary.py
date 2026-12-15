@@ -45,7 +45,14 @@ from rubrica.artifacts import is_temp_name
 # reason: gate 1's excluded block and gate 2 already read it from `brief`, and a
 # third copy of the rule is how this page and the gate would come to disagree
 # about which capabilities an agent can drive.
-from rubrica.brief import _dicts, _mapping, _quietly, _strings, drivability_counts
+from rubrica.brief import (
+    PACK_NOT_USABLE_LINE,
+    _dicts,
+    _mapping,
+    _quietly,
+    _strings,
+    drivability_counts,
+)
 
 # The one sort in this module that is not local to it. `dispositions` lists the
 # admits in the order `admit_from_triage` will materialise them, and that order is
@@ -61,7 +68,7 @@ from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
 # above. `minimum_found` and `minimum_found_unit` are check_verdicts' own reading
 # of a verdict's count, for the same reason: the page and the gate must agree on
 # which count a verdict has.
-from rubrica.refs import minimum_found, minimum_found_unit, run_output_types
+from rubrica.refs import minimum_found, minimum_found_unit, pack_not_usable, run_output_types
 
 # The implied suite size, composed rather than recomputed for `claim_utilisation`'s
 # reason: `gate-brief` reports this same number at gates 1 and 2, and a second
@@ -1141,6 +1148,9 @@ class Coverage:
     # not be counted -- the page says "not computed" rather than printing three
     # zeros, which would read as a world model that declares nothing.
     drivability: list[tuple[str, int, int]] | None = None
+    # brief.PACK_NOT_USABLE_LINE when the run's target pack is not usable and a
+    # capability is artifact-bound, so `drivability` counts none of them; "" else.
+    drivability_note: str = ""
 
 
 def _round_row(doc: dict) -> RoundRow:
@@ -1278,8 +1288,9 @@ def coverage(run: RunPaths) -> Coverage | Marker:
     except Exception:  # deliberate: the non-numeric ceiling measured in the docstring
         implied = None
     world = _quietly(run.world_model)
+    uncounted = bool(pack_not_usable(run, world))
     drivability = (
-        drivability_counts(world, output_types=run_output_types(run))
+        drivability_counts(world, output_types=run_output_types(run), uncounted=uncounted)
         if isinstance(world, dict)
         else None
     )
@@ -1295,6 +1306,7 @@ def coverage(run: RunPaths) -> Coverage | Marker:
         holes=holes,
         implied=implied,
         drivability=drivability,
+        drivability_note=PACK_NOT_USABLE_LINE if uncounted and drivability is not None else "",
     )
 
 

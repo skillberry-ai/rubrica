@@ -416,22 +416,30 @@ usable when the field is well formed, `00-pack/` holds each file it records
 with the sha256 it records and no other entry, and the copy's `target.json`
 parses and passes the checks `intake` makes. Any finding above, or a
 `target.json` that does not parse, makes it not usable. So does a `00-pack/`
-in a run whose manifest has no `pack` field: nothing records which pack it
-is. Then `check-refs`
-compares nothing in the run with the pack's types: not the denominator, not
-the artifact bindings, not the coverage matrix's artifact cells, and not an
-artifact instance's seed, task or references. The finding on the manifest or on
-`00-pack/` is the one line, so a repair goes to the pack and not to the world
-model or the coverage file. The seal, the loop and the reports read the same
-state, so with a pack that is not usable they count no artifact cell as
-drivable. A file in `00-pack/` that cannot be read, or that is not a regular file (a FIFO, a
-directory or a device), is exit 2, naming the file: `target.json`, or a file
-the field records. That is exit 2 as for any file of the run that cannot be
-read, since no re-dispatch makes it readable. `check_pack` and
-`refs.run_pack_target` read these files with
-`pack.read_pack_file`, as `calibrate` reads a pack, so a FIFO that no process
-writes to cannot hang `check-refs`, and `run_pack_target` gives `None` for such
-a `target.json` without waiting on it.
+in a run whose manifest has no `pack` field: nothing records which pack it is.
+Then `check-refs` compares nothing in the run with the pack's types: not the
+denominator, not the artifact bindings, not the coverage matrix's artifact
+cells, and not an artifact instance's seed, task or references. The finding on
+the manifest or on `00-pack/` is the one line, so a repair goes to the pack and
+not to the world model or the coverage file.
+
+The seals, the loop and the reports read the same state, and none of them
+counts an artifact cell in silence while the pack is not usable. When a
+capability is artifact-bound, `reconcile-seal`, `propose-batches` and
+`score-seal` refuse with exit 2 and write nothing, naming `00-pack/` and
+pointing to `check-refs` for the cause. Gate 1, gate 2 and `run-summary` count
+no artifact-bound capability, and print one line that says the pack is not
+usable, in place of calling those capabilities off-pack. A tool-only run is not
+affected.
+
+A file in `00-pack/` that cannot be read, or that is not a regular file (a
+FIFO, a directory or a device), is exit 2, naming the file: `target.json`, or a
+file the field records. That is exit 2 as for any file of the run that cannot
+be read, since no re-dispatch makes it readable. `check_pack` and
+`refs.run_pack_target` read these files with `pack.read_pack_file`, as
+`calibrate` reads a pack, so a FIFO that no process writes to cannot hang
+`check-refs`, and `run_pack_target` gives `None` for such a `target.json`
+without waiting on it.
 
 ## `claims`
 

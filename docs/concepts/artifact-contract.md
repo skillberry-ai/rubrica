@@ -266,8 +266,11 @@ capability into a tool call. When the world model carries a `services` list
 `services[].tools[]`. A world model with no `services` key keeps the older
 rule, any `binding.tool`. An artifact binding is drivable when every type in its
 `artifact_types` is an output type of the run's target pack,
-`00-pack/target.json`. A run with no usable pack has no output types, so none
-of its artifact bindings is drivable. A system binding is never drivable. A cell
+`00-pack/target.json`. A run with no pack has no output types, so none of its
+artifact bindings is drivable. A run whose pack is not usable has none either,
+and the seals, the loop and the reports do not count its artifact cells in
+silence: the seals and the loop refuse, and the reports say so. A system
+binding is never drivable. A cell
 on a capability with no binding, bound to something that is not an agent tool
 (an HTTP route, a function), bound to a type that the pack does not write, or
 with a system binding, is a scoring target that the agent cannot drive. So

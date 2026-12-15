@@ -619,7 +619,12 @@ direction of that comparison sees anything. The seal is the only place a duplica
 outcomes record is ever caught.
 
 Exits 0 clean, 1 with one finding per line on stdout, or 2 if the run directory
-itself cannot be read. A missing **singleton** partial is a repairable stage defect
+itself cannot be read. It is exit 2 too, and writes nothing, when the run's
+target pack is not usable (the cases `check-refs` lists under the manifest's
+`pack` field) and a capability is artifact-bound: the seal cannot count that
+capability's cells, and a count of 0 would be wrong once the pack is repaired.
+The one line on stderr names `00-pack/` and says that `rubrica check-refs`
+names why. A missing **singleton** partial is a repairable stage defect
 and so is a 1, naming that partial; several missing ones are listed with the
 earliest pass first, the one a repair should start from. An absent
 `01-contradictions/` directory is *not* reported here — it assembles to an empty
@@ -709,7 +714,11 @@ finding there would send the orchestrator to repair a propose member that has
 nothing wrong with it and no batch to read. It reports no findings at all, so it
 never exits 1: an unreadable or malformed `01-world-model.json`, `manifest.json`,
 `02-scenarios.json` or `03-coverage/latest.json`, and a budget below one scenario,
-are all exit 2. A hole whose `ref` or `reason` is missing, or is not a non-empty
+are all exit 2. So is a run whose target pack is not usable when a capability is
+artifact-bound, on either round: whether that capability's cells are drivable
+cannot be told, and leaving them out would shrink the worklist in silence. The
+one line on stderr names `00-pack/` and says that `rubrica check-refs` names
+why, and nothing is written. A hole whose `ref` or `reason` is missing, or is not a non-empty
 string, is refused rather than skipped — the empty string is refused too, and it
 *is* a string — because a skipped hole shrinks the worklist in
 silence — and a worklist that empties that way is indistinguishable from the
@@ -797,7 +806,8 @@ binding kind (`refs.binding_is_drivable`). A tool binding is drivable when it
 declares a `binding.tool`, and, when the world model carries `services`, one that
 names a tool there exactly. An artifact binding is drivable when every type it
 names is an output type of the run's target pack, `00-pack/target.json`; a run
-with no usable pack has none. A system binding is never drivable. For every
+with no pack has none, and a run whose pack is not usable is refused (below). A
+system binding is never drivable. For every
 other declared cell this command writes a computed `unreachable` hole. Its
 justification gives the cause. Either the capability declares no
 `binding.tool` and `emit` cannot turn it into a tool call, or the binding names
@@ -841,6 +851,12 @@ cases — including no `latest.json` — for the reason `propose-seal` writes no
 Those last three overlap `check-refs`' own coverage check deliberately: that check
 reports after the fact over any coverage document, including one this command
 never composed.
+
+A run whose target pack is not usable when a capability is artifact-bound is
+exit 2, and nothing is written: without the pack's output types the matrix would
+score no artifact cell and give each one an `unreachable` hole, which is wrong
+once the pack is repaired. The one line on stderr names `00-pack/` and says that
+`rubrica check-refs` names why.
 
 The verdict is copied, never computed here: `continue`, `converged`,
 `halted_no_progress` and `halted_round_cap` are `rb-score`'s ruling, and only the
@@ -1073,7 +1089,13 @@ capability is in them: drivable (bound to a target-pack output type), bound to
 an artifact type that is not a target-pack output type, and system. So a
 tool-only run prints the same rows as before the other kinds existed. It uses
 the same rule as gate 1's excluded-capability block and the coverage
-denominator, so the three cannot disagree. A world model
+denominator, so the three cannot disagree. When the run's target pack is not
+usable, no artifact-bound capability is in any class: gate 1's excluded block
+and gate 2's drivability block each print one line in their place ("the run's
+target pack is not usable (check-refs names why, against the manifest or
+00-pack/), so no artifact capability is counted"), and gate 1 gives no action on
+`01-world-model.json` for them. `run-summary` says the same under its
+drivability table. A world model
 that is missing, not JSON, or unreadable prints "not computed" in place of the
 numbers, and the brief still exits 0.
 

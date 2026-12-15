@@ -52,6 +52,7 @@ from rubrica.refs import (
     binding_kind,
     drivable_cells,
     goal_hop_unit,
+    refuse_an_unusable_pack,
     run_output_types,
     scenario_hop_unit,
 )
@@ -269,6 +270,9 @@ def closable_holes(run: RunPaths) -> list[str]:
     # document exists beside it, and the silent-zero-cells failure _declared_cells
     # documents is worth the same door on every round, not only the first.
     declared = _declared_cells(run, world)
+    # Before the pack's output types are read: with a pack that is not usable,
+    # every artifact cell would drop out of the worklist in silence.
+    refuse_an_unusable_pack(run, world, writer="propose-batches")
     drivable = drivable_cells(world, output_types=run_output_types(run))
     if not run.coverage_latest.exists():
         refs: list[str] = [
@@ -1373,7 +1377,9 @@ def seal_score(run: RunPaths, *, round_n: int) -> tuple[Path | None, list[Findin
         sealed = _object_or_refuse(run.scenarios, read_json(run.scenarios), ("scenarios",))
         scenarios = _rows_with_string_id(run.scenarios, "scenarios", sealed["scenarios"])
     # Once, and passed to both the matrix and the injected holes below, so the
-    # two cannot disagree about which artifact cells are drivable.
+    # two cannot disagree about which artifact cells are drivable. With a pack
+    # that is not usable it would be empty, so the refusal comes first.
+    refuse_an_unusable_pack(run, world, writer="score-seal")
     output_types = run_output_types(run)
     cap = capability_matrix(world, scenarios, output_types=output_types)
     goals = goal_matrix(world, scenarios)

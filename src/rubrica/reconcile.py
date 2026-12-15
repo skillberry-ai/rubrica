@@ -57,7 +57,7 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.parts import read_checked
 from rubrica.paths import RunPaths, list_json
-from rubrica.refs import drivable_cells, run_output_types
+from rubrica.refs import drivable_cells, refuse_an_unusable_pack, run_output_types
 
 # (RunPaths attribute, the payload keys inside that partial) in the order the
 # passes run, so a run missing several partials names the earliest pass first --
@@ -245,6 +245,9 @@ def seal(run: RunPaths, *, denominator_version: int = 1) -> tuple[Path | None, l
 
     if findings:
         return None, findings
+    # Before the denominator below counts the artifact cells with the pack's
+    # output types, and before anything is written.
+    refuse_an_unusable_pack(run, {"capabilities": capabilities}, writer="reconcile-seal")
 
     world = {
         "schema_version": "0.1",

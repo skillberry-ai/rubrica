@@ -343,8 +343,9 @@ def _unreadable(run: RunPaths) -> None:
     ids=lambda spoil: spoil.__name__.lstrip("_").replace("_", "-"),
 )
 def test_run_output_types_is_empty_for_a_malformed_pack_target(tmp_path, spoil):
-    """No usable pack, no output types: an artifact binding is then off-pack in
-    every consumer, and nothing raises. check-refs reports the pack itself."""
+    """No usable pack, no output types, and nothing raises. check-refs reports the
+    pack itself. The brief and the summary do not call the capability off-pack:
+    they say that the pack is not usable, and count no artifact capability."""
     if spoil is _unreadable and os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
     run = build_toy_artifact_run(tmp_path, upto="score-seal")
@@ -352,9 +353,13 @@ def test_run_output_types_is_empty_for_a_malformed_pack_target(tmp_path, spoil):
     spoil(run)
     try:
         assert refs.run_output_types(run) == frozenset()
-        # The brief counts the capability as off-pack, and says so.
-        assert f"  {brief.OFF_PACK}: 1 capability, 2 cells" in brief.gate_brief(run, 2)
-        assert (brief.OFF_PACK, 1, 2) in summary.coverage(run).drivability
+        assert refs.pack_state(run).status == refs.PACK_UNUSABLE
+        text = brief.gate_brief(run, 2)
+        assert brief.OFF_PACK not in text
+        assert f"  {brief.PACK_NOT_USABLE_LINE}" in text
+        got = summary.coverage(run)
+        assert brief.OFF_PACK not in [klass for klass, _, _ in got.drivability]
+        assert got.drivability_note == brief.PACK_NOT_USABLE_LINE
     finally:
         if run.pack_target.exists():
             run.pack_target.chmod(0o644)
@@ -479,6 +484,183 @@ def test_tool_only_run_prints_only_the_three_old_classes(tmp_path):
         for text in texts:
             assert new not in text
     assert brief.DRIVABLE_CLASSES == (brief.DRIVABLE, brief.ARTIFACT)
+
+
+# -- a pack that is not usable -----------------------------------------
+# One comment line added to a module of 00-pack/ after intake, as the review's
+# probe did. target.json is not touched, so the pack's types are the same, but
+# the copy is not what intake recorded, so the pack is not usable. Measured
+# before: reconcile-seal wrote capability_cells 0 (2 with the pack intact),
+# score-seal wrote a matrix with no cell and two unreachable holes ("bound to
+# artifact types the target pack does not write as output") and the verdict
+# converged, gate 1 printed "NOTHING IS DRIVABLE" and "Acting on this means
+# editing 01-world-model.json", and gate 2 and the run summary called cap-plan
+# off-pack.
+def _edit_a_module(run: RunPaths) -> None:
+    path = run.pack_dir / "render_echo.py"
+    path.write_text(path.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+
+
+def _assert_refused(capsys, code: int, run: RunPaths) -> None:
+    captured = capsys.readouterr()
+    assert code == 2, captured.out + captured.err
+    assert captured.out == ""
+    assert captured.err.startswith(f"error: {run.pack_dir}: the run's target pack is not usable")
+    assert "cap-plan" in captured.err
+    assert f"rubrica check-refs --run {run.root}" in captured.err
+    assert captured.err.count("\n") == 1, captured.err
+
+
+def test_reconcile_seal_refuses_an_artifact_run_whose_pack_is_not_usable(tmp_path, capsys):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="reconcile-seal")
+    run.world_model.unlink()
+    _edit_a_module(run)
+
+    code = cli.main(["reconcile-seal", "--run", str(run.root)])
+
+    _assert_refused(capsys, code, run)
+    assert not run.world_model.exists()
+
+
+@pytest.mark.parametrize(
+    "upto, round_n", [("reconcile-seal", 1), ("score-seal", 2)], ids=["round-1", "round-2"]
+)
+def test_propose_batches_refuses_an_artifact_run_whose_pack_is_not_usable(
+    tmp_path, capsys, upto, round_n
+):
+    """Round 1 lists the drivable cells from the world model, and round 2 takes
+    the coverage document's holes less the undrivable cells: both read the pack."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto=upto)
+    _edit_a_module(run)
+
+    code = cli.main(["propose-batches", "--run", str(run.root), "--round", str(round_n)])
+
+    _assert_refused(capsys, code, run)
+    assert not run.batches(round_n).exists()
+
+
+def test_score_seal_refuses_an_artifact_run_whose_pack_is_not_usable(tmp_path, capsys):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="score")
+    sealed, findings = rounds.seal_scenarios(run)
+    assert not findings
+    _edit_a_module(run)
+
+    code = cli.main(["score-seal", "--run", str(run.root), "--round", "1"])
+
+    _assert_refused(capsys, code, run)
+    assert not run.coverage_round(1).exists()
+    assert not run.coverage_latest.exists()
+
+
+_WORLD_MODEL_ACTION = "Acting on this means editing 01-world-model.json"
+
+
+def test_gate_1_says_the_pack_is_not_usable_and_gives_no_world_model_action(tmp_path):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="reconcile-seal")
+    _edit_a_module(run)
+
+    text = brief.gate_brief(run, 1)
+
+    assert _section(text, brief.EXCLUDED_HEADER) == [f"  {brief.PACK_NOT_USABLE_LINE}"]
+    assert brief.OFF_PACK not in text
+    assert "NOTHING IS DRIVABLE" not in text
+    assert "not every one is an output type" not in text
+    assert _WORLD_MODEL_ACTION not in text
+
+
+def test_gate_1_still_reports_a_tool_capability_beside_them(tmp_path):
+    """Only the artifact-bound capabilities are left out. An unbound capability
+    beside them is excluded with its own action, as on a tool run."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="reconcile-seal")
+    world = _world(run)
+    world["capabilities"].append(
+        {
+            "id": "cap-fetch",
+            "operation": "planner.fetch",
+            "params": [],
+            "outcome_classes": [{"id": "oc-fetch-ok", "kind": "success", "claims": []}],
+            "claims": [],
+            "confidence": "high",
+        }
+    )
+    write_json(run.world_model, world)
+    _edit_a_module(run)
+
+    block = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER)
+
+    assert block[0] == f"  {brief.PACK_NOT_USABLE_LINE}"
+    assert "  *** NOTHING IS DRIVABLE: 0 of 1 capabilities declare binding.tool. ***" in block
+    assert "  0 of 1 capability x outcome-class cells count toward the denominator" in block
+    assert any(line.startswith("  cap-fetch  1 cell") for line in block)
+    assert not any("cap-plan" in line for line in block)
+    assert any(line.startswith(f"  {_WORLD_MODEL_ACTION}: add binding.tool") for line in block)
+
+
+def test_gate_2_says_the_pack_is_not_usable_and_counts_no_artifact_capability(tmp_path):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="score-seal")
+    _edit_a_module(run)
+
+    text = brief.gate_brief(run, 2)
+
+    assert _section(text, "Drivability (from 01-world-model.json)") == [
+        f"  {brief.DRIVABLE}: 0 capabilities, 0 cells",
+        f"  {brief.OFF_TOOL}: 0 capabilities, 0 cells",
+        f"  {brief.UNBOUND}: 0 capabilities, 0 cells",
+        f"  {brief.PACK_NOT_USABLE_LINE}",
+    ]
+    assert brief.OFF_PACK not in text
+    assert _WORLD_MODEL_ACTION not in text
+
+
+def test_the_run_summary_says_the_pack_is_not_usable_and_counts_no_artifact_capability(tmp_path):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="score-seal")
+    _edit_a_module(run)
+
+    got = summary.coverage(run)
+    page = summary.run_summary(run)
+
+    assert got.drivability == [
+        (brief.DRIVABLE, 0, 0),
+        (brief.OFF_TOOL, 0, 0),
+        (brief.UNBOUND, 0, 0),
+    ]
+    assert got.drivability_note == brief.PACK_NOT_USABLE_LINE
+    assert "The run&#x27;s target pack is not usable (check-refs names why" in page
+    assert brief.OFF_PACK not in page
+    assert _WORLD_MODEL_ACTION not in page
+
+
+def test_a_tool_only_run_with_a_pack_that_is_not_usable_is_unchanged(tmp_path):
+    """Each change is keyed on an artifact-bound capability. A tool run with a
+    00-pack/ that no manifest field records has a pack that is not usable, and
+    its briefs, its summary, its worklist and its seals are as they were."""
+    run = build_toy_run(tmp_path / "runs", upto="score")
+    sealed, findings = rounds.seal_scenarios(run)
+    assert not findings
+
+    def surfaces():
+        return (
+            brief.gate_brief(run, 1),
+            brief.gate_brief(run, 2),
+            summary.run_summary(run),
+            rounds.closable_holes(run),
+        )
+
+    def seals():
+        run.coverage_round(1).unlink(missing_ok=True)
+        run.coverage_latest.unlink(missing_ok=True)
+        assert reconcile.seal(run) == (run.world_model, [])
+        assert rounds.seal_score(run, round_n=1) == (run.coverage_round(1), [])
+        return run.world_model.read_bytes(), run.coverage_round(1).read_bytes()
+
+    sealed_before = seals()
+    before = surfaces()
+    run.pack_dir.mkdir()
+    (run.pack_dir / "target.json").write_text("{}", encoding="utf-8")
+    assert refs.pack_state(run).status == refs.PACK_UNUSABLE
+
+    assert surfaces() == before
+    assert seals() == sealed_before
 
 
 # -- emit ---------------------------------------------------------------

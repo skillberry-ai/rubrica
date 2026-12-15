@@ -996,6 +996,9 @@ def _coverage(run: RunPaths):
             f"can be exercised by an agent; the other {'two ' if others == 2 else ''}"
             "classes are cells the suite cannot reach.</p>"
         )
+        if got.drivability_note:
+            note = got.drivability_note
+            parts.append(f'<p class="note">{esc(note[:1].upper() + note[1:])}.</p>')
     else:
         parts.append('<p class="absent">Drivability not computed: no readable world model.</p>')
     parts.append(f"<h3>Capability matrix ({esc(len(got.cells))} cells)</h3>")

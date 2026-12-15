@@ -179,6 +179,7 @@ from rubrica.refs import (
     binding_kind,
     drivable_cells,
     narrowed_cells,
+    pack_not_usable,
     run_output_types,
     service_tool_names,
 )
@@ -394,6 +395,15 @@ DRIVABILITY_CLASSES: tuple[str, ...] = (DRIVABLE, ARTIFACT, OFF_TOOL, OFF_PACK, 
 DRIVABLE_CLASSES: tuple[str, ...] = (DRIVABLE, ARTIFACT)
 # The classes a tool-only run has, which every surface prints even at zero.
 _TOOL_CLASSES: tuple[str, ...] = (DRIVABLE, OFF_TOOL, UNBOUND)
+# What gate 1, gate 2 and the run summary print in place of the artifact-bound
+# capabilities when the run's target pack is not usable (refs.pack_not_usable).
+# Not OFF_PACK: their types may be output types of the pack, and the action is a
+# repair of the pack, not an edit of 01-world-model.json. check-refs names the
+# cause, so this line points there.
+PACK_NOT_USABLE_LINE = (
+    "the run's target pack is not usable (check-refs names why, against the manifest or "
+    "00-pack/), so no artifact capability is counted"
+)
 
 
 def _drivability_class(
@@ -427,7 +437,7 @@ def _drivability_class(
 
 
 def drivability_counts(
-    world: dict, *, output_types: frozenset[str] = frozenset()
+    world: dict, *, output_types: frozenset[str] = frozenset(), uncounted: bool = False
 ) -> list[tuple[str, int, int]] | None:
     """(class, capabilities, cells) for the classes a surface prints, or None.
 
@@ -443,6 +453,10 @@ def drivability_counts(
     on a well-formed world model the drivable cells here (`DRIVABLE` and
     `ARTIFACT`) add up to `len(drivable_cells(world, output_types=...))`.
 
+    `uncounted` is True when the run's target pack is not usable
+    (`refs.pack_not_usable`): then no artifact-bound capability is in any class,
+    and the caller prints `PACK_NOT_USABLE_LINE` for them.
+
     None means "could not be counted", for `_cell_counts`' reason. Every read below
     is guarded already (`_dicts`, `_mapping`, `service_tool_names`' per-element
     guards), so the catch is a backstop: a report must not exit 1 with a
@@ -454,6 +468,8 @@ def drivability_counts(
         caps: dict[str, int] = dict.fromkeys(DRIVABILITY_CLASSES, 0)
         cells: dict[str, set[tuple[str, str]]] = {c: set() for c in DRIVABILITY_CLASSES}
         for cap in _dicts(world.get("capabilities")):
+            if uncounted and binding_kind(cap) == "artifact":
+                continue
             klass = _drivability_class(cap, tools, output_types=output_types)
             caps[klass] += 1
             cap_id = cap.get("id")
@@ -471,7 +487,9 @@ def drivability_counts(
         return None
 
 
-def drivability_lines(world_doc, *, output_types: frozenset[str] = frozenset()) -> list[str]:
+def drivability_lines(
+    world_doc, *, output_types: frozenset[str] = frozenset(), uncounted: bool = False
+) -> list[str]:
     """Gate 2's drivability block: the classes, in capabilities and cells.
 
     `world_doc` is whatever `_quietly(run.world_model)` returned, so None is "no
@@ -482,12 +500,15 @@ def drivability_lines(world_doc, *, output_types: frozenset[str] = frozenset()) 
     Gate 2 is where a reader approves the matrix, so the skew between what the
     matrix counts and what an agent can actually drive has to be visible there
     rather than first discovered in the emitted suite.
+
+    `uncounted` is `drivability_counts`'. Then the artifact-bound capabilities
+    are in no row, and `PACK_NOT_USABLE_LINE` follows the rows.
     """
     lines = ["Drivability (from 01-world-model.json)"]
     if not isinstance(world_doc, dict):
         lines.append("  (no readable world model; not computed)")
         return lines
-    counts = drivability_counts(world_doc, output_types=output_types)
+    counts = drivability_counts(world_doc, output_types=output_types, uncounted=uncounted)
     if counts is None:
         lines.append("  (could not be counted; run `rubrica validate --stage reconcile-seal`)")
         return lines
@@ -496,6 +517,8 @@ def drivability_lines(world_doc, *, output_types: frozenset[str] = frozenset()) 
             f"  {klass}: {n_caps} {'capability' if n_caps == 1 else 'capabilities'}, "
             f"{n_cells} {'cell' if n_cells == 1 else 'cells'}"
         )
+    if uncounted:
+        lines.append(f"  {PACK_NOT_USABLE_LINE}")
     return lines
 
 
@@ -543,6 +566,17 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
     """
     lines = [EXCLUDED_HEADER]
     capabilities = _dicts(world.get("capabilities"))
+    # With a target pack that is not usable, whether an artifact-bound capability
+    # is drivable is not known: run_output_types is empty, so each would read as
+    # off-pack, with an action on 01-world-model.json that would not help. So
+    # they get the one line, and the block goes on over the other capabilities
+    # alone, as if the world model declared only those.
+    if pack_not_usable(run, world):
+        lines.append(f"  {PACK_NOT_USABLE_LINE}")
+        capabilities = [cap for cap in capabilities if binding_kind(cap) != "artifact"]
+        if not capabilities:
+            return lines
+        world = {**world, "capabilities": capabilities}
     # `_mapping(cap.get("binding"))` rather than `cap.get("binding", {})`, for the
     # reason drivable_cells records: an explicit `binding: null` is what a
     # hand-edit at this gate produces, and the second spelling returns None and
@@ -1983,7 +2017,13 @@ def _gate_2(run: RunPaths) -> str:
     # Read from the world model rather than the coverage document, which records
     # covered/total but not why a cell can never be covered.
     lines.append("")
-    lines.extend(drivability_lines(world_doc, output_types=output_types))
+    lines.extend(
+        drivability_lines(
+            world_doc,
+            output_types=output_types,
+            uncounted=bool(pack_not_usable(run, world_doc)),
+        )
+    )
 
     return "\n".join(lines) + "\n"
 
