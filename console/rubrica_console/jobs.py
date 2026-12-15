@@ -45,6 +45,7 @@ from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica_console import credentials as credentials_mod
 from rubrica_console import dispatch, pipeline
+from rubrica_console.credentials import blank, json_type_words
 
 CLEAN, FINDINGS, USAGE = 0, 1, 2
 # How many dispatches of one fan-out must all fail, spending nothing, before the
@@ -617,34 +618,13 @@ def _selection(value: object) -> bool:
     )
 
 
-def _kind(value: object) -> str:
-    """A JSON value's type in the words a request's author used, as server.py words it."""
-    if isinstance(value, bool):
-        return "a boolean"
-    if isinstance(value, int | float):
-        return "a number"
-    if isinstance(value, list):
-        return "a list"
-    if isinstance(value, dict):
-        return "an object"
-    if isinstance(value, str):
-        return "a string"
-    return f"a {type(value).__name__}"
-
-
-def _blank(value: object) -> bool:
-    # Only these: `x or default` also read 0, false and [] as blank, so a
-    # wrong-typed value quietly became the default instead of a refusal.
-    return value is None or (isinstance(value, str) and value == "")
-
-
 def _spec_text(spec: dict, key: str) -> str:
     """A string field, trimmed; blank is "". Anything else refuses, naming it."""
     value = spec.get(key)
-    if _blank(value):
+    if blank(value):
         return ""
     if not isinstance(value, str):
-        raise ConsoleError(f"{key} is {_kind(value)}, not a string")
+        raise ConsoleError(f"{key} is {json_type_words(value)}, not a string")
     return value.strip()
 
 
@@ -655,13 +635,15 @@ def _spec_paths(spec: dict, key: str) -> list[str]:
     `--corpus a --corpus b --corpus c`, and a number item escaped as a 500.
     """
     value = spec.get(key)
-    if _blank(value):
+    if blank(value):
         return []
     if not isinstance(value, list):
-        raise ConsoleError(f"{key} is {_kind(value)}, not a list of strings")
+        raise ConsoleError(f"{key} is {json_type_words(value)}, not a list of strings")
     for item in value:
         if not isinstance(item, str) or not item:
-            raise ConsoleError(f"{key} holds {_kind(item)} {item!r}, not a non-empty string")
+            raise ConsoleError(
+                f"{key} holds {json_type_words(item)} {item!r}, not a non-empty string"
+            )
     return list(value)
 
 
@@ -2137,7 +2119,7 @@ class Console:
         # server.py's `_text` already refuses a non-string note; checked here too
         # so a caller that skips it gets a refusal, not `.split()`'s AttributeError.
         if note is not None and not isinstance(note, str):
-            raise ConsoleError(f"note is {_kind(note)}, not a string")
+            raise ConsoleError(f"note is {json_type_words(note)}, not a string")
         text = " ".join((note or "").split())
         if not text:
             raise ConsoleError("a note is required: it is what decisions.md records")
@@ -2401,18 +2383,18 @@ class Console:
             key: _spec_paths(spec, key) for key in ("extra_exclude", "seed_files", "inputs")
         }
         selection = spec.get("selection")
-        if _blank(selection):
+        if blank(selection):
             selection = None
         elif not _selection(selection):
             raise ConsoleError(
-                f"selection is {_kind(selection)} that is not a picker selection: "
+                f"selection is {json_type_words(selection)} that is not a picker selection: "
                 "an object of exactly include and exclude (lists of paths) and "
                 "dirs (an object of path to true)"
             )
         limits = {
             key: _whole_positive(key, spec[key])
             for key in ("max_rounds", "max_scenarios")
-            if not _blank(spec.get(key))
+            if not blank(spec.get(key))
         }
         if not target or not interface:
             raise ConsoleError("a target name and interface are required")
@@ -2497,7 +2479,7 @@ class Console:
             keep = {
                 key: checked[key]
                 for key in _SPEC_SHAPES
-                if not _blank(checked.get(key)) and checked.get(key) != []
+                if not blank(checked.get(key)) and checked.get(key) != []
             }
             state = self._state(name)
             # Atomic, so a crash mid-write cannot leave a cut-short file that
