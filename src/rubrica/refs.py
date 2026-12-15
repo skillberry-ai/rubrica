@@ -479,6 +479,23 @@ def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _scenarios_by_id(doc: Any) -> dict[str, dict]:
+    """`02-scenarios.json`'s scenarios keyed by their string id.
+
+    check_instances and check_verdicts only look scenarios up; the document's
+    shape is check_scenarios' and layer 1's to report. A non-object document, a
+    non-object member, or a non-string id is skipped here rather than raising
+    (`s["id"]` on a member with none, or an unhashable id as a dict key).
+    """
+    if not isinstance(doc, dict):
+        return {}
+    return {
+        sid: s
+        for s in dict_members(doc.get("scenarios"))
+        if (sid := _str_or_none(s.get("id"))) is not None
+    }
+
+
 # The three lookups below were each written out by hand at two or three sites
 # (check_audit and check_triage share the first two; check_disposition_parts,
 # check_objective and check_triage the third). One home each, for the reason
@@ -3875,7 +3892,20 @@ def _check_matrix_arithmetic(
             f"covered/total, which is {expected_pct}",
         )
         return
-    if abs(float(declared_pct) - expected_pct) > 1e-9:
+    # JSON integers are unbounded, so a pct of 10**400 parses as an int that
+    # float() cannot hold: OverflowError, which escaped as an [internal] line.
+    # The value is not echoed: it is hundreds of digits, and past 4300 repr()
+    # itself raises.
+    try:
+        declared_float = float(declared_pct)
+    except OverflowError:
+        report(
+            f"{pointer}/pct",
+            "declared pct is too large to be a number, so it is not a usable fraction; "
+            f"covered/total is {expected_pct}",
+        )
+        return
+    if abs(declared_float - expected_pct) > 1e-9:
         report(
             f"{pointer}/pct",
             f"declared pct={declared.get('pct')} but covered/total is {expected_pct}",
@@ -4169,8 +4199,18 @@ def _is_empty(value: Any) -> bool:
 
 def _check_seed_conformance(report, world: dict, seed: dict) -> None:
     """Seed collections, fields, and types against the world model's entities."""
-    entities = {e["collection"]: e for e in world.get("entities", [])}
+    # Every read below is shape-guarded: seed.json is hand-editable at gate 3,
+    # and a malformed member has to be a finding, not an exception that hides
+    # every other finding in the run behind one [internal] line.
+    entities = {
+        name: e
+        for e in dict_members(world.get("entities"))
+        if (name := _str_or_none(e.get("collection"))) is not None
+    }
     collections = seed.get("collections", {})
+    if not isinstance(collections, dict):
+        report("/collections", "collections is not an object")
+        return
     for name in sorted(set(collections) - set(entities)):
         report(
             f"/collections/{name}",
@@ -4180,9 +4220,19 @@ def _check_seed_conformance(report, world: dict, seed: dict) -> None:
         entity = entities.get(name)
         if entity is None:
             continue
-        declared = {f["name"]: f["type"] for f in entity.get("fields", [])}
+        declared = {
+            field_name: f.get("type")
+            for f in dict_members(entity.get("fields"))
+            if (field_name := _str_or_none(f.get("name"))) is not None
+        }
+        if not isinstance(records, list):
+            report(f"/collections/{name}", f"collection {name!r} is not a list of records")
+            continue
         for i, record in enumerate(records):
             pointer = f"/collections/{name}/{i}"
+            if not isinstance(record, dict):
+                report(pointer, "record is not an object")
+                continue
             for missing in sorted(set(declared) - set(record)):
                 report(pointer, f"record is missing declared field {missing!r}")
             for extra in sorted(set(record) - set(declared)):
@@ -4194,7 +4244,7 @@ def _check_seed_conformance(report, world: dict, seed: dict) -> None:
             for field, type_name in sorted(declared.items()):
                 if field not in record:
                     continue
-                check = _TYPE_CHECKS.get(type_name)
+                check = _TYPE_CHECKS.get(type_name) if isinstance(type_name, str) else None
                 if check is not None and not check(record[field]):
                     report(
                         f"{pointer}/{field}",
@@ -4204,18 +4254,22 @@ def _check_seed_conformance(report, world: dict, seed: dict) -> None:
 
 def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
     collections = seed.get("collections", {})
-    for entity in world.get("entities", []):
-        for invariant in entity.get("invariants", []):
+    # A non-object collections is _check_seed_conformance's finding; evaluating
+    # invariants over it would only raise.
+    if not isinstance(collections, dict):
+        return
+    for entity in dict_members(world.get("entities")):
+        for invariant in dict_members(entity.get("invariants")):
             machine = invariant.get("machine")
             if not machine:
                 continue
             try:
                 violations = evaluate_invariant(machine, collections)
             except InvariantForm as exc:
-                report_invariant("", f"invariant {invariant['id']}: {exc}")
+                report_invariant("", f"invariant {invariant.get('id')}: {exc}")
                 continue
             for violation in violations:
-                report_invariant("", f"invariant {invariant['id']}: {violation}")
+                report_invariant("", f"invariant {invariant.get('id')}: {violation}")
 
 
 def _check_reachability(
@@ -4232,13 +4286,28 @@ def _check_reachability(
     claimed makes coverage confidently wrong. tool_not_called is exempt --
     forbidding a call to an unclaimed capability is exactly what the kind is for.
     """
-    capability_ids = {cap["id"] for cap in world.get("capabilities", [])}
-    for i, assertion in enumerate(expected["assertions"]):
-        kind = assertion["kind"]
+    # expected.json is hand-editable at gate 3, so every field read below is
+    # shape-guarded: a malformed one is a finding against expected.json, never
+    # a KeyError/TypeError that turns the whole check-refs run into [internal].
+    capability_ids = {
+        cap_id
+        for cap in dict_members(world.get("capabilities"))
+        if (cap_id := _str_or_none(cap.get("id"))) is not None
+    }
+    assertions = expected.get("assertions")
+    if not isinstance(assertions, list):
+        report("/assertions", "assertions is not a list")
+        assertions = []
+    for i, assertion in enumerate(assertions):
         pointer = f"/assertions/{i}"
+        if not isinstance(assertion, dict):
+            report(pointer, "assertion is not an object")
+            continue
+        kind = assertion.get("kind")
         if kind in TRAJECTORY_KINDS:
             capability_id = assertion.get("capability_id")
-            if capability_id not in capability_ids:
+            # An unhashable id would raise on set membership; it is no capability.
+            if _str_or_none(capability_id) not in capability_ids:
                 report(f"{pointer}/capability_id", f"no such capability: {capability_id}")
             elif kind == "tool_called" and capability_id not in scenario_caps:
                 report(
@@ -4249,7 +4318,15 @@ def _check_reachability(
             continue
         if kind not in DATA_KINDS:
             continue
-        seed_pointer = assertion["grounded_in"]["seed_pointer"]
+        grounded_in = assertion.get("grounded_in")
+        seed_pointer = grounded_in.get("seed_pointer") if isinstance(grounded_in, dict) else None
+        if not isinstance(seed_pointer, str):
+            report(
+                f"{pointer}/grounded_in/seed_pointer",
+                "seed_pointer is missing or not a string, so it cannot be resolved in this "
+                "scenario's seed",
+            )
+            continue
         resolved = resolve_pointer(seed, seed_pointer)
         if kind == "answer_excludes":
             if not _is_empty(resolved):
@@ -4266,7 +4343,11 @@ def _check_reachability(
             )
             continue
         rendered = str(resolved)
-        value = assertion["value"]
+        value = assertion.get("value")
+        # `value not in rendered` raises TypeError on a non-string value.
+        if not isinstance(value, str):
+            report(f"{pointer}/value", f"asserted value {value!r} is not a string")
+            continue
         if kind == "answer_contains" and value not in rendered:
             report(
                 f"{pointer}/value",
@@ -4279,9 +4360,18 @@ def _check_reachability(
                 f"{seed_pointer}",
             )
 
-    for i, operation in enumerate(expected["trajectory"]["operations"]):
-        capability_id = operation["capability_id"]
-        if capability_id not in capability_ids:
+    trajectory = expected.get("trajectory")
+    operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+    if not isinstance(operations, list):
+        report("/trajectory/operations", "trajectory operations is missing or not a list")
+        operations = []
+    for i, operation in enumerate(operations):
+        if not isinstance(operation, dict):
+            report(f"/trajectory/operations/{i}", "operation is not an object")
+            continue
+        capability_id = operation.get("capability_id")
+        # An unhashable id would raise on set membership; it is no capability.
+        if _str_or_none(capability_id) not in capability_ids:
             report(
                 f"/trajectory/operations/{i}/capability_id",
                 f"no such capability: {capability_id}",
@@ -4315,10 +4405,11 @@ def check_instances(run: RunPaths) -> list[Finding]:
     and neither is checkable here.
     """
     world = _load(run.world_model)
-    if world is None:
+    # A non-object world model is that document's own finding elsewhere; here
+    # it would only raise on the first `.get`.
+    if not isinstance(world, dict):
         return []
-    scenarios_doc = _load(run.scenarios) or {"scenarios": []}
-    by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
+    by_id = _scenarios_by_id(_load(run.scenarios))
     out: list[Finding] = []
 
     # A directory name that is not a safe path segment cannot be a scenario id,
@@ -4397,6 +4488,15 @@ def check_instances(run: RunPaths) -> list[Finding]:
             continue
 
         seed_path, expected_path = run.seed(sid), run.expected(sid)
+        # seed.json and expected.json are hand-editable at gate 3, so a
+        # non-object one is a finding naming it, and the next instance is read.
+        shape_ok = True
+        for doc, doc_path in ((seed, seed_path), (expected, expected_path)):
+            if not isinstance(doc, dict):
+                out.append(Finding(doc_path, "refs", "", f"{doc_path.name} is not a JSON object"))
+                shape_ok = False
+        if not shape_ok:
+            continue
 
         def out_seed(pointer: str, message: str, path=seed_path) -> None:
             out.append(Finding(path, "refs", pointer, message))
@@ -4409,21 +4509,41 @@ def check_instances(run: RunPaths) -> list[Finding]:
 
         _check_seed_conformance(out_seed, world, seed)
         _check_invariants(out_inv, world, seed)
-        if expected["scenario_id"] != sid:
+        # A missing field is its own finding rather than a KeyError: a
+        # hand-edit that drops one is the likeliest way it goes missing.
+        if "scenario_id" not in expected:
+            out_exp(
+                "/scenario_id",
+                f"expected.json carries no scenario_id; it must name {sid}, the scenario whose "
+                "instance directory it lives in",
+            )
+        elif expected["scenario_id"] != sid:
             out_exp(
                 "/scenario_id",
                 f"expected.json names scenario {expected['scenario_id']} but lives in the "
                 f"instance directory for {sid}",
             )
-        scenario_fact = scenario["discriminating_fact"]
-        if expected["discriminating_fact"] != scenario_fact:
+        scenario_fact = scenario.get("discriminating_fact")
+        if "discriminating_fact" not in expected:
+            out_exp(
+                "/discriminating_fact",
+                f"expected.json carries no discriminating_fact; copy the scenario's verbatim: "
+                f"{scenario_fact!r}",
+            )
+        # A scenario with no string fact cannot be compared against, and that
+        # is 02-scenarios.json's defect, so it is not blamed on the oracle here.
+        elif isinstance(scenario_fact, str) and expected["discriminating_fact"] != scenario_fact:
             out_exp(
                 "/discriminating_fact",
                 f"the oracle's discriminating_fact is {expected['discriminating_fact']!r} but "
                 f"the scenario declared {scenario_fact!r}; copy the scenario's verbatim -- a "
                 "paraphrase is indistinguishable from substituting an easier fact",
             )
-        scenario_caps = {ref["capability_id"] for ref in scenario["capability_refs"]}
+        scenario_caps = {
+            cap_id
+            for ref in dict_members(scenario.get("capability_refs"))
+            if (cap_id := _str_or_none(ref.get("capability_id"))) is not None
+        }
         _check_reachability(out_exp, world, seed, expected, scenario_caps)
     return out
 
@@ -4445,8 +4565,11 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     """
     if not run.verdicts_dir.is_dir():
         return []
-    scenarios_doc = _load(run.scenarios) or {"scenarios": []}
-    hop_depths = {s["id"]: s.get("hop_depth") for s in scenarios_doc.get("scenarios", [])}
+    # Read through _scenarios_by_id: a malformed 02-scenarios.json is that
+    # document's own finding, never a reason for this checker to raise.
+    hop_depths = {
+        sid: s.get("hop_depth") for sid, s in _scenarios_by_id(_load(run.scenarios)).items()
+    }
     instantiated = run.scenario_ids_with_instances()
     out: list[Finding] = []
 
@@ -4460,6 +4583,12 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
         def report(pointer: str, message: str, path=path) -> None:
             out.append(Finding(path, "refs", pointer, message))
 
+        # A gate-3 verdict is a file a human is invited to hand-edit, so a
+        # non-object one is an expected shape, not a corruption: name the file
+        # rather than raise on `.get` and lose every other finding in the run.
+        if not isinstance(verdict, dict):
+            report("", "verdict is not a JSON object")
+            continue
         if verdict.get("scenario_id") != sid:
             report(
                 "/scenario_id",
@@ -4481,6 +4610,12 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
         claimed = hop_depths.get(sid)
         found = verdict.get("minimum_tool_calls_found")
         flags = verdict.get("flags", [])
+        # `"x" not in None` raises TypeError, so a non-list flags is reported
+        # and then read as empty -- which still lets the required-flag findings
+        # below fire, since a malformed flags list carries no flag either.
+        if not isinstance(flags, list):
+            report("/flags", f"flags is {flags!r}, not a list")
+            flags = []
         if isinstance(claimed, int) and isinstance(found, int):
             # Both directions since the unrecordable understatement was closed, and
             # each is required rather than merely permitted for the same reason: both
