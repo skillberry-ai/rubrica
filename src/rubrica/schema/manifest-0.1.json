@@ -118,6 +118,10 @@
       "$ref": "triage-0.1.json#/$defs/phase",
       "description": "The run's phase declaration, carried from 00-triage.json by intake -- `number` and `deferred_kinds` verbatim, since gate 0 ratified them, plus the `deferred_count` intake adds because it is the stage that knows it exactly and reconcile-seal reads this file and never 00-triage.json. Optional on max_scenario_part_bytes' precedent: requiring it would invalidate every manifest already on disk, which diff-runs, run-summary and gate-brief all read. Absent means no phase was declared and every stage below behaves exactly as it did before phasing."
     },
+    "judging": {
+      "$ref": "#/$defs/judging",
+      "description": "Whether this run's oracles may carry llm_judge assertions, declared once at intake (`--llm-judge`) and fixed for the run. Absent means off: no instance carries an llm_judge, so no emitted grader makes a network call, which is the behaviour every run had before the judge existed. Optional rather than written as {\"llm_judge\": false} so a run that did not opt in has a manifest byte-identical to one written before this field existed."
+    },
     "limits": {
       "type": "object",
       "required": ["max_rounds", "max_scenarios"],
@@ -139,6 +143,17 @@
       "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._-]*\\Z",
       "maxLength": 128
     },
-    "sha256": { "type": "string", "pattern": "\\A[0-9a-f]{64}\\Z" }
+    "sha256": { "type": "string", "pattern": "\\A[0-9a-f]{64}\\Z" },
+    "judging": {
+      "type": "object",
+      "required": ["llm_judge"],
+      "additionalProperties": false,
+      "properties": {
+        "llm_judge": {
+          "type": "boolean",
+          "description": "true: rb-instantiate may check a fragile fact with an llm_judge. false, or the whole block absent: it writes none. The one definition the world model and expected.json reference, so the three copies cannot disagree about the shape."
+        }
+      }
+    }
   }
 }

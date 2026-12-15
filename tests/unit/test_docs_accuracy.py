@@ -1134,3 +1134,26 @@ def test_the_artifact_contract_tree_names_every_run_paths_artifact():
         in_tree.update(part for part in entry.split()[0].split("/") if part)
     missing = _run_paths_segments() - in_tree
     assert not missing, f"artifact-contract.md's run tree omits RunPaths entries {sorted(missing)}"
+
+
+def test_cli_md_states_the_judge_defaults_the_code_uses():
+    """cli.md's `[verifier]` list hand-types the judge defaults a user copies into a
+    gateway setup: the default URL, the allowlisted host, the default model, and
+    the per-judge share of the verifier budget. Each is a constant in code, so a
+    change there must fail here rather than leave the reference describing an
+    older package."""
+    from rubrica.emit import JUDGE_ALLOWED_HOSTS, JUDGE_CALL_BUDGET_SEC, VERIFIER_TIMEOUT_SEC
+    from rubrica.suite.verify import JUDGE_DEFAULT_MODEL, JUDGE_DEFAULT_URL
+
+    text = " ".join(_read(CLI_REF).split())
+    assert f"`RUBRICA_JUDGE_URL` (default `{JUDGE_DEFAULT_URL}`)" in text
+    assert f"`RUBRICA_JUDGE_MODEL` (default `{JUDGE_DEFAULT_MODEL}`)" in text
+    # The structured-output switch: its default is the first of verify.py's
+    # accepted values, and emit writes that same default into task.toml.
+    from rubrica.suite.verify import JUDGE_STRUCTURED_VALUES
+
+    assert f"`RUBRICA_JUDGE_STRUCTURED` (default `{JUDGE_STRUCTURED_VALUES[0]}`" in text
+    hosts = ", ".join(f'"{h}"' for h in JUDGE_ALLOWED_HOSTS)
+    assert f"`allowed_hosts = [{hosts}]`" in text
+    budget = f"`timeout_sec = {VERIFIER_TIMEOUT_SEC:g} + {JUDGE_CALL_BUDGET_SEC:g} × "
+    assert budget in text, f"cli.md does not state the verifier budget as {budget!r}"

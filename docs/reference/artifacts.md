@@ -339,7 +339,9 @@ The run's identity: `run_id`, `target` (name and interface), the registered
 `max_scenarios`, and the optional `max_scenario_part_bytes` — absent means
 `rounds.DEFAULT_SCENARIO_PART_BYTES`), the optional `phase` block
 ([above](#the-phase-block-on-four-artifacts)) with the `deferred_count` `intake` adds,
-and `stages` — one entry per stage that
+the optional `judging` block (`{"llm_judge": true}`, written by `intake --llm-judge`
+and absent otherwise, which means off: the run's oracles carry no `llm_judge`; fixed
+for the run, so no command amends it), and `stages` — one entry per stage that
 has actually run,
 recording the `model`, `effort`, and `skill_sha256` `record-stage` computed
 from the skill file used. `stages` gains one entry per prompt stage
@@ -809,6 +811,10 @@ optional `phase` block ([above](#the-phase-block-on-four-artifacts)), and this i
 one of the four carries whose *presence* a report reads rather than a stage:
 `target-brief` and `run-summary` both render it, because a model showing a reader 85
 contradictions without stating that 119 more went unread misrepresents the analysis.
+It carries the manifest's optional `judging` block too, verbatim, because
+`rb-instantiate` reads this file and never the manifest; `check-refs` reports a world
+model whose block differs from the manifest's, and the repair is re-running
+`reconcile-seal`.
 Under a declared phase `contradictions` is present and empty rather than absent — an
 empty list is the honest record of a sweep that did not run, and the `phase` block is
 what says why. Every element
@@ -1074,7 +1080,15 @@ Fields worth knowing: `assertions[].kind` — `answer_contains`,
 seed_pointer` (a JSON Pointer into this scenario's own seed, and only this
 scenario's — the reachability gate cannot resolve a pointer into a sibling's
 seed); `tool_called` and `tool_not_called` instead require a `capability_id`
-and forbid `grounded_in`.
+and forbid `grounded_in`. `llm_judge` is graded later by an LLM against the criterion
+in `value`: it requires `target` and `grounded_in.seed_pointer` and forbids
+`capability_id`.
+
+`judging` is optional: the world model's `judging` block, copied verbatim, and absent
+when the world model has none. It is how `rb-challenge`, which reads neither the world
+model nor the manifest, learns whether the run enabled judging. `check-refs` reports a
+copy that differs from the world model's, and reports every `llm_judge` assertion in an
+instance whose run has judging off (no block, or `"llm_judge": false`).
 
 `value_equals` is scored as a whole token, case-insensitively: a match next to a
 letter or digit does not count. A number-shaped value that sits inside a longer
@@ -1113,7 +1127,14 @@ Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the
 adversary's own `minimum_tool_calls_found` against the scenario's claimed
 `hop_depth`; `check-refs` requires whichever one holds, the schema rejects a
-verdict carrying both, and neither changes the verdict); `notes` (required on
+verdict carrying both, and neither changes the verdict); `judge_checks` (one
+entry per `llm_judge` assertion, keyed by `assertion_index`, its 0-based position
+in the instance's `assertions`, with four booleans — `decidable`,
+`reference_satisfies`, `blind_answer_satisfies`, `trap_fails` — and a `note`;
+absent when the instance has no judge assertion, and the schema rejects `accept`
+beside any `false`; `check-refs` requires exactly one entry per `llm_judge`, each
+`assertion_index` unique and naming an `llm_judge`, and none when there is no
+judge assertion); `notes` (required on
 every verdict — the field `rb-orchestrate` quotes verbatim on a `re-seed`
 re-dispatch, so its wording is what the next attempt actually receives).
 
@@ -1138,6 +1159,61 @@ the value `suite/verify.py` checks before trusting anything else in the
 file); `trajectory.operations[].tool`/`args` (the capability's `binding.tool`
 and `binding.fixed_args` merged with the scenario's own call arguments, not
 the world model's `capability_id` — a transcript never shows a capability id).
+
+An `llm_judge` assertion requires `target`, and a contract carrying one must also
+carry a non-empty top-level `question` (optional otherwise): the verifier refuses a
+judge contract without it, since the judge would be grading an answer blind.
+`emit` copies it from the scenario's `user_intent`, and only when a judge assertion
+exists, so a package without one is unchanged.
+
+The verifier scores `reward = completion × (weights.assertions × assertions +
+weights.trajectory × trajectory)`, where `completion` is the 0-or-1 completion gate,
+`assertions` the share of assertions satisfied and `trajectory` the share of
+`trajectory.operations` matched. **A failed `llm_judge` caps the reward:** when any
+judge assertion is not satisfied, the assertions part contributes nothing and
+`reward = completion × weights.trajectory × trajectory`. A judge checks one fact the
+answer must get right, so one failed judge means the answer is wrong; scored as one
+item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
+airline evaluation, because its tool checks and trajectory passed. A failed
+deterministic assertion never caps. `reward.json` keeps all three components as
+scored and adds `"judge_cap": 1`, and `reward-detail.json` adds `"judge_cap":
+{"applied": true, "failed_judges": [<ids>]}`; with no failed judge neither key is
+written, so a package without a judge writes exactly the files it did before. The
+cap and both keys apply only while the completion gate is open: at gate 0 no judge
+is called, the reward is 0 anyway, and the judge ids with no verdict are listed
+under `"not_judged"` in `reward-detail.json` instead. With the gate open, a judge
+with no verdict (an empty answer under `nonempty_answer: false`, which is never
+sent) still caps, and is listed under `"not_judged"` rather than `"failed_judges"`.
+Harbor reads `reward.json` before `reward.txt` and averages every key, a missing one
+as 0, so a job's mean `judge_cap` is the share of trials a judge capped; the failed
+ids stay in `reward-detail.json` because Harbor refuses a `reward.json` holding a
+non-numeric value.
+
+`reward-detail.json` records, for each `llm_judge` assertion, the judge's verdict,
+its reason and its raw reply. The judge is one call per assertion — at temperature 0
+on the openai format; the anthropic format sends no sampling parameters, because
+current Claude models reject them, and its reply is read from the first `text`
+block, past any thinking; both formats also carry the verdict's JSON schema as a
+structured-output constraint unless `RUBRICA_JUDGE_STRUCTURED=off`, and the reply is
+parsed the same way either way — and a judge failure (no key, HTTP error, timeout, an
+unparseable reply, a verdict whose reason has fewer than three words, a missing or
+duplicate judge id) is a refusal like the ones below,
+never a score of 0. The answer reaches the judge fenced in tags carrying a fresh
+random nonce per call, so the answer cannot close its own fence. A reply that is not
+itself JSON is searched for exactly one `{"satisfied": …, "reason": …}` object, after
+removing any span of that call's fence the judge echoed back and skipping any object
+whose text appears verbatim in the answer, so a verdict planted in the agent's own
+answer never counts; zero or several such objects is an unparseable reply. One
+last-resort recovery follows, for a reply that is one verdict object made invalid
+JSON by unescaped double quotes inside its `reason` (measured on the anthropic
+format). With the same spans and answer text removed, the reply must begin
+`{"satisfied": true|false, "reason": "` (satisfied first, a JSON boolean, reason
+next) and end `"}`, contain `"satisfied":` exactly once, and show no further key
+after the reason opens; the reason is then everything between its opening quote
+and the closing `"}`, and the judgement carries `"recovered": true` in
+`reward-detail.json`. Anything else is still a refusal. An empty answer skips
+judging. The limits of this grader are in
+[`limitations.md`](../design/limitations.md#an-llm_judge-verdict-is-not-reproducible-and-the-answer-it-grades-can-address-it).
 
 The verifier **refuses rather than scores** when it cannot trust its inputs:
 it writes no `reward.txt` (so the platform sees a missing reward, not a 0),

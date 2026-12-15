@@ -8,9 +8,12 @@ well means the tests are trivial. An oracle that scores badly means the gold
 labels or the verifier are broken, **not** the agent. That third run is a test of
 the test suite, and it is the cheapest one here.
 
-This module has exactly two seams onto the outside world, and nothing else in the
-project has any: an agent command per role, and the emitted package's *own*
-tests/verify.py. Everything between them is pure functions over JSON, which is
+This module has exactly three seams onto the outside world, and nothing else in the
+project has any: an agent command per role, the emitted package's *own*
+tests/verify.py, and -- only when a package carries an llm_judge assertion -- the
+judge endpoint, which smoke never calls itself: it reaches it through the verifier,
+by passing the five RUBRICA_JUDGE_* settings into the verifier's scrubbed
+environment. Everything between them is pure functions over JSON, which is
 what makes the thresholds, the flags and the verdict testable without a
 container, a network, or an LLM call.
 
@@ -26,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import os
 import shutil
 
 # bandit B404 -- subprocess is what this module is for: `smoke` runs the emitted
@@ -33,15 +37,17 @@ import shutil
 # execute a suite, so the finding is the design rather than a defect in it.
 import subprocess  # nosec B404
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError, read_json, write_json
-from rubrica.emit import AGENT_TIMEOUT_SEC, VERIFIER_TIMEOUT_SEC
+from rubrica.emit import AGENT_TIMEOUT_SEC, VERIFIER_TIMEOUT_SEC, verifier_timeout_sec
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.manifest import read_run_id
 from rubrica.paths import RunPaths
+from rubrica.suite.verify import JUDGE_KINDS, judge_config
 from rubrica.validate import validate_artifact
 
 # Pipeline order, and the order the report lists agents in.
@@ -190,7 +196,19 @@ def preflight(specs: tuple[AgentSpec, ...]) -> tuple[AgentSpec, ...]:
     return tuple(resolved)
 
 
-def scrubbed_env() -> dict[str, str]:
+# The only host variables the verifier may see beyond the scrub. verify.py reads
+# exactly these to reach the judge; passing a wider slice of the host environment
+# would let an unrelated secret leak into a package that is meant to run anywhere.
+JUDGE_ENV_VARS = (
+    "RUBRICA_JUDGE_API_KEY",
+    "RUBRICA_JUDGE_URL",
+    "RUBRICA_JUDGE_FORMAT",
+    "RUBRICA_JUDGE_MODEL",
+    "RUBRICA_JUDGE_STRUCTURED",
+)
+
+
+def scrubbed_env(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
     """The environment an emitted verifier runs in.
 
     PYTHONPATH is emptied and PATH is minimal so that an emitted verifier which
@@ -202,13 +220,46 @@ def scrubbed_env() -> dict[str, str]:
 
     PYTHONDONTWRITEBYTECODE keeps __pycache__ out of the emitted package, which
     would otherwise appear in 06-suite/ and be shipped.
+
+    The JUDGE_ENV_VARS that are set in `environ` pass through, and nothing else
+    does: the verifier needs them to call the judge, and the container's test.sh
+    receives the same four from the platform.
     """
-    return {"PATH": "/usr/bin:/bin", "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1"}
+    env.update({name: environ[name] for name in JUDGE_ENV_VARS if name in environ})
+    return env
 
 
-# The three names verify.py writes into out_dir: reward.json and
-# reward-detail.json for a human or this module to read, reward.txt as the
-# bare float Harbor's test.sh reads. verify_package unlinks exactly these
+def _judge_count(task_dir: Path) -> int:
+    """How many judge assertions this package's expected.json declares; 0 if unreadable.
+
+    A package whose contract cannot be read or is not shaped as expected counts
+    0, not an error: the per-package scoring path already reports it, and a
+    preflight that raised here would change that package's outcome from an
+    unscoreable cell to an aborted run. 0 is also the budget emit writes for a
+    package with no judge, so the unreadable case gets the plain verifier time.
+    """
+    try:
+        contract = json.loads((task_dir / "tests" / "expected.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        return 0
+    assertions = contract.get("assertions") if isinstance(contract, dict) else None
+    if not isinstance(assertions, list):
+        return 0
+    return sum(1 for a in assertions if isinstance(a, dict) and a.get("kind") in JUDGE_KINDS)
+
+
+def _suite_has_judges(run: RunPaths, sids: list[str]) -> bool:
+    """Whether any emitted package's expected.json declares a judge assertion.
+
+    Unreadable packages count as judge-free, for the reason _judge_count gives.
+    """
+    return any(_judge_count(run.task_dir(sid)) for sid in sids)
+
+
+# The three names verify.py writes into out_dir: reward.json, which this
+# module reads and Harbor prefers when it exists; reward.txt, the bare float
+# Harbor falls back to; and reward-detail.json for a human. verify_package unlinks exactly these
 # three before running, and nothing else in out_dir -- see its docstring.
 #
 # One definition per file, not one for the clear and another at each read.
@@ -431,10 +482,10 @@ def verify_package(
     verifier exits 2 and writes no reward.txt when it refuses a contract it
     cannot read, because that is a bypassed authoring gate rather than a bad
     agent run -- and scoring it zero would invert exactly that conclusion.
-    (reward.txt is the platform's contract -- Harbor reads that bare float, not
-    reward.json. This function reads reward.json, reward.txt's richer sibling
-    that carries the same number as a JSON object; verify.py writes both
-    together, so "no reward.txt" and "no reward.json" are the same event here.)
+    (Harbor reads reward.json when it exists and falls back to reward.txt's
+    bare float. This function reads reward.json, which carries the same number
+    as reward.txt plus the components; verify.py writes both together, so "no
+    reward.txt" and "no reward.json" are the same event here.)
 
     The three files verify.py writes (reward.json, reward.txt,
     reward-detail.json) are unlinked from out_dir before the verifier runs. It
@@ -771,6 +822,22 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
             )
         ]
 
+    # Before any agent runs, for the reason run_id is read first: a judge suite with
+    # no key would otherwise spend every agent invocation and then score every judge
+    # assertion as a refusal. A setup error, so exit 2 via UsageError. The rest of
+    # the judge settings are checked by the verifier's own judge_config, so a bad
+    # RUBRICA_JUDGE_FORMAT or a non-http RUBRICA_JUDGE_URL is refused here, by the
+    # same rule and naming the same variable, rather than once per package after
+    # every agent has run. Its problem text names the variable and never the key.
+    if _suite_has_judges(run, sids):
+        if not os.environ.get("RUBRICA_JUDGE_API_KEY"):
+            raise UsageError(
+                "the suite contains llm_judge assertions but RUBRICA_JUDGE_API_KEY is not set"
+            )
+        _, problem = judge_config(os.environ)
+        if problem:
+            raise UsageError(f"the suite contains llm_judge assertions, but {problem}")
+
     roles = tuple(spec.role for spec in specs)
     for role in REQUIRED_ROLES:
         if role not in roles:
@@ -789,6 +856,12 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
     timed_out: list[tuple[int, int, str]] = []
     for sid in sids:
         task_dir = run.task_dir(sid)
+        # The budget emit wrote into this package's task.toml, not the plain
+        # default: verify.py makes one sequential call per judge, and a smoke
+        # verifier killed mid-judging would report a package the platform scores
+        # as unscoreable. Counted from the contract, through emit's own formula,
+        # so the two cannot disagree.
+        verifier_timeout = verifier_timeout_sec(_judge_count(task_dir))
         results = []
         for spec in specs:
             base = run.smoke_dir(spec.role, sid)
@@ -805,6 +878,7 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
                 agent_logs=agent_logs,
                 out_dir=base / "verifier",
                 stderr_path=base / "verifier-stderr.txt",
+                timeout_sec=verifier_timeout,
             )
             # Only a nonzero exit is treated as unscoreable here. A crash leaves
             # an empty transcript, and verify.py cannot tell that apart from "the

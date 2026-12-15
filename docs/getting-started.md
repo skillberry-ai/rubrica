@@ -537,6 +537,29 @@ Running the suite is the next thing and this page does not take that detour:
 yourself, which the pipeline never produces. See
 [`docs/reference/cli.md`](reference/cli.md) for its shape.
 
+### Setting up the judge
+
+An `llm_judge` assertion is graded by an LLM when the suite runs. Runs do not
+write them unless you ask: add `--llm-judge` to the `rubrica intake` command that
+mints the run (either path). Without it, `rb-instantiate` checks every fact with
+deterministic text and tool checks, as before the judge existed, and nothing in
+the suite calls a model. The setting is fixed when the run is minted. With it, set
+the judge's key in the shell you run the suite from:
+
+```bash
+export RUBRICA_JUDGE_API_KEY=sk-ant-...
+```
+
+That is all an Anthropic key needs. For another provider or a gateway, also set
+`RUBRICA_JUDGE_URL` (the full endpoint, such as
+`https://<gateway>/v1/chat/completions`), `RUBRICA_JUDGE_FORMAT=openai` and
+`RUBRICA_JUDGE_MODEL`. The judge request asks for its verdict as structured
+output; if your provider rejects that parameter, set `RUBRICA_JUDGE_STRUCTURED=off`.
+[`docs/reference/cli.md`](reference/cli.md) has the details.
+
+Without a key, a suite with no `llm_judge` assertion runs as before; a package
+with one is not graded. A run minted without `--llm-judge` needs no key at all.
+
 ## The hand-picked shortcut
 
 `intake --input` reaches the same state the intake step above reaches, with no

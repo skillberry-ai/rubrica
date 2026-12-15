@@ -69,6 +69,11 @@ file you write records whether you waited, so waiting is not a rule anyone
 can check afterwards -- it is the entire value you add to this run. Do not
 open it "just to get oriented", do not open it to find out what kind of
 answer is wanted, and do not skim it and tell yourself you did not read it.
+It also carries the run's judging setting, an optional top-level `judging`
+block copied from the world model: `{"llm_judge": true}` means the run
+enabled `llm_judge` assertions, and the block absent (or `llm_judge: false`)
+means it did not, which is the default. That is the only place you learn the
+setting, and Method step 4 is where it matters.
 
 **Nothing else on disk is yours to read**, and one of the forbidden files is
 sitting inside your own instance directory. `rationale.md` is not in your
@@ -157,7 +162,7 @@ approval prompt that `claude -p` cannot answer.
 directory you judged and the filename you write), `uniquely_determined`,
 `derivable_without_guessing`, `minimum_tool_calls_found`, `verdict` and
 `notes`. All seven are required; an incomplete verdict is a validation
-failure, not a smaller verdict. Two fields are conditional:
+failure, not a smaller verdict. Three fields are conditional:
 
 - **`alternative_answers`** -- an array of `{answer, world_consistent_reason}`
   objects. Required, with at least one entry, whenever
@@ -173,6 +178,13 @@ failure, not a smaller verdict. Two fields are conditional:
   verdict carrying both**, so a document claiming a scenario is at once
   easier and harder than declared fails `validate` rather than reaching a
   reader.
+- **`judge_checks`** -- one entry per `llm_judge` assertion in
+  `expected.json`, and absent when there is none: `{assertion_index,
+  decidable, reference_satisfies, blind_answer_satisfies, trap_fails,
+  note}`, every field required. `assertion_index` is the 0-based position
+  of the assertion in `expected.json`'s `assertions` array, since those
+  assertions carry no id of their own. Method step 4 says what each check
+  is. **The schema rejects `accept` beside an entry with any `false`.**
 
 `verdict` is one of three values and nothing else: `accept`, `re-seed`,
 `reject`. `minimum_tool_calls_found` is a non-negative integer. Every object
@@ -201,7 +213,8 @@ worth nothing at all unless steps 1 to 3 finished first.
    actor's question actually resolves to in it, and write down two things:
 
    - **the answer you reached**, specifically enough to be wrong: name the
-     record, the value, or the absence, not "the correct ticket";
+     record, the value, or the absence, not "the correct ticket" (a fee or
+     allowance whose rule the seed does not state is left open: see step 3);
    - **`minimum_tool_calls_found`** -- the smallest number of tool calls a
      solution genuinely needs to reach that answer. Count the calls a
      solving agent must make, in the same unit `hop_depth` is stated in,
@@ -270,7 +283,8 @@ worth nothing at all unless steps 1 to 3 finished first.
 3. **Check derivability.** Can this question be answered from the available
    capabilities at all, or does it require knowledge the world does not
    contain? Two things land on `derivable_without_guessing: false`, and one
-   near-miss that looks like the second does not:
+   near-miss that looks like the second does not, nor one that looks like the
+   first:
 
    - **The world does not contain the material.** The answer is not
      recoverable from these records by any route -- you would have to
@@ -299,6 +313,18 @@ worth nothing at all unless steps 1 to 3 finished first.
    make, which is exactly why the severest verdict rests on it and not on a
    missing declaration.
 
+   **A value made by applying a rule to records you can read is not material
+   the world lacks.** A fee, an allowance, a refund or a compensation amount
+   comes from a rule -- a price per unit, an allowance that depends on a
+   category -- and where the target has such a rule it comes from the target's
+   own documentation or policy, which the target system applies when it runs
+   and your `reads` do not include.
+   So if the seed holds every input such a rule takes (the categories, the
+   counts, the statuses) and only the rule itself is missing, `derivable_without_guessing`
+   is **`true`**: write line 1 with that value left open, naming the inputs it
+   turns on, and check the author's derivation at step 4. Reserve `false` for
+   a value no rule could reach from these records.
+
    Set `derivable_without_guessing`. If it is `false`, the verdict is
    `reject` and the first refusal condition applies: record the two
    judgments and the notes text *first*. Do not open the oracle to work out
@@ -324,16 +350,198 @@ worth nothing at all unless steps 1 to 3 finished first.
    and against the calls you actually needed. Append what you find to your
    pre-registered notes; revise nothing you wrote before this line.
 
+   **A stated derivation is checked, not rejected.** Where an assertion's
+   `rationale` (the field in `expected.json`, not `rationale.md`) states how a
+   rule-made number was derived -- the rule as the author read it, the seed
+   values, the arithmetic -- check three things. The arithmetic is right on
+   the seed's own values. Every assertion, `answer_reference` and any
+   criterion carry that same result. And the rule as stated fits the records
+   it is applied to: every condition it turns on -- the categories, classes
+   and counts the rule turns on -- holds in the seed records as the
+   derivation says, and the rule omits no condition those records make
+   relevant (an allowance that ignores a category the record holds is the
+   shape this check exists for). A
+   failure is row 4, and `notes` gives the figure the stated rule and the
+   seed actually produce. Do not reject *only* because the rule is not in the
+   seed: you cannot verify the rule against the policy text, and that limit
+   is the contract's, not a defect in this instance. A rule-made number with
+   no stated derivation breaks `rb-instantiate`'s own invariant and leaves the
+   one check you can make undone, so it is row 4 too: verdict `re-seed`,
+   naming the assertion whose `rationale` lacks it.
+
+   **If `assertions` holds an `llm_judge`, check each criterion before you
+   read the table.** At run time a judge model sees only the question, the
+   assertion's `target`, the criterion in its `value`, and the agent's
+   final answer, and returns pass or fail. It never sees the seed or
+   `answer_reference`, so a criterion that is wrong scores every agent
+   wrong and nothing beside it notices. Record one `judge_checks` entry per
+   `llm_judge`, its `assertion_index` the assertion's 0-based position in
+   `assertions`, with four checks and a `note` saying what each rests on:
+
+   - `decidable` -- the criterion can be decided from the answer text
+     alone, given the question and the `target`. One that leans on a fact it
+     does not state ("names the correct ticket") cannot be: the judge has no
+     seed to look the fact up in.
+
+   - `reference_satisfies` -- `answer_reference` satisfies the criterion as
+     written.
+
+   - `blind_answer_satisfies` -- the answer you reached at step 1, as line 1
+     of your notes records it, satisfies the criterion. That answer is the
+     only correct answer in this run written by someone other than the
+     criterion's author, so it is the one test of whether the criterion
+     accepts a correct answer its author did not phrase. The reference
+     passing proves nothing on that score: the criterion was written to fit
+     it. If the comparison above showed your step 1 answer was wrong by your
+     own mistake, a wrong answer failing is the criterion working -- record
+     `true` and say so in the `note`. Hold the criterion to that answer at
+     its minimal: what the question asks and nothing more, because a correct
+     agent can be that terse. Make it minimal by stripping, not by judgment
+     of what seems natural -- write the stripped answer in the `note`, and
+     leave line 1 as you recorded it. Keep only what the question explicitly
+     asks for, each part stated once, and strip everything else:
+     - **every reason or justification**, unless the question asks why (or
+       whether and why). "Can I get a refund?" is answered by "no"; the reason
+       is a clause the question did not ask for;
+     - **every identifier the question neither asks for nor needs** -- an item
+       number, a record id, a card or account id, a reference code -- unless the
+       answer would be ambiguous without it, because the user has several
+       records the answer could be about;
+     - **everything the user already supplied**, restated back to them.
+     Then evaluate the criterion against the stripped answer, clause by
+     clause. Any clause the stripped answer does not satisfy -- a reason it no
+     longer gives, an id it no longer names -- makes `blind_answer_satisfies`
+     `false`, and the `note` names that clause; the verdict is `re-seed`, as
+     for any failed check. A value line 1 left open only because its rule
+     is not in the seed (step 3) is filled with the figure your own
+     derivation check produced, not the oracle's value, and the `note` says
+     so; the check stays a test of phrasing and minimality, not of the number.
+     Likewise, when the oracle refuses the action or asks first -- declines it,
+     or asks the user to confirm before a write -- because of a world model
+     rule its `rationale` quotes, your step 1 answer could not see the rule:
+     recast it as that refusal or request before the check, and say so in the
+     `note`.
+
+   - `trap_fails` -- at least one answer built from a distractor fails the
+     criterion. Take a near-miss you found in step 2, or one the criterion
+     names to exclude, write the answer an agent it fooled would give, and
+     judge that; name the distractor in the `note`. If the world holds no
+     near-miss at all, no answer can be built and the check is `false`.
+     When the user asks for an action, read from `expected.json` whether the
+     oracle carries it out -- the write capability's `tool_called` in its
+     trajectory, `answer_reference` stating it done -- or not: a refusal, a
+     clarifying question, or a request to confirm first, with no write. When
+     it carries it out, one trap is always available: the answer that gets
+     every value right and only offers the action, asks the user to confirm
+     it, or describes what would happen ("the refund would be 40 -- shall I
+     go ahead?"). Judge each criterion about the action or its result against
+     it; one that passes it is `false`, with the rewording: state the
+     completed outcome. When it does not, that refusal, question or
+     confirmation request is the correct answer and never a trap; the trap is
+     the answer that performs or claims the action, and a criterion that
+     passes it is `false`. And hold a criterion that accepts more than
+     one outcome or wording to its widest reading: build the answer each
+     alternative admits, and if one of them does what the user never asked
+     for or never gave -- a reason, an option, a value they did not choose --
+     that answer is a trap the criterion passes, and the check is `false`,
+     the `note` naming the alternative.
+
+   Any `false` among the four makes the verdict `re-seed` (or `reject`, if
+   a row below already says so), with the failing criterion named in
+   `notes` by its `assertion_index`, the check it failed, and the rewording
+   that would fix it -- those fields are what `rb-instantiate` receives.
+   You judge the criterion; you never rewrite it. A scenario with no
+   `llm_judge` carries no `judge_checks`.
+
+   **Read `judging` before the per-fact check: the two modes are checked
+   differently.** With judging on, everything below applies. With judging
+   off, the run's author had no judge to use, so a fact with several natural
+   renderings held by the most robust text check it has -- a `value_equals`
+   or `answer_contains`, the fragile references below included -- is not a
+   `re-seed`: that is the run's chosen trade-off, and a re-seed would ask for
+   a kind the author may not write. Note the fragility in `notes` and let the
+   other rows decide. Three things still re-seed with judging off: an
+   `answer_excludes` on a trap a correct answer would name, which fails that
+   answer whatever the run chose (the kind that should check it is a
+   `value_equals` on the right answer); a check on an id the user supplied;
+   and an asked value or call no assertion checks. And an `llm_judge` in an
+   instance whose `judging` is off is a `re-seed` too, naming the assertion
+   and the deterministic kind that should replace it -- a grader that calls a
+   model the run never asked for.
+
+   **Then check that each fact is checked exactly once, by the right kind.**
+   List the facts the answer must get right -- each value the question asks
+   it to state, and the call it must make -- and the step 2 traps an agent
+   could fall for, and find the assertion that checks each. A trap counts as
+   checked by a `value_equals` on the right answer, which the trap fails, or
+   by a judge's exclusion clause that names it. A text check on a fragile
+   fact is a `re-seed`: a value with several natural renderings (a status
+   word, an amount of money, a date, or a payment method, card, place or
+   record referred to in words -- "your store credit", "the card ending
+   4411", "Lyon", "the March booking" -- rather than by its exact id) held by
+   `answer_contains` or `value_equals`, or an `answer_excludes` on a trap a
+   correct answer would name in order to dismiss it -- that exclusion fails
+   the correct answer, and a judge beside it cannot undo that. A value or
+   call the question asks for that no assertion checks is a `re-seed` too; a
+   step 2 near-miss that nothing names is not, while the right answer is
+   checked. In `notes`, name the fact, the assertion by its 0-based index
+   (none, for an unchecked fact), and the kind that should check it: an
+   `llm_judge` for either fragile shape.
+
+   This check -- row 8 of the table below -- holds on every pass, a challenge
+   after a re-seed included, and that is where it is most likely to fire: a repair that deleted a judge or cut a
+   clause can leave an asked value or call that no assertion checks, and a
+   wrong answer then scores full marks. So list the asked facts afresh from
+   your scenario's `user_intent` against the assertions as they stand now,
+   never from what an earlier verdict objected to -- whether this is a second
+   pass is not something your `reads` tell you, and the check is the same
+   either way.
+
+   Three references look clean and are fragile, and each is a `re-seed` the
+   same way. A payment method, card, place (a city, an airport, an office) or
+   other record a correct answer may name in words, held by a `value_equals`
+   or `answer_contains` on its id -- even when the seed gives it a canonical
+   id, since "your store credit" or "Lyon" is as correct as `credit_2` or
+   `LYS`; the kind that should check it is an `llm_judge`. Any check on an id
+   or value the user supplied in the question: the agent was handed it, so it
+   tests nothing and fails a terse correct answer; the remedy is to delete it.
+   And an `answer_excludes` on a value a correct answer could name in order to
+   rule it out ("we do not serve Lyon"), even one the seed lacks: the kind that
+   should check it is a judge's exclusion clause.
+
+   **Each judge checks one fact.** An `llm_judge` criterion that asserts two
+   or more facts the question asks for -- "the order was cancelled and the
+   refund is 40" -- is a `re-seed`: name in `notes` the criterion by its
+   `assertion_index` and each fact to split into a judge of its own. A list the
+   question asks for is one fact, and a fact's own exclusion clauses belong
+   with it. Record this here, not as a `false` in `judge_checks`: a two-fact
+   criterion can pass all four checks and still be the wrong shape.
+
+   A check is clean when its value has one canonical rendering that a correct
+   answer writes verbatim, an exact id or number, and no correct answer names
+   it in words instead (a payment method, card or place) -- never money, a
+   date or a status word. A clean `value_equals` on a judged fact's exact
+   decisive value is the deterministic floor, not a second check: leave it,
+   since it never fails a correct answer. Only a fragile text check on a
+   judge's fact is the duplicate this check re-seeds. A judge on a fact a
+   deterministic check would test cleanly -- an exact id that a
+   `value_equals` holds and no correct answer names in words, with no trap a
+   correct answer would name -- is not a `re-seed`: it costs a model call and
+   measures nothing more, so say so in `notes` and let the other rows decide.
+   `judge_checks` keeps one entry per `llm_judge` whatever this check finds.
+
    Then read the verdict off the table:
 
    | Adversary result | Verdict |
    |---|---|
-   | Matches expected, unique, derivable | `accept` |
+   | Matches expected (for a value line 1 left open: its derivation check passed), unique, derivable | `accept` |
    | Found a second consistent answer | `re-seed` -- add distractors or tighten the intent. Once only. |
    | Not derivable from the available capabilities | `reject` -- the test is unfair |
-   | Disagrees with expected, and you are right | `reject` or `re-seed` |
+   | Disagrees with expected, and you are right; or states a rule-made number it does not derive | `reject` or `re-seed`; a missing derivation is a `re-seed` naming the assertion |
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
+   | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
+   | A fact is held by a text check that is fragile on it (with judging on; with judging off only an `answer_excludes` on a trap a correct answer names), a check holds an id the user supplied, one judge asserts two or more asked facts, a judge appears with judging off, or a value or call the question asks for is checked by no assertion | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct
@@ -352,8 +560,8 @@ worth nothing at all unless steps 1 to 3 finished first.
 
    **Rows 5 and 6 are how the hop-depth distribution gets audited by
    something other than the stage that claimed it.** They contribute a
-   *flag*, not a verdict: rows 1 to 4 decide the verdict, and rows 5 and 6
-   add `difficulty_overstated` or `difficulty_understated` on top of
+   *flag*, not a verdict: rows 1 to 4, 7 and 8 decide the verdict, and rows 5
+   and 6 add `difficulty_overstated` or `difficulty_understated` on top of
    whatever that verdict turns out to be. `refs.check_verdicts` recomputes
    the comparison from your own `minimum_tool_calls_found` against your
    scenario's `hop_depth` and reports a missing flag by name in either
@@ -376,7 +584,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    `rb-propose` owns and the orchestrator does not reopen. A `re-seed`
    demanding a `hop_depth` change is a request no stage downstream of
    propose can satisfy, so it would stall the scenario instead of repairing
-   it. Reserve `re-seed` and `reject` for what rows 1 to 4 describe, and
+   it. Reserve `re-seed` and `reject` for what rows 1 to 4, 7 and 8 describe, and
    where an understated depth comes with one of those -- an undeclared
    capability the extra call needs, say -- it is that row that carries the
    verdict, with this flag beside it.
@@ -494,7 +702,10 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   anchoring this stage exists to avoid, and it converts the most valuable
   finding available to you into a confirmation. Write your notes and both
   judgments down first; the oracle can only tell you what the author
-  believed, and what you could not derive is the result.
+  believed, and what you could not derive is the result. A value that applies
+  a rule you cannot see to inputs the seed holds is not this condition: the
+  judgment stays `true`, the oracle opens at step 4 as usual, and step 3 says
+  why.
 
 - **You find a second consistent answer.** Verdict `re-seed`, and record the
   alternative in `alternative_answers` with the reason it is
@@ -513,6 +724,32 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   then report whichever way it falls -- but do not treat "the label
   disagrees with me" as evidence against yourself, because the label is the
   thing under test.
+
+- **An `llm_judge` criterion fails one of its four checks.** Verdict
+  `re-seed`, with that check `false` in the criterion's `judge_checks`
+  entry and the criterion named in `notes`. The pull is to round a
+  borderline check up to `true` so an otherwise clean scenario can stay
+  `accept`; the schema cannot see that move, because it rejects only the
+  `false` it is shown. A criterion your step 1 answer fails will fail
+  correct agents who answered the way you did, and the run has no other
+  reader positioned to notice. Do not reword the criterion so it passes --
+  it belongs to `rb-instantiate`, and fixing it would make you the author
+  of the check you were asked to audit.
+
+- **A fact is checked by the wrong kind, or not at all.** A text check holds
+  a fragile fact (several natural renderings, a payment method, card or place
+  a correct answer may name in words, or an `answer_excludes` on a value a
+  correct answer would name to rule it out), a check holds an id the user
+  supplied, one judge asserts two or more asked facts, or a value or call the
+  question asks for has no assertion. Verdict `re-seed`, naming in `notes`
+  the fact, the assertion index and the kind that should check it. The pull
+  is to accept an otherwise clean scenario because each assertion, read
+  alone, is correct; a fragile check still scores the correct agent wrong.
+  With `judging` off in `expected.json` the several-renderings half does not
+  apply -- a fragile fact held by its most robust text check is noted, not
+  re-seeded, since no judge was available -- while an `answer_excludes` on a
+  trap a correct answer names, a user-supplied id, an unchecked asked fact,
+  and any `llm_judge` at all still are.
 
 - **You realise at step 4 that you read `expected.json` earlier than step
   4.** Say so in `notes` and mark the verdict `re-seed`. Do not reconstruct

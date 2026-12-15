@@ -198,18 +198,19 @@ the selection would make the run unfalsifiable.
 
 The external task-package format that stage 6 (`emit`) targets — `rubrica
 --help` describes the `emit` subcommand as compiling "accepted instances into
-Harbor packages" (`src/rubrica/cli.py`). `emit.py` pins
-`HARBOR_SCHEMA_VERSION = "1.3"` into every package's `task.toml` as
-`schema_version`, because a suite emitted against one Harbor task schema and
-scored against another would be a silent mismatch; `emit.py`'s module
-docstring states it is "the only Harbor-aware module in the project" — every
-stage upstream of it is platform-neutral, so retargeting a second evaluation
-platform means writing a second emitter, not re-running the pipeline. Harbor's
-verifier contract is a bare float written to `/logs/verifier/reward.txt`
-(`src/rubrica/suite/test.sh`); `reward.json` and `reward-detail.json` are
-written alongside for a human to read, but the platform itself reads only the
-bare float. `emit_run` writes one `06-suite/<sid>/` directory per accepted
-scenario, containing `task.toml`, `instruction.md`, `seed.json`,
+Harbor packages" (`src/rubrica/cli.py`). `emit.py` pins `HARBOR_SCHEMA_VERSION
+= "1.3"` into every package's `task.toml` as `schema_version`, because a suite
+emitted against one Harbor task schema and scored against another would be a
+silent mismatch; `emit.py`'s module docstring states it is "the only
+Harbor-aware module in the project" — every stage upstream of it is
+platform-neutral, so retargeting a second evaluation platform means writing a
+second emitter, not re-running the pipeline. Harbor takes the reward from
+`/logs/verifier/`: `reward.json` when it exists, treating every key in it as a
+numeric reward, else the bare float in `reward.txt`. `verify.py` writes both
+with the same `reward`, and only numbers into `reward.json`;
+`reward-detail.json`, written beside them for a human to read, is never read
+by the platform. `emit_run` writes one `06-suite/<sid>/` directory per
+accepted scenario, containing `task.toml`, `instruction.md`, `seed.json`,
 `golden.json`, `provenance.md`, and a `tests/` subdirectory holding
 `expected.json`, `verify.py`, and `test.sh` (`src/rubrica/emit.py`). The
 package itself has no `agent/` or `verifier/` children; those are Harbor's
