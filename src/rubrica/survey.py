@@ -33,7 +33,7 @@ from typing import Any
 
 from rubrica import digest as digest_module
 from rubrica import slices as slices_module
-from rubrica.artifacts import canonical_bytes, sha256_of, write_json
+from rubrica.artifacts import NOT_JSON_ERRORS, canonical_bytes, sha256_of, write_json
 from rubrica.errors import UsageError
 from rubrica.intake import (
     _unique_artifact_id,
@@ -1057,7 +1057,9 @@ def survey(
                     parsed = json.loads(path.read_text(encoding="utf-8"))
                     if not digest_module.is_message_list(parsed):
                         exploded = explode(parsed)
-                except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                # NOT_JSON_ERRORS adds the over-4300-digit integer, whose plain
+                # ValueError made survey exit 2 with no file named (T-253).
+                except (OSError, *NOT_JSON_ERRORS):
                     exploded = None
 
             entry = {

@@ -90,6 +90,23 @@ def test_an_ordinary_decode_error_keeps_its_message(tmp_path):
     assert "too many digits" not in message
 
 
+@pytest.mark.parametrize(
+    "text",
+    ['{"n": ' + "1" * 5000 + "}", "[" * 100000, "{not json"],
+    ids=["over-long-number", "deep", "broken"],
+)
+def test_loads_or_none_treats_every_unusable_text_alike(text):
+    """T-253: the one shared "not usable JSON" list covers the over-long-integer
+    ValueError, deep nesting and a syntax error the same way."""
+    assert artifacts.loads_or_none(text) is None
+    with pytest.raises(artifacts.NOT_JSON_ERRORS):
+        json.loads(text)
+
+
+def test_loads_or_none_parses_usable_text():
+    assert artifacts.loads_or_none('{"n": 1}') == {"n": 1}
+
+
 def test_failed_write_leaves_the_previous_content_intact(tmp_path):
     path = tmp_path / "a.json"
     write_json(path, {"keep": True})

@@ -428,6 +428,18 @@ def test_a_pathologically_nested_json_document_does_not_raise(tmp_path):
     assert "headings" in result
 
 
+def test_a_json_document_with_an_over_long_number_does_not_raise(tmp_path):
+    """T-253: an integer over CPython's 4300-digit conversion limit makes
+    json.loads raise a plain ValueError, which this module's catch missed, so
+    one such corpus file aborted `survey` with exit 2. It now falls back to the
+    prose digest like any other file that does not parse."""
+    path = tmp_path / "big.json"
+    path.write_text('{"n": ' + "1" * 5000 + "}", encoding="utf-8")
+    result = digest.digest_for_path(path, "other", body_chars=2000)
+    assert "undecodable" not in result
+    assert "headings" in result
+
+
 def test_error_markers_does_not_fire_on_ordinary_error_vocabulary():
     """Narrowed after being measured too noisy to trust: a blanket scan of
     every string value for "error"/"exception" fired on 63 of the real

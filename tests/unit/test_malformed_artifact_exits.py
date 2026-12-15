@@ -166,6 +166,10 @@ MUTATIONS: tuple[tuple[str, object, object], ...] = (
     # not JSONDecodeError. T-243 moved its catch into read_json itself.
     ("catalogue is nested too deeply", b"[" * 100000, None),
     ("triage is nested too deeply", None, b"[" * 100000),
+    # An integer past CPython's 4300-digit limit: a plain ValueError, which
+    # intake.read_stage_record re-raised as exit 2 until T-253.
+    ("catalogue has a 5000-digit number", b'{"x": ' + b"1" * 5000 + b"}", None),
+    ("triage has a 5000-digit number", None, b'{"x": ' + b"1" * 5000 + b"}"),
 )
 
 
@@ -218,6 +222,8 @@ EXPECTED_EXIT: dict[str, tuple[int, int]] = {
     "triage is not UTF-8": (1, 1),
     "catalogue is nested too deeply": (1, 1),
     "triage is nested too deeply": (1, 1),
+    "catalogue has a 5000-digit number": (1, 1),
+    "triage has a 5000-digit number": (1, 1),
 }
 
 

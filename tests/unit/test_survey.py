@@ -362,6 +362,85 @@ def test_classify_returns_a_kind_for_a_pathologically_nested_file(tmp_path):
     assert intake.classify(source) == "other"
 
 
+# An integer literal past CPython's 4300-digit int-conversion limit: json.loads
+# raises a *plain* ValueError ("Exceeds the limit (4300 digits) ..."), neither
+# JSONDecodeError nor RecursionError, so before T-253 it escaped every corpus
+# reader. Measured: `rubrica survey` on a corpus holding this file exited 2
+# with "survey raised ValueError", no catalogue and no file named.
+_OVER_LONG_NUMBER = '{"n": ' + "1" * 5000 + "}"
+
+
+def test_survey_catalogues_a_file_with_an_over_long_number_as_one_plain_candidate(tmp_path, capsys):
+    """T-253: the command exits 0, the big file is catalogued the way any
+    non-parsing `.json` is today -- one admissible candidate of kind `other`,
+    not exploded, carrying the prose digest -- and the ordinary file beside it
+    is catalogued normally."""
+    from rubrica import cli
+
+    root = tmp_path / "corpus"
+    root.mkdir()
+    (root / "big.json").write_text(_OVER_LONG_NUMBER, encoding="utf-8")
+    (root / "README.md").write_text("# Target\n\n## Tools\n\nprose\n", encoding="utf-8")
+    runs = tmp_path / "runs"
+    code = cli.main(
+        [
+            "survey",
+            "--corpus",
+            str(root),
+            "--runs-dir",
+            str(runs),
+            "--target-name",
+            "ticketq",
+            "--target-interface",
+            "mcp",
+            "--objective",
+            "breadth",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    (run_root,) = list(runs.iterdir())
+    catalogue = read_json(run_root / "00-catalogue.json")
+    by_path = {c["path"]: c for c in catalogue["candidates"]}
+    big = by_path["big.json"]
+    assert big["kind"] == "other"
+    assert big["admissible"] is True
+    assert "headings" in big["digest"], "fell back to the prose digest"
+    assert not [
+        c
+        for c in catalogue["candidates"]
+        if (c.get("container") or {}).get("candidate_id") == big["candidate_id"]
+    ]
+    assert by_path["README.md"]["kind"] == "design_doc"
+    assert by_path["README.md"]["admissible"] is True
+
+
+def test_classify_returns_other_for_a_file_with_an_over_long_number(tmp_path):
+    source = tmp_path / "big.json"
+    source.write_text(_OVER_LONG_NUMBER, encoding="utf-8")
+    assert intake.classify(source) == "other"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [_OVER_LONG_NUMBER, "{not json", "[" * 200_000],
+    ids=["over-long-number", "broken", "deep"],
+)
+def test_acceptance_check_reports_an_unparseable_file_as_not_valid_json(tmp_path, content):
+    """T-253: triage.check_acceptance -- adopt-projection's structural check --
+    gives a file with an over-long number the same "not valid JSON" pointer
+    finding it gives a broken or too-deep one, rather than raising ValueError."""
+    from rubrica import triage
+
+    source = tmp_path / "manufactured.json"
+    source.write_text(content, encoding="utf-8")
+    findings = triage.check_acceptance(
+        source, {"classifies_as": "other", "pointers_required": ["/n"]}
+    )
+    messages = [f.message for f in findings]
+    assert messages == ["pointer '/n' does not resolve: the file is not valid JSON"]
+
+
 def _dict_keyed_corpus(tmp_path):
     """A corpus whose only container is an *object*, keyed on ids like real ones.
 
