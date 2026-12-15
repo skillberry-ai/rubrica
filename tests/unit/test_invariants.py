@@ -260,6 +260,29 @@ def test_unique_groups_on_a_list_or_object_within_key(group):
     assert evaluate(m, repeated) == [f"events.n has duplicate value(s) [1] within queue=={group!r}"]
 
 
+# -- unique over deeply nested values ------------------------------------
+# T-244: _frozen once recursed one Python frame per level, so a seed value
+# nested 3,000 deep (valid JSON, passes layer 1) raised RecursionError out of
+# check-refs. Both directions: a deep duplicate is still caught, and two deep
+# values differing only at the bottom are still told apart.
+def _nested(leaf, depth=3000):
+    value = leaf
+    for _ in range(depth):
+        value = [value] if depth % 2 else {"k": value}
+    return value
+
+
+@pytest.mark.parametrize("depth", [3000, 3001], ids=["objects", "lists"])
+def test_unique_walks_a_deeply_nested_value_without_recursing(depth):
+    m = {"form": "unique", "collection": "tickets", "field": "ticket_id"}
+    same = {"tickets": [{"ticket_id": _nested(1, depth)}, {"ticket_id": _nested(1, depth)}]}
+    violations = evaluate(m, same)
+    assert len(violations) == 1
+    assert "duplicate" in violations[0]
+    differ = {"tickets": [{"ticket_id": _nested(1, depth)}, {"ticket_id": _nested(2, depth)}]}
+    assert evaluate(m, differ) == []
+
+
 # -- boundaries ---------------------------------------------------------
 def test_an_absent_collection_yields_no_violations():
     """Collection presence is refs.py's job, not this module's.

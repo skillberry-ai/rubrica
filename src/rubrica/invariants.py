@@ -169,11 +169,41 @@ def _frozen(value: Any) -> Any:
     seed. Lists become tuples and objects become frozensets of their items,
     recursively, so equality is still Python's `==` (as `values.count` used)
     rather than a JSON string's, which would split `1` from `1.0`.
+
+    An explicit stack rather than recursion (T-244): the same lone `[internal]`
+    line came back as RecursionError for a seed value nested ~1,000+ levels
+    deep, which is valid JSON and passes `validate --stage instantiate`. Each
+    container is visited twice -- once to push its children, once (after they
+    are frozen) to build itself from their results -- so depth costs heap, not
+    Python frames.
     """
-    if isinstance(value, list):
-        return tuple(_frozen(v) for v in value)
-    if isinstance(value, dict):
-        return frozenset((k, _frozen(v)) for k, v in value.items())
+    frozen: dict[int, Any] = {}  # id(container) -> its frozen form
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    while stack:
+        current, children_done = stack.pop()
+        if isinstance(current, list):
+            if children_done:
+                frozen[id(current)] = tuple(_lookup(frozen, v) for v in current)
+            else:
+                stack.append((current, True))
+                stack.extend((v, False) for v in current)
+        elif isinstance(current, dict):
+            if children_done:
+                frozen[id(current)] = frozenset((k, _lookup(frozen, v)) for k, v in current.items())
+            else:
+                stack.append((current, True))
+                stack.extend((v, False) for v in current.values())
+    return _lookup(frozen, value)
+
+
+def _lookup(frozen: dict[int, Any], value: Any) -> Any:
+    """`value`'s frozen form: a container's from `frozen`, a scalar as itself.
+
+    Keyed on id() because the containers are unhashable; every one stays alive in
+    the seed for the whole of `_frozen`, so no id is reused mid-walk.
+    """
+    if isinstance(value, list | dict):
+        return frozen[id(value)]
     return value
 
 

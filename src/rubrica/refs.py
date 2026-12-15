@@ -269,17 +269,29 @@ def _claim_refs_in(node: Any) -> list[str]:
     and a path list would need revising by whoever nests a new element, which is
     the drift this module's "$ref, do not restate" rule refuses elsewhere. An
     inputs_seen row has no `claims` key, so the accounting cannot count itself.
+
+    An explicit stack rather than recursion (T-244): read_json accepts a value
+    nested a few thousand levels deep, one Python frame per level then raised
+    RecursionError past check-refs as a lone [internal] line against the run
+    root, hiding every real finding. The loop still walks the whole document, so
+    a stray deep value costs nothing and layer 1 names its file. The ids come out
+    in a different order from the recursive walk's, which is harmless: the one
+    caller uses the result as a set.
     """
     found: list[str] = []
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "claims":
-                found.extend(str_members(value))
-            else:
-                found.extend(_claim_refs_in(value))
-    elif isinstance(node, list):
-        for item in node:
-            found.extend(_claim_refs_in(item))
+    stack: list[Any] = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            children: list[Any] = []
+            for key, value in current.items():
+                if key == "claims":
+                    found.extend(str_members(value))
+                else:
+                    children.append(value)
+            stack.extend(children)
+        elif isinstance(current, list):
+            stack.extend(current)
     return found
 
 
@@ -4267,6 +4279,18 @@ def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
                 violations = evaluate_invariant(machine, collections)
             except InvariantForm as exc:
                 report_invariant("", f"invariant {invariant.get('id')}: {exc}")
+                continue
+            except RecursionError:
+                # A backstop, not the fix (T-244): invariants._frozen walks with
+                # its own stack, but a handler comparing or printing a seed value
+                # nested deeper than the interpreter allows could still raise.
+                # One finding against this seed lets check-refs report the rest,
+                # where an escape was one [internal] line against the run root.
+                report_invariant(
+                    "",
+                    f"invariant {invariant.get('id')}: a value it reads is nested too "
+                    "deeply to evaluate",
+                )
                 continue
             for violation in violations:
                 report_invariant("", f"invariant {invariant.get('id')}: {violation}")
