@@ -67,6 +67,17 @@ def read_json(path: Path | str) -> Any:
         # had just failed. Caught here once, so validate, check-refs and every
         # other read_json caller name the file instead of patching it locally.
         raise ArtifactError(f"malformed JSON in {path}: nested too deeply to decode") from exc
+    except ValueError as exc:
+        # Must stay after the JSONDecodeError branch, which is a ValueError
+        # subclass. What is left is CPython's int-conversion guard: an integer
+        # literal over 4300 digits (measured: '{"x": ' + '1' * 5000 + '}') makes
+        # json.loads raise a plain ValueError, "Exceeds the limit (4300 digits)
+        # for integer string conversion", which reached cli.py's catch-all the
+        # same way deep nesting did. The limit is deliberately not raised with
+        # sys.set_int_max_str_digits: it guards against a quadratic-time parse.
+        raise ArtifactError(
+            f"malformed JSON in {path}: a number has too many digits to decode"
+        ) from exc
 
 
 def read_json_or_none(path: Path | str, *, quiet: bool = False) -> Any | None:

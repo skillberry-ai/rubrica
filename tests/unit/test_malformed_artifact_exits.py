@@ -457,3 +457,40 @@ def test_a_too_deeply_nested_world_model_is_one_finding_naming_it(tmp_path, argv
     assert len(lines) == 1, f"{argv}: {lines}"
     assert "01-world-model.json" in lines[0], f"{argv}: names the wrong file: {lines[0]}"
     assert "Traceback" not in captured.err, f"{argv}: {captured.err}"
+
+
+@pytest.mark.parametrize(
+    ("label", "text", "expected"),
+    [
+        ("over-long number", '{"x": ' + "1" * 5000 + "}", "a number has too many digits"),
+        ("ordinary syntax error", "{not json", "Expecting property name"),
+    ],
+    ids=["over-long-number", "syntax-error"],
+)
+@pytest.mark.parametrize(
+    "argv",
+    [["validate", "--stage", "extract"], ["check-refs"]],
+    ids=["validate", "check-refs"],
+)
+def test_an_undecodable_claims_file_is_a_finding_naming_it(
+    tmp_path, argv, label, text, expected, capsys
+):
+    """T-251: an integer literal over CPython's 4300-digit limit makes json.loads
+    raise a plain ValueError rather than JSONDecodeError. Before read_json caught
+    it, validate and check-refs reached cli.py's catch-all: an [internal] finding
+    against the run root. The ordinary syntax error rides along to show its own
+    decoder message survived the new branch."""
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    claims = run.claims_dir / "api-json.json"
+    assert claims.is_file()
+    claims.write_text(text, encoding="utf-8")
+    code = cli.main([argv[0], "--run", str(run.root), *argv[1:]])
+    captured = capsys.readouterr()
+    assert code == 1, f"{argv}/{label}: exit {code}: {captured}"
+    naming = [line for line in captured.out.splitlines() if "api-json.json" in line]
+    assert naming, f"{argv}/{label}: no finding names the file: {captured.out}"
+    assert any(expected in line for line in naming), f"{argv}/{label}: {naming}"
+    assert "[internal]" not in captured.out, f"{argv}/{label}: {captured.out}"
+    assert "Traceback" not in captured.err, f"{argv}/{label}: {captured.err}"

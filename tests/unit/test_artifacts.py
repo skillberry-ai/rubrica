@@ -66,6 +66,30 @@ def test_read_too_deeply_nested_artifact_names_the_path(tmp_path):
     assert isinstance(caught.value.__cause__, RecursionError)
 
 
+def test_read_artifact_with_an_over_long_number_names_the_path(tmp_path):
+    """T-251: an integer literal past CPython's 4300-digit conversion limit makes
+    json.loads raise a plain ValueError; read_json turns it into the ArtifactError
+    naming the file, so validate and check-refs report that file."""
+    path = tmp_path / "long.json"
+    path.write_text('{"x": ' + "1" * 5000 + "}", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="a number has too many digits") as caught:
+        read_json(path)
+    assert str(path) in str(caught.value)
+    assert not isinstance(caught.value.__cause__, json.JSONDecodeError)
+
+
+def test_an_ordinary_decode_error_keeps_its_message(tmp_path):
+    """T-251: the new ValueError branch sits after JSONDecodeError's, so a plain
+    syntax error still carries the decoder's own message."""
+    path = tmp_path / "bad.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ArtifactError) as caught:
+        read_json(path)
+    message = str(caught.value)
+    assert message.startswith(f"malformed JSON in {path}: Expecting property name")
+    assert "too many digits" not in message
+
+
 def test_failed_write_leaves_the_previous_content_intact(tmp_path):
     path = tmp_path / "a.json"
     write_json(path, {"keep": True})
