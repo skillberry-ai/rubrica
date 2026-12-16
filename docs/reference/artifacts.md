@@ -979,7 +979,7 @@ shares with a sealed document: `scenarios-part` resolves
 scenario's `rejected_reason` enum, through `validate._schema_registry`. Two of
 those refs point at a *property* subschema rather than a `$defs` entry, which is
 a legal target and the one that was available here — the alternative was a copied
-enum that `score-seal` would carry onto a sealed scenario, so a sixth value added
+enum that `score-seal` would carry onto a sealed scenario, so a new value added
 on one side alone would make the ruling unrecordable or the sealed document
 invalid.
 
@@ -1100,8 +1100,11 @@ the round history stays legible rather than being overwritten.
 Fields worth knowing: `capability_refs[]` (each pairs a `capability_id` with
 an `outcome_class_id` — the coverage cell this scenario is meant to close);
 `duplicate_of` (required when `status` is `duplicate`); `rejected_reason`
-(required when `status` is `rejected` — one of five fixed values, including
-`blocked_by_gap`). `id` must be unique across the document, compared ignoring
+(required when `status` is `rejected` — one of `ambiguous`, `not_derivable`,
+`wrong_label`, `out_of_scope`, `blocked_by_gap` and `failed_calibration`. The
+last is for an artifact scenario whose instance still fails
+[calibration](#calibration) after its one repair). `id` must be unique across
+the document, compared ignoring
 case: each id becomes an `04-instances/` folder, a `05-verdicts/` file and a suite
 task folder, and on a case-insensitive filesystem `sc-001` and `SC-001` are the
 same one. `propose-seal` refuses such a pair across parts, and `check-refs` reports
@@ -1714,6 +1717,29 @@ and it holds each score to a fixed threshold. Its keys:
   (for example `mute <= 0.50`), `ok`, and `detail`, the score or scores it
   compared.
 - `ok`: true exactly when the gate has no findings.
+
+Three more keys are optional. A verdict in a run, at
+`05-calibration/<scenario-id>.json`, has all three. A verdict that
+`--task-dir` mode writes has none of them.
+
+- `scenario_id`: the scenario whose instance the verdict checks. The verdict's
+  file name is this id.
+- `inputs`: every file the verdict was computed from. Each key is a
+  run-relative POSIX path, and each value is the lowercase sha256 hex of that
+  file's bytes. The files are the four instance files in
+  `04-instances/<scenario-id>/` (`task.json`, `seed.json`, `reference_a.json`
+  and `reference_b.json`), and every file that the manifest's `pack.files`
+  lists, in `00-pack/`. Each file is read once, and the bytes that are hashed
+  are the bytes that were parsed. So the hashes show whether the files on disk
+  are still the ones the verdict is about.
+- `findings`: the gate's findings, in its order. Each has `file`, the instance
+  file that a repair would change (one of the four above), and `message`, what
+  is wrong. It is empty exactly when `ok` is true.
+
+In a run, `outcome_class` comes from the cells the scenario names
+(`refs.scenario_outcome_class`): `exempt` when every cell is exempt,
+`underspecified` when any cell is underspecified, and `success` otherwise. A
+cell that cannot be resolved counts as `success`.
 
 When the verifier refuses the task or either reference, the verdict has no
 probes and no checks, and `ok` is false. The verdict is the same when one of

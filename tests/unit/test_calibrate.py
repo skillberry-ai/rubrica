@@ -13,16 +13,18 @@ verdict validates against calibration-0.1.json.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 
 import pytest
 
 from rubrica import probes
-from rubrica.artifacts import write_json
-from rubrica.calibrate import TASK_FILES, THRESHOLDS, TOLERANCE, calibrate
+from rubrica.artifacts import read_json, write_json
+from rubrica.calibrate import REFERENCES, TASK_FILES, THRESHOLDS, TOLERANCE, calibrate
 from rubrica.pack import load_pack
-from rubrica.validate import validate_artifact
+from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import copy_toy_pack, fact, task
+from tests.toy_artifact import build_toy_artifact_run
 from tests.unit.test_probes_falsify import BUILD, SEED, STUDY, _edited_pack, _graph, _item
 
 VOCABULARY = {"item": {"area": ["north", "south", "docs"]}}
@@ -798,6 +800,85 @@ def test_a_reference_the_verifier_refuses_returns_no_probes(toy_pack, tmp_path):
     ]
     assert verdict["probes"] == []
     assert verdict["ok"] is False
+
+
+def _stage_verdict(tmp_path):
+    """-> calibrate() on the toy artifact run's scn-plan, with the three fields of a stage verdict.
+
+    A verdict in a run has `scenario_id`, `inputs` and `findings` beside what
+    calibrate() returns. Here `inputs` holds two of the files the stage hashes, and
+    `findings` holds one entry, so the schema of each field is reached.
+    """
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    files = {name: read_json(run.instance_dir("scn-plan") / name) for name in TASK_FILES}
+    references = {key: files[f"{key}.json"] for key in REFERENCES}
+    verdict, findings = calibrate(
+        load_pack(run.pack_dir), files["task.json"], files["seed.json"], references, "success"
+    )
+    assert findings == []
+    verdict.update(
+        scenario_id="scn-plan",
+        inputs={
+            "04-instances/scn-plan/task.json": hashlib.sha256(b"task").hexdigest(),
+            "00-pack/target.json": hashlib.sha256(b"target").hexdigest(),
+        },
+        findings=[{"file": "task.json", "message": "x"}],
+    )
+    return verdict
+
+
+def test_a_stage_verdict_is_schema_valid(tmp_path):
+    """The three stage fields pass the schema, and each broken one fails it.
+
+    They are optional, so every other test here still validates a verdict that has
+    none of them, as --task-dir mode writes it.
+    """
+    verdict = _stage_verdict(tmp_path)
+    path = tmp_path / "calibration.json"
+    write_json(path, verdict)
+    assert validate_artifact(path, "calibration") == []
+
+    # Each edit breaks one field, and the one finding points at that field, so no
+    # case passes because of some other defect.
+    task_key = "04-instances/scn-plan/task.json"
+    task_pointer = "/inputs/04-instances~1scn-plan~1task.json"
+    broken = {
+        "an inputs value of 63 characters": (
+            lambda v: v["inputs"].update({task_key: "a" * 63}),
+            task_pointer,
+        ),
+        "an inputs value in upper case": (
+            lambda v: v["inputs"].update({task_key: "A" * 64}),
+            task_pointer,
+        ),
+        "an inputs path that is empty": (lambda v: v["inputs"].update({"": "a" * 64}), "/inputs"),
+        "a findings file that is not a task file": (
+            lambda v: v["findings"][0].update(file="expected.json"),
+            "/findings/0/file",
+        ),
+        "an extra key in a findings entry": (
+            lambda v: v["findings"][0].update(pointer="/x"),
+            "/findings/0",
+        ),
+        "a findings entry with an empty message": (
+            lambda v: v["findings"][0].update(message=""),
+            "/findings/0/message",
+        ),
+        "a scenario_id that is not an id": (
+            lambda v: v.update(scenario_id="../scn-plan"),
+            "/scenario_id",
+        ),
+    }
+    for label, (edit, pointer) in broken.items():
+        edited = copy.deepcopy(verdict)
+        edit(edited)
+        write_json(path, edited)
+        findings = validate_artifact(path, "calibration")
+        assert [f.pointer for f in findings] == [pointer], (label, findings)
+
+    # The schema's list of files is calibrate's own, so the two cannot drift apart.
+    schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["calibration"])
+    assert tuple(schema["$defs"]["finding"]["properties"]["file"]["enum"]) == TASK_FILES
 
 
 def test_the_thresholds_are_epicbench_s():

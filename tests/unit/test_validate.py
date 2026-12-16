@@ -1136,7 +1136,21 @@ def test_a_scenarios_part_holds_its_scenarios_to_the_shared_definition(tmp_path)
 
 @pytest.mark.parametrize(
     "reason,expected_findings",
-    [("out_of_scope", False), ("because_i_said_so", True)],
+    [("failed_calibration", False), ("failed_calibratoin", True)],
+)
+def test_failed_calibration_is_a_rejected_reason(tmp_path, reason, expected_findings):
+    """A scenario whose instance still fails calibration after its one repair is
+    rejected with this reason. The misspelling fails, because the enum is closed."""
+    payload = minimal_scenarios()
+    payload["scenarios"][0].update(status="rejected", rejected_reason=reason)
+    path = tmp_path / "scenarios.json"
+    write_json(path, payload)
+    assert bool(validate_artifact(path, "scenarios")) is expected_findings
+
+
+@pytest.mark.parametrize(
+    "reason,expected_findings",
+    [("out_of_scope", False), ("failed_calibration", False), ("because_i_said_so", True)],
 )
 def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, expected_findings):
     """score-part's rejected_reason $refs the sealed scenario's own enum.
@@ -1146,11 +1160,12 @@ def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, exp
     out of iter_errors rather than returning findings), and the invalid case shows
     it constrains. Before this predicate existed nothing reached the enum at all
     -- every other score-part case here rules `active`, and minimal_score_part
-    carries no rejected_reason -- so the five values could have been a copy that
-    had silently fallen behind scenarios-0.1.json.
+    carries no rejected_reason -- so the values could have been a copy that
+    had silently fallen behind scenarios-0.1.json. `failed_calibration` is the
+    newest value, so it shows the part follows an edit to the scenario's enum.
 
     The drift this closes is concrete: score-seal writes a ruling's
-    rejected_reason straight onto the scenario it names, so a sixth value on one
+    rejected_reason straight onto the scenario it names, so a new value on one
     side alone would either make the ruling unrecordable in a part or make the
     assembled 02-scenarios.json schema-invalid -- a finding against an artifact
     code wrote, and no repair prompt fixes one of those.

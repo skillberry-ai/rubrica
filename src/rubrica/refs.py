@@ -549,6 +549,61 @@ def scenario_binding_kind(world: dict, scenario: dict) -> str | None:
     return kind
 
 
+def _named_cells(world: dict, scenario: dict) -> list[tuple[dict, dict] | None]:
+    """-> one entry for each of `scenario`'s capability refs, in order.
+
+    The entry is (capability, outcome class) for the cell the ref names. It is
+    None when the ref names no cell the world model declares: the capability is
+    not declared (_named_capabilities), the ref's `outcome_class_id` is not a
+    string, or the capability has no outcome class with that id. The one reading
+    of a scenario's cells, for check_scenarios' exempt rule and for
+    scenario_outcome_class, so the two cannot disagree. It never raises.
+    """
+    cells: list[tuple[dict, dict] | None] = []
+    refs = _as_list(scenario.get("capability_refs"))
+    for ref, cap in zip(refs, _named_capabilities(world, scenario), strict=True):
+        # A ref whose outcome_class_id is not a string names no cell. Without this
+        # test, a ref with no outcome_class_id matched a class with no id (None ==
+        # None), and the class's absent id raised KeyError in the exempt rule.
+        oc_id = ref.get("outcome_class_id") if cap is not None else None
+        if not isinstance(oc_id, str):
+            cells.append(None)
+            continue
+        outcome_class = next(
+            (
+                oc
+                for oc in _as_list(cap.get("outcome_classes"))
+                if isinstance(oc, dict) and oc.get("id") == oc_id
+            ),
+            None,
+        )
+        cells.append(None if outcome_class is None else (cap, outcome_class))
+    return cells
+
+
+def scenario_outcome_class(world: dict, scenario: dict) -> str:
+    """-> the outcome class that calibrate holds `scenario`'s task to.
+
+    One of calibrate.OUTCOME_CLASSES: "exempt" when every cell the scenario names
+    is exempt, "underspecified" when any cell is underspecified, and "success"
+    otherwise. The cells are read as check_scenarios' exempt rule reads them
+    (_named_cells). A cell that cannot be resolved counts as success, and it
+    already has its own finding in check_scenarios. A scenario that names no cell
+    at all is success, because it has no exempt cell; layer 1 rejects it. A
+    scenario that mixes exempt cells with success cells is success too, and
+    check_scenarios reports the mix. It never raises: a `kind` is only compared
+    with `==`, so an unhashable one does not raise.
+    """
+    kinds = [
+        "success" if cell is None else cell[1].get("kind") for cell in _named_cells(world, scenario)
+    ]
+    if kinds and all(kind == "exempt" for kind in kinds):
+        return "exempt"
+    if "underspecified" in kinds:
+        return "underspecified"
+    return "success"
+
+
 def scenario_hop_unit(world: dict, scenario: dict) -> str:
     """-> what `scenario`'s hop depth counts: "rules" or "tool_calls".
 
@@ -5059,7 +5114,6 @@ def _check_scenario_kinds(
     of the three can fire.
     """
     sid = scenario.get("id")
-    refs = _as_list(scenario.get("capability_refs"))
     named = _named_capabilities(world, scenario)
 
     ids_by_kind: dict[str, list[str]] = {}
@@ -5100,23 +5154,10 @@ def _check_scenario_kinds(
 
     exempt: list[str] = []
     not_exempt: list[str] = []
-    for ref, cap in zip(refs, named, strict=True):
-        # A ref whose outcome_class_id is not a string names no cell. Without this
-        # test, a ref with no outcome_class_id matched a class with no id (None ==
-        # None), and the class's absent id raised KeyError below.
-        oc_id = ref.get("outcome_class_id") if cap is not None else None
-        if not isinstance(oc_id, str):
+    for named_cell in _named_cells(world, scenario):
+        if named_cell is None:
             continue
-        outcome_class = next(
-            (
-                oc
-                for oc in _as_list(cap.get("outcome_classes"))
-                if isinstance(oc, dict) and oc.get("id") == oc_id
-            ),
-            None,
-        )
-        if outcome_class is None:
-            continue
+        cap, outcome_class = named_cell
         cell = cell_ref(cap["id"], outcome_class["id"])
         cells = exempt if outcome_class.get("kind") == "exempt" else not_exempt
         if cell not in cells:

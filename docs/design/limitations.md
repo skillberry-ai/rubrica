@@ -4246,9 +4246,9 @@ The notice a score re-dispatch carries quotes three fields from the verdict —
 the adversary's own judgment fields, and none of them encodes a *rejection
 reason*. So `rb-score` cannot choose a value from `rejected_reason`'s enum
 (`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`,
-`blocked_by_gap`) for a re-seed that has been escalated to a rejection. On the
-one occasion this arose, `rb-score` reported that back rather than guessing,
-which is the correct behaviour and also a stall.
+`blocked_by_gap`, `failed_calibration`) for a re-seed that has been escalated
+to a rejection. On the one occasion this arose, `rb-score` reported that back
+rather than guessing, which is the correct behaviour and also a stall.
 
 Parked with the entry above it, because both are the same missing concept: the
 verdict vocabulary can express what the adversary concluded and not what the

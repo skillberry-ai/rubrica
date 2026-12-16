@@ -160,10 +160,23 @@ def test_per_id_paths_refuse_unsafe_ids():
         rp.expected,
         rp.rationale,
         rp.verdict,
+        rp.calibration,
         rp.task_dir,
     ):
         with pytest.raises(UnsafeSegment):
             call("../../etc/passwd")
+
+
+def test_calibration_path_is_in_05_calibration():
+    """A calibration verdict sits in 05-calibration/, beside the challenge verdicts in
+    05-verdicts/. Its file name goes through safe_segment, as verdict()'s does."""
+    run = RunPaths(Path("/runs/r1"))
+    assert run.calibration_dir == run.root / "05-calibration"
+    assert run.calibration("r1-b01-s01") == run.root / "05-calibration" / "r1-b01-s01.json"
+    assert run.calibration_dir.parent == run.verdicts_dir.parent
+    for call in (run.calibration, run.verdict):
+        with pytest.raises(UnsafeSegment):
+            call("r1/b01-s01")
 
 
 def test_coverage_round_must_be_positive():

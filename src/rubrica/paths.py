@@ -581,6 +581,15 @@ class RunPaths:
         return self.root / "05-verdicts"
 
     @property
+    def calibration_dir(self) -> Path:
+        """A run's calibration verdicts, one per artifact instance.
+
+        In the 05 band, beside 05-verdicts/: calibrate checks the instances that
+        challenge judges.
+        """
+        return self.root / "05-calibration"
+
+    @property
     def suite_dir(self) -> Path:
         return self.root / "06-suite"
 
@@ -729,6 +738,10 @@ class RunPaths:
 
     def verdict(self, scenario_id: str) -> Path:
         return self.verdicts_dir / f"{safe_segment(scenario_id)}.json"
+
+    def calibration(self, scenario_id: str) -> Path:
+        """One artifact instance's calibration verdict (schema/calibration-0.1.json)."""
+        return self.calibration_dir / f"{safe_segment(scenario_id)}.json"
 
     def task_dir(self, scenario_id: str) -> Path:
         return self.suite_dir / safe_segment(scenario_id)

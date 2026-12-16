@@ -24,6 +24,7 @@ import copy
 import pytest
 
 from rubrica.artifacts import read_json, write_json
+from rubrica.calibrate import OUTCOME_CLASSES
 from rubrica.cli import main
 from rubrica.paths import RunPaths
 from rubrica.refs import (
@@ -34,6 +35,7 @@ from rubrica.refs import (
     run_output_types,
     scenario_binding_kind,
     scenario_hop_unit,
+    scenario_outcome_class,
 )
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.toy_artifact import build_toy_artifact_run
@@ -334,6 +336,133 @@ def test_scenario_binding_kind_and_hop_unit(scenario, kind, unit):
 def test_a_world_without_usable_capabilities_gives_no_kind():
     for world in ({}, {"capabilities": "cap-art"}, {"capabilities": [None, {"id": ["x"]}]}):
         assert scenario_binding_kind(world, _naming("cap-art")) is None
+
+
+# -- the outcome class calibrate holds a scenario's task to --------------------------
+CELL_OK = {"capability_id": "cap-plan", "outcome_class_id": "oc-plan-ok"}
+CELL_VAGUE = {"capability_id": "cap-plan", "outcome_class_id": "oc-plan-vague"}
+# Cells that cannot be resolved: a class cap-plan does not have, and a capability
+# the world model does not declare.
+CELL_UNKNOWN_CLASS = {"capability_id": "cap-plan", "outcome_class_id": "oc-plan-lost"}
+CELL_UNKNOWN_CAPABILITY = {"capability_id": "cap-lost", "outcome_class_id": "oc-plan-ok"}
+
+
+@pytest.fixture(scope="module")
+def toy_world(tmp_path_factory):
+    """The toy artifact run's sealed world model, with an underspecified cell added.
+
+    The toy has a success cell and an exempt cell, and no underspecified one.
+    """
+    run = build_toy_artifact_run(tmp_path_factory.mktemp("runs"), upto="reconcile-seal")
+    world = read_json(run.world_model)
+    world["capabilities"][0]["outcome_classes"].append(
+        {
+            "id": "oc-plan-vague",
+            "kind": "underspecified",
+            "description": "a brief that names no area gets a plan that asks which areas",
+            "claims": ["clm-plan-004"],
+        }
+    )
+    return world
+
+
+@pytest.mark.parametrize(
+    "refs,outcome",
+    [
+        ([CELL_QUIET], "exempt"),
+        ([CELL_QUIET, CELL_QUIET], "exempt"),
+        ([CELL_VAGUE], "underspecified"),
+        ([CELL_OK, CELL_VAGUE], "underspecified"),
+        ([CELL_QUIET, CELL_VAGUE], "underspecified"),
+        ([CELL_OK], "success"),
+        # check-refs reports this mix (test_scenario_checks). The class is success.
+        ([CELL_OK, CELL_QUIET], "success"),
+        # A cell that cannot be resolved counts as success, so it is not exempt.
+        ([CELL_QUIET, CELL_UNKNOWN_CLASS], "success"),
+        ([CELL_QUIET, CELL_UNKNOWN_CAPABILITY], "success"),
+        ([CELL_QUIET, {"capability_id": "cap-plan"}], "success"),
+        ([CELL_UNKNOWN_CLASS], "success"),
+    ],
+    ids=[
+        "exempt",
+        "exempt-twice",
+        "underspecified",
+        "success-and-underspecified",
+        "exempt-and-underspecified",
+        "success",
+        "success-and-exempt",
+        "exempt-and-unknown-class",
+        "exempt-and-unknown-capability",
+        "exempt-and-no-class-id",
+        "unknown-class",
+    ],
+)
+def test_the_outcome_class_follows_the_cells(toy_world, refs, outcome):
+    scenario = {"capability_refs": copy.deepcopy(refs)}
+    assert scenario_outcome_class(toy_world, scenario) == outcome
+    assert outcome in OUTCOME_CLASSES
+
+
+# One artifact capability with one exempt cell, so each shape below differs from
+# an exempt scenario only by its defect.
+QUIET_WORLD: dict = {
+    "capabilities": [
+        {
+            "id": "cap-plan",
+            "binding": {"kind": "artifact", "artifact_types": ["item"]},
+            "outcome_classes": [{"id": "oc-plan-quiet", "kind": "exempt"}],
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    "world,scenario",
+    [
+        ({}, {"capability_refs": [CELL_QUIET]}),
+        ({"capabilities": "cap-plan"}, {"capability_refs": [CELL_QUIET]}),
+        (
+            {"capabilities": [{"id": "cap-plan", "outcome_classes": "oc-plan-quiet"}]},
+            {"capability_refs": [CELL_QUIET]},
+        ),
+        (
+            {"capabilities": [{"id": "cap-plan", "outcome_classes": [None, {"id": ["x"]}]}]},
+            {"capability_refs": [CELL_QUIET]},
+        ),
+        (
+            {
+                "capabilities": [
+                    {"id": "cap-plan", "outcome_classes": [{"id": "oc-plan-quiet", "kind": []}]}
+                ]
+            },
+            {"capability_refs": [CELL_QUIET]},
+        ),
+        (QUIET_WORLD, {}),
+        (QUIET_WORLD, {"capability_refs": []}),
+        (QUIET_WORLD, {"capability_refs": "cap-plan"}),
+        (QUIET_WORLD, {"capability_refs": [None]}),
+        (
+            QUIET_WORLD,
+            {"capability_refs": [{"capability_id": "cap-plan", "outcome_class_id": ["x"]}]},
+        ),
+    ],
+    ids=[
+        "no-capabilities",
+        "capabilities-a-string",
+        "classes-a-string",
+        "classes-not-objects",
+        "kind-a-list",
+        "no-refs-key",
+        "no-refs",
+        "refs-a-string",
+        "ref-not-an-object",
+        "class-id-a-list",
+    ],
+)
+def test_a_shape_layer_1_rejects_gives_success_and_never_raises(world, scenario):
+    """A scenario that names no cell is success too: no cell is exempt."""
+    assert scenario_outcome_class(QUIET_WORLD, {"capability_refs": [CELL_QUIET]}) == "exempt"
+    assert scenario_outcome_class(world, scenario) == "success"
 
 
 def test_goal_hop_unit():
