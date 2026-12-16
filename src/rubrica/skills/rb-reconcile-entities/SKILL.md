@@ -323,7 +323,7 @@ seed, and an invented `machine:` invariant costs every correct one.
 
 - **`01-contradictions/` is absent, and `manifest.json` carries a `phase`
   block.** That is not the condition below, and it is the only absence in this
-  family that is not. Under a declared phase the orchestrator dispatches neither
+  pass that is not. Under a declared phase the orchestrator dispatches neither
   `rb-reconcile-subjects` nor `rb-reconcile-contradict`, so no sweep ran and
   none is coming: there is nothing to wait for, and a refusal here is one no
   re-dispatch could ever repair -- measured on one real phased run, three

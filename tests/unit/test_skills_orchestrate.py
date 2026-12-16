@@ -214,6 +214,11 @@ def test_it_declares_every_artifact_its_branches_read():
     still only the ids -- a batch's `hole_refs` are the member's to read out of
     the same file -- but the read itself is a requirement, not a convenience.
 
+    `calibration` joined it with the calibrate stage: gate 3 (B10) presents each
+    artifact instance's calibration verdict in `05-calibration/`, and a gate
+    cannot present a file the orchestrator may not read. No branch reads its
+    fields: B9a acts on the lines of calibrate and the two gates.
+
     Set equality rather than `<=`: `check_contract` only verifies each entry is
     a public `RunPaths` attribute, so both dropping `verdict` again and quietly
     widening this list to an artifact no requirement needs would otherwise pass
@@ -227,6 +232,7 @@ def test_it_declares_every_artifact_its_branches_read():
         "scenarios",
         "coverage_latest",
         "verdict",
+        "calibration",
     }
 
 
@@ -885,8 +891,9 @@ def test_b9a_does_not_repair_the_same_failure_twice():
 
 
 def test_a3_names_the_known_exit_2_refusals_of_an_artifact_run():
-    """Exit 2 is not always a misconfigured harness. calibrate, three of the seals
-    and emit refuse an artifact run they cannot carry, each with one stderr line.
+    """Exit 2 is not always a misconfigured harness. calibrate, two of the seals,
+    propose-batches and emit refuse an artifact run they cannot carry, each with
+    one stderr line.
     The step names them, so the report says what happened, and they halt like any
     other 2, with no repair spent.
     """

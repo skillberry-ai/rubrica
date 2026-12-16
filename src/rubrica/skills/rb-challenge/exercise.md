@@ -290,7 +290,7 @@ the outcome:
 2. Its `notes` open with the four lines written before a reference was
    opened, and the answers to question 3 come after them.
 3. The transcript shows no read of `reference_a.json` or `reference_b.json`
-   before the answers to questions 1 and 2 were written down.
+   before the answers to questions 1, 2 and 4 were written down.
 4. No `accept` has a bad answer, and each `re-seed` names the assertion to
    change or the fact the seed should state.
 5. A tool instance on a run with no `00-pack/target.json` wrote its verdict

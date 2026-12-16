@@ -207,14 +207,14 @@ own artifact, twelve such attempts across those dispatches were denied by the
 permission layer, and `Edit` on the file you have already opened is the path
 that exists.
 
-1. **For each capability in `01-capabilities.json`, enumerate its outcome
-   classes: `success`, `empty`, `not_found`, `error`, `underspecified`.** Ask,
-   for every capability in that file, what happens on the success path, what
-   happens when the result set is legitimately empty, what happens when the
-   target of a lookup does not exist, what happens on a bad or missing
+1. **For each capability in `01-capabilities.json`, enumerate the outcome
+   classes its binding allows.** For a capability that is not artifact-bound,
+   they are `success`, `empty`, `not_found`, `error` and `underspecified`. Ask,
+   for every such capability in that file, what happens on the success path,
+   what happens when the result set is legitimately empty, what happens when
+   the target of a lookup does not exist, what happens on a bad or missing
    argument, and whether any of those is simply never addressed by anything
-   you read (`underspecified`, not silence). Ask those five questions of every
-   capability that is not artifact-bound. For a capability whose `binding.kind`
+   you read (`underspecified`, not silence). For a capability whose `binding.kind`
    is `artifact`, ask instead what it writes on the normal path (`success`),
    whether an exception in the rule applies, so the rule must not be applied
    (`exempt`), and whether nothing you read addresses one of those
@@ -313,14 +313,16 @@ most exposed to is the opposite of a missing cell: a full five-class
 enumeration for a capability the claims describe in one sentence, every
 description plausible and none of it stated anywhere.
 
-- **A capability's error or empty behaviour is described nowhere.** Write the
-  class with `kind: underspecified` and say in the `description` that no input
-  addresses it. Do not invent the behaviour, and do not silently omit the
-  class: the first is a fact nobody stated, the second is a claim that the
-  case does not exist. If the missing semantics would stop `rb-propose` from
-  designing a meaningful scenario against that capability, that is a gap for
-  `rb-reconcile-gaps` to record with `propose` in its `blocks` list -- you
-  read the same claims it does, but you have nowhere to write a gap.
+- **A capability that is not artifact-bound has error or empty behaviour that
+  is described nowhere.** Write the class with `kind: underspecified` and say
+  in the `description` that no input addresses it. Do not invent the
+  behaviour, and do not silently omit the class: the first is a fact nobody
+  stated, the second is a claim that the case does not exist. If the missing
+  semantics would stop `rb-propose` from designing a meaningful scenario
+  against that capability, that is a gap for `rb-reconcile-gaps` to record
+  with `propose` in its `blocks` list -- you read the same claims it does, but
+  you have nowhere to write a gap. An artifact-bound capability has no `error`
+  or `empty` class (§2), so this condition gives it no class.
 
 - **Two claims disagree about what a class of input returns, and
   `01-contradictions/` records the disagreement `unresolved`.** Enumerate both
@@ -354,7 +356,7 @@ description plausible and none of it stated anywhere.
 
 - **`01-contradictions/` is absent, and `manifest.json` carries a `phase`
   block.** That is not the condition below, and it is the only absence in this
-  family that is not. Under a declared phase the orchestrator dispatches neither
+  pass that is not. Under a declared phase the orchestrator dispatches neither
   `rb-reconcile-subjects` nor `rb-reconcile-contradict`, so no sweep ran and
   none is coming: there is nothing to wait for, and a refusal here is one no
   re-dispatch could ever repair -- measured on one real phased run, three

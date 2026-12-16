@@ -695,9 +695,12 @@ build now, the scenario is rejected, not repaired.
 **Repairing from calibration findings.** This is for an artifact scenario only.
 After `rb-challenge`, `calibrate` runs the pack's gate on your instance, and when
 the gate fails it, you are dispatched once more, with `calibrate`'s lines for
-your instance appended to this prompt verbatim. Each line has the form
+your instance appended to this prompt verbatim. Most lines have the form
 `[calibrate] <path>: <message>`, where the path is the file of your instance that
-the gate blames and the message names the probe or the check that failed. As on
+the gate blames and the message names the probe or the check that failed. A
+line for a `seed.json` that does not fit the seed schema has the form
+`[schema] <path>#<pointer>: <message>` instead: the pointer is the place in your
+seed, and it is left out when the problem is with the seed as a whole. As on
 a re-seed, your earlier files were moved aside (section 1), so build a fresh
 instance from the world model, your scenario and `00-pack/target.json`, running
 the steps above again from step 1, with the lines as one more input: they say
@@ -733,8 +736,8 @@ message for what it asks you to change:
   reads something those files do not carry. Write it over the records, fields
   and edges that the files carry.
 
-Any other `[calibrate]` line names its file and its problem in its own words:
-change that file so the problem is gone. The limits are fixed and are not yours
+Any other line, `[calibrate]` or `[schema]`, names its file and its problem in
+its own words: change that file so the problem is gone. The limits are fixed and are not yours
 to change, and the scenario is not yours to narrow either (*Re-seeding*, above).
 You get this one repair and no second: if `calibrate` fails the new instance
 too, the scenario is rejected with `failed_calibration`.
@@ -862,9 +865,13 @@ label costs the whole suite its credibility.
   rather than here.
 
 - **The assertion you need is not in the closed vocabulary.** Do not invent a
-  kind. Report what you would need to express and why the five kinds cannot
-  express it. Adding a kind is a human change to `verify.py`, and an oracle
-  carrying an invented kind emits an assertion nothing can evaluate.
+  kind. Report what you would need to express and why the kinds cannot express
+  it: the five kinds of step 5 for a tool scenario, or the artifact verifier's
+  kinds of *Step 5: the task* for an artifact scenario. Adding a kind is a human
+  change to the verifier, `src/rubrica/suite/verify.py` for a tool scenario and
+  `src/rubrica/suite/verify_artifacts.py` for an artifact one. An oracle
+  carrying an invented kind emits an assertion nothing can evaluate, and
+  `check-refs` reports a task that carries one.
 
 - **You cannot ground an assertion in the seed.** Drop the assertion and say
   so. An ungrounded assertion is one the reachability gate will reject, and

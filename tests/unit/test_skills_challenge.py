@@ -160,21 +160,42 @@ def _normal(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
+# What ends a sentence: a `.`, `?` or `!` followed by white space and then a
+# capital letter or a code span, which may open a sentence. The case is read
+# before _normal folds it.
+_SENTENCE_END = re.compile(r"[.?!](?=\s+(?:[A-Z]|`))")
+# A full stop in these ends no sentence: a code span, and "e.g." or "i.e.".
+_CODE_SPAN = re.compile(r"`[^`]*`")
+_ABBREVIATION = re.compile(r"\b(?:e\.g|i\.e)\.", re.I)
+
+
+def _whole_sentences(text: str) -> list[str]:
+    """`text` cut into its sentences, with the case of each kept.
+
+    Every `*` goes first, so the full stop of a bold lead ends its sentence. A
+    sentence ends at a `_SENTENCE_END`, or at the end of `text`. A full stop
+    inside a code span, or in "e.g." or "i.e.", ends none, and neither does one
+    that a lower-case word follows.
+    """
+    text = text.replace("*", "")
+    masked = _CODE_SPAN.sub(lambda span: "`" + "x" * (len(span.group()) - 2) + "`", text)
+    masked = _ABBREVIATION.sub(lambda abbreviation: "x" * len(abbreviation.group()), masked)
+    cuts = [end.end() for end in _SENTENCE_END.finditer(masked)]
+    return [text[start:stop] for start, stop in zip([0, *cuts], [*cuts, len(text)], strict=True)]
+
+
 def _holds_sentence(text: str, sentence: str) -> bool:
-    """Whether `sentence` stands in `text` as a whole sentence, both put through
+    """Whether `sentence` is one of the sentences of `text`, both put through
     `_normal`.
 
-    It must start at the start of `text` or after a `.`, `?` or `!`, and end at
-    the end of `text` or before a space. So a word added in front of it, or after
-    it in the same sentence, makes this false.
+    The sentences are cut by `_whole_sentences`. So a word added in front of the
+    sentence, or after it in the same sentence, makes this false. That holds for
+    a clause joined to it by "e.g." or "i.e.", and for a lower-case tail after
+    its full stop ("... earlier. or sooner, if you like."), since neither starts
+    a new sentence.
     """
-    body, wanted = _normal(text), _normal(sentence)
-    for found in re.finditer(re.escape(wanted), body):
-        before = body[: found.start()].rstrip()
-        after = body[found.end() :]
-        if (not before or before[-1] in ".?!") and (not after or after[0] == " "):
-            return True
-    return False
+    wanted = _normal(sentence)
+    return any(_normal(part) == wanted for part in _whole_sentences(text))
 
 
 def _rule_lost(where: str, sentence: str, rule: str) -> str:
@@ -186,28 +207,33 @@ def _rule_lost(where: str, sentence: str, rule: str) -> str:
     )
 
 
-# Three sentences carry one rule: the references stay closed while questions 1
-# and 2 are answered. Question 1 asks with no reference plan read, the Method
-# says when the references are opened, and §1 says it where the reads are
-# listed. The tests hold each sentence word for word, as a whole sentence, after
-# _normal. A check of the meaning, made of patterns over English, can be fooled
-# by a change of one word that turns the rule around. A copy is not fooled that
-# way, but it also turns red on a rewording that keeps the meaning. So when you
-# reword one of these sentences, check that the new words still state the rule,
-# then copy them here. The Method's copy names the references by their RunPaths
-# names, as the paths above do.
+# Three sentences carry one rule: the references stay closed while questions 1,
+# 2 and 4 are answered (question 4 for a forbidden assertion only). Question 1
+# asks with no reference plan read, the Method says when the references are
+# opened, and §1 says it where the reads are listed. The tests hold each
+# sentence word for word, as a whole sentence, after _normal. A check of the
+# meaning, made of patterns over English, can be fooled by a change of one word
+# that turns the rule around. A copy is not fooled that way, but it also turns
+# red on a rewording that keeps the meaning. So when you reword one of these
+# sentences, check that the new words still state the rule, then copy them
+# here. The Method's copy names the references by their RunPaths names, as the
+# paths above do.
 #
 # One gap stays open. A new sentence next to the rule sentence can still take
-# the rule back: "... stay closed until the third step. You may also read them
-# now." passes, because the rule sentence itself is still whole.
+# the rule back: "... stay closed until the step that starts Only then open the
+# references. You may also read them now." passes, because the rule sentence
+# itself is still whole.
 _QUESTION_1 = (
     "`seed_implies` -- does the seed alone imply the assertion, without knowledge of a "
     "reference plan?"
 )
-_METHOD_RULE = f"`{REFERENCE_A}` and `{REFERENCE_B}` stay closed until the third step."
+_METHOD_RULE = (
+    f"`{REFERENCE_A}` and `{REFERENCE_B}` stay closed until the step that starts "
+    "**Only then open the references**."
+)
 _SECTION_1_RULE = (
-    "Open them only after you have answered questions 1 and 2 for every assertion, and not "
-    "one moment earlier."
+    "Open them only after you have answered questions 1, 2 and 4, and not one moment "
+    "earlier: questions 1 and 2 for every assertion, and question 4 for every forbidden one."
 )
 
 
@@ -234,7 +260,7 @@ def test_the_contract_matches_the_stage_gate():
     # whether a different correct output exists, or count the rules one must
     # meet. `reference_a` and `reference_b` are needed for question 3, which
     # asks about traceability against the reference plans, and the skill keeps
-    # them closed until questions 1 and 2 are answered. The world model stays
+    # them closed until questions 1, 2 and 4 are answered. The world model stays
     # out, for the reason above: the skill tells the kind by `task.json`, not by
     # the bindings.
     assert set(skill.contract["reads"]) == {
@@ -785,11 +811,13 @@ def test_it_asks_the_four_questions_per_assertion():
         )
         owners.append(owning[0])
     assert owners == sorted(owners), "the four questions are not in refs.ARTIFACT_QUESTIONS' order"
-    assert any(_holds_sentence(item, _QUESTION_1) for item in items), _rule_lost(
-        "the artifact Method's list of questions",
+    # owners[0] is question 1's item: the keys start with `seed_implies`, as
+    # _QUESTION_WORDS does.
+    assert _holds_sentence(items[owners[0]], _QUESTION_1), _rule_lost(
+        "the artifact Method's question 1",
         _QUESTION_1,
         "question 1 is answered without knowledge of a reference plan, so the references "
-        "stay closed until questions 1 and 2 are answered",
+        "stay closed until questions 1, 2 and 4 are answered",
     )
 
     per_assertion = re.compile(r"\b(?:each|every)\s+assertion\b|\bper\s+assertion\b", re.I)
@@ -932,7 +960,7 @@ def test_it_counts_rules_for_an_artifact_instance():
     assert owning, "no Invariants block holds minimum_rules_found to both difficulty flags"
 
 
-def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
+def test_the_references_stay_closed_until_questions_one_two_and_four_are_answered():
     """Question 1 asks whether the seed alone implies an assertion "without
     knowledge of a reference plan", and an adversary that has read a reference
     plan has that knowledge. So the artifact branch keeps the tool branch's
@@ -944,7 +972,7 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
       sooner" added, or any other change to its words turns this red, a
       rewording that keeps the meaning too ("remain closed until");
     - the paragraph that tells the adversary to open the references comes after
-      the one that tells it to answer questions 1 and 2. The two paragraphs
+      the one that tells it to answer questions 1, 2 and 4. The two paragraphs
       swapped, the opening paragraph deleted, or "read" flipped to "never read"
       turns this red;
     - a §1 paragraph that names `reference_a.json` holds _SECTION_1_RULE as a
@@ -964,7 +992,7 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     assert _holds_sentence(first, _METHOD_RULE), _rule_lost(
         f"the first artifact Method paragraph to name {REFERENCE_A}",
         _METHOD_RULE,
-        "the references stay closed until the third step, where question 3 needs them",
+        "the references stay closed until the step that opens them for question 3",
     )
     answers = re.compile(r"\banswer\s+questions?\s+1(?:,| and)\s+2\b", re.I)
     opens = re.compile(rf"\b(?:open|read)\b[^.;]{{0,80}}{ref}", re.I)
@@ -989,5 +1017,6 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     assert any(_holds_sentence(p, _SECTION_1_RULE) for p in owning), _rule_lost(
         f"§1's paragraph on {REFERENCE_A}",
         _SECTION_1_RULE,
-        "the references are opened only after questions 1 and 2 are answered for every assertion",
+        "the references are opened only after questions 1, 2 and 4 are answered: 1 and 2 for "
+        "every assertion, and 4 for every forbidden one",
     )

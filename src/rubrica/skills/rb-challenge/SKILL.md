@@ -99,11 +99,12 @@ four of your reads are yours from the start:
 
 The last two, `reference_a.json` and `reference_b.json` (`reference_a`,
 `reference_b`), are two correct outputs that `rb-instantiate` wrote. Open
-them only after you have answered questions 1 and 2 for every assertion, and
-not one moment earlier. Question 1 asks whether the seed alone implies an
-assertion, without knowledge of a reference plan, and once you have read a
-reference plan you have that knowledge. Question 3 is the one that needs
-them.
+them only after you have answered questions 1, 2 and 4, and not one moment
+earlier: questions 1 and 2 for every assertion, and question 4 for every
+forbidden one. Question 1 asks whether the seed alone implies an assertion,
+without knowledge of a reference plan, and once you have read a reference
+plan you have that knowledge. Question 4 asks about the readings of the seed,
+so it comes before the references too. Question 3 is the one that needs them.
 
 **`00-pack/target.json` is for an artifact instance only.** A run has it only
 when it was made with a target pack. A tool instance needs nothing from the
@@ -467,10 +468,11 @@ compare it with. A correct output is a set of files the target writes, read
 back as a record graph, and many outputs can be correct for one seed: the two
 references are two of them, and they differ in structure on purpose. What you
 test is each assertion of `task.json`: whether it is the only correct reading
-of the seed, so that every correct output meets it. The first two steps
-below are done against `seed.json`, `task.json`, `00-pack/target.json` and
-your entry in `02-scenarios.json`. `reference_a.json` and `reference_b.json`
-stay closed until the third step.
+of the seed, so that every correct output meets it. The two steps below that
+start **Before the references** are done against `seed.json`, `task.json`,
+`00-pack/target.json` and your entry in `02-scenarios.json`.
+`reference_a.json` and `reference_b.json` stay closed until the step that
+starts **Only then open the references**.
 
 **The four questions.** Ask them of each assertion in `task.json`, `required`
 and `forbidden` alike, and record the answers in `artifact_answers`: one
@@ -696,8 +698,8 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   condition that is entirely about your own conduct, and it is the only
   mechanism by which the ordering this stage rests on can ever be reported
   at all. The same holds for an artifact instance whose references you
-  opened before you answered questions 1 and 2: say so, and mark the verdict
-  `re-seed`.
+  opened before you answered questions 1, 2 and 4: say so, and mark the
+  verdict `re-seed`.
 
 - **Your instance is an artifact instance, and `00-pack/target.json` is
   absent or cannot be read.** Do not write a verdict. Report that the file is

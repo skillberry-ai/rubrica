@@ -231,7 +231,8 @@ section 1, the paragraphs on which kind of scenario yours is and on
 paragraphs from *An artifact scenario* to *What `calibrate` checks after
 `rb-challenge`*, and *Repairing from calibration findings*; in section 4,
 Invariant 9 and the paragraph on `05-verdicts/` and `05-calibration/`; and in
-section 5, the two refusal conditions for an artifact scenario.
+section 5, the two refusal conditions for an artifact scenario and the
+artifact clause of the closed-vocabulary condition.
 
 The round above was a tool run, so it tells nothing about these rules.
 `tests/unit/test_skills_instantiate.py` shows that the rules are in the prompt,
@@ -252,9 +253,9 @@ and record each, whatever the outcome:
 4. The two references differ in structure (a different number of records, or
    a different grouping), not only in wording, and both score 1.0 under
    `rubrica calibrate`.
-5. On a re-dispatch with `[calibrate]` lines, the new instance changes what
-   each line names, and the stage edited and deleted nothing under
-   `05-calibration/` or `05-verdicts/`.
+5. On a re-dispatch with `[calibrate]` or `[schema]` lines, the new instance
+   changes what each line names, and the stage edited and deleted nothing
+   under `05-calibration/` or `05-verdicts/`.
 6. A dispatch for a tool scenario, on a run with no `00-pack/target.json`,
    wrote its three files and did not stop.
 7. A scenario that names an artifact-bound capability beside one that is not

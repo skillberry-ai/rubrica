@@ -1312,8 +1312,9 @@ so with a usable pack that task gets that finding too.
 - **Schema:** `src/rubrica/schema/record-graph-0.1.json`
 - **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
   scenario. Like `artifact-task`, it is in no `validate.STAGE_ARTIFACTS` entry.
-- **Read by:** `rb-challenge`, only after it has answered questions 1 and 2
-  of each assertion; `check-refs`; `rubrica calibrate --run`
+- **Read by:** `rb-challenge`, only after it has answered questions 1, 2 and
+  4 (questions 1 and 2 of each assertion, and question 4 of each forbidden
+  one); `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
 A reference plan for an artifact scenario's task: a

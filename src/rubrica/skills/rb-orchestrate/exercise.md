@@ -332,9 +332,11 @@ mechanism still cannot supply an effort level.
 
 These rules were added after the run recorded above, and no live run has
 exercised them, so they are not yet measured: B9a (calibrate on a run with an
-artifact scenario, and the repair of an instance that fails it), the paragraph
-in A3 on the known refusals of exit 2, the sentence in B11 on `emit`'s refusal
-of an artifact run, and the rows for these in the branch table.
+artifact scenario, the repair of an instance that fails it, and of one that
+calibrate could not read), the `calibration` read in section 1 and the
+calibration verdicts at gate 3 (B10), the paragraph in A3 on the known
+refusals of exit 2, the sentence in B11 on `emit`'s refusal of an artifact
+run, and the rows for these in the branch table.
 
 No live run of the stages has reached B9a yet. A run reaches it only when it
 has an artifact scenario, and on every other run B9a says to skip itself.
@@ -345,8 +347,9 @@ When a run with an artifact scenario can be driven, read these from the
 dispatch prompts and `decisions.md`, and record each, whatever the outcome:
 
 1. `rubrica calibrate --run` ran after the `rb-challenge` members and before
-   their `check-refs`, after each re-dispatch for an artifact instance, and once
-   more before gate 3.
+   their `check-refs`, after each re-dispatch for an artifact instance (in
+   B9a's repair, after the re-challenge and not before it), and once more
+   before gate 3.
 2. An accepted instance that failed got one re-dispatch of `rb-instantiate`,
    with calibrate's lines for it appended verbatim and nothing else, then one
    of `rb-challenge`, and then calibrate ran again.
@@ -356,5 +359,9 @@ dispatch prompts and `decisions.md`, and record each, whatever the outcome:
    it. No instance got a second re-dispatch.
 4. Each re-dispatch spent has a `decide` line naming its instance.
 5. A `check-refs` finding that said to re-run calibrate cost no repair.
-6. An exit 2 from calibrate, a seal or `emit` halted the run with no repair
-   spent, and the report named it as a known refusal.
+6. An exit 2 from calibrate, `reconcile-seal`, `propose-batches`, `score-seal`
+   or `emit` halted the run with no repair spent, and the report named it as
+   a known refusal.
+7. An instance calibrate could not read got B9a's repair first, with
+   calibrate's lines and `check-refs`' line on its verdict appended, and no
+   run of calibrate for that verdict alone came before it.

@@ -29,6 +29,7 @@ not. The rules below are the whole of the enforcement.
 ```toml
 reads = [
   "manifest", "world_model", "batches", "scenarios", "coverage_latest", "verdict",
+  "calibration",
 ]
 writes = ["decisions"]
 invokes = [
@@ -48,7 +49,7 @@ stage's gate is responsible for.
 
 ## 1. Inputs
 
-Six artifacts, and this is the widest `reads` list in the build. That is
+Seven artifacts, and this is the widest `reads` list in the build. That is
 correct rather than a lapse: every other skill's narrow boundary buys the
 independence of a judgment about the target, and you make no such judgment.
 What you need is the state of the run, and no slice of it will do.
@@ -90,6 +91,11 @@ What you need is the state of the run, and no slice of it will do.
   and never compares its value against anything, and `emit` reports a
   `re-seed` instance at stage 6 -- long after the re-seed had to happen -- and
   a `reject` not at all.
+- **`05-calibration/<scenario_id>.json` (`calibration`)** -- on a run with an
+  artifact scenario, each instance's calibration verdict, which you present at
+  gate 3 (B10) beside the challenge verdicts. You branch on none of its fields:
+  B9a acts on the exit codes and the lines of `calibrate`, `validate` and
+  `check-refs`. On a run with no artifact scenario there is no such file.
 
 **Your read licence is not a write licence, and the asymmetry is the point.**
 `writes` names exactly one thing: `decisions.md`, appended through
@@ -406,11 +412,12 @@ see an exit 1 with nothing printed, that is a bug in the tool, not a stage
 defect to guess at -- report it and halt rather than re-dispatching blind.
 
 **Some exit 2s are known refusals of an artifact run.** `rubrica calibrate
---run` exits 2 when the run's target pack is not usable, when the pack's own
-code fails to load (a `PackError`; when PyYAML is missing, it names the `packs`
-extra to install). `reconcile-seal`, `propose-batches` and `score-seal` exit 2 when the run's
-target pack is not usable and a capability is artifact-bound: they cannot tell
-which artifact cells are drivable, so they write nothing. `emit` exits 2 on a
+--run` exits 2 when the run's target pack is not usable, or when the pack's
+own code fails to load (a `PackError`; when PyYAML is missing, it names the
+`packs` extra to install). `reconcile-seal`, `propose-batches` and `score-seal`
+exit 2 when the run's target pack is not usable and a capability is
+artifact-bound: they cannot tell which artifact cells are drivable, so they
+write nothing. `emit` exits 2 on a
 run with an active artifact scenario, because it writes tool tests only. Each
 prints one line on stderr that names the cause. None of them is a mistyped path
 or a broken file: each is the code saying that this run, as it is, cannot go
@@ -961,7 +968,11 @@ the `rb-challenge` members (B9), after every re-dispatch of `rb-instantiate` or
 follow-up is done, before gate 3. Each time it is `rubrica calibrate --run <run>`,
 then `rubrica validate --stage calibrate --run <run>`, then
 `rubrica check-refs --run <run>`. That order keeps `check-refs` from reading a
-verdict older than the files it was computed from.
+verdict older than the files it was computed from. Inside the repair below,
+the run after a re-dispatch is step 3, after the re-challenge. Do not run it
+between steps 1 and 2: until `rb-challenge` has judged the new instance, its
+old `accept` still stands, and a failure then would send to step 4 an
+instance that no one has challenged.
 
 Its exit codes:
 
@@ -1007,9 +1018,23 @@ challenge verdict is `accept`:
 
 After calibrate, `check-refs` names the files a failing verdict blames: the
 same failures calibrate printed, so they are this repair's, not a second one
-under A4. If calibrate could not read an instance, it wrote no new verdict for
-it, and `check-refs` names that verdict as missing or out of date: that is the
-next paragraph, not a rejection.
+under A4.
+
+**An instance calibrate could not read.** calibrate's line for it names the
+file it could not read, and calibrate wrote no new verdict for that instance.
+So on this path `validate --stage calibrate` names the verdict as a missing
+artifact when the instance has none yet, and `check-refs` names it as missing
+or out of date. Those lines are the same failure as calibrate's line, and the
+instance is what needs repair, not the verdict. So the steps above come
+first: steps 1 to 3, with calibrate's lines for the instance and `check-refs`'
+line on its verdict appended to the `rb-instantiate` re-dispatch, verbatim.
+Spend no repair under A4 on validate's line, and do not act on the verdict's
+line by the next paragraph before step 3. Step 3's calibrate writes the
+verdict once it can read the new instance. If `validate` or `check-refs` still
+names the verdict after step 3, calibrate cannot read the new instance
+either: halt, and report the lines. Halt the same way when the instance's one
+re-dispatch is already spent. Step 4 needs a current verdict to cite, and
+this instance has none.
 
 **A finding on a file under `05-calibration/`.** `check-refs` names a verdict
 there when it is missing, out of date or malformed, and the finding says to
@@ -1097,7 +1122,7 @@ points at:
 | `calibrate` names that instance again, or its one re-dispatch is spent | Re-dispatch `rb-score` with a `failed_calibration` notice, then `propose-seal` and `score-seal` | B9a |
 | `check-refs` says to re-run calibrate, on a verdict under `05-calibration/` | Run `rubrica calibrate --run`, with no repair spent; if the finding comes back, halt | B9a |
 | Any other finding on a file under `05-calibration/` | Halt; report it as a harness problem | B9a |
-| `calibrate`, a seal or `emit` refuses an artifact run with exit 2 | Halt; report its stderr line as a known refusal | A3 |
+| `calibrate`, `reconcile-seal`, `propose-batches`, `score-seal` or `emit` refuses an artifact run with exit 2 | Halt; report its stderr line as a known refusal | A3 |
 | A human gate reached, no `--no-gate` | Stop and present the artifact | A7, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
 
@@ -1195,9 +1220,9 @@ exactly like the run you wanted.
   means the harness is misconfigured -- a path that does not exist, an
   artifact that cannot be read at all, a malformed human-authored file -- and
   re-running the stage cannot change any of that. Report the command, its
-  stderr, and stop. The known refusals of A3 -- `calibrate`, three of the seals
-  or `emit` refusing an artifact run -- halt the same way; report each as the
-  known refusal it is, not as a misconfigured harness.
+  stderr, and stop. The known refusals of A3 -- `calibrate`, two of the seals,
+  `propose-batches` or `emit` refusing an artifact run -- halt the same way;
+  report each as the known refusal it is, not as a misconfigured harness.
 
 - **A gap blocks a stage still to come.** Halt and name the gap and the input
   artifact that would close it. Do not ask a later stage to work around it,
