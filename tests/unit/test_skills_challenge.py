@@ -915,8 +915,8 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
       before you answer"), another event in between ("after you read the
       seed, before you answer", "right after you start"), a waiver in front
       ("You do not have to keep them closed until", "There is no need to wait
-      until", "It is not true that"), or ", or open them at once" added turns
-      this red.
+      until", "It is not true that"), or ", or open them at once" or ", or
+      open them as soon as you start" added turns this red.
 
     "Now read" reworded to "Now open", "never before" or "never read them one
     moment earlier" added, or a clarifying sentence added, keeps it green.
@@ -931,16 +931,19 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     shut = r"(?:closed|shut|unopened|unread|sealed|wait|waits)\b"
     opened = r"(?:open|opens|opened|read|reads)\b"
     them = r"(?:them|both|the\s+references)\s+"
-    # Opening them early, said in the same sentence as the rule, takes it back:
-    # "..., or open them at once". A "not" in front of the verb keeps the rule.
+    # A sentence that also opens them early, or goes on with "or" or "but" to
+    # open them, takes the rule back: "..., or open them at once", "..., or
+    # open them as soon as you start". A "not" in front of the verb keeps the
+    # rule ("but do not open them early").
     early = re.compile(
         rf"\b{opened}\s+(?:{them})?(?:at\s+once|now|first|right\s+away|straight\s+away"
         r"|immediately|from\s+the\s+start|early|earlier)\b",
         re.I,
     )
+    anyway = re.compile(rf"\b(?:or|but)\s+(?:(?!{_NOT})\S+\s+){{0,3}}{opened}", re.I)
 
     def opens_early(sentence: str) -> bool:
-        return any(
+        return bool(anyway.search(sentence)) or any(
             not re.search(rf"{_NOT}\s+(?:{_GAP}){{0,2}}$", sentence[: m.start()], re.I)
             for m in early.finditer(sentence)
         )
