@@ -1123,20 +1123,46 @@ def test_capabilities_reads_past_an_absent_pack_target_when_the_manifest_has_no_
     first condition that matches. The absent-input condition itself is held
     byte-identical across the family, so the exception cannot live inside it.
 
-    Measured: deleting the bullet, or moving it below the absent-input condition,
-    turns this red; rewording its body keeps it green.
+    The polarity is held too, in both halves. The trigger must say the manifest has
+    **no** `pack` field: flipped to "has a `pack`", it would tell a run with a pack
+    but no `target.json` to write a partial with no artifact binding, when that run
+    must refuse. And the body must send that case, a `pack` field with the file
+    absent or unreadable, to the absent-input condition, so the exception stays as
+    narrow as it is meant to be.
+
+    Measured: deleting the bullet, moving it below the absent-input condition,
+    flipping the trigger to "has a `pack`", or deleting or flipping the sentence
+    that sends the pack-present case on, turns this red; rewording the trigger
+    ("carries no `pack`", "does not have a `pack`") or that sentence ("If the
+    manifest does have a `pack` field but the file is missing ..., refuse as the
+    last condition below says") keeps it green.
     """
     bullets = _bullets("reconcile-capabilities", "5. Refusal conditions")
     triggers = [_trigger(bullet) for bullet in bullets]
     found = [i for i, trigger in enumerate(triggers) if PACK_TARGET in trigger]
     assert len(found) == 1, triggers
     (i,) = found
-    assert "manifest.json" in triggers[i] and "`pack`" in triggers[i], triggers[i]
+    assert "manifest.json" in triggers[i], triggers[i]
+    # The manifest has no `pack` field: the negation is the rule, not decoration.
+    assert re.search(
+        r"\bno\s+`pack`|\bwithout\s+an?\s+`pack`|\b(?:not|n't)\s+(?:have|carry)\s+an?\s+`pack`"
+        r"|\blacks\s+an?\s+`pack`",
+        triggers[i],
+    ), triggers[i]
     assert any(k in triggers[i] for k in ("absent", "missing", "does not exist")), triggers[i]
     absent_input = [j for j, t in enumerate(triggers) if "absent from the run directory" in t]
     assert absent_input and i < min(absent_input), triggers
     # The action: write the partial, with no artifact binding, rather than refuse.
     assert re.search(r"\bwrite\b", bullets[i]) and "artifact" in bullets[i], bullets[i]
+    # And the other side: with a `pack` field, the missing file is the absent-input
+    # condition's. One sentence must name a manifest that does have `pack` (a
+    # "not" right before the verb does not count) and send it to that condition.
+    body = bullets[i].split("**", 2)[-1]
+    has_pack = re.compile(r"(?<!not )(?<!n't )\b(?:has|have|carries|carry)\s+an?\s+`pack`")
+    assert any(
+        has_pack.search(s) and any(k in s for k in ("condition below", "refuse", "refusal"))
+        for s in _sentences(body)
+    ), body
 
 
 def test_routes_still_get_no_binding():
