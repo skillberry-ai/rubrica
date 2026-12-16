@@ -2216,7 +2216,8 @@ distinction that lives in one sentence of prose and had no other instrument.
 `rubrica-console` drives a run by following `rb-orchestrate`'s walk in code:
 `console/rubrica_console/pipeline.py` lays out the steps, and `jobs.py` runs them —
 the same order, the same gate after each stage, one repair, the three-dispatch cap,
-re-seed once, rejects through `rb-score`. Two things follow.
+re-seed once, rejects through `rb-score`, and calibrate with its one repair on a run
+with an artifact scenario. Two things follow.
 
 **A run driven from the console is not evidence about the skill.** Whether a
 prompt can hold the walk — remember the barrier rule, take the `halted_*` branch
@@ -2232,9 +2233,10 @@ Each step in `pipeline.py` names the section of the walk it follows, so the line
 change can be found, but finding it is a human's job.
 
 There is also a fact the console keeps that the run does not: which scenarios
-already had their one re-seed, in its ledger under `--lab`. Lose the lab directory
-and the next follow-up re-seeds them again. `rb-orchestrate` has the same gap — it
-tracks the budget in its own context — so this is not new, only moved.
+already had their one re-dispatch, by a re-seed or a calibration repair, in its
+ledger under `--lab`. Lose the lab directory and the next follow-up re-dispatches
+them again. `rb-orchestrate` has the same gap — it tracks the budget in its own
+context — so this is not new, only moved.
 
 Accepted because the console exists to *operate* the pipeline rather than to
 measure the orchestrator, and the hand-driven shell helpers it replaces had all
