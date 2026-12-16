@@ -668,7 +668,7 @@ const OP_TEXT = {
   "propose-batches": (op) => `rubrica propose-batches --run RUN --round ${op.round}  (then validate, or record “no closable holes”)`,
   "score-seal": (op) => `rubrica score-seal --run RUN --round ${op.round}; validate; check-refs; decide "round ${op.round}: <verdict>"`,
   followup: (op) => `re-seed once: ${op.reseed.length} × (instantiate with RUBRICA_RESEED=1, then challenge); rejects: ${op.reject.length} → score with RUBRICA_REJECT, propose-seal, score-seal`,
-  calibrate: () => "rubrica calibrate --run RUN  (an exit 1 names failing instances, for the next step); validate --stage calibrate; check-refs",
+  calibrate: () => "rubrica calibrate --run RUN  (an exit 1 names failing instances, for “Act on failed calibrations”); validate --stage calibrate; check-refs",
   "calibrate-followup": (op) => `redo once: ${op.recalibrate.length} × (calibrate, instantiate with its lines in RUBRICA_FINDINGS_FILE, challenge, calibrate); rejects: ${op.reject.length} → score with RUBRICA_REJECT, propose-seal, score-seal, calibrate; check-refs`,
   smoke: () => "rubrica smoke --run RUN --agents ROSTER",
   "approve-gate": () => 'rubrica decide --note "human gate N (console): YOUR NOTE"',

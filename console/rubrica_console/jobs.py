@@ -1609,10 +1609,9 @@ class Console:
         elif kind == "followup":
             self._followup(job, run, op, opts)
         elif kind == "calibrate":
-            self._calibrate(job, run)
-            # B9a: a failing verdict's lines are the calibration follow-up's to act on.
-            leave = pipeline.failing_calibration_lines(run, accepted=True)
-            self._gate(job, ["check-refs", *rid], "check-refs", leave=leave)
+            # The calibrate step, and the instantiate and challenge fan-outs once
+            # 05-calibration/ exists (pipeline._fanout).
+            self._calibrated_check_refs(job, run, always=True)
         elif kind == "calibrate-followup":
             self._calibrate_followup(job, run, step, op, opts)
         elif kind == "smoke":
@@ -1646,14 +1645,25 @@ class Console:
             if conflict:
                 raise _Stop(HALTED, conflict)
             self._reject_via_score(job, run, reject, op, opts)
-        # Once 05-calibration/ exists, check-refs holds each verdict to the instance
-        # files, so a re-seeded instance is calibrated again before check-refs reads
-        # its verdict. A failing verdict of an instance challenge accepted is then the
-        # calibration follow-up's to act on (B9a), not a finding of this step.
-        if pipeline.calibration_ran(run):
+        # A re-seeded instance is calibrated again before check-refs reads its verdict.
+        self._calibrated_check_refs(job, run)
+
+    def _calibrated_check_refs(self, job, run, *, always: bool = False) -> None:
+        """check-refs, with calibrate before it once 05-calibration/ exists (B9a).
+
+        From then on check-refs holds each calibration verdict to its instance's
+        files, so after a re-dispatch of instantiate or challenge calibrate runs
+        first, and check-refs never reads a verdict older than the instance. With
+        `always`, calibrate runs even before then: the calibrate step writes the
+        first verdicts. A failing verdict of an instance challenge accepted is the
+        calibration follow-up's to act on, not a finding of the step that runs
+        this. With no 05-calibration/ and no `always`, as on every tool run, this
+        is a plain check-refs.
+        """
+        if always or pipeline.calibration_ran(run):
             self._calibrate(job, run)
         leave = pipeline.failing_calibration_lines(run, accepted=True)
-        self._gate(job, ["check-refs", *rid], "check-refs", leave=leave)
+        self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
 
     def _calibrate_followup(self, job, run, step, op, opts) -> None:
         """B9a: an accepted instance that fails calibration is redone once, then rejected.

@@ -230,9 +230,13 @@ verdicts**, before gate 3. On a run with no such scenario, neither step is shown
   through score, with `RUBRICA_REJECT`. Then both seals run, and calibrate and
   `check-refs` run once more.
 
-Once `05-calibration/` exists, **Act on re-seed and reject verdicts** also runs
-calibrate before its `check-refs`, so that `check-refs` never reads a verdict older
-than the test it is about.
+Once `05-calibration/` exists, three earlier steps also run calibrate and
+`validate --stage calibrate` before their `check-refs`: **Build a test instance for
+each active scenario**, **Challenge each instance** and **Act on re-seed and reject
+verdicts**. Each of them can dispatch a test again (a Run or a Repair), and
+`check-refs` must never read a verdict older than the test it is about. A failing
+test that challenge accepted does not fail these steps: it is left to **Act on
+failed calibrations**.
 
 ## Gates
 

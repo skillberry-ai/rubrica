@@ -376,6 +376,28 @@ def test_a_verdict_calibrate_rewrites_or_never_writes_is_listed_for_no_repair(tm
     assert pipeline.find(steps, "calibrate-followup").status == WAITING
 
 
+def test_the_instance_fanouts_calibrate_before_check_refs_once_calibrate_has_run(tmp_path):
+    """Once 05-calibration/ exists, check-refs holds each verdict to its instance's
+    files, so a re-dispatch of instantiate or challenge is calibrated before
+    check-refs reads it: the two fan-outs end with the calibrate op, which runs
+    calibrate, its layer-1 gate and check-refs. Before that, and on a tool run,
+    their recipes are as they were."""
+
+    def recipes(run, ledger):
+        steps = pipeline.steps(run, ledger)
+        return [pipeline.find(steps, sid).recipe for sid in ("instantiate", "challenge")]
+
+    plain = ["fanout", "validate", "check-refs", "record"]
+    tool = recipes(build_toy_run(tmp_path / "tool"), Ledger())
+    before = recipes(build_toy_artifact_run(tmp_path / "b", upto="challenge"), _artifact_ledger())
+    after = recipes(build_toy_artifact_run(tmp_path / "a"), _artifact_ledger())
+    for recipe in tool + before:
+        assert [op["op"] for op in recipe] == plain
+    for was, now in zip(before, after, strict=True):
+        assert now[2] == {"op": "calibrate"}
+        assert now[:2] + now[3:] == was[:2] + was[3:]
+
+
 def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     """app.js shows each op as the commands it runs (OP_TEXT), before anything runs.
 

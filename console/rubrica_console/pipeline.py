@@ -398,13 +398,23 @@ def _single(stage: str, *, refs: bool = True) -> list[dict]:
     return recipe
 
 
-def _fanout(stage: str, todo: list[str], *, record: bool = True) -> list[dict]:
+def _fanout(
+    stage: str, todo: list[str], *, record: bool = True, calibrate: bool = False
+) -> list[dict]:
+    """A fan-out's recipe. With `calibrate`, the calibrate op takes check-refs' place.
+
+    The calibrate op runs calibrate, `validate --stage calibrate` and then
+    check-refs. instantiate and challenge pass `calibrate` once 05-calibration/
+    exists: from then on check-refs holds each calibration verdict to its
+    instance's files, so a re-dispatch is calibrated before check-refs reads it
+    (B9a). With no 05-calibration/, as on every tool run, the recipe is as before.
+    """
     recipe: list[dict] = [
         {"op": "fanout", "stage": stage, "ids": list(todo)},
         {"op": "validate", "stage": stage},
         # Once, after every member: every fan-out checker reports each missing
         # slice from the moment its directory exists (CLAUDE.md, B2/B3/B8/B9).
-        {"op": "check-refs"},
+        {"op": "calibrate"} if calibrate else {"op": "check-refs"},
     ]
     if record:
         recipe.append({"op": "record", "stage": stage})
@@ -809,6 +819,8 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         follow.notes.append(f"{len(reseed_todo)} re-seed(s) to re-instantiate once")
     if reject_todo:
         follow.notes.append(f"{len(reject_todo)} scenario(s) to rule rejected via score")
+    # A re-dispatch of either fan-out is calibrated before its check-refs (B9a).
+    calibrated = calibration_ran(run)
     steps = [
         Step(
             "gate-2",
@@ -827,7 +839,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             members_done=[s for s in active if s in instances],
             members_todo=inst_todo,
             done_on_disk=bool(instances) and not inst_todo,
-            recipe=_fanout("instantiate", inst_todo),
+            recipe=_fanout("instantiate", inst_todo, calibrate=calibrated),
         ),
         Step(
             "challenge",
@@ -838,7 +850,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             members_done=[s for s in instances if s in verdicts],
             members_todo=chal_todo,
             done_on_disk=bool(instances) and not chal_todo,
-            recipe=_fanout("challenge", chal_todo),
+            recipe=_fanout("challenge", chal_todo, calibrate=calibrated),
         ),
         follow,
     ]

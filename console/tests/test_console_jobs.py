@@ -2714,6 +2714,117 @@ def test_a_repair_with_no_line_from_calibrate_dispatches_nothing(
     assert console.ledger_view(name)["reseeded"] == []
 
 
+# -- a re-dispatch of instantiate or challenge, once calibrate has run (B9a) ----------
+
+
+def _accept_no_expected_json(console, name, run) -> None:
+    """Accept the line layer 1 prints for the instances of the toy artifact run.
+
+    `validate --stage instantiate` asks for an expected.json in each instance with
+    no task.json. Every instance of this run has a task.json, so it finds none and
+    reports that the stage produced no expected artifact. A human accepts that one
+    line here, so the instantiate step reaches its calibrate and check-refs.
+    """
+    state = console._state(name)
+    with console._lock:
+        state.data["accepted_findings"] = [
+            f"[schema] {run.root}: stage 'instantiate' produced no expected artifact"
+        ]
+        state.save()
+
+
+def test_a_repaired_instantiate_step_calibrates_before_check_refs(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """Once 05-calibration/ exists, check-refs holds each verdict to its instance's
+    files. So the instantiate step runs calibrate before its check-refs, in the
+    repair's re-check and after its re-dispatch. Without that, the re-check reads a
+    verdict older than the edited task.json, a line that names no member, and the
+    repair cannot start."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    _accept_no_expected_json(console, name, run)
+    # A finding on scn-plan's own slice. calibrate can still read the instance, so
+    # the verdict it writes for it is current.
+    task = json.loads(run.artifact_task("scn-plan").read_text())
+    task["task_id"] = "scn-other"
+    run.artifact_task("scn-plan").write_text(json.dumps(task), encoding="utf-8")
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    checks = ["validate instantiate", *_CALIBRATE, "check-refs"]
+    assert order == [*checks, "dispatch instantiate", *checks, "record-stage instantiate"]
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan" and "task_id" in inst["findings_text"]
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.DONE
+
+
+def test_a_repaired_challenge_step_calibrates_before_check_refs(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """The same for challenge. scn-plan fails calibrate and challenge accepted it, so
+    its lines are the calibration follow-up's, and the repaired step is done."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    run.verdict("scn-quiet").unlink()
+    monkeypatch.setenv("FAKE_BAD", "challenge:scn-quiet")
+    first = console.wait(console.run_step(name, "challenge", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "challenge", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert order == [
+        "validate challenge",
+        "dispatch challenge",
+        "validate challenge",
+        *_CALIBRATE,
+        "check-refs",
+        "record-stage challenge",
+    ]
+    calls = [c["member"] for c in _calls(fake) if c["stage"] == "challenge"]
+    assert calls == ["scn-quiet", "scn-quiet"]
+    follow = _calibration_followup(console, name)
+    assert (follow["recalibrate"], follow["reject"]) == (["scn-plan"], [])
+
+
+@pytest.mark.parametrize("stage", ["instantiate", "challenge"])
+@pytest.mark.parametrize("target", ["artifact-before-calibrate", "tool"])
+def test_with_no_calibration_the_step_runs_no_calibrate(
+    tmp_path, fake, monkeypatch, artifact_reference, stage, target
+):
+    """Before calibrate has run, and on a tool run, there is no calibration verdict
+    to hold current, so the step runs as it did before: no calibrate."""
+    if target == "tool":
+        run = build_toy_run(tmp_path / "runs")
+        console = _console(tmp_path, run.root.parent, fake)
+        name = run.root.name
+        for done in _THREE:
+            _record_as(console, run, name, done, OPTS)
+    else:
+        run, console, name = _artifact_console(
+            tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
+        )
+        _accept_no_expected_json(console, name, run)
+    sid = run.scenario_ids_with_instances()[0]
+    if stage == "instantiate":
+        shutil.rmtree(run.instance_dir(sid))
+    else:
+        run.verdict(sid).unlink()
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, stage, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert order == [
+        "check-skills",
+        f"dispatch {stage}",
+        f"validate {stage}",
+        "check-refs",
+        f"record-stage {stage}",
+    ]
+    assert not run.calibration_dir.exists()
+
+
 # -- the console's own credentials ---------------------------------------------------
 
 
