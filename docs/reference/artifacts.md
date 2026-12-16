@@ -1745,10 +1745,11 @@ and the run stops with exit 2 when `calibrate` first calls the function.
 ## `calibration`
 
 - **Schema:** `src/rubrica/schema/calibration-0.1.json`
-- **Written by:** `rubrica calibrate` (code). `--run` mode writes one per
-  active artifact instance of a run. `--task-dir` mode writes one for the task
-  directory it names. `calibrate` is not in `paths.STAGES` yet.
-- **Read by:** `check-refs`, in a run (see below).
+- **Written by:** `rubrica calibrate` (code). `--run` mode is the `calibrate`
+  stage, and it writes one per active artifact instance of a run. `--task-dir`
+  mode writes one for the task directory it names.
+- **Read by:** `check-refs`, in a run (see below); `validate --stage
+  calibrate`; `gate-brief --gate 3`.
 - **Path:** in a run, `05-calibration/<scenario-id>.json`
   (`RunPaths.calibration`). In `--task-dir` mode, `<task-dir>/calibration.json`
   by default, or the file `--out` names.
@@ -1808,10 +1809,12 @@ refuses. `mute`, `fabricate` and each `wrong_<id>` are built from
 `reference_a`. `empty` and `echo` are built from no reference, but they are
 not scored on their own either. The task fails in each case.
 
-**It is in `validate.ARTIFACT_SCHEMAS` and in no `validate.STAGE_ARTIFACTS`
-entry,** because `calibrate` is not a stage in `paths.STAGES` yet. So
-`validate_artifact(path, "calibration")` can check a verdict, and no
-`validate --stage X` looks for one.
+**It is the `calibrate` stage's kind in `validate.STAGE_ARTIFACTS`.**
+`validate --stage calibrate` asks for one verdict for each active artifact
+instance (defined below), at `05-calibration/<scenario-id>.json`, and holds each
+to the schema. A missing verdict is a finding on the path where it belongs. A
+run with no active artifact instance, as every tool run is, owes no verdict, so
+the gate is clean there. The verdict of a rejected scenario is not asked for.
 
 **What `check-refs` checks in `05-calibration/`** (`refs.check_calibration`).
 While `05-calibration/` does not exist, `calibrate --run` has not run, and no

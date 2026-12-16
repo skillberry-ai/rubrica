@@ -329,7 +329,7 @@ ROWS: list[dict] = [
     ),
     dict(
         kind="stage",
-        dir="05",
+        dir="05a",
         name="challenge",
         runs="rb-challenge",
         art=["05-verdicts/<sid>.json"],
@@ -338,11 +338,20 @@ ROWS: list[dict] = [
         note="check-refs only once every member has finished",
     ),
     dict(
+        kind="stage",
+        dir="05b",
+        name="calibrate",
+        runs="code · the pack's gate, on each instance",
+        art=["05-calibration/<sid>.json"],
+        gates=["validate", "check-refs"],
+        note="artifact runs only; a failing instance gets one more instantiate",
+    ),
+    dict(
         kind="band",
         n="3",
         title="Human gate 3 — rejects and re-seeds",
-        sub="The verdict tally: accept · re-seed · reject. A re-seed buys one more "
-        "instantiate dispatch; a reject sends the scenario back to be scored again.",
+        sub="The verdict tally, and each artifact instance's calibration verdict. A "
+        "re-seed buys one more instantiate dispatch; a reject is scored again.",
     ),
     dict(
         kind="stage",

@@ -492,8 +492,10 @@ def test_a_pack_copy_that_is_not_usable_is_blamed_only_on_00_pack(tmp_path, defe
     03-coverage/latest.json, and, with the edited one, findings on the task and
     references checked against the edited types. Each of the three parts is
     called on its own too: check_all stops at a target.json that does not parse,
-    but each part still reads the pack."""
-    run = build_toy_artifact_run(tmp_path / "runs")
+    but each part still reads the pack. The run stops before calibrate: a
+    calibration verdict records each pack file it read, so a changed pack file
+    would also make each verdict out of date."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
     assert check_all(run) == [], "the baseline this case is measured against"
 
     expected = defect(run)

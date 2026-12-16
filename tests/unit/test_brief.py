@@ -654,7 +654,7 @@ PLAN, QUIET = ARTIFACT_SIDS
 
 def _calibrated_artifact_run(tmp_path) -> RunPaths:
     """The toy artifact run with a verdict for each instance: scn-plan's fails."""
-    run = build_toy_artifact_run(tmp_path / "runs")
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
     reference_b_below_1(run, PLAN)
     calibrate_run(run)
     assert read_json(run.calibration(PLAN))["ok"] is False
@@ -781,7 +781,7 @@ def test_gate_3_lists_no_rejection_when_none_failed_calibration(tmp_path):
 def test_gate_3_says_calibration_not_run_without_05_calibration(tmp_path):
     """No 05-calibration/ means calibrate has not run. check-refs gives no finding
     then, and the brief says so instead of calling every verdict missing."""
-    run = build_toy_artifact_run(tmp_path / "runs")
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
     assert not run.calibration_dir.exists()
     lines = _calibration_lines(run)
     assert lines[1:] == [f"  ({brief.CALIBRATION_NOT_RUN})"]

@@ -31,6 +31,8 @@ from pathlib import Path
 import pytest
 
 from rubrica.artifacts import read_json, write_json
+from rubrica.calibrate_stage import calibrate_run
+from rubrica.cli import main
 from rubrica.emit import emit_run
 from rubrica.paths import RunPaths
 from rubrica.recall import compare_run
@@ -133,6 +135,17 @@ def _instantiate(run: RunPaths) -> None:
 
 def _challenge(run: RunPaths) -> None:
     write_json(run.verdict(SID), minimal_verdict())
+
+
+def _calibrate(run: RunPaths) -> None:
+    """The calibrate stage, which writes nothing on this run: it has no artifact scenario.
+
+    calibrate_run is called for _emit's reason, so the state is what the stage
+    really leaves. A run with no pack keeps no 05-calibration/, and check-refs
+    asks for no verdict.
+    """
+    assert calibrate_run(run) == [], "calibrate on a run with no artifact scenario"
+    assert not run.calibration_dir.exists(), "calibrate must write nothing on a tool run"
 
 
 def _emit(run: RunPaths) -> None:
@@ -238,6 +251,7 @@ STATES: list[tuple[str, Callable[[RunPaths], None] | None]] = [
     ("score", _score),
     ("instantiate", _instantiate),
     ("challenge", _challenge),
+    ("calibrate", _calibrate),
     ("emit", _emit),
     ("smoke", _smoke),
     ("measurement", _measurement),
@@ -272,6 +286,21 @@ def test_check_all_is_clean_in_every_toy_artifact_state(tmp_path, upto):
     learns, and the parametrization picks it up."""
     run = toy_artifact.build_toy_artifact_run(tmp_path, upto=upto)
     assert check_all(run) == []
+
+
+def test_the_toy_artifact_run_goes_through_calibrate(tmp_path, capsys):
+    """The builder's whole run ends with the calibrate stage, and both gates are clean on it.
+
+    One verdict for each active artifact instance, each current and passing, so
+    check-refs and validate --stage calibrate both exit 0 with nothing printed.
+    """
+    run = toy_artifact.build_toy_artifact_run(tmp_path)
+    assert sorted(p.name for p in run.calibration_dir.iterdir()) == sorted(
+        f"{sid}.json" for sid in toy_artifact.ARTIFACT_SIDS
+    )
+    assert main(["check-refs", "--run", str(run.root)]) == 0
+    assert main(["validate", "--run", str(run.root), "--stage", "calibrate"]) == 0
+    assert capsys.readouterr().out == ""
 
 
 def test_the_states_are_cumulative_so_the_last_one_is_a_complete_run(tmp_path):

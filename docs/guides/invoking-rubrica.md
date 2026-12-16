@@ -69,6 +69,7 @@ below is the run directory throughout, and `dispatch-stage.sh` is
 | `score-seal` | code | `rubrica score-seal --run "$RUN" --round N` |
 | `instantiate` | prompt | `dispatch-stage.sh instantiate "$RUN" <scenario_id>` |
 | `challenge` | prompt | `dispatch-stage.sh challenge "$RUN" <scenario_id>` |
+| `calibrate` | code | `rubrica calibrate --run "$RUN"` (writes nothing on a run with no artifact scenario) |
 | `emit` | prompt | `dispatch-stage.sh emit "$RUN"` |
 | `smoke` | code | `rubrica smoke --run "$RUN" --agents <path>` |
 

@@ -2949,56 +2949,54 @@ That change decides what the stage declares, and so what
 `validate --stage instantiate` must find. A row that asked for a `task.json`
 today would make every tool run's `validate` ask for a file it should not have.
 
-### `calibrate` is not yet a stage, so `check-refs` asks for no verdict until it has run
+### `check-refs` asks for no calibration verdict until `calibrate` has run
 
-`rubrica calibrate` works on a task directory that its caller names, and with
-`--run` on every active artifact instance of a run, where it writes
-`05-calibration/<scenario-id>.json`. It is not in `paths.STAGES`, and its
-`calibration` verdict is in no `validate.STAGE_ARTIFACTS` row. No skill
-invokes the command, and `rb-orchestrate` does not run it.
-`gate-brief --gate 3` shows the verdicts in `05-calibration/`, and says
-"calibration not run" when that directory does not exist. `check-refs` checks the
-verdicts in `05-calibration/`, but only once that directory exists: then each
-active artifact instance must have a verdict that is current and passing (see
-[`calibration`](../reference/artifacts.md#calibration)). A run where nobody
-ran `rubrica calibrate --run` has no `05-calibration/`, and `check-refs` asks
-for no verdict there.
+`calibrate` is a code stage now, between `challenge` and gate 3. `rubrica
+calibrate --run` writes one verdict per active artifact instance, at
+`05-calibration/<scenario-id>.json`, and `validate --stage calibrate` asks for
+each of them. `gate-brief --gate 3` shows the verdicts, and says "calibration
+not run" when `05-calibration/` does not exist. `check-refs` checks the verdicts
+only once that directory exists: then each active artifact instance must have a
+verdict that is current and passing (see
+[`calibration`](../reference/artifacts.md#calibration)). A run where nobody ran
+the stage has no `05-calibration/`, and `check-refs` asks for no verdict there.
 
-A run can hold artifact tasks now. `intake --pack` copies a pack into the run
-as `00-pack/`, and an artifact instance holds the files `calibrate` reads,
-under the names it reads (`calibrate.TASK_FILES`). `check-refs` checks each
-artifact instance: its files, its seed, its task and every literal in it. But
-it never runs `calibrate`, so until `rubrica calibrate --run` has run, an
-instance can pass `check-refs` and fail the gate. The entry "A literal that
-the seed holds only inside a longer text cannot be grounded" gives a measured
-case. A person can run the gate on every instance with `rubrica calibrate
---run`, or on one by hand, with the run's `00-pack/` as `--pack` and the
-instance directory as `--task-dir`. Measured on the toy artifact run, by hand:
-both instances passed, each verdict was written into its instance directory as
-`calibration.json`, and `check-refs` still exited 0, since it does not read
-that file. With `--run`, both verdicts went to `05-calibration/`, and
+A run can hold artifact tasks. `intake --pack` copies a pack into the run as
+`00-pack/`, and an artifact instance holds the files `calibrate` reads, under
+the names it reads (`calibrate.TASK_FILES`). `check-refs` checks each artifact
+instance: its files, its seed, its task and every literal in it. But it never
+runs the pack's gate, so until the stage has run, an instance can pass
+`check-refs` and fail the gate. The entry "A literal that the seed holds only
+inside a longer text cannot be grounded" gives a measured case. A person can
+also run the gate on one instance by hand, with the run's `00-pack/` as `--pack`
+and the instance directory as `--task-dir`. Measured on the toy artifact run, by
+hand: both instances passed, each verdict was written into its instance
+directory as `calibration.json`, and `check-refs` still exited 0, since it does
+not read that file. With `--run`, both verdicts went to `05-calibration/`, and
 `check-refs` exited 0, since both were current and passing. After one value in
 an instance's `seed.json` was changed, `check-refs` exited 1 with one finding,
 on that instance's verdict, saying that it is out of date (measured).
 
-This matters because nothing makes the gate run. An artifact task passes the
-gate only if a person ran `calibrate` on it and read the exit code. A
-`--task-dir` verdict on disk does not prove that the task's current files
-passed either. A run removes an older verdict before it checks that `--pack`
-and `--task-dir` are directories and before it reads the pack or a task file,
-so a run that stops at any of those leaves none. A run refused for the flags
-themselves (a blank flag, any argparse error, or a refused `--out`) stops
-before the removal and keeps an older verdict. And the files can change after
-a run writes its verdict. A `--task-dir` verdict records nothing about the
-files it read. A `--run` verdict records the sha256 of each in `inputs`, and
-`check-refs` compares them with the files on disk.
+This matters because only the driver makes the gate run. `rb-orchestrate` runs
+the stage on a run with an artifact scenario. A run driven by hand that skips
+it passes `check-refs` with instances that may fail the gate, and only the
+"calibration not run" line at gate 3 says so. A `--task-dir` verdict on disk
+does not prove that the task's current files passed either. A run removes an
+older verdict before it checks that `--pack` and `--task-dir` are directories
+and before it reads the pack or a task file, so a run that stops at any of
+those leaves none. A run refused for the flags themselves (a blank flag, any
+argparse error, or a refused `--out`) stops before the removal and keeps an
+older verdict. And the files can change after a run writes its verdict. A
+`--task-dir` verdict records nothing about the files it read. A `--run` verdict
+records the sha256 of each in `inputs`, and `check-refs` compares them with the
+files on disk.
 
-It is parked because no stage writes an artifact task yet. `rb-instantiate`
-writes tool instances only, so every artifact instance in a run today was
-written by hand or by a script, and a `calibrate` stage would have nothing that
-a stage wrote to read. The stage and its place before gate 3 come in one
-change, together with the first stage that writes artifact tasks. It is
-unreachable through the pipeline today.
+It is parked. `check-refs` asks for verdicts only once the stage has run, for
+the reason `check_verdicts` waits for `05-verdicts/`: before then it would
+report every instance as missing its verdict, and the orchestrator would spend
+its one repair attempt on a problem that is not there. No stage writes an
+artifact task yet, either. `rb-instantiate` writes tool instances only, so
+every artifact instance in a run today was written by hand or by a script.
 
 ### No method makes a `differ` assertion true
 

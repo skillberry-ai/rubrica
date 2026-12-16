@@ -48,6 +48,7 @@ def test_stages_are_in_pipeline_order():
         "score-seal",
         "instantiate",
         "challenge",
+        "calibrate",
         "emit",
         "smoke",
     )

@@ -722,3 +722,28 @@ def test_the_orchestrator_refuses_to_declare_a_phase_itself():
     assert "defer" in section
     assert "triage-slices" in section
     assert "--defer-kind" in section
+
+
+def _invariant(number: int) -> str:
+    """One numbered item of the Invariants section, up to the next item."""
+    section = section_body(load(SKILL), "4. Invariants")
+    hit = re.search(rf"^{number}\. ", section, re.M)
+    assert hit, f"the Invariants section has no item {number}"
+    rest = section[hit.end() :]
+    stop = re.search(r"^\d+\. ", rest, re.M)
+    return rest[: stop.start()] if stop else rest
+
+
+def test_the_record_stage_rules_name_every_code_stage():
+    """A5 and invariant 4 each say which stages are code and so are not recorded.
+
+    Derived from `CODE_ONLY_STAGES`, so a new code stage fails here until both
+    lists name it. Each list is read alone: a stage that only one of them names
+    leaves the other telling the orchestrator to look for a skill that does not
+    exist.
+    """
+    a5 = step_body(method_body(), "A5")
+    invariant_4 = _invariant(4)
+    for stage in sorted(CODE_ONLY_STAGES):
+        assert f"`{stage}`" in a5, f"A5 does not name the code stage {stage!r}"
+        assert f"`{stage}`" in invariant_4, f"invariant 4 does not name the code stage {stage!r}"

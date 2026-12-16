@@ -14,9 +14,10 @@ part, and the real rounds.seal_scenarios and rounds.seal_score again. So the
 manifest, the pack copy, the world model, the scenario list and the coverage
 document come from the code that writes them in a real run. Then one
 hand-written instance per scenario: a seed of the pack's input records, a task,
-and two references. Last, one hand-written verdict per instance, which counts
+and two references. Then one hand-written verdict per instance, which counts
 rules (`minimum_rules_found`), because every scenario here is an artifact
-scenario.
+scenario. Last, the real calibrate stage (calibrate_stage.calibrate_run), which
+writes one calibration verdict per instance.
 tests/fixtures/toy/ is not touched.
 
 The world model holds only what the seal and check-refs need: the capability
@@ -35,6 +36,7 @@ from typing import Any
 from rubrica import rounds
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
+from rubrica.calibrate_stage import calibrate_run
 from rubrica.intake import intake
 from rubrica.paths import RunPaths
 from rubrica.reconcile import seal
@@ -56,7 +58,8 @@ ARTIFACT_SIDS: tuple[str, ...] = ("scn-plan", "scn-quiet")
 # propose part, "propose-seal" seals the scenario list (every scenario still
 # `proposed`), "score" writes the score part, and "score-seal" folds the rulings
 # and seals the coverage document. "instantiate" writes one instance for each
-# scenario, and "challenge" one verdict for each instance.
+# scenario, "challenge" one verdict for each instance, and "calibrate" runs the
+# calibrate stage, which writes one calibration verdict for each instance.
 _UPTO_STAGES: tuple[str, ...] = (
     "intake",
     "reconcile-seal",
@@ -66,6 +69,7 @@ _UPTO_STAGES: tuple[str, ...] = (
     "score-seal",
     "instantiate",
     "challenge",
+    "calibrate",
 )
 _UPTO_INDEX: dict[str, int] = {name: i for i, name in enumerate(_UPTO_STAGES)}
 
@@ -617,6 +621,14 @@ def build_toy_artifact_run(runs_dir: Path, *, upto: str | None = None) -> RunPat
 
     for sid in ARTIFACT_SIDS:
         write_json(run.verdict(sid), toy_artifact_verdict(sid))
+    if stop < _UPTO_INDEX["calibrate"]:
+        return run
+
+    # The real stage, for the seal's reason: each verdict is the code's output, so
+    # its inputs record the sha256 of the files on disk. Both instances pass.
+    findings = calibrate_run(run)
+    assert not findings, f"the toy artifact instances must pass calibrate: {findings}"
+    assert all(run.calibration(sid).is_file() for sid in ARTIFACT_SIDS)
     return run
 
 

@@ -476,16 +476,18 @@ survived, and its skill is what should be on file.
 
 The stages implemented in code have no skill to hash, and
 `skills.CODE_ONLY_STAGES` is the one list of them: `intake`, which mints the run
-id and the timestamps no skill may invent; `survey`, which walks a corpus before
-you are ever dispatched; `synthesise-interfaces` and `reconcile-seal`, which you
-run yourself as `rubrica synthesise-interfaces` and `rubrica reconcile-seal` at
-B3; and `smoke`, which executes the suite. There is no `rb-intake`, `rb-survey`,
-`rb-synthesise-interfaces`, `rb-reconcile-seal` or `rb-smoke`, so nothing is
-recorded for any of them, and that absence is the design rather than a stage you
-forgot. Do not reach for `record-stage` after the seal: it would need a skill
-file that does not exist, and `--skill` pointed at anything else records a digest
-of something this run never ran. `emit` *does* have a skill -- you dispatch
-`rb-emit` -- so it is recorded like any other.
+id and the timestamps no skill may invent; `survey`, `triage-slices` and
+`triage-seal`, which run before you are ever dispatched; `synthesise-interfaces`
+and `reconcile-seal`, which you run yourself as `rubrica synthesise-interfaces`
+and `rubrica reconcile-seal` at B3; `propose-batches`, `propose-seal` and
+`score-seal`, which you run yourself in the round loop at B6; `calibrate`, which
+runs the target pack's gate on each artifact instance; and `smoke`, which
+executes the suite. None of them has an `rb-` skill, so nothing is recorded for
+any of them, and that absence is the design rather than a stage you forgot. Do
+not reach for `record-stage` after a seal: it would need a skill file that does
+not exist, and `--skill` pointed at anything else records a digest of something
+this run never ran. `emit` *does* have a skill -- you dispatch `rb-emit` -- so
+it is recorded like any other.
 
 **A6. `decide` at every branch.** Every loop round's verdict, every
 denominator amendment, every repair you spend, every halt, every gate you
@@ -998,8 +1000,9 @@ points at:
 4. **Every stage you dispatched has a `manifest.stages` entry** with its
    model, its effort, and the `skill_sha256` of the file it ran. The stages in
    `skills.CODE_ONLY_STAGES` are not among them and are not recorded: you
-   dispatch no subagent for `intake`, `survey`, `synthesise-interfaces`,
-   `reconcile-seal` or `smoke`, because none of them has a skill.
+   dispatch no subagent for `intake`, `survey`, `triage-slices`, `triage-seal`,
+   `synthesise-interfaces`, `reconcile-seal`, `propose-batches`, `propose-seal`,
+   `score-seal`, `calibrate` or `smoke`, because none of them has a skill.
 
 5. **Every branch is in `decisions.md`**, appended through `rubrica decide`,
    one line each, with the timestamp minted by `decide`.

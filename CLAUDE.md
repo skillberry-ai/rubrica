@@ -97,7 +97,8 @@ finding's clothes.
 | `03a` | score | `rb-score` — barrier | validate |
 | `03b` | score-seal | code — computes the matrices, composes the report | validate · check-refs · **human gate 2** |
 | `04` | instantiate | `rb-instantiate` — fan-out, one per active scenario | validate · check-refs |
-| `05` | challenge | `rb-challenge` — fan-out, one per instance | validate · check-refs · **human gate 3** |
+| `05a` | challenge | `rb-challenge` — fan-out, one per instance | validate · check-refs |
+| `05b` | calibrate | code — runs the target pack's gate on each active artifact instance, writes `05-calibration/<sid>.json` | validate · check-refs · **human gate 3** |
 | `06` | emit | `rb-emit` — thin wrapper over `rubrica emit` | validate · check-refs |
 | `07` | smoke | code | validate · check-refs |
 
@@ -186,9 +187,10 @@ dispatches any pass of the triage family, and never holds gate 0 — all three a
 finished before it is ever dispatched.
 
 `intake`, `smoke`, `survey`, `triage-slices`, `triage-seal`, `reconcile-seal`,
-`synthesise-interfaces`, `propose-batches`, `propose-seal`, and `score-seal` are
-code, so they have no skill and no `manifest.stages` entry. Their absence there is
-not a finding.
+`synthesise-interfaces`, `propose-batches`, `propose-seal`, `score-seal`, and
+`calibrate` are code, so they have no skill and no `manifest.stages` entry. Their
+absence there is not a finding. `calibrate` writes nothing on a run with no
+artifact scenario, and `validate --stage calibrate` is clean there.
 
 ## The exit-code contract — load-bearing, do not weaken
 
@@ -312,7 +314,8 @@ are judgments rather than list entries:
   plus per-input utilisation,
   per-pass read coverage, the capabilities the coverage denominator excludes,
   implied size and one block per service at gate 1; the coverage matrix at gate 2;
-  the verdict tally at gate 3. Under a declared phase gate 1 leads with the run's own
+  the verdict tally at gate 3, and on an artifact run a block with each artifact
+  instance's calibration verdict. Under a declared phase gate 1 leads with the run's own
   incompleteness, because every tally under it is then a floor rather than a count.
   Gate 1's sweep is an **aggregate, not a per-subject tally** — how many subjects
   cover how many claims, how many subjects were swept, how many contradictions

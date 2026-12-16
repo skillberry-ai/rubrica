@@ -92,6 +92,13 @@ STAGES = (
     "score-seal",
     "instantiate",
     "challenge",
+    # Code, for score-seal's reason: two runs over the same instances and the same
+    # pack write the same verdicts, byte for byte. It runs the target pack's gate
+    # on every active artifact instance and writes 05-calibration/<id>.json. It
+    # sorts after challenge, because a challenge verdict of reject or re-seed is
+    # acted on first (rb-orchestrate B9), and before emit, because gate 3 reads its
+    # verdicts. On a run with no artifact scenario it writes nothing.
+    "calibrate",
     "emit",
     "smoke",
 )

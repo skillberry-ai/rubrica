@@ -348,7 +348,8 @@ when the gate has no finding: both reference plans score 1.0, and every probe
 it runs is built and stays within its limit. The verdict is the `calibration`
 artifact. The gate is code, not a prompt, and it calls no model. It is not a
 third check layer: it checks one task, not how a run's artifacts refer to each
-other. It is not yet a pipeline stage.
+other. The `calibrate` stage runs it on every active artifact instance of a
+run, after `challenge`, and writes each verdict to `05-calibration/`.
 
 ## objective
 

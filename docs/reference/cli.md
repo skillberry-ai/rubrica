@@ -263,9 +263,17 @@ Required: `--run RUN`, `--stage`, one of `survey`, `triage-slices`,
 `reconcile-goals`, `reconcile-gaps`, `reconcile-services`,
 `synthesise-interfaces`, `reconcile-seal`,
 `propose-batches`, `propose`, `propose-seal`, `score`, `score-seal`,
-`instantiate`, `challenge`, `emit`, `smoke` — `paths.STAGES`, in order.
+`instantiate`, `challenge`, `calibrate`, `emit`, `smoke` — `paths.STAGES`, in
+order.
 
-Exits 0 clean, or 1 with one finding per line on stdout.
+Exits 0 clean, or 1 with one finding per line on stdout. A stage that produced
+none of its artifacts is one finding against the run folder. `calibrate` is the
+one exception: it asks for one verdict for each active artifact scenario that
+has an instance directory, and a missing one is a finding on the path where it
+belongs. A run with no artifact scenario owes no verdict, so the gate is clean
+there. The gate reads the world model and the scenario list to know which
+verdicts are owed. When either is missing or is not a JSON object, that is one
+finding against the run folder; when either cannot be read, exit 2.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
@@ -411,8 +419,10 @@ the cells the scenario names (see [`calibration`](artifacts.md#calibration)).
 It writes one verdict per instance to `05-calibration/<scenario-id>.json`. Each
 verdict records the sha256 of every file it was computed from, and the gate's
 findings. A rejected scenario is not calibrated. A run with no active artifact
-scenario writes nothing and creates no `05-calibration/`. It is not yet a
-pipeline stage: no skill runs it, and it is not in `validate --stage`'s list.
+scenario writes nothing and creates no `05-calibration/`. This mode is the
+`calibrate` stage, between `challenge` and gate 3: `rb-orchestrate` runs it on a
+run with an artifact scenario, and `validate --stage calibrate` checks the
+verdicts it writes.
 
 | Input | Exit |
 |---|---|

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -1417,3 +1418,165 @@ def test_an_interface_document_validates_and_a_missing_request_body_does_not(tmp
     assert validate_artifact(path, "interface"), (
         "an operationId the harness would rewrite must be rejected by layer 1 too"
     )
+
+
+# --- the calibrate stage ------------------------------------------------------------
+# validate --stage calibrate asks for one verdict for each active artifact scenario
+# with an instance directory: the verdicts `rubrica calibrate --run` writes. A tool
+# run has no such scenario, so it owes no verdict, and the gate is clean there.
+
+_running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
+_ROOT_SKIP = "root reads a chmod-000 file, so it is not unreadable"
+
+
+def _calibrated_run(tmp_path):
+    from tests.toy_artifact import build_toy_artifact_run
+
+    return build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+
+
+def test_the_calibrate_stage_gates_the_calibration_verdicts():
+    assert STAGE_ARTIFACTS["calibrate"] == ("calibration",)
+
+
+def test_validate_calibrate_is_clean_on_the_toy_artifact_run(tmp_path):
+    assert validate_stage(_calibrated_run(tmp_path), "calibrate") == []
+
+
+def test_validate_calibrate_needs_a_verdict_per_instance(tmp_path):
+    """One verdict deleted is one finding, on the path where that verdict belongs."""
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _calibrated_run(tmp_path)
+    gone = run.calibration(ARTIFACT_SIDS[1])
+    gone.unlink()
+    findings = validate_stage(run, "calibrate")
+    assert [f.artifact for f in findings] == [gone]
+    assert "missing artifact" in findings[0].message
+
+
+def test_validate_calibrate_before_calibrate_ran_names_each_verdict(tmp_path):
+    """On an artifact run where calibrate never ran, each instance's verdict is missing."""
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    findings = validate_stage(run, "calibrate")
+    assert sorted(f.artifact for f in findings) == sorted(
+        run.calibration(sid) for sid in ARTIFACT_SIDS
+    )
+
+
+def test_validate_calibrate_holds_each_verdict_to_its_schema(tmp_path):
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _calibrated_run(tmp_path)
+    path = run.calibration(ARTIFACT_SIDS[0])
+    verdict = json.loads(path.read_text(encoding="utf-8"))
+    verdict["ok"] = "yes"
+    write_json(path, verdict)
+    findings = validate_stage(run, "calibrate")
+    assert [(f.artifact, f.pointer) for f in findings] == [(path, "/ok")]
+
+
+def test_a_rejected_artifact_scenario_owes_no_verdict(tmp_path):
+    """calibrate writes a verdict only for an active scenario, so a rejected one owes none."""
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    doc = json.loads(run.scenarios.read_text(encoding="utf-8"))
+    for scenario in doc["scenarios"]:
+        if scenario["id"] == ARTIFACT_SIDS[1]:
+            scenario.update(status="rejected", rejected_reason="ambiguous")
+    write_json(run.scenarios, doc)
+    findings = validate_stage(run, "calibrate")
+    assert [f.artifact for f in findings] == [run.calibration(ARTIFACT_SIDS[0])]
+
+
+def test_validate_calibrate_is_clean_on_a_tool_run(tmp_path, capsys):
+    """tests/toy.py's run has no artifact scenario, so calibrate owes it no verdict.
+
+    Unlike `synthesise-interfaces` on a run with no service (see
+    test_the_interface_gate_over_a_run_with_no_services_names_the_run_root), this
+    gate does not say "produced no calibration artifact" here: the world model and
+    the scenario list say that no verdict is owed, so an empty list is the right
+    answer. A run with no pack gets the same exit code and the same bytes as before
+    calibrate became a stage.
+    """
+    from rubrica.cli import main
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs")
+    assert validate_stage(run, "calibrate") == []
+    assert main(["validate", "--run", str(run.root), "--stage", "calibrate"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_validate_calibrate_with_no_scenario_list_names_the_run_root(tmp_path):
+    """With no scenario list, which verdicts are owed is not known: a finding, as on a bare run."""
+    run = _calibrated_run(tmp_path)
+    run.scenarios.unlink()
+    findings = validate_stage(run, "calibrate")
+    assert [f.artifact for f in findings] == [run.root]
+    assert "produced no calibration artifact" in findings[0].message
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_validate_calibrate_on_an_unreadable_input_is_2(tmp_path, capsys, which):
+    """The world model and the scenario list decide which verdicts are owed."""
+    from rubrica.cli import main
+
+    run = _calibrated_run(tmp_path)
+    path = getattr(run, which)
+    path.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert str(path) in captured.err
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_validate_calibrate_on_an_unreadable_verdict_is_2(tmp_path, capsys):
+    from rubrica.cli import main
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _calibrated_run(tmp_path)
+    path = run.calibration(ARTIFACT_SIDS[0])
+    path.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+
+
+def test_validate_calibrate_reads_a_read_only_run(tmp_path, capsys):
+    from rubrica.cli import main
+
+    run = _calibrated_run(tmp_path)
+    paths = [run.world_model, run.scenarios, *run.calibration_dir.iterdir()]
+    for path in paths:
+        path.chmod(0o444)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    finally:
+        for path in paths:
+            path.chmod(0o644)
+    assert code == 0, capsys.readouterr().out
+
+
+def test_validate_calibrate_with_a_bad_schema_dir_is_2(tmp_path, capsys, monkeypatch):
+    from rubrica.cli import main
+
+    run = _calibrated_run(tmp_path)
+    monkeypatch.setenv("RUBRICA_SCHEMA_DIR", str(tmp_path / "no-schemas"))
+    code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""

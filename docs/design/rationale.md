@@ -201,8 +201,8 @@ pack's code. `intake` and `check-refs` also hold the target to the same checks
 What this costs: `check-refs` cannot check anything that only the code knows.
 It cannot render a reference plan and parse it back, and it cannot tell whether
 a task fails a wrong output. That is `calibrate`'s question, and `calibrate` is
-not yet a stage. [`docs/design/limitations.md`](limitations.md) records what
-follows from that.
+its own code stage, after `challenge`. [`docs/design/limitations.md`](limitations.md)
+records what follows from that.
 
 ## Why `values` changes no score
 

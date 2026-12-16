@@ -30,7 +30,7 @@ from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
-from rubrica.artifacts import ArtifactError, read_json
+from rubrica.artifacts import ArtifactError, read_json, read_json_or_none
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import STAGES, RunPaths, list_json
@@ -113,8 +113,8 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # named constant -- the comment above CONFIG_KINDS records what restating the
     # literal cost the last time.
     "waivers": "waivers-0.1.json",
-    # calibrate's verdict for one artifact task. No stage writes it, since
-    # calibrate is not yet a stage, so it is in no STAGE_ARTIFACTS row.
+    # calibrate's verdict for one artifact task: 05-calibration/<id>.json, which the
+    # calibrate stage writes for each active artifact instance.
     "calibration": "calibration-0.1.json",
     # An artifact scenario's instance files: its task (task.json) and its two
     # reference graphs (reference_a.json, reference_b.json), which take the place
@@ -176,6 +176,7 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "score-seal": ("coverage",),
     "instantiate": ("seed", "expected"),
     "challenge": ("verdict",),
+    "calibrate": ("calibration",),
     "emit": ("suite-expected",),
     "smoke": ("report",),
 }
@@ -635,7 +636,50 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         ]
     if kind == "score-part":
         return [run.score_part(r) for r in run.score_part_rounds()]
+    if kind == "calibration":
+        # Returned even when absent, one path per verdict calibrate owes, so a
+        # verdict it did not write is reported by its own path. [] when nothing
+        # is owed, and when which verdicts are owed is not known: validate_stage
+        # tells the two apart (_owes_none).
+        return _owed_verdicts(run) or []
     raise KeyError(f"unknown artifact kind {kind!r}")
+
+
+def _owed_verdicts(run: RunPaths) -> list[Path] | None:
+    """-> the calibration verdict each active artifact instance is owed, or None.
+
+    calibrate writes one verdict for each active artifact scenario that has an
+    instance directory (refs.active_artifact_instances). That set is a fact of
+    the scenario list and the world model, so this is the one kind of layer 1
+    that reads two other documents to know which files it expects. Without them a
+    calibrate that wrote nothing would pass its own gate.
+
+    None when either document is absent, does not parse, or is not an object:
+    which verdicts are owed is then not known, and each document's own gate
+    names its defect. A file that exists and cannot be read raises, for cli.py's
+    exit 2.
+    """
+    # refs imports this module, so importing it at module scope here would be a
+    # load-time cycle.
+    from rubrica import refs
+
+    world = read_json_or_none(run.world_model)
+    scenarios = read_json_or_none(run.scenarios)
+    if not isinstance(world, dict) or not isinstance(scenarios, dict):
+        return None
+    instances = refs.active_artifact_instances(run, world, scenarios)
+    return [run.calibration(sid) for sid, _ in instances]
+
+
+def _owes_none(run: RunPaths, kind: str) -> bool:
+    """True when the run owes no artifact of `kind`, so an empty list of them is clean.
+
+    Only the calibration verdicts can be owed by none: a run with no active
+    artifact instance, as every tool run is, gets no verdict from calibrate and
+    needs none. Every other kind keeps the rule that a stage which produced none
+    of its kind has failed.
+    """
+    return kind == "calibration" and _owed_verdicts(run) == []
 
 
 def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
@@ -650,7 +694,7 @@ def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
     findings: list[Finding] = []
     for kind in STAGE_ARTIFACTS[stage]:
         paths = _artifact_paths(run, kind)
-        if not paths:
+        if not paths and not _owes_none(run, kind):
             findings.append(
                 Finding(run.root, "schema", "", f"stage {stage!r} produced no {kind} artifact")
             )

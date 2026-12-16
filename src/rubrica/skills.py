@@ -69,6 +69,10 @@ CODE_ONLY_STAGES: frozenset[str] = frozenset(
         "propose-batches",
         "propose-seal",
         "score-seal",
+        # calibrate runs the target pack's gate on every active artifact instance
+        # and writes one verdict each. A pack's code decides each verdict, and no
+        # skill has a judgment to add, so it is code for the seals' reason.
+        "calibrate",
     }
 )
 

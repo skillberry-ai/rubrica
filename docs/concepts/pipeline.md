@@ -48,7 +48,8 @@ contract, not a diagram convention.
 | `03a` | `score` | `rb-score` — barrier | `manifest.json`, `01-world-model.json`, `02-scenarios.json`, `02-batches/round-N.json` | `03-score/round-N.json` — the rulings, the holes and the verdict | validate |
 | `03b` | `score-seal` | code — `rubrica score-seal`, computes both matrices | `03-score/round-N.json`, `01-world-model.json`, `02-scenarios.json`, `03-coverage/round-(N-1).json` | `03-coverage/round-N.json`, `03-coverage/latest.json` | validate · check-refs · human gate 2 |
 | `04` | `instantiate` | `rb-instantiate` — fan-out, one per active scenario | `01-world-model.json`, `02-scenarios.json` | `04-instances/<sid>/{seed.json,expected.json,rationale.md}` for a tool scenario. An artifact scenario's instance holds `seed.json`, `task.json`, `reference_a.json` and `reference_b.json` instead, and no stage writes one yet | validate · check-refs |
-| `05` | `challenge` | `rb-challenge` — fan-out, one per instance | the scenario and the seed — then `expected.json` last | `05-verdicts/<sid>.json` | validate · check-refs · human gate 3 |
+| `05a` | `challenge` | `rb-challenge` — fan-out, one per instance | the scenario and the seed — then `expected.json` last | `05-verdicts/<sid>.json` | validate · check-refs |
+| `05b` | `calibrate` | code — `rubrica calibrate --run`, runs the target pack's gate on each active artifact instance | `01-world-model.json`, `02-scenarios.json`, each artifact instance's four files, `00-pack/` | `05-calibration/<sid>.json`, or **nothing at all** on a run with no artifact scenario | validate · check-refs · human gate 3 |
 | `06` | `emit` | `rb-emit` — wraps code | `02-scenarios.json`, `05-verdicts/`, `04-instances/*/expected.json`, `01-world-model.json` | `06-suite/<sid>/` task packages | validate · check-refs |
 | `07` | `smoke` | code | the emitted suite and the agent roster | `07-report.json` | validate · check-refs |
 
@@ -149,7 +150,8 @@ written in one dispatch.
   small enough to read carefully.
 - **Gate 2, after the coverage loop** — the cost gate, reviewing the scenario
   list and coverage report before per-scenario fan-out is paid for.
-- **Gate 3, after challenge** — skim rejects and re-seeds; mostly
+- **Gate 3, after challenge and calibrate** — skim rejects and re-seeds, and
+  on an artifact run each instance's calibration verdict; mostly
   informational.
 
 **Gate 0 is different in kind from gates 1 through 3.** Gates 1–3 review a
@@ -191,6 +193,24 @@ The verdict is still `score`'s — `continue`, `converged`,
 `score-seal` composes the document that carries it; only the orchestrator acts
 on it. The loop is bounded by `max_rounds` in the manifest, and how finely each
 round is partitioned by `max_scenario_part_bytes`.
+
+## `calibrate`, the gate the target's own code holds
+
+`calibrate` is code, for `score-seal`'s reason: two runs over the same instances
+and the same pack write the same verdicts. It has work only on an artifact run.
+For each active scenario whose capabilities are artifact-bound, it runs the
+target pack's gate on the instance — its task, its seed and its two reference
+plans — and writes one verdict, `05-calibration/<sid>.json`, with the sha256 of
+every file it read. On a run with no artifact scenario it writes nothing.
+
+`check-refs` holds each verdict current and passing. A verdict whose files have
+changed since it was written is out of date, and running `calibrate` again
+fixes it. A failing verdict is a finding on the instance file the gate blamed,
+so the instance gets one more `rb-instantiate` dispatch, then `rb-challenge`
+and `calibrate` again. That one re-dispatch is shared with a `re-seed`. If the
+instance fails again, `rb-score` rejects the scenario with the reason
+`failed_calibration`, and its cell becomes a hole, as after a challenge
+rejection.
 
 ## Fan-out means isolation, not just parallelism
 
@@ -234,6 +254,6 @@ artifacts.
 | `rb-orchestrate` | The loop itself: dispatch each stage, validate, allow one bounded repair, hold gates 1 through 3, record each stage's model and skill hash, append every decision to the run's lab notebook. **Not a stage** — it declares no `stage` and no `schemas`. It dispatches `extract` through `emit` only: it never runs `survey`, never dispatches any pass of the triage family, and never holds gate 0. |
 
 `intake`, `smoke`, `survey`, `triage-slices`, `triage-seal`, `reconcile-seal`,
-`synthesise-interfaces`, `propose-batches`, `propose-seal` and `score-seal` are
-code, not skills. They have no `SKILL.md` and no entry in `manifest.stages` —
-their absence there is not a defect.
+`synthesise-interfaces`, `propose-batches`, `propose-seal`, `score-seal` and
+`calibrate` are code, not skills. They have no `SKILL.md` and no entry in
+`manifest.stages` — their absence there is not a defect.

@@ -7116,12 +7116,8 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
 def calibration_states(run: RunPaths, world: Any, scenarios: Any) -> list[CalibrationState]:
     """-> one CalibrationState per active artifact scenario that has an instance directory.
 
-    In the order of 02-scenarios.json. An active artifact scenario is one with
-    status `active` whose capabilities are all artifact-bound
-    (scenario_binding_kind), the scenarios calibrate_run writes a verdict for.
-    `world` and `scenarios` are as check_calibration takes them. A world model
-    that is not an object gives []: no scenario's binding kind can be known. A
-    scenario id that comes twice is read once, where it comes first.
+    In the order of 02-scenarios.json: the instances active_artifact_instances
+    names. `world` and `scenarios` are as check_calibration takes them.
 
     It does not look at whether 05-calibration/ exists, so with none every
     entry is "missing"; check_calibration reports nothing then.
@@ -7143,10 +7139,35 @@ def calibration_states(run: RunPaths, world: Any, scenarios: Any) -> list[Calibr
     """
     if not isinstance(world, dict):
         return []
-    instantiated = set(run.scenario_ids_with_instances())
+    instances = active_artifact_instances(run, world, scenarios)
     pack_names = _pack_input_names(_load(run.manifest))
     current: dict[Path, str | None] = {}
-    states: list[CalibrationState] = []
+    return [
+        _calibration_state(run, world, scenario, sid, pack_names, current)
+        for sid, scenario in instances
+    ]
+
+
+def active_artifact_instances(run: RunPaths, world: Any, scenarios: Any) -> list[tuple[str, dict]]:
+    """-> (id, scenario) for each active artifact scenario that has an instance directory.
+
+    These are the instances that `rubrica calibrate --run` writes a verdict for:
+    the verdicts calibration_states reads, and the ones `validate --stage
+    calibrate` asks for. In the order of 02-scenarios.json. An active artifact
+    scenario is one with status `active` whose capabilities are all
+    artifact-bound (scenario_binding_kind). `world` and `scenarios` are as
+    check_calibration takes them. A world model that is not an object gives []:
+    no scenario's binding kind can be known. A scenario id that comes twice is
+    taken once, where it comes first. Only safe ids have an instance directory
+    (RunPaths.scenario_ids_with_instances), so each id can be joined into a path.
+
+    It never raises on the content of a file. An instance folder that cannot be
+    listed raises, for cli.py's exit 2.
+    """
+    if not isinstance(world, dict):
+        return []
+    instantiated = set(run.scenario_ids_with_instances())
+    found: list[tuple[str, dict]] = []
     seen: set[str] = set()
     for scenario in _scenario_members(scenarios):
         sid = _str_or_none(scenario.get("id"))
@@ -7159,8 +7180,8 @@ def calibration_states(run: RunPaths, world: Any, scenarios: Any) -> list[Calibr
         ):
             continue
         seen.add(sid)
-        states.append(_calibration_state(run, world, scenario, sid, pack_names, current))
-    return states
+        found.append((sid, scenario))
+    return found
 
 
 def _scenario_members(scenarios: Any) -> list[dict]:
