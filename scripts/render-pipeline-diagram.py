@@ -451,7 +451,7 @@ def hero() -> str:
         'aria-label="Every stage of a Rubrica run in order, each with what it runs as, '
         "the artifact it writes into the run directory, and the deterministic gates that "
         "follow it. The human gates sit as full-width bands after triage, the seal, score "
-        'and challenge.">'
+        'and calibrate.">'
     )
     a(
         '<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
@@ -1178,8 +1178,10 @@ skill file path. If a stage needs a fact, it reads it from an artifact, or it do
         loop</td><td>rb-orchestrate</td>
         <td>The coverage matrix, and the bill. Every scenario past here is paid for twice — once to
         instantiate, once to challenge — so this is the cost gate.</td></tr>
-<tr><td><span class="n">3</span> rejects and re-seeds</td><td>challenge</td><td>rb-orchestrate</td>
-        <td>The verdict tally. A re-seed buys one more <code>instantiate</code> dispatch with the
+<tr><td><span class="n">3</span> rejects and re-seeds</td><td>challenge and
+        calibrate</td><td>rb-orchestrate</td>
+        <td>The verdict tally, and each artifact instance's calibration verdict. A re-seed buys
+        one more <code>instantiate</code> dispatch with the
         adversary's alternatives appended verbatim; a reject goes back to <code>score</code> to be
         marked and recounted.</td></tr>
     </tbody>

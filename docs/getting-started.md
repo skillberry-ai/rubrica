@@ -496,10 +496,11 @@ rubrica record-stage --run "$RUN" --stage challenge \
 
 ## Calibrate the artifact instances
 
-`calibrate` is code. On an artifact run — one whose target has a pack — it runs
-the pack's gate on each active artifact instance and writes one verdict per
-instance into `05-calibration/`. On this toy run there is no artifact scenario,
-so it writes nothing, and both gates exit `0`. Code has no skill, so there is no
+`calibrate` is code. On an artifact run — one with an active scenario whose
+capabilities are bound to the pack's artifact types — it runs the pack's gate
+on each active artifact instance and writes one verdict per instance into
+`05-calibration/`. On this toy run there is no artifact scenario, so it writes
+nothing, and both gates exit `0`. Code has no skill, so there is no
 `record-stage` call.
 
 ```bash

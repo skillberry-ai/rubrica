@@ -1393,10 +1393,10 @@ may re-seed or reject for a reason the four questions do not ask about. Each
 finding is on the verdict, at `/artifact_answers` or `/artifact_answers/<i>`,
 so `rb-challenge` is the stage that repairs it. The rule gives no finding when
 `task.json` cannot be parsed or has no usable list of assertions, since
-`check-refs` names `task.json` then; nor for a scenario that is not active, as
-a rejected scenario keeps its last verdict as evidence. The verdict of a tool
-scenario has no `artifact_answers`, and one that has the field is one finding
-at it.
+`check-refs` names `task.json` then or, while the run's pack is not usable,
+the pack; nor for a scenario that is not active, as a rejected scenario keeps
+its last verdict as evidence. The verdict of a tool scenario has no
+`artifact_answers`, and one that has the field is one finding at it.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the

@@ -238,7 +238,7 @@ footer{
   dispatched at all. The magenta bands are where the run stops for a human.</p>
 
   <figure>
-    <div class="plate wide"><svg viewBox="0 0 1120 3072" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score and challenge.">
+    <div class="plate wide"><svg viewBox="0 0 1120 3072" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score and calibrate.">
 <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar"/></marker><marker id="ar-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar-s"/></marker></defs>
 <text x="96" y="30" class="hd" text-anchor="end" font-size="11">dir</text>
 <text x="108" y="30" class="hd" text-anchor="start" font-size="11">stage · what runs it</text>
@@ -953,8 +953,10 @@ meaningful once the last member has finished.">
         loop</td><td>rb-orchestrate</td>
         <td>The coverage matrix, and the bill. Every scenario past here is paid for twice — once to
         instantiate, once to challenge — so this is the cost gate.</td></tr>
-<tr><td><span class="n">3</span> rejects and re-seeds</td><td>challenge</td><td>rb-orchestrate</td>
-        <td>The verdict tally. A re-seed buys one more <code>instantiate</code> dispatch with the
+<tr><td><span class="n">3</span> rejects and re-seeds</td><td>challenge and
+        calibrate</td><td>rb-orchestrate</td>
+        <td>The verdict tally, and each artifact instance's calibration verdict. A re-seed buys
+        one more <code>instantiate</code> dispatch with the
         adversary's alternatives appended verbatim; a reject goes back to <code>score</code> to be
         marked and recounted.</td></tr>
     </tbody>

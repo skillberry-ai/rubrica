@@ -1353,14 +1353,16 @@ instances and the number in each state: pass, fail, out of date, missing and
 malformed. Then each instance has one line with its state, and under it the
 findings `check-refs` gives for it. For a failing verdict, that is each finding
 the verdict records, on the instance file to repair. For a verdict that is out of
-date, missing or malformed, it is the finding on the verdict's own path, which
+date, missing or malformed, they are the findings on the verdict's own path (a
+malformed verdict has one per problem), which
 [`rubrica calibrate --run`](#rubrica-calibrate) fixes. Last come the scenarios
 rejected as `failed_calibration`. They are not active, so they have no instance
-line. With no `05-calibration/`, the block says "calibration not run" in place of
-the instance lines, because `check-refs` asks for no verdict until calibrate has
-run. When a verdict, or a file it records, exists and cannot be read, one line
-says so in place of the instance lines. It names `rubrica check-refs`, which stops
-on that file and names it. The brief still exits 0.
+line. While `05-calibration/` is not a directory, the block says "calibration
+not run" in place of the count and instance lines, because `check-refs` asks for
+no verdict until calibrate has run. When a verdict, or a file it records, exists
+and cannot be read, one line says so in place of the count and instance lines.
+It names `rubrica check-refs`, which stops on that file and names it. The brief
+still exits 0.
 
 Gates 1, 2 and 3 lead with **the waivers in force**, on a run that carries any:
 each waiver's id, the check and subject it suppresses, where its remedy lies, and

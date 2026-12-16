@@ -2891,8 +2891,9 @@ exit 0, and one whose schema literal sits under `knid` for `kind` gave one
 finding, `the pack lists no values for item.knid`. Nothing declares every field of a
 type, so the field-name check is still owed, and it needs that list first. A
 person writes the target, but `rb-instantiate` writes an artifact task, so a
-misspelt field in a task can now come from a stage, and only the accident above
-catches it.
+misspelt field in a task can now come from a stage. `check-refs` catches it
+only by the accident above. `calibrate` catches it when the misspelling changes
+a score the gate checks, but it checks no field name either.
 
 ### A literal that the seed holds only inside a longer text cannot be grounded
 

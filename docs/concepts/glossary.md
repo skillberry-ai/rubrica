@@ -17,7 +17,8 @@ agent cannot call, as the claims name it. It is recorded, and it is never
 drivable. A scenario has the kind that every capability it names shares, and a
 scenario that names two kinds is a `check-refs` finding. The kind decides what
 the scenario's **instance** holds, and what its hop depth counts: tool calls,
-or rules for an artifact scenario. No skill writes an artifact or a system
+or rules for an artifact scenario. `rb-reconcile-capabilities` writes an
+artifact binding when the run has a target pack. No skill writes a system
 binding yet.
 
 ## candidate
@@ -441,7 +442,7 @@ score 1.0 after a round trip through the **target pack**: rendered to files,
 then parsed back. Both must pass. So when the two differ, a task whose
 assertions accept only one of the two shapes fails the gate. The probes
 `mute`, `fabricate` and each `wrong_<id>` start from `reference_a`.
-No stage writes a reference plan yet.
+`rb-instantiate` writes both reference plans, for each artifact scenario.
 
 ## round
 
