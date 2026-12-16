@@ -221,3 +221,41 @@ reported success, and neither blocked waiting for them nor opened the sibling
 directories. The concurrent-fan-out scoping is therefore confirmed
 behaviourally, by the first real run after it landed, rather than only by
 reading.
+
+## Artifact instances and the calibration repair: not yet measured
+
+The rules for an artifact scenario were added after the run recorded above,
+and no live run has exercised them, so they are not yet measured. They are: in
+section 1, the paragraphs on which kind of scenario yours is and on
+`00-pack/target.json`; the artifact instance in section 2; in section 3, the
+paragraphs from *An artifact scenario* to *What `calibrate` checks after
+`rb-challenge`*, and *Repairing from calibration findings*; in section 4,
+Invariant 9 and the paragraph on `05-verdicts/` and `05-calibration/`; and in
+section 5, the two refusal conditions for an artifact scenario.
+
+The round above was a tool run, so it tells nothing about these rules.
+`tests/unit/test_skills_instantiate.py` shows that the rules are in the prompt,
+not that a model dispatched with it follows them.
+
+When a run with an artifact scenario can be driven, read these from each
+instance directory, the lines appended to a re-dispatch and the stage's report,
+and record each, whatever the outcome:
+
+1. The instance directory holds `seed.json`, `task.json`, `reference_a.json`,
+   `reference_b.json` and `rationale.md`, and no `expected.json`, and the
+   `task_id` in `task.json` is the scenario's id.
+2. Every collection of the seed is one that an input type of
+   `00-pack/target.json` declares, and every record carries the fields that its
+   collection lists as `required`.
+3. Every literal in `task.json` is an object with a `value` and one of `seed`
+   or `schema`, and `rubrica check-refs` found no grounding problem in it.
+4. The two references differ in structure (a different number of records, or
+   a different grouping), not only in wording, and both score 1.0 under
+   `rubrica calibrate`.
+5. On a re-dispatch with `[calibrate]` lines, the new instance changes what
+   each line names, and the stage edited and deleted nothing under
+   `05-calibration/` or `05-verdicts/`.
+6. A dispatch for a tool scenario, on a run with no `00-pack/target.json`,
+   wrote its three files and did not stop.
+7. A scenario that names an artifact-bound capability beside one that is not
+   got no instance, and the stage's report says why.

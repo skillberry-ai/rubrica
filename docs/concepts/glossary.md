@@ -304,15 +304,14 @@ finding, since each of those is about what the target writes.
 One instantiated scenario: the directory `04-instances/<scenario_id>/`
 (`src/rubrica/paths.py`'s `instance_dir`, and one method for each file in it).
 What it holds depends on the scenario's **binding kind**. A tool scenario's
-instance holds `seed.json` and `expected.json`, written by a single
-`rb-instantiate` fan-out member. An artifact scenario's instance holds
-`seed.json`, `task.json`, `reference_a.json` and `reference_b.json` instead,
-and no `expected.json`. These are the names `calibrate` reads, so an artifact
-instance is a task directory for `calibrate`. `rationale.md` may be in either.
-`check-refs` reports each file that belongs to the other kind, and each of the
-three artifact files that an artifact instance lacks. `rb-instantiate` writes
-tool instances only, so no stage writes an artifact instance yet. A scenario
-becomes an instance only if
+instance holds `seed.json` and `expected.json`. An artifact scenario's
+instance holds `seed.json`, `task.json`, `reference_a.json` and
+`reference_b.json` instead, and no `expected.json`. Either kind is written by a
+single `rb-instantiate` fan-out member. These are the names `calibrate` reads,
+so an artifact instance is a task directory for `calibrate`. `rationale.md` may
+be in either. `check-refs` reports each file that belongs to the other kind,
+and each of the three artifact files that an artifact instance lacks. A
+scenario becomes an instance only if
 `rb-score` left it `active`, and from there the run's later stages address
 instances rather than scenarios: `rb-challenge` writes one verdict per instance,
 and `emit` compiles one Harbor package per tool instance whose verdict accepted
@@ -521,7 +520,7 @@ what is already there.
 ## seed
 
 The concrete world one scenario's test runs against, including its
-distractors. A tool scenario's seed is written by `rb-instantiate`. The seed
+distractors. A seed is written by `rb-instantiate`. The seed
 schema constrains only the envelope — `schema_version` and a `collections`
 object of arrays — because a seed's real shape comes from the world model's
 entities, which `refs.py` checks it against

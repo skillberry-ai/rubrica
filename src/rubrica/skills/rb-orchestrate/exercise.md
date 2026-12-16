@@ -336,10 +336,10 @@ artifact scenario, and the repair of an instance that fails it), the paragraph
 in A3 on the known refusals of exit 2, the sentence in B11 on `emit`'s refusal
 of an artifact run, and the rows for these in the branch table.
 
-A live run of the stages cannot reach B9a yet. `rb-instantiate` writes tool
-instances only, so no run that the stages write has an artifact scenario, and
-on every other run B9a says to skip itself. `tests/unit/test_skills_orchestrate.py`
-shows that the rules are in the prompt, not that an orchestrator follows them.
+No live run of the stages has reached B9a yet. A run reaches it only when it
+has an artifact scenario, and on every other run B9a says to skip itself.
+`tests/unit/test_skills_orchestrate.py` shows that the rules are in the prompt,
+not that an orchestrator follows them.
 
 When a run with an artifact scenario can be driven, read these from the
 dispatch prompts and `decisions.md`, and record each, whatever the outcome:

@@ -1261,7 +1261,8 @@ list to know that.
 ## `artifact-task`
 
 - **Schema:** `src/rubrica/schema/artifact-task-0.1.json`
-- **Written by:** no stage yet. It is in `validate.ARTIFACT_SCHEMAS` and in no
+- **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
+  scenario. It is in `validate.ARTIFACT_SCHEMAS` and in no
   `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
 - **Read by:** `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/task.json`
@@ -1308,8 +1309,8 @@ so with a usable pack that task gets that finding too.
 ## `reference`
 
 - **Schema:** `src/rubrica/schema/record-graph-0.1.json`
-- **Written by:** no stage yet. Like `artifact-task`, it is in no
-  `validate.STAGE_ARTIFACTS` entry.
+- **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
+  scenario. Like `artifact-task`, it is in no `validate.STAGE_ARTIFACTS` entry.
 - **Read by:** `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
@@ -1458,11 +1459,12 @@ run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
 - **Read by:** `src/rubrica/suite/verify_artifacts.py`, the verifier for tasks
   whose capability shows in the files an agent writes rather than in its tool
   calls — not itself a pipeline stage
-- **Written by:** no stage yet. A target's parser writes the record graph; the
-  target and task documents are written by hand for now. In a run, the target
-  is the pack copy's `00-pack/target.json`, and an artifact instance holds a
+- **Written by:** a target's parser writes the record graph, and a person
+  writes the target document. In a run, the target is the pack copy's
+  `00-pack/target.json`, and `rb-instantiate` writes an artifact instance's
   task (`artifact-task`) and two record graphs (`reference`), which `check-refs`
-  checks with the verifier's `task_problems` and `graph_problems`.
+  checks with the verifier's `task_problems` and `graph_problems`. Outside a
+  run, a task document is written by hand.
 
 Three JSON documents, each carrying its own `contract` string, which the
 verifier checks before it trusts anything else in the file:
@@ -1556,7 +1558,9 @@ NaN equals nothing, itself included, and would be scored wrongly.
   `intake --pack DIR`, through `pack.read_pack_target`;
   `rb-reconcile-capabilities` and `rb-score`, which read only the run's copy of
   `target.json` (`00-pack/target.json`), for the names and roles of its
-  artifact types
+  artifact types; `rb-instantiate`, which reads the same copy for an artifact
+  scenario, for the input types its seed holds and the output types and values
+  its task and references use
 - **Written by:** a person. No stage writes it.
 - **Path:** anywhere outside a run; a run's copy is `00-pack/`
 

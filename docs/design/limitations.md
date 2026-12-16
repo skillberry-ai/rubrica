@@ -1867,19 +1867,21 @@ rule and the consumers. What is still open:
   the agent. That choice waits for an emitter that can drive an endpoint. Until
   then, a system binding records why a capability is not drivable, and it does
   nothing more.
-- **No skill writes an artifact instance yet, so the stages cannot write a
-  whole artifact run.** On a run with a target pack, `rb-reconcile-capabilities`
-  writes artifact bindings, `rb-reconcile-outcomes` can give an artifact-bound
-  capability an `exempt` class, and `rb-reconcile-goals` gives a goal that
-  such capabilities serve `hop_unit: "rules"`. `rb-propose` counts the hop
-  depth of an artifact scenario in rules and closes an `exempt` cell with a
-  scenario whose every cell is exempt. But `rb-instantiate` writes `seed.json`
-  and `expected.json` only. `rb-challenge` does not name `minimum_rules_found`:
-  it reads the scenarios, the seed and the expected file, and none of them says
-  that a scenario is artifact-bound, so it cannot tell when to write that field.
-  So every artifact instance that the checks read today was written by hand or
-  by a script, as the toy artifact run in `tests/toy_artifact.py` is. The code
-  stages count such a run, and `check-refs` checks it. No real dispatch of a
+- **`rb-challenge` cannot yet tell an artifact scenario, so the stages cannot
+  write a whole artifact run.** On a run with a target pack,
+  `rb-reconcile-capabilities` writes artifact bindings, `rb-reconcile-outcomes`
+  can give an artifact-bound capability an `exempt` class, and
+  `rb-reconcile-goals` gives a goal that such capabilities serve
+  `hop_unit: "rules"`. `rb-propose` counts the hop depth of an artifact scenario
+  in rules and closes an `exempt` cell with a scenario whose every cell is
+  exempt, and `rb-instantiate` writes an artifact scenario's instance: its seed,
+  its task and its two references. But `rb-challenge` does not name
+  `minimum_rules_found`: it reads the scenarios, the seed and the expected file,
+  and none of them says that a scenario is artifact-bound, so it cannot tell
+  when to write that field. So every artifact run that the checks read today
+  was finished by hand or by a script, as the toy artifact run in
+  `tests/toy_artifact.py` is. The code stages count such a run, and
+  `check-refs` checks it. No real dispatch of a
   changed skill has been made yet, and the record of one belongs in the skill's
   `exercise.md`.
 - **`rb-score`'s drivable rule for the two other kinds is not yet measured.**
@@ -2887,10 +2889,10 @@ it is not caught. Measured on the toy artifact run (`tests/toy_artifact.py`):
 a `where` whose seed literal sits under `aera` for `area` left `check-refs` at
 exit 0, and one whose schema literal sits under `knid` for `kind` gave one
 finding, `the pack lists no values for item.knid`. Nothing declares every field of a
-type, so the field-name check is still owed, and it needs that list first. It
-is unreachable through the pipeline today, because no stage writes an artifact
-task or a target yet, so a misspelling comes from whoever wrote the file, never
-from a stage.
+type, so the field-name check is still owed, and it needs that list first. A
+person writes the target, but `rb-instantiate` writes an artifact task, so a
+misspelt field in a task can now come from a stage, and only the accident above
+catches it.
 
 ### A literal that the seed holds only inside a longer text cannot be grounded
 
@@ -2938,10 +2940,11 @@ scenario owes no `expected.json`. But the kinds of those three files,
 `validate --stage instantiate` does not check them. `check-refs` holds all three
 to the verifier's own rules, so their content is checked, but only there.
 
-It is parked until the change that makes `rb-instantiate` write artifact
-instances settles what the stage declares, and so what
-`validate --stage instantiate` must find. A row that asked for a `task.json`
-today would make every tool run's `validate` ask for a file it should not have.
+It is parked. `rb-instantiate` writes artifact instances, but its contract
+still names only `seed` and `expected` under `schemas`, so the stage declares
+no other kind for `validate --stage instantiate` to find. A row that asked for
+a `task.json` would make every tool run's `validate` ask for a file it should
+not have.
 
 ### `check-refs` asks for no calibration verdict until `calibrate` has run
 
@@ -2988,9 +2991,7 @@ files on disk.
 It is parked. `check-refs` asks for verdicts only once the stage has run, for
 the reason `check_verdicts` waits for `05-verdicts/`: before then it would
 report every instance as missing its verdict, and the orchestrator would spend
-its one repair attempt on a problem that is not there. No stage writes an
-artifact task yet, either. `rb-instantiate` writes tool instances only, so
-every artifact instance in a run today was written by hand or by a script.
+its one repair attempt on a problem that is not there.
 
 ### No method makes a `differ` assertion true
 

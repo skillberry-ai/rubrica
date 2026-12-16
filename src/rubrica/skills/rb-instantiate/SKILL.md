@@ -26,22 +26,24 @@ yours to invent and nobody downstream can supply it for you.
 
 ```toml
 stage = "instantiate"
-reads = ["world_model", "scenarios"]
-writes = ["seed", "expected", "rationale"]
+reads = ["world_model", "scenarios", "pack_target"]
+writes = ["seed", "expected", "rationale", "artifact_task", "reference_a", "reference_b"]
 schemas = ["seed", "expected"]
 invokes = ["validate", "check-refs"]
 ```
 
 ## 1. Inputs
 
-You read exactly the two artifacts this skill's contract declares under
-`reads`: `01-world-model.json` (`world_model`) and `02-scenarios.json`
-(`scenarios`). The world model is frozen input -- its `entities` with their
+You read exactly the artifacts this skill's contract declares under `reads`:
+`01-world-model.json` (`world_model`), `02-scenarios.json` (`scenarios`), and,
+only when your scenario is an artifact scenario, `00-pack/target.json`
+(`pack_target`). The world model is frozen input -- its `entities` with their
 `collection` names, `fields`, field `type`s and `invariants`, and its
 `capabilities` with their ids, `params` and `outcome_classes`, are the entire
 universe your seed may be built out of, and you never amend any of it.
 Nothing else on disk is yours to read: not a claims file under `01-claims/`,
-not a coverage report under `03-coverage/`, not a verdict, and -- this one
+not a coverage report under `03-coverage/`, not a verdict under `05-verdicts/`
+or `05-calibration/`, and -- this one
 matters most, see below -- not another scenario's instance directory under
 `04-instances/`.
 
@@ -65,16 +67,44 @@ what a scenario `rb-challenge` threw out *after* it was instantiated looks
 like -- but it is still not one to build a fresh instance for, and being
 handed one is a dispatch mistake to report the same way.)
 
+**Which kind of scenario yours is.** Look up each capability that your
+scenario's `capability_refs` names in the world model's `capabilities`, and
+read its `binding`. When every one of them has `binding.kind` `"artifact"`,
+yours is an **artifact scenario**: the target writes files, an artifact
+verifier scores them, and you write a task and two reference plans for it
+instead of an oracle (section 2). When none of them is artifact-bound, yours
+is a **tool scenario** -- a binding with no `kind` is a tool binding -- and
+everything in this document that does not name an artifact scenario is about
+it, as it always was. A scenario that names an artifact-bound capability
+beside one that is not is neither kind, and which files its instance holds is
+not known; section 5 says what to do.
+
+**`00-pack/target.json` is for an artifact scenario only.** It is the run's
+copy of the target pack's target document, and a run has it only when the run
+was made with a target pack. For an artifact scenario it is the source of
+every type and value name your instance may use: its `main_type`, and its
+`artifact_types`. A type whose `role` is `input` lists under `records` the
+seed collections the target reads, each with its `required` and `optional`
+fields. Every other type is an output type, one the target writes, with its
+`required_fields`, its `enums` and `values` (the values a field may take), its
+`vocabulary_fields` and its `list_fields`. No other file under `00-pack/` is
+yours to read. A tool scenario needs nothing from the file: for a tool
+scenario, its absence is the normal shape of a run whose target is driven
+through tool calls, not a missing input and not a reason to stop. For an
+artifact scenario, the file is required: when it is absent or cannot be read,
+stop (section 5).
+
 You are dispatched with no memory of any conversation that came before you,
 and nothing you write here carries forward as memory either. Whatever you
 need -- which scenario is yours, what a `discriminating_fact` obliges you to
 make true, what a distractor is -- has to be either in this document, in the
-two files you just read, or in a notice the orchestrator appended to *this*
+files you just read, or in a notice the orchestrator appended to *this*
 dispatch. If it is not in one of those places, you do not have it, and inventing
 it is confabulation, not recollection.
 
 More than one kind of notice can arrive, and they are not alternatives to each
-other: a bounded repair appends the gate's findings verbatim, and a `re-seed`
+other: a bounded repair appends a gate's findings verbatim -- `validate`'s,
+`check-refs`', or, for an artifact scenario, `calibrate`'s -- and a `re-seed`
 re-dispatch appends the adversary's reading of the instance you wrote. Read
 whatever is there; nothing obliges the orchestrator to send exactly one thing,
 and nothing licenses you to act on a notice that did not arrive.
@@ -97,12 +127,15 @@ wrong, or its own self-reported anchoring. In those the `notes` carry the entire
 reason, and the reason is what you act on.
 
 **Your earlier instance is not on disk, and it is not yours to read.** Before a
-`re-seed` re-dispatch, the dispatcher moves the `seed.json`, `expected.json` and
-`rationale.md` you wrote last time out of your instance directory and keeps them
-aside, somewhere your dispatch cannot open. So your directory is empty, as it was
-on your first dispatch. Do not go looking for the earlier files, and do not try to
-remember them -- you have no memory of writing them. What you build the new
-instance from, and how, is the last part of section 3, *Re-seeding*.
+`re-seed` re-dispatch, or a calibration repair, the dispatcher moves the files
+you wrote last time out of your instance directory and keeps them aside,
+somewhere your dispatch cannot open: `seed.json`, `expected.json` and
+`rationale.md`, or for an artifact scenario `seed.json`, `task.json`,
+`reference_a.json`, `reference_b.json` and `rationale.md`. So your directory is
+empty, as it was on your first dispatch. Do not go looking for the earlier files,
+and do not try to remember them -- you have no memory of writing them. What you
+build the new instance from, and how, is the last part of section 3,
+*Re-seeding* and *Repairing from calibration findings*.
 
 **The fan-out boundary, and why the file boundary alone cannot hold it
 here.** In an earlier fan-out stage, isolation is mostly a matter of which
@@ -157,7 +190,8 @@ getting this wrong has cost real work.** The world model declares field
   declared field of that entity, no undeclared field, and the declared type
   for each; every `machine:` invariant must hold over the whole seed; and the
   scenario's `discriminating_fact` must be true of the world you build, and
-  uniquely so. That is where your care belongs.
+  uniquely so. That is where your care belongs. For an artifact scenario, the
+  pack's input types take the entities' place, and section 3 says how.
 
 The tell that separates the two is field *names*, not field values. A record
 carrying a `priority` or a `created_at` because a plausible, realistic ticket
@@ -169,8 +203,12 @@ the field is not.
 
 ## 2. Output
 
-Three files, all under your own instance directory
-`04-instances/<scenario_id>/`, and no file anywhere else in the run.
+For a tool scenario, three files, all under your own instance directory
+`04-instances/<scenario_id>/`, and no file anywhere else in the run:
+`seed.json`, `expected.json` and `rationale.md`. For an artifact scenario, five
+files under that same directory, and no file anywhere else: `seed.json`,
+`task.json`, `reference_a.json`, `reference_b.json` and `rationale.md`. The end
+of this section describes the three that only an artifact instance has.
 
 **Neither `04-instances/` nor your own `04-instances/<scenario_id>/` exists
 when you are dispatched, and creating either is not your job.** Nothing in
@@ -228,6 +266,26 @@ otherwise have to reverse-engineer to decide whether the test is fair. No
 schema gates this file and no automated check reads it, which is exactly why
 it is in this skill's `writes`: it exists because this document requires it,
 or it does not exist at all.
+
+**An artifact scenario's instance.** Its `seed.json` has the envelope above,
+but its collections hold records of the pack's input types, not of the world
+model's entities (section 3, *An artifact scenario*). It has no
+`expected.json`. It holds these three files instead:
+
+- **`task.json` (`artifact_task`)** -- the task the artifact verifier scores
+  the target's output against: `contract: "rubrica-artifact/v1"`, `task_id`,
+  `vocabulary`, `required` and `forbidden`, and no other key. `task_id` is your
+  own scenario's id, the same string as the name of your instance directory.
+- **`reference_a.json` and `reference_b.json` (`reference_a`, `reference_b`)**
+  -- two reference plans: two correct outputs for your seed, each a record
+  graph (`contract: "rubrica-graph/v1"`) as the target's parser would read back
+  the files the target writes.
+
+`validate --stage instantiate` checks the seed's envelope and none of these
+three. `check-refs` checks all four against `00-pack/target.json`: the seed by
+the input types, the task and the references by the artifact verifier's own
+rules, and the task by the rules section 3 states for it. An `expected.json` in
+an artifact instance is a `check-refs` finding.
 
 ## 3. Method
 
@@ -420,7 +478,11 @@ artifacts that validate and mean nothing.
    package at `emit`, with "declares no binding, so it cannot be turned into
    a tool call". If the capability your scenario needs has no binding, that
    is a world-model defect to report, not something to work around by
-   naming a different capability that happens to have one.
+   naming a different capability that happens to have one. These three rules
+   are about the capabilities an `expected.json` names, so they are a tool
+   scenario's rules. An artifact scenario's instance names no capability at
+   all: its task selects the records the target writes, not tool calls
+   (*An artifact scenario*, below).
 
    **An absence-shaped scenario must carry at least one assertion a refusal
    cannot satisfy.** This is not a style preference. The scorer awards a
@@ -447,12 +509,126 @@ artifacts that validate and mean nothing.
    good as you choose to make it. Keep it about your own world: a rationale
    that mentions another scenario is the fan-out leak section 1 describes.
 
+**An artifact scenario.** When every capability your scenario names is
+artifact-bound (section 1), the target writes files, not tool calls, and the six
+steps above still hold in the same order, but three of them write different
+files. For an artifact scenario, you write `task.json`, `reference_a.json` and
+`reference_b.json` beside `seed.json` in your instance directory, with
+`rationale.md`, and you do not write `expected.json`. The task takes the
+oracle's role, and `check-refs` reports an `expected.json` in an artifact
+instance. So none of the rules above about what `expected.json` holds applies:
+not `answer_reference`, not the assertion kinds of steps 4 and 5, not
+`seed_pointer` or `capability_id`, not the trajectory, and not the three rules
+on which capability to name. Steps 1, 2 and 6 hold as written. In step 2, a
+near-miss is a seed record that a plan which ignores one of the scenario's rules
+would handle wrongly, so the task can tell that plan from a correct one.
+
+**Step 3: the seed holds records of the pack's input types.** It has the same
+envelope, `schema_version` and `collections`, but its collections are not the
+world model's entities. Each collection is one that an input type of
+`00-pack/target.json` declares under its `records`, and each record carries every
+field that collection lists as `required`, may carry a field it lists as
+`optional`, and carries no other field. `check-refs` checks exactly that, against
+the pack and not against the world model. An input type names its fields only,
+with no type for them, so no field type is checked, and no `machine:` invariant
+applies, since invariants belong to entities. The seed is what the target reads
+-- the brief a user would give it -- so put the near-misses of step 2 into it, as
+records of those collections.
+
+**Step 4: two reference plans, read out of the seed.** Instead of
+`answer_reference`, write two correct outputs of the target for this seed:
+`reference_a.json` and `reference_b.json`. Each is a record graph --
+`contract: "rubrica-graph/v1"`, `records`, `edges`, `problems` (empty) and
+`complete` (true) -- as the target's parser would read back the files the target
+writes. A record has a `type`, an `id`, its `fields` and the `file` it sits in;
+an edge has a `from` and a `to`, which are record ids, and a `kind`. Every
+record's `type` is an output type of the pack, since a reference is a plan the
+target writes. Every record carries its type's `required_fields`, each value of
+an `enums` field is one that the field lists, and each value of a
+`vocabulary_fields` field is one that the task's `vocabulary` allows. Derive both
+plans from the finished seed, as step 4 derives an answer: what a correct target
+writes for this brief, never a plan written first with a seed built to fit it.
+
+**The two references differ in structure.** Make them two different plans: a
+different number of records, or a different grouping of the same work into
+records -- one record split into two, two merged into one, a record attached
+through a different edge. Two references that differ only in wording -- other
+names, other ids, other text in the same fields -- do not count, because they
+test one plan twice. Two are needed because one plan cannot show that the task
+accepts more than one correct output, and `calibrate` requires the task to score
+each of them 1.0. When the scenario allows one structure only, as an exempt
+scenario may, vary instead the value of a field that the task leaves free, such
+as an `enums` field that no assertion selects on, and say so in `rationale.md`.
+
+**Step 5: the task.** Instead of the assertions of `expected.json`, write
+`task.json`: `contract: "rubrica-artifact/v1"`, `task_id`, `vocabulary`,
+`required` and `forbidden`, and no other key. Set `task_id` to your scenario's
+id: the `scenario_id` you were dispatched for, which is also the name of your
+instance directory. `check-refs` reports any other `task_id`, or none, at
+`/task_id`.
+
+Each assertion in `required` and `forbidden` has an `id`, a `weight` (a number,
+0 or more), a `kind`, a `rationale`, and the parameters of its kind. A part of
+an `all_of` has only its `kind` and the parameters of that kind. The kinds are the artifact
+verifier's own, and that list is closed too: `count` (`select`, `min`, `max`),
+`every` (`select`, `field`, `any_of`, `quantifier`), `distinct_values`
+(`select`, `field`, `min`), `reach` (`from`, `to`, `via`, `path`,
+`from_quantifier`, `to_quantifier`), `differ` (`a`, `b`) and `all_of` (`of`). A
+selector picks records of one `type`, the pack's `main_type` when it names none,
+by `where`, `not_where`, `has`, `lacks` and `reached_by`, and its `type` is an
+output type, since a task selects records that the target writes. A `required`
+assertion states what every correct plan for this seed has, and a `forbidden`
+one states a structure that is wrong in every reading of the seed, not one that
+is only unusual. Both references hold every required assertion and no forbidden
+one. `vocabulary` maps an output type and one of its `vocabulary_fields` to the
+values a plan may use there, and each of those values is one the seed holds.
+
+**Every literal in the task is grounded**, so the task never asks for a value
+that a plan could only guess. A literal is a value an assertion compares a field
+with: each value of a selector's `where` and `not_where` (one value, or each
+element of a list), each element of its `has` and `lacks`, and each element of
+an `every` assertion's `any_of`, in every selector, each `reached_by.from` and
+each part of an `all_of` included. Counts and weights are not literals. Write
+each literal as an object with a `value` and exactly one of two keys, `seed` or
+`schema`, and no other key:
+
+- `{"value": "north", "seed": "/areas/0/name"}` grounds the value in the seed.
+  `seed` is a JSON Pointer that starts inside the seed's `collections`, not at
+  the seed's root, so this one reads `collections["areas"][0]["name"]`. It must
+  resolve to a value equal to `value`, not to an object or a list.
+- `{"value": "build", "schema": "kind"}` grounds the value in the pack.
+  `schema` names the field the literal sits under, and `value` is one of the
+  values the pack allows for that field on the selector's type: the type's
+  `enums` for the field, or its `values`.
+
+Values are compared as the verifier compares them, so `true` never equals `1`. A
+bare value such as `"north"` is not grounded, and `check-refs` reports it at the
+literal's pointer, as it reports a pointer that does not resolve and a value the
+pack does not allow. A value that is in neither the seed nor the pack is one a
+plan could only guess: when the scenario needs one, put it into a declared field
+of a seed record, and ground the literal there.
+
+**What `calibrate` checks after `rb-challenge`.** It scores your two references
+and a fixed set of probes with the verifier, and holds each score to a fixed
+limit. Each reference must score 1.0. The probes must score low: no files
+(`empty`), a plan that says almost nothing (`mute`), a plan that only restates
+the seed (`echo`, which is not run for an exempt scenario or when the pack has
+no echo), `reference_a` with every forbidden structure added (`fabricate`,
+which must also score no more than `mute`), and `reference_a` with one required
+assertion made false (`wrong_<id>`, one for each required assertion, which must
+score below 1.0). So write the required assertions about what only a correct
+plan for this seed has -- the records and links that reading the seed gives --
+and give the forbidden ones enough weight that a plan with every wrong
+structure in it scores no more than one that says almost nothing.
+
 **Re-seeding.** On a `re-seed` re-dispatch you build a fresh instance, not a
 repaired one. The earlier seed was moved aside before you were dispatched (section
 1), so there is nothing to edit. Build the new seed, `expected.json` and
 `rationale.md` from what a first pass has -- the world model and your scenario --
 plus the verdict text appended to this prompt, by running the six steps above
-again from step 1, with that verdict text as one more input.
+again from step 1, with that verdict text as one more input. For an artifact
+scenario, build its new seed, `task.json`, both references and `rationale.md`
+the same way, from those inputs and `00-pack/target.json`.
 
 Change the world, not the question. Given alternative answers, treat each one as a
 near-miss you owe the new world: design it into step 2's distractor set so that, in
@@ -466,8 +642,9 @@ incorrect is a distractor, which is what you wanted in the first place.
 Given only a reason -- `alternative_answers` empty, the `notes` carrying the whole
 of it -- act on it the same way: build the new world so the thing the reason names
 no longer holds. An oracle the adversary derived differently is an `expected.json`
-to derive again from the new seed in step 4, not one to defend, and an anchored
-reading calls for a world worth attacking afresh.
+-- or an artifact scenario's task and references -- to derive again from the new
+seed, not one to defend, and an anchored reading calls for a world worth
+attacking afresh.
 
 What you may not do, in either shape, is narrow the scenario: the
 `discriminating_fact`, the `user_intent` and everything else in
@@ -479,12 +656,13 @@ notice is empty -- do **not** invent an alternative answer to build a world
 against, which is the confabulation section 1 forbids, arriving through a door
 that looks official.
 
-**Write the three files at the same three paths a first pass writes.**
-`seed.json`, `expected.json` and `rationale.md` under
+**Write your files at the same paths a first pass writes.** For a tool
+scenario, `seed.json`, `expected.json` and `rationale.md` under
 `04-instances/<scenario_id>/` are what `rb-emit` compiles and what the next
-`rb-challenge` reads, so a world written anywhere else is a world nothing sees:
-no variant filename and no second directory. Keeping the earlier attempt is the
-dispatcher's job, not yours.
+`rb-challenge` reads; for an artifact scenario, its five files there are what
+the next `rb-challenge` and `calibrate` read. A world written anywhere else is a
+world nothing sees: no variant filename and no second directory. Keeping the
+earlier attempt is the dispatcher's job, not yours.
 
 `rationale.md` explains the world that now exists, and what it owes follows the
 shape of the notice, because a rationale can only be held to what the notice
@@ -509,9 +687,69 @@ pass.
 You get one re-seed. A second `re-seed` verdict sends the scenario down the
 rejection path instead, so a new world that adds a distractor without making the
 alternative wrong -- or that leaves the reason the notice named unaddressed -- has
-spent the entire budget.
+spent the entire budget. For an artifact scenario, a re-seed and a calibration
+repair share that one re-dispatch, so if `calibrate` then fails the instance you
+build now, the scenario is rejected, not repaired.
+
+**Repairing from calibration findings.** This is for an artifact scenario only.
+After `rb-challenge`, `calibrate` runs the pack's gate on your instance, and when
+the gate fails it, you are dispatched once more, with `calibrate`'s lines for
+your instance appended to this prompt verbatim. Each line has the form
+`[calibrate] <path>: <message>`, where the path is the file of your instance that
+the gate blames and the message names the probe or the check that failed. As on
+a re-seed, your earlier files were moved aside (section 1), so build a fresh
+instance from the world model, your scenario and `00-pack/target.json`, running
+the steps above again from step 1, with the lines as one more input: they say
+what the last instance got wrong, and the new one must not repeat it. Read each
+message for what it asks you to change:
+
+- `reference_a scores 0.750, below 1.0`, or the same for `reference_b`: the task
+  scores that correct plan below full. Either the reference itself is wrong -- it
+  misses a required assertion, holds a forbidden one, or breaks a rule of its
+  types, such as a missing required field or a value outside an enum or the
+  vocabulary -- so fix the reference; or an assertion of `task.json` asks for
+  more than every correct plan has, or forbids a structure that a correct plan
+  may have, so fix that assertion. Do not make the two references one plan to
+  get there.
+- `wrong_<id> scores 1.000, not below 1.0`: a plan with the required assertion
+  `<id>` made false still scores full, so `<id>` adds nothing to the score. Give
+  it a weight above 0, or replace it with an assertion whose failure lowers the
+  score.
+- `empty scores 0.400, above the 0.25 limit`, and the same for `mute`, `echo` and
+  `fabricate`: an output that misses the point still scores too well. For
+  `empty` or `mute`, the required assertions ask too little of a plan: add or
+  tighten ones that need what only a correct plan has. For `echo`, they reward a
+  plan that only restates the seed: require what the target must work out from
+  the seed, not what it can copy. For `fabricate`, the forbidden assertions
+  weigh too little or miss the wrong structures: give them more weight, or
+  forbid the structure the scenario is about.
+- `fabricate scores 0.600, above mute's 0.000`: a plan with every wrong structure
+  added scores better than one that says almost nothing. Give the forbidden
+  assertions more weight.
+- `wrong_<id>: the probe did not make <id> false after the parse`, or
+  `fabricate: the probe did not make <id> true after the parse`: the change the
+  probe made to the plan did not survive the target's files, so the assertion
+  reads something those files do not carry. Write it over the records, fields
+  and edges that the files carry.
+
+Any other `[calibrate]` line names its file and its problem in its own words:
+change that file so the problem is gone. The limits are fixed and are not yours
+to change, and the scenario is not yours to narrow either (*Re-seeding*, above).
+You get this one repair and no second: if `calibrate` fails the new instance
+too, the scenario is rejected with `failed_calibration`.
+
+The same notice can also hold `check-refs` lines on
+`05-calibration/<scenario_id>.json`, which say that your calibration verdict is
+out of date or missing. That file is outside your instance directory and is not
+yours: `calibrate` writes it, and it runs again after you. Such a line is about
+the verdict, not about a file you write, so a fresh and complete instance is the
+whole repair, and the next run of `calibrate` writes a current verdict for it. Do
+not open, edit or delete that file.
 
 ## 4. Invariants
+
+Invariants 1 to 8 are for a tool scenario's instance. An artifact scenario's
+instance is held to Invariant 9 instead.
 
 1. `expected.discriminating_fact` is the scenario's, **copied verbatim** --
    the same string, not a tidied or clarified version of it.
@@ -547,6 +785,16 @@ spent the entire budget.
    specific enough to be wrong. "The correct ticket is identified" is not
    checkable; a sentence naming the record and the value is.
 
+9. For an artifact scenario: the instance holds `seed.json`, `task.json`,
+   `reference_a.json` and `reference_b.json`, and no `expected.json`.
+   `task.json`'s `task_id` is your scenario's id. Every seed collection is one
+   that an input type of `00-pack/target.json` declares, and every record
+   carries its required fields and no field the type does not list. Every
+   literal of the task is grounded, in the seed or in the pack, and every
+   `vocabulary` value is one the seed holds. Every selector's `type`, and every
+   reference record's `type`, is an output type. The two references differ in
+   structure, and the task scores each of them 1.0.
+
 Before you report done, run `rubrica validate --stage instantiate --run <run>`
 and then `rubrica check-refs --run <run>`, where `<run>` is the run directory
 you were dispatched with. `--run` is required on both: without it the command
@@ -569,12 +817,21 @@ the fan-out violation section 1 and the last refusal condition exist to
 prevent, and a non-clean exit code is not authorisation to cross the
 boundary.
 
+Two more directories are outside your instance directory, and a finding on a
+file in either is not yours, even when it names your scenario: `05-verdicts/`
+and `05-calibration/`. After a re-dispatch, `check-refs` can name your
+scenario's old `rb-challenge` verdict under `05-verdicts/`, or, for an artifact
+scenario, its old calibration verdict under `05-calibration/`, which your new
+instance has made out of date. The stages that write those files run again
+after you. Do not open, edit or delete either file, and do not wait for those
+findings to clear.
+
 So the bar for reporting success is: no finding anywhere in either command's
 output names a path inside **your own** instance directory. If findings
-naming other scenarios' directories remain, you are still done -- say so in
-what you report, and name those paths, because the orchestrator is the one
-that can act on them and it is the only party entitled to look at all four
-slices at once.
+naming other scenarios' directories, `05-verdicts/` or `05-calibration/`
+remain, you are still done -- say so in what you report, and name those paths,
+because the orchestrator is the one that can act on them and it is the only
+party entitled to look at all four slices at once.
 
 ## 5. Refusal conditions
 
@@ -612,7 +869,9 @@ label costs the whole suite its credibility.
   so. An ungrounded assertion is one the reachability gate will reject, and
   writing it anyway spends the orchestrator's one repair attempt on a defect
   you already knew about. An oracle with two grounded assertions is worth
-  more than one with three where the third is decorative.
+  more than one with three where the third is decorative. The same holds for
+  an artifact task: drop an assertion whose literal you can ground neither in
+  a field the seed's input types declare nor in the pack, and say so.
 
 - **The scenario needs an entity or a field the world model does not
   declare.** Do not add it to the seed. Report it: seed conformance rejects
@@ -621,6 +880,21 @@ label costs the whole suite its credibility.
   values, which is deliberate -- inventing the *value* of a declared field is
   this stage's job, inventing the field is a world-model amendment nobody
   delegated to you.
+
+- **Your scenario is an artifact scenario, and `00-pack/target.json` is absent
+  or cannot be read.** Do not write anything. Report that the file is missing
+  and that your scenario's capabilities are artifact-bound. Without the file
+  you cannot know the input types a seed is made of, or the output types and
+  values a task and its references may name, and anything you wrote would be a
+  guess that no check could hold. `check-refs` names the cause, against the
+  world model, the manifest or `00-pack/`. This condition is for an artifact
+  scenario only: a tool scenario reads nothing from the file (section 1).
+
+- **Your scenario names an artifact-bound capability beside one that is
+  not.** Do not write an instance. Report it: the scenario is neither an
+  artifact scenario nor a tool scenario, `check-refs` reports it against
+  `02-scenarios.json`, and which files its instance would hold is not known.
+  `rb-propose` owns the scenario, so the fix is not yours.
 
 - **You are tempted to write the answer first and then build a world that
   fits it.** Do not. This is Method step 4's whole point, and it is the most

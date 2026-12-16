@@ -197,13 +197,13 @@ calibration notice (Method step 3), with `failed_calibration` in the list of
 reasons (section 2).
 
 A live run can reach the no-pack case and the artifact rule, but not yet the
-system rule or the calibration notice. Any run with no pack reaches the first.
-On a run with a target pack, `rb-reconcile-capabilities` writes artifact
-bindings and `rb-propose` writes scenarios on them, so a score dispatch meets
-artifact cells. No skill writes a system binding, and `rb-instantiate` writes
-tool instances only, so no instance that the stages write can fail
-calibration. `tests/unit/test_skills_score.py` shows that the rules are in the
-prompt, not that a score dispatch follows them.
+system rule. Any run with no pack reaches the first. On a run with a target
+pack, `rb-reconcile-capabilities` writes artifact bindings and `rb-propose`
+writes scenarios on them, so a score dispatch meets artifact cells. No skill
+writes a system binding. The calibration notice needs a run whose stages write
+an artifact instance that then fails `calibrate`, and no live run has done that
+yet. `tests/unit/test_skills_score.py` shows that the rules are in the prompt,
+not that a score dispatch follows them.
 
 When such a run is driven, read these from the score part and the dispatch
 prompt, and record each, whatever the outcome:
