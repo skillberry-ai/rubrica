@@ -2949,14 +2949,15 @@ That change decides what the stage declares, and so what
 `validate --stage instantiate` must find. A row that asked for a `task.json`
 today would make every tool run's `validate` ask for a file it should not have.
 
-### `calibrate` is not yet a stage, so gate 3 does not show it and `check-refs` asks for no verdict until it has run
+### `calibrate` is not yet a stage, so `check-refs` asks for no verdict until it has run
 
 `rubrica calibrate` works on a task directory that its caller names, and with
 `--run` on every active artifact instance of a run, where it writes
 `05-calibration/<scenario-id>.json`. It is not in `paths.STAGES`, and its
-`calibration` verdict is in no `validate.STAGE_ARTIFACTS` row. So
-`gate-brief --gate 3` shows no calibration result. No skill invokes the
-command, and `rb-orchestrate` does not run it. `check-refs` checks the
+`calibration` verdict is in no `validate.STAGE_ARTIFACTS` row. No skill
+invokes the command, and `rb-orchestrate` does not run it.
+`gate-brief --gate 3` shows the verdicts in `05-calibration/`, and says
+"calibration not run" when that directory does not exist. `check-refs` checks the
 verdicts in `05-calibration/`, but only once that directory exists: then each
 active artifact instance must have a verdict that is current and passing (see
 [`calibration`](../reference/artifacts.md#calibration)). A run where nobody
@@ -2995,9 +2996,9 @@ files it read. A `--run` verdict records the sha256 of each in `inputs`, and
 It is parked because no stage writes an artifact task yet. `rb-instantiate`
 writes tool instances only, so every artifact instance in a run today was
 written by hand or by a script, and a `calibrate` stage would have nothing that
-a stage wrote to read. The stage, its place before gate 3 and its part of the
-gate-3 brief come in one change, together with the first stage that writes
-artifact tasks. It is unreachable through the pipeline today.
+a stage wrote to read. The stage and its place before gate 3 come in one
+change, together with the first stage that writes artifact tasks. It is
+unreachable through the pipeline today.
 
 ### No method makes a `differ` assertion true
 

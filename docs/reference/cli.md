@@ -1142,7 +1142,8 @@ human gates: the objective verdict and grouped declines at gate 0; the reconcile
 sweep, the capabilities the coverage denominator excludes, claim utilisation per
 input, read coverage per reconcile pass, the implied suite size and one block per
 service at gate 1; the coverage matrix and the drivability counts at gate 2; the
-verdict tally at gate 3.
+verdict tally at gate 3, and on a run with an artifact scenario, the calibration
+verdicts.
 
 Gate 2's **drivability** block splits the world model's capabilities into
 classes — drivable (bound to a tool an agent has), bound but not to an agent
@@ -1328,6 +1329,23 @@ narrow from one, so a human who recorded a selection expecting the run to narrow
 would have been misled by a report that showed them services and stayed silent.
 `rubrica decide` is named as the action that does work: it puts the correction on
 the record for whichever run acts on it.
+
+Gate 3's **calibration** block comes after the verdict tally, and only on a run
+with an artifact scenario: a scenario whose capabilities are all bound to
+artifact types. A tool run's gate 3 does not change. The block reads each verdict
+as `check-refs` reads it. A count line gives the number of active artifact
+instances and the number in each state: pass, fail, out of date, missing and
+malformed. Then each instance has one line with its state, and under it the
+findings `check-refs` gives for it. For a failing verdict, that is each finding
+the verdict records, on the instance file to repair. For a verdict that is out of
+date, missing or malformed, it is the finding on the verdict's own path, which
+[`rubrica calibrate --run`](#rubrica-calibrate) fixes. Last come the scenarios
+rejected as `failed_calibration`. They are not active, so they have no instance
+line. With no `05-calibration/`, the block says "calibration not run" in place of
+the instance lines, because `check-refs` asks for no verdict until calibrate has
+run. When a verdict, or a file it records, exists and cannot be read, one line
+says so in place of the instance lines. It names `rubrica check-refs`, which stops
+on that file and names it. The brief still exits 0.
 
 Gates 1, 2 and 3 lead with **the waivers in force**, on a run that carries any:
 each waiver's id, the check and subject it suppresses, where its remedy lies, and

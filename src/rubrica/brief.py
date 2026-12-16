@@ -83,7 +83,10 @@ that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
   expecting coverage to narrow would have been misled by a report that showed them
   services and stayed silent.
 - **Gates 2 and 3** render what already exists: the coverage verdict, and the
-  challenge stage's verdict tallies.
+  challenge stage's verdict tallies. On a run with an artifact scenario, gate 3
+  also shows each active artifact instance's calibration verdict, with the
+  findings check-refs gives for it, and each `failed_calibration` rejection
+  (`_calibration_lines`). A tool run's gate 3 does not change.
 
 Gates 1, 2 and 3 lead with the **waivers in force**, on the runs that carry any.
 A waiver is a standing ruling rather than a note taken at one gate, so a reader at
@@ -170,17 +173,21 @@ from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
 # a cell is. Both index unguarded (`cap["id"]`, `oc["id"]`), which is why
 # `_cell_counts` below wraps them rather than calling them straight.
 from rubrica.refs import (
+    CALIBRATION_STATES,
     PASS_OWN_KINDS,
     RESEAL_FIX,
+    CalibrationState,
     _and_join,
     _as_list,
     _cells,
     binding_is_drivable,
     binding_kind,
+    calibration_states,
     drivable_cells,
     narrowed_cells,
     pack_not_usable,
     run_output_types,
+    scenario_binding_kind,
     service_tool_names,
 )
 from rubrica.sizing import implied_size
@@ -262,6 +269,24 @@ SERVICES_HEADER = "Services a simulator would stand in for"
 # rendered from here and asserted against from here, so a reword lands in one place.
 WAIVERS_HEADER = "Waivers in force"
 WAIVERS_UNREADABLE = "Waivers: waivers.json could not be read."
+
+# Gate 3's calibration block and the three lines it prints beside or in place of the
+# instance lines. Named here for the reason the constants above give: a reader and a
+# test both use them, so a reword lands in one place. The block is printed only on a
+# run with an artifact scenario (_calibration_lines).
+CALIBRATION_HEADER = "Calibration verdicts"
+CALIBRATION_NOT_RUN = (
+    "calibration not run: 05-calibration/ does not exist; `rubrica calibrate --run` "
+    "writes a verdict for each active artifact instance"
+)
+# check-refs, not `validate --stage`: the file that cannot be read may be a verdict,
+# an instance file or a pack file that a verdict records. check-refs reads all of
+# them (refs.check_calibration), and it names the file when it stops.
+CALIBRATION_UNREADABLE = (
+    "a calibration verdict, or a file it records, could not be read -- `rubrica check-refs` "
+    "names the defect"
+)
+CALIBRATION_REJECTED = "Rejected as failed_calibration:"
 
 
 def gate_brief(run: RunPaths, gate: int) -> str:
@@ -2108,5 +2133,83 @@ def _gate_3(run: RunPaths) -> str:
     elif not unreadable:
         lines.append("  (none)")
     lines.extend(unreadable)
+    lines.extend(_calibration_lines(run))
 
     return "\n".join(lines) + "\n"
+
+
+def _calibration_lines(run: RunPaths) -> list[str]:
+    """Gate 3's calibration block, or [] on a run with no artifact scenario.
+
+    An artifact scenario is one in 02-scenarios.json, of any status, whose
+    capabilities are all artifact-bound (refs.scenario_binding_kind). A tool run
+    has none, so its gate 3 is the same, byte for byte, as before this block. A
+    world model that cannot be read also gives [], since no binding kind can be
+    known then; `validate` names that defect.
+
+    The block has a count line, then one line per active artifact instance with
+    its state, in the order of refs.calibration_states. Under each instance come
+    the findings check-refs gives for it: for "fail", the findings the verdict
+    records, on the instance file to repair; for "out_of_date", "missing" and
+    "malformed", the finding on the verdict's own path. So the reader sees what
+    check-refs will say, in its own words. The `failed_calibration` rejections
+    come last. They are not active, so calibration_states does not list them;
+    they are read from 02-scenarios.json.
+
+    With no 05-calibration/, calibrate has not run, and check-refs reports no
+    verdict as missing then, so the block says that in place of the instance
+    lines. calibration_states raises on a file that exists and cannot be read,
+    as every check-refs checker does. This is a report, so one line takes the
+    place of the instance lines then (see `_quietly` for why the catch is broad).
+    """
+    world = _quietly(run.world_model)
+    listed = _quietly(run.scenarios)
+    scenarios = _dicts(_mapping(listed).get("scenarios"))
+    if not isinstance(world, dict) or not any(
+        scenario_binding_kind(world, scenario) == "artifact" for scenario in scenarios
+    ):
+        return []
+
+    lines = ["", CALIBRATION_HEADER]
+    if _presence(run.calibration_dir) == "absent":
+        lines.append(f"  ({CALIBRATION_NOT_RUN})")
+    else:
+        try:
+            states = calibration_states(run, world, listed)
+        except Exception:  # deliberate, matching _quietly's reasoning
+            lines.append(f"  ({CALIBRATION_UNREADABLE})")
+        else:
+            lines.extend(_calibration_state_lines(run, states))
+
+    rejected = [
+        str(scenario.get("id", "?"))
+        for scenario in scenarios
+        if scenario.get("status") == "rejected"
+        and scenario.get("rejected_reason") == "failed_calibration"
+    ]
+    if rejected:
+        lines.append(f"  {CALIBRATION_REJECTED}")
+        lines.extend(f"    {sid}" for sid in rejected)
+    return lines
+
+
+def _calibration_state_lines(run: RunPaths, states: list[CalibrationState]) -> list[str]:
+    """The count line, then each instance's state and the findings check-refs gives for it."""
+    counts = dict.fromkeys(CALIBRATION_STATES, 0)
+    for state in states:
+        counts[state.state] += 1
+    n = len(states)
+    # "out of date" rather than "out_of_date": the reader's words, not the constant.
+    tally = ", ".join(f"{counts[name]} {name.replace('_', ' ')}" for name in CALIBRATION_STATES)
+    lines = [f"  {n} active artifact instance{'s' if n != 1 else ''}: {tally}"]
+    for state in states:
+        lines.append(f"  {state.scenario_id}: {state.state.replace('_', ' ')}")
+        for finding in state.findings:
+            # Relative to the run, as the rest of this brief names a file. Every
+            # path calibration_states gives is under the run; the test only keeps
+            # a path outside it from raising ValueError.
+            path = finding.artifact
+            where = path.relative_to(run.root).as_posix() if path.is_relative_to(run.root) else path
+            pointer = f"#{finding.pointer}" if finding.pointer else ""
+            lines.append(f"    {where}{pointer}: {finding.message}")
+    return lines
