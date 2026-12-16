@@ -7022,8 +7022,9 @@ def _answer_problems(entry: dict, aid: str, forbidden: bool, accept: bool) -> li
 
 
 # The states of an active artifact instance's calibration verdict
-# (CalibrationState.state).
-CALIBRATION_PASS = "pass"
+# (CalibrationState.state). bandit B105 -- not a credential: B105 matches on the
+# name, and "PASS" here means the instance passed the pack's gate.
+CALIBRATION_PASS = "pass"  # nosec B105
 CALIBRATION_FAIL = "fail"
 CALIBRATION_OUT_OF_DATE = "out_of_date"
 CALIBRATION_MISSING = "missing"
