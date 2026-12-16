@@ -835,7 +835,10 @@ def test_it_repairs_from_calibration_findings():
       above 0" to "a weight of 0", "more weight" to "less weight", or "add or
       tighten" to "remove or loosen". The limit item is held clause by clause, one
       remedy for `empty` and `mute`, one for `echo` and one for `fabricate`, so a
-      verb in one clause cannot stand in for another;
+      verb in one clause cannot stand in for another. A clause runs from the
+      sentence that names its probe to the next sentence that names one, so a
+      colon before a remedy turned into a full stop or a semicolon keeps it
+      green, and the echo remedy moved under `fabricate` turns it red;
     - the paragraph on a `check-refs` line about `05-calibration/`, which says
       that file is outside the instance directory and not the pass's, and not to
       open or edit it. "is not yours" flipped to "is yours", "outside" to
@@ -906,14 +909,28 @@ def test_it_repairs_from_calibration_findings():
     ]
     assert limit_items, "no Method item says what to change for a probe above its limit"
 
+    def named(text: str) -> int:
+        return sum(f"`{p}`" in text for p in probes)
+
     def clauses(probe: str) -> list[str]:
-        """The sentences of the limit item about `probe` and at most one other probe."""
-        return [
-            c
-            for item in limit_items
-            for c in _sentences(item)
-            if f"`{probe}`" in c and sum(f"`{p}`" in c for p in probes) < 3
-        ]
+        """The clauses of the limit item about `probe` and at most one other probe.
+
+        A clause starts at a sentence that names a probe and runs on over every
+        sentence after it that names none, up to the next sentence that names one.
+        So a remedy cut off by a full stop or a semicolon ("too little of a plan.
+        Add or tighten ones ...") stays with the probe it is for, and a remedy
+        moved under another probe's name leaves its own probe's clause.
+        """
+        found: list[str] = []
+        for item in limit_items:
+            groups: list[list[str]] = []
+            for sentence in _sentences(item):
+                if named(sentence) or not groups:
+                    groups.append([sentence])
+                else:
+                    groups[-1].append(sentence)
+            found += [" ".join(g) for g in groups if f"`{probe}`" in g[0] and named(g[0]) < 3]
+        return found
 
     def says(clause: str, act: str) -> bool:
         return bool(re.search(rf"\b(?:{act})\b", clause, re.I)) and not _negated(act, 1).search(
