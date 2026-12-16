@@ -841,7 +841,11 @@ def test_it_repairs_from_calibration_findings():
       green, and the echo remedy moved under `fabricate` turns it red. Each check
       reads one sentence of the clause at a time, so an added sentence that
       negates the verb for something else ("Do not add ones about wording.")
-      keeps it green, and a clause whose only remedy is negated turns it red;
+      keeps it green, and a clause whose only remedy is negated turns it red.
+      The fabricate remedy may also be split over its clause ("They need more
+      weight. Give it to them, or forbid ..."), but only in a clause with no
+      negation and no word of lowering. So "Do not give them more weight, or
+      forbid .... That would make it worse." turns it red;
     - the paragraph on a `check-refs` line about `05-calibration/`, which says
       that file is outside the instance directory and not the pass's, and not to
       open or edit it. "is not yours" flipped to "is yours", "outside" to
@@ -928,7 +932,9 @@ def test_it_repairs_from_calibration_findings():
         at a time: one sentence must hold the remedy. So a second sentence that
         negates the verb for something else ("Do not add ones about wording.")
         cannot turn the remedy red, while a clause whose only remedy is negated
-        ("Do not add or tighten ...") is still red.
+        ("Do not add or tighten ...") is still red. The fabricate check below also
+        takes a remedy split over sentences, in a clause with no negation and no
+        word of lowering.
         """
         found: list[list[str]] = []
         for item in limit_items:
@@ -961,13 +967,30 @@ def test_it_repairs_from_calibration_findings():
         for c in clauses("echo")
         for s in c
     ), "the limit item does not say to require for `echo` what the target must work out"
-    assert any(
-        says(s, "give|raise|add|make|increase|set")
-        and _MORE_WEIGHT.search(s)
-        and not _LESS_WEIGHT.search(s)
-        for c in clauses("fabricate")
-        for s in c
-    ), "the limit item does not say to give `fabricate`'s forbidden assertions more weight"
+    # The fabricate remedy may sit in one sentence ("give them more weight"), with
+    # its verb not negated and more weight, not less. Or it may be split over its
+    # clause ("They need more weight. Give it to them."). Then the test cannot tell
+    # which part a negation or a word of lowering is about, so a split remedy
+    # counts only in a clause that has neither. The words of lowering are the ones
+    # _LESS_WEIGHT is built from, on their own, so "Give them less" is one.
+    give = "give|raise|add|make|increase|set"
+    lowering = re.compile(rf"\b(?:{_LESS}|reduce|decrease|cut)\b", re.I)
+
+    def in_one_sentence(clause: list[str]) -> bool:
+        return any(
+            says(s, give) and _MORE_WEIGHT.search(s) and not _LESS_WEIGHT.search(s) for s in clause
+        )
+
+    def split_over_the_clause(clause: list[str]) -> bool:
+        return (
+            not any(re.search(_NOT, s, re.I) or lowering.search(s) for s in clause)
+            and any(_MORE_WEIGHT.search(s) for s in clause)
+            and any(re.search(rf"\b(?:{give})\b", s, re.I) for s in clause)
+        )
+
+    assert any(in_one_sentence(c) or split_over_the_clause(c) for c in clauses("fabricate")), (
+        "the limit item does not say to give `fabricate`'s forbidden assertions more weight"
+    )
 
     assert has_item(
         r"\babove mute's\b",
