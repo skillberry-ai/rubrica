@@ -55,8 +55,9 @@ def _method_body() -> str:
 # The artifact branch's tests hold one rule each, in the unit that states it, and
 # hold its polarity: a "not" put before the rule's verb, an "unless" for its
 # "when", or a key's value swapped turns the test red, and a one-word rewording
-# keeps it green. Each docstring names the probes it was measured with in a
-# RUBRICA_SKILLS_DIR copy.
+# keeps it green. The rule that the references stay closed is the exception: its
+# three sentences are held word for word (see _QUESTION_1). Each docstring names
+# the probes it was measured with in a RUBRICA_SKILLS_DIR copy.
 
 # A word that turns a statement around. "no" is not one of them: the rules say
 # "no `task.json`" and "no `expected.json`", and a check that read "no" as a flip
@@ -69,11 +70,6 @@ _GAP = r"\S*[^\s.;:]\s+"
 
 # A connective that turns a condition around: "unless it holds task.json".
 _UNLESS = re.compile(r"\bunless\b|\bexcept\s+(?:when|if)\b", re.I)
-
-# Words in front of a rule's verb that take the rule back: a negation, or "no
-# need". "do not have to", "need not" and "it is not true that" hold a
-# negation, so they count wherever they stand in front of the verb.
-_WAIVED = re.compile(rf"{_NOT}|\bno\s+need\b", re.I)
 
 
 def _negated(words: str, gap: int = 1) -> re.Pattern[str]:
@@ -150,6 +146,69 @@ def _artifact_method() -> str:
 
 def _table_rows(text: str) -> list[str]:
     return [_flat(line) for line in text.splitlines() if line.lstrip().startswith("|")]
+
+
+def _normal(text: str) -> str:
+    """`text` with its Markdown marks gone, on one line, in one case.
+
+    Backticks and every `*` go, and so does an `_` at the edge of a word, which
+    marks emphasis. An `_` inside a word, as in `seed_implies`, stays. Each run of
+    white space, line breaks too, becomes one space.
+    """
+    text = text.replace("`", "").replace("*", "")
+    text = re.sub(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])", "", text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def _holds_sentence(text: str, sentence: str) -> bool:
+    """Whether `sentence` stands in `text` as a whole sentence, both put through
+    `_normal`.
+
+    It must start at the start of `text` or after a `.`, `?` or `!`, and end at
+    the end of `text` or before a space. So a word added in front of it, or after
+    it in the same sentence, makes this false.
+    """
+    body, wanted = _normal(text), _normal(sentence)
+    for found in re.finditer(re.escape(wanted), body):
+        before = body[: found.start()].rstrip()
+        after = body[found.end() :]
+        if (not before or before[-1] in ".?!") and (not after or after[0] == " "):
+            return True
+    return False
+
+
+def _rule_lost(where: str, sentence: str, rule: str) -> str:
+    """The failure message for a rule sentence that is no longer whole."""
+    return (
+        f"{where} no longer holds this sentence, word for word and as a whole sentence: "
+        f'"{sentence}" It carries the rule that {rule}. If you reworded it, check that '
+        "the new words still say this, then update this test's copy of the sentence."
+    )
+
+
+# Three sentences carry one rule: the references stay closed while questions 1
+# and 2 are answered. Question 1 asks with no reference plan read, the Method
+# says when the references are opened, and §1 says it where the reads are
+# listed. The tests hold each sentence word for word, as a whole sentence, after
+# _normal. A check of the meaning, made of patterns over English, can be fooled
+# by a change of one word that turns the rule around. A copy is not fooled that
+# way, but it also turns red on a rewording that keeps the meaning. So when you
+# reword one of these sentences, check that the new words still state the rule,
+# then copy them here. The Method's copy names the references by their RunPaths
+# names, as the paths above do.
+#
+# One gap stays open. A new sentence next to the rule sentence can still take
+# the rule back: "... stay closed until the third step. You may also read them
+# now." passes, because the rule sentence itself is still whole.
+_QUESTION_1 = (
+    "`seed_implies` -- does the seed alone imply the assertion, without knowledge of a "
+    "reference plan?"
+)
+_METHOD_RULE = f"`{REFERENCE_A}` and `{REFERENCE_B}` stay closed until the third step."
+_SECTION_1_RULE = (
+    "Open them only after you have answered questions 1 and 2 for every assertion, and not "
+    "one moment earlier."
+)
 
 
 def test_the_contract_matches_the_stage_gate():
@@ -622,27 +681,10 @@ def test_a_tool_instance_needs_no_pack_target():
 # The words each question is asked in, loose enough for a synonym, and the word
 # a "not" would turn the question around at. Keyed in refs.ARTIFACT_QUESTIONS'
 # order, which the test below holds this table to. Question 1 asks it with no
-# reference plan read, and that is held too (_NO_PLAN). It is why the references
-# stay closed until questions 1 and 2 are answered.
-_PLAN = r"(?:(?:a|any|the|either|both|one)\s+)?reference\s+plans?\b"
-# A word of absence that governs "reference plan" itself: "without", "no",
-# "not ... any" or "before ... read", with only these words between them. So
-# "without guessing, using a reference plan" and "with no other help than a
-# reference plan" do not count, and "not without" turns it around.
-_NO_PLAN = (
-    rf"(?<!\bnot\s)(?<!\bnever\s)(?<!n't\s)\b(?:without|no)\s+(?:any\s+)?"
-    r"(?:(?:knowledge\s+of|knowing|help\s+from|sight\s+of|having\s+(?:read|seen|opened|consulted)"
-    rf"|reading|seeing|opening|looking\s+at|consulting)\s+)?{_PLAN}"
-    rf"|{_NOT}\s+(?:knowing|reading|seeing|opening|consulting|using|having\s+(?:read|seen|opened))"
-    r"\s+any\s+reference\s+plans?\b"
-    r"|\b(?:before|prior\s+to)\s+(?:you\s+(?:have\s+)?|you've\s+)?"
-    rf"(?:read|reading|seen|see|seeing|open|opened|opening|consult|consulting)\s+{_PLAN}"
-    r"|\bbefore\s+(?:a|any|the|either)\s+reference\s+plans?\s+(?:is|are|has\s+been)\s+"
-    r"(?:read|opened|seen)\b"
-)
+# reference plan read, and its sentence is also held word for word (_QUESTION_1).
 _QUESTION_WORDS: dict[str, tuple[tuple[str, ...], str]] = {
     "seed_implies": (
-        (r"\bseed alone\b", r"\bimpl(?:y|ies)\b", _NO_PLAN),
+        (r"\bseed alone\b", r"\bimpl(?:y|ies)\b"),
         r"impl(?:y|ies)\b",
     ),
     "another_correct_output_fails": (
@@ -690,14 +732,15 @@ def test_it_asks_the_four_questions_per_assertion():
       own words, with "The good answer is" and the value refs gives it. The item
       deleted, a "not" put before the question's verb ("does not imply"), a
       reversal with no "not" ("fail to imply", "no longer hold", "cease to
-      hold"), question 1's "without knowledge of a reference plan" turned to
-      "with knowledge", the good answer swapped (question 2's given as
-      `true`), or two items swapped turns this red. So does an absence word
-      that governs another word ("without ignoring a reference plan",
-      "without guessing, using a reference plan", "with no other help than a
-      reference plan") or "not without". "without knowledge of" reworded to
-      "with no knowledge of", "without having read", "without consulting" or
-      "without knowledge of either reference plan" keeps it green;
+      hold"), the good answer swapped (question 2's given as `true`), or two
+      items swapped turns this red;
+    - question 1's item holds _QUESTION_1 as a whole sentence, word for word:
+      it is the sentence that asks with no reference plan read. "without
+      knowledge" turned to "with knowledge" or "with or without", ", unless you
+      have already read one" added, or any other change to its words turns
+      this red, a rewording that keeps the meaning too ("without having read a
+      reference plan"). Lines re-wrapped, or `**` added to a word, keep it
+      green. A new sentence added after it is not seen (see _QUESTION_1);
     - the fourth item, and only it, says it is for a forbidden assertion only.
       "forbidden" swapped for "required", "only" dropped, or the clause moved to
       question 3 turns this red;
@@ -706,9 +749,9 @@ def test_it_asks_the_four_questions_per_assertion():
     - §2's `artifact_answers` item says it is for an artifact instance. Its lead
       swapped to "a tool instance" turns this red.
 
-    Rewording a question ("another correct output", "lists traceability more
-    broadly", "only for a forbidden assertion"), a colon changed to a full stop,
-    or a clarifying sentence added to an item keeps it green.
+    Rewording question 2, 3 or 4 ("another correct output", "lists traceability
+    more broadly", "only for a forbidden assertion"), a colon changed to a full
+    stop, or a clarifying sentence added to an item keeps it green.
     """
     keys = [key for key, _, _ in ARTIFACT_QUESTIONS]
     assert keys == list(_QUESTION_WORDS), (
@@ -742,6 +785,12 @@ def test_it_asks_the_four_questions_per_assertion():
         )
         owners.append(owning[0])
     assert owners == sorted(owners), "the four questions are not in refs.ARTIFACT_QUESTIONS' order"
+    assert any(_holds_sentence(item, _QUESTION_1) for item in items), _rule_lost(
+        "the artifact Method's list of questions",
+        _QUESTION_1,
+        "question 1 is answered without knowledge of a reference plan, so the references "
+        "stay closed until questions 1 and 2 are answered",
+    )
 
     per_assertion = re.compile(r"\b(?:each|every)\s+assertion\b|\bper\s+assertion\b", re.I)
     not_recorded = _negated(r"record\b|`artifact_answers`|entry\b|(?:each|every)\s+assertion\b", 1)
@@ -887,103 +936,35 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     """Question 1 asks whether the seed alone implies an assertion "without
     knowledge of a reference plan", and an adversary that has read a reference
     plan has that knowledge. So the artifact branch keeps the tool branch's
-    ordering, with the two references in the oracle's place. Each check is
-    narrow: the verb, its time word and what it waits for stand together, and
-    nothing in front of the verb takes the rule back (_WAIVED).
+    ordering, with the two references in the oracle's place:
 
     - the first paragraph of the artifact Method that names `reference_a.json`
-      says, in the clause that names the references, that they wait for the
-      third step: "stay closed until", "remain unopened until", "wait until"
-      or "are not opened until" the third step, "are opened only after the
-      second step", or "are read last". "need not stay closed", "do not have
-      to stay closed", "stay open until", "stay closed until the first
-      step", "are opened before", "are read, not opened, before", "are open
-      from the start, and the verdict waits until", or ", or are read at
-      once" added turns this red. A clarifying sentence added, or a "not" in
-      another sentence, keeps it green;
+      holds _METHOD_RULE as a whole sentence, word for word. "need not stay
+      closed", "may stay closed", "stay open until", ", unless you need them
+      sooner" added, or any other change to its words turns this red, a
+      rewording that keeps the meaning too ("remain closed until");
     - the paragraph that tells the adversary to open the references comes after
       the one that tells it to answer questions 1 and 2. The two paragraphs
       swapped, the opening paragraph deleted, or "read" flipped to "never read"
       turns this red;
-    - §1's paragraph on the references has a sentence that opens them only
-      after questions 1 and 2 are answered: "Open them (only) after", "once"
-      or "when you have answered questions 1 and 2", "Keep them closed until
-      you have answered", "Wait until you have answered", or "Do not open them
-      until" or "before you have answered". The paragraph deleted, "only
-      after" turned to "before", "Open" flipped to "Never open", "questions 1
-      and 2" cut to "question 1", "once" used as an adverb ("Read them once
-      before you answer"), another event in between ("after you read the
-      seed, before you answer", "right after you start"), a waiver in front
-      ("You do not have to keep them closed until", "There is no need to wait
-      until", "It is not true that"), or ", or open them at once" or ", or
-      open them as soon as you start" added turns this red.
+    - a §1 paragraph that names `reference_a.json` holds _SECTION_1_RULE as a
+      whole sentence, word for word. "only after" turned to "before", "Open"
+      to "Never open", "for every assertion" to "for the first assertion", ",
+      or sooner if you like" added, "You may keep them closed until", or any
+      other change to its words turns this red, a rewording that keeps the
+      meaning too ("Open them only once").
 
-    "Now read" reworded to "Now open", "never before" or "never read them one
-    moment earlier" added, or a clarifying sentence added, keeps it green.
+    Lines re-wrapped, or `**` added to a word of a rule sentence, keep it green.
+    A new sentence added next to a rule sentence is not seen (see _QUESTION_1).
     """
     paras = [_flat(p) for p in paragraphs(_artifact_method())]
     ref = re.escape(f"`{REFERENCE_A}`")
-    named = rf"{ref}|{re.escape(f'`{REFERENCE_B}`')}"
     first = next((p for p in paras if re.search(ref, p)), None)
     assert first is not None, f"the artifact Method never names {REFERENCE_A}"
-    # A word that keeps the references shut, a word that opens them, and what
-    # the verb is done to.
-    shut = r"(?:closed|shut|unopened|unread|sealed|wait|waits)\b"
-    opened = r"(?:open|opens|opened|read|reads)\b"
-    them = r"(?:them|both|the\s+references)\s+"
-    # A sentence that also opens them early, or goes on with "or" or "but" to
-    # open them, takes the rule back: "..., or open them at once", "..., or
-    # open them as soon as you start". A "not" in front of the verb keeps the
-    # rule ("but do not open them early").
-    early = re.compile(
-        rf"\b{opened}\s+(?:{them})?(?:at\s+once|now|first|right\s+away|straight\s+away"
-        r"|immediately|from\s+the\s+start|early|earlier)\b",
-        re.I,
-    )
-    anyway = re.compile(rf"\b(?:or|but)\s+(?:(?!{_NOT})\S+\s+){{0,3}}{opened}", re.I)
-
-    def opens_early(sentence: str) -> bool:
-        return bool(anyway.search(sentence)) or any(
-            not re.search(rf"{_NOT}\s+(?:{_GAP}){{0,2}}$", sentence[: m.start()], re.I)
-            for m in early.finditer(sentence)
-        )
-
-    # The Method waits for its third step, where question 3 is asked.
-    third = r"(?:the\s+third\s+step|step\s+3|question\s+3)\b"
-    second = r"(?:the\s+second\s+step|step\s+2|questions\s+1\s+and\s+2)\b"
-
-    def waits(clause: str) -> bool:
-        """A wait form, with nothing in front of it that takes it back.
-
-        "until" alone is not one, since "stay open until" says the opposite.
-        A shut word may not follow an opening word either: "are open from the
-        start and the verdict waits until" is about the verdict.
-        """
-        for m in re.finditer(rf"\b{shut}\s+until\s+{third}", clause, re.I):
-            before = clause[: m.start()]
-            if not _WAIVED.search(before) and not re.search(rf"\b{opened}", before, re.I):
-                return True
-        for form in (
-            rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}\s+(?:until|before)\s+{third}",
-            rf"\b{opened}\s+(?:{_GAP}){{0,1}}"
-            rf"(?:only\s+(?:after|once)\s+{second}|only\s+then\b|last\b)",
-        ):
-            if any(
-                not _WAIVED.search(clause[: m.start()]) for m in re.finditer(form, clause, re.I)
-            ):
-                return True
-        return False
-
-    clauses = [
-        clause
-        for sentence in _sentences(first)
-        if not opens_early(sentence)
-        for clause in sentence.split(",")
-        if re.search(named, clause)
-    ]
-    assert any(waits(clause) for clause in clauses), (
-        f"the first artifact Method paragraph to name {REFERENCE_A} does not say that it "
-        f"stays closed until later:\n{first}"
+    assert _holds_sentence(first, _METHOD_RULE), _rule_lost(
+        f"the first artifact Method paragraph to name {REFERENCE_A}",
+        _METHOD_RULE,
+        "the references stay closed until the third step, where question 3 needs them",
     )
     answers = re.compile(r"\banswer\s+questions?\s+1(?:,| and)\s+2\b", re.I)
     opens = re.compile(rf"\b(?:open|read)\b[^.;]{{0,80}}{ref}", re.I)
@@ -1003,35 +984,10 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
         "the artifact Method opens the references before it answers questions 1 and 2"
     )
 
-    # §1 says it first, where the reads are listed. The time word comes right
-    # after its verb, and "you have answered questions 1 and 2" comes right after
-    # the time word, so no other event fits between them. "once" counts only in
-    # "once you have answered", not as an adverb.
-    q12 = r"questions?\s+1(?:,|\s+and)\s+2\b"
-    answered = (
-        rf"(?:(?:you\s+have|you've)\s+answered|you\s+answer)\s+{q12}"
-        rf"|{q12}\s+(?:are|have\s+been)\s+answered\b"
-    )
-    open_after = rf"\b{opened}\s+{them}(?:only\s+)?(?:after|once|when)\s+(?:{answered})"
-    shut_until = rf"\b{shut}\s+until\s+(?:{answered})"
-    not_open_until = (
-        rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}\s+(?:{them})?(?:until|before)\s+(?:{answered})"
-    )
-
-    def says_wait(sentence: str) -> bool:
-        if opens_early(sentence):
-            return False
-        for form in (open_after, shut_until, not_open_until):
-            for m in re.finditer(form, sentence, re.I):
-                before = sentence[: m.start()]
-                if _WAIVED.search(before):
-                    continue
-                if form == shut_until and re.search(rf"\b{opened}", before, re.I):
-                    continue
-                return True
-        return False
-
-    sentences = [s for p in paragraphs(_section(0)) if re.search(ref, p) for s in _sentences(p)]
-    assert any(says_wait(s) for s in sentences), (
-        f"§1 does not say to open {REFERENCE_A} only after questions 1 and 2 are answered"
+    # §1 says it first, where the reads are listed.
+    owning = [p for p in paragraphs(_section(0)) if re.search(ref, p)]
+    assert any(_holds_sentence(p, _SECTION_1_RULE) for p in owning), _rule_lost(
+        f"§1's paragraph on {REFERENCE_A}",
+        _SECTION_1_RULE,
+        "the references are opened only after questions 1 and 2 are answered for every assertion",
     )
