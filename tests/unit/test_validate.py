@@ -37,6 +37,7 @@ from tests.builders import (
     minimal_outcomes_part,
     minimal_record_graph,
     minimal_report,
+    minimal_rules_verdict,
     minimal_scenarios,
     minimal_scenarios_part,
     minimal_score_part,
@@ -1146,6 +1147,63 @@ def test_failed_calibration_is_a_rejected_reason(tmp_path, reason, expected_find
     path = tmp_path / "scenarios.json"
     write_json(path, payload)
     assert bool(validate_artifact(path, "scenarios")) is expected_findings
+
+
+# One entry of a verdict's artifact_answers: challenge's good answers to the three
+# questions every assertion of an artifact task gets.
+_ANSWER = {
+    "assertion_id": "r-north",
+    "seed_implies": True,
+    "another_correct_output_fails": False,
+    "holds_with_other_traceability": True,
+}
+
+
+def _verdict_findings(tmp_path, answers):
+    path = tmp_path / "verdict.json"
+    write_json(path, minimal_rules_verdict(artifact_answers=answers))
+    return validate_artifact(path, "verdict")
+
+
+def test_the_schema_accepts_artifact_answers_with_and_without_the_fourth_key(tmp_path):
+    """The fourth key is for a forbidden assertion only. Which assertions are
+    forbidden is in task.json, so check-refs holds the key to them, not the schema."""
+    forbidden = {**_ANSWER, "assertion_id": "f-elsewhere", "forbidden_wrong_in_every_reading": True}
+    assert _verdict_findings(tmp_path, [_ANSWER, forbidden]) == []
+    assert _verdict_findings(tmp_path, []) == []
+
+
+def test_the_schema_refuses_an_extra_answer_key(tmp_path):
+    """Each answer is closed: a key the four questions do not name is an answer to
+    no question, and a reader that does not know it would skip it."""
+    findings = _verdict_findings(tmp_path, [{**_ANSWER, "seed_implies_maybe": True}])
+    assert [f.pointer for f in findings] == ["/artifact_answers/0"]
+    assert "seed_implies_maybe" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    ("change", "pointer"),
+    [
+        ({"seed_implies": None}, "/artifact_answers/0"),
+        ({"assertion_id": None}, "/artifact_answers/0"),
+        (
+            {"another_correct_output_fails": "no"},
+            "/artifact_answers/0/another_correct_output_fails",
+        ),
+        (
+            {"forbidden_wrong_in_every_reading": 1},
+            "/artifact_answers/0/forbidden_wrong_in_every_reading",
+        ),
+        ({"assertion_id": ""}, "/artifact_answers/0/assertion_id"),
+    ],
+    ids=["question-missing", "id-missing", "answer-a-string", "answer-a-number", "id-empty"],
+)
+def test_the_schema_holds_each_answer_to_a_boolean_and_an_id(tmp_path, change, pointer):
+    """A value of None removes the key. Each answer needs its id and the three
+    answers, each a boolean."""
+    answer = {**_ANSWER, **change}
+    answer = {key: value for key, value in answer.items() if value is not None}
+    assert [f.pointer for f in _verdict_findings(tmp_path, [answer])] == [pointer]
 
 
 @pytest.mark.parametrize(

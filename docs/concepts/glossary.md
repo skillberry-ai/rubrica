@@ -674,7 +674,11 @@ adversary needed: `minimum_tool_calls_found` for a tool scenario, or
 (`src/rubrica/schema/verdict-0.1.json`); a `false` `uniquely_determined`
 requires at least one `alternative_answers` entry with its own
 `world_consistent_reason`, so a verdict that says the scenario is ambiguous
-must also show the ambiguity it found rather than merely asserting it.
+must also show the ambiguity it found rather than merely asserting it. The
+verdict of an artifact scenario also records `artifact_answers`: the
+adversary's answers to four questions for each assertion of its task, and an
+`accept` needs every answer to be the good one (see `verdict` in
+`docs/reference/artifacts.md`).
 
 ## world model
 

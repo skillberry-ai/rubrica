@@ -423,6 +423,26 @@ def _instance(sid: str) -> dict[str, dict[str, Any]]:
     return dict(zip(TASK_FILES, (task, seed, reference_a, reference_b), strict=True))
 
 
+def toy_artifact_answers(scenario_id: str) -> list[dict[str, Any]]:
+    """Challenge's good answers to the four questions, for each assertion of the task.
+
+    One entry per assertion, the required ones first, in the task's order. Each
+    answers questions 1 to 3 with the good answer (true, false, true), and the
+    answer for a forbidden assertion answers question 4 too (true). So an accept
+    follows the answers (refs.ARTIFACT_QUESTIONS).
+    """
+    task = _TASKS[scenario_id]
+    good = {
+        "seed_implies": True,
+        "another_correct_output_fails": False,
+        "holds_with_other_traceability": True,
+    }
+    return [{"assertion_id": a["id"], **good} for a in task["required"]] + [
+        {"assertion_id": a["id"], **good, "forbidden_wrong_in_every_reading": True}
+        for a in task["forbidden"]
+    ]
+
+
 def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
     """An accepting adversary whose rule count matches the claimed hop depth.
 
@@ -431,7 +451,8 @@ def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
     of an artifact scenario counts rules (refs.scenario_hop_unit). The count
     equals the hop depth for toy_verdict's reason: it is the only count that
     needs neither difficulty flag, so the clean run is clean. A test that wants a
-    flag edits one verdict on a built run.
+    flag edits one verdict on a built run. It carries good answers for every
+    assertion of its task (toy_artifact_answers), which an accept needs.
     """
     scenario = next(s for s in _SCENARIOS if s["id"] == scenario_id)
     payload: dict[str, Any] = {
@@ -440,6 +461,7 @@ def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
         "uniquely_determined": True,
         "derivable_without_guessing": True,
         "minimum_rules_found": scenario["hop_depth"],
+        "artifact_answers": toy_artifact_answers(scenario_id),
         "verdict": "accept",
         "notes": (
             "wrote the plan from the seed alone and it met the task; no second plan meets "

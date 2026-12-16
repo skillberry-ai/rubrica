@@ -1359,6 +1359,39 @@ capabilities of two binding kinds, or when it names an artifact-bound
 capability next to one with no binding of a known kind. Then the verdict is not
 held to a unit, and its count is compared with the hop depth in its own unit.
 
+The verdict of an artifact scenario also records `artifact_answers`: the
+adversary's answers to four questions, one entry for each assertion of the
+instance's `task.json`. Each entry has the `assertion_id` and one boolean for
+each question. The good answer is the one that says the assertion is the only
+correct reading of the seed:
+
+1. `seed_implies`: does the seed alone imply the assertion, without knowledge
+   of a reference plan? The good answer is `true`.
+2. `another_correct_output_fails`: is there a different correct output that
+   fails the assertion? The good answer is `false`.
+3. `holds_with_other_traceability`: does the assertion still hold if the output
+   lists traceability more widely, or more narrowly, than the reference plans
+   do? The good answer is `true`.
+4. `forbidden_wrong_in_every_reading`, for an assertion in `forbidden` only: is
+   the forbidden structure wrong in every reading of the seed, and not only
+   unusual? The good answer is `true`.
+
+The schema closes each entry and holds each answer to a boolean. `check-refs`
+holds the verdict of each active artifact scenario to the rest: one entry for
+each assertion, no entry for an id that `task.json` does not have, no id
+twice, and the fourth key on exactly the forbidden assertions. A verdict of
+`accept` needs every answer to be the good one. A bad answer shows that the
+assertion is not the only correct reading, so the verdict is `re-seed` or
+`reject`. A `re-seed` or `reject` may have any answers, since the adversary
+may re-seed or reject for a reason the four questions do not ask about. Each
+finding is on the verdict, at `/artifact_answers` or `/artifact_answers/<i>`,
+so `rb-challenge` is the stage that repairs it. The rule gives no finding when
+`task.json` cannot be parsed or has no usable list of assertions, since
+`check-refs` names `task.json` then; nor for a scenario that is not active, as
+a rejected scenario keeps its last verdict as evidence. The verdict of a tool
+scenario has no `artifact_answers`, and one that has the field is one finding
+at it.
+
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the
 adversary's own count against the scenario's claimed `hop_depth`;

@@ -96,9 +96,10 @@ ARTIFACTS: dict[str, tuple[str, ...]] = {
     # The smoke report, which only the state table's last state carries.
     "smoke": ("07-report.json",),
     # build_toy_artifact_run through challenge, then the calibrate stage: the
-    # files only an artifact run has, and the manifest, whose `pack` field only
-    # this run carries. The kinds a tool-only run has too are fuzzed on the full
-    # run.
+    # files only an artifact run has; the manifest, whose `pack` field only this
+    # run carries; and a verdict, whose `minimum_rules_found` and
+    # `artifact_answers` only an artifact verdict has. The other kinds a
+    # tool-only run has too are fuzzed on the full run.
     "artifact": (
         "manifest.json",
         "00-pack/target.json",
@@ -106,6 +107,7 @@ ARTIFACTS: dict[str, tuple[str, ...]] = {
         "04-instances/scn-plan/task.json",
         "04-instances/scn-plan/reference_a.json",
         "04-instances/scn-plan/reference_b.json",
+        "05-verdicts/scn-plan.json",
         "05-calibration/scn-plan.json",
     ),
 }
@@ -135,12 +137,16 @@ NOT_WALKED: dict[str, frozenset[str]] = {
     "03-coverage/latest.json": frozenset({"schema_version", "progress", "verdict"}),
     "04-instances/*/seed.json": frozenset({"schema_version"}),
     "04-instances/*/expected.json": frozenset({"schema_version", "answer_reference", "completion"}),
+    # The two counts are compared with the hop depth only behind an isinstance
+    # test, so a wrong shape of either is layer 1's finding. artifact_answers is
+    # walked, so it is not here.
     "05-verdicts/*.json": frozenset(
         {
             "schema_version",
             "notes",
             "verdict",
             "minimum_tool_calls_found",
+            "minimum_rules_found",
             "derivable_without_guessing",
             "uniquely_determined",
         }
@@ -435,12 +441,14 @@ def test_a_wrong_shape_below_the_top_level_is_a_finding_naming_the_artifact(runs
 # collection and record, which _check_artifact_seed_conformance walks; the
 # copy's target.json, which pack.target_problems walks once the manifest is
 # rehashed (REHASHED); the task and a reference, which the verifier's
-# va.task_problems and va.graph_problems walk; and a calibration verdict's
-# inputs and findings, which check_calibration walks.
+# va.task_problems and va.graph_problems walk; a calibration verdict's
+# inputs and findings, which check_calibration walks; and a challenge verdict's
+# artifact_answers, which check_verdicts walks.
 _TARGET = "00-pack/target.json"
 _TASK = "04-instances/scn-plan/task.json"
 _REFERENCE = "04-instances/scn-plan/reference_a.json"
 _VERDICT = "05-calibration/scn-plan.json"
+_ANSWERS = "05-verdicts/scn-plan.json"
 NESTED_ARTIFACT: tuple[tuple[str, str], ...] = (
     ("manifest.json", "/pack/files"),
     ("04-instances/scn-plan/seed.json", "/collections/areas"),
@@ -483,6 +491,14 @@ NESTED_ARTIFACT: tuple[tuple[str, str], ...] = (
     (_VERDICT, "/inputs/04-instances~1scn-plan~1task.json"),
     (_VERDICT, "/inputs/00-pack~1target.json"),
     (_VERDICT, "/findings"),
+    # One answer, its id, and each of the four answers. Entry 3 is the answer for
+    # f-elsewhere, the forbidden assertion, so it has the fourth.
+    (_ANSWERS, "/artifact_answers/0"),
+    (_ANSWERS, "/artifact_answers/0/assertion_id"),
+    (_ANSWERS, "/artifact_answers/0/seed_implies"),
+    (_ANSWERS, "/artifact_answers/0/another_correct_output_fails"),
+    (_ANSWERS, "/artifact_answers/0/holds_with_other_traceability"),
+    (_ANSWERS, "/artifact_answers/3/forbidden_wrong_in_every_reading"),
 )
 
 # Shapes at a nested pointer that are legal, measured. For target.json the

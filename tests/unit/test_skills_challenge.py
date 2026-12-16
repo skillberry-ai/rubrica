@@ -147,17 +147,19 @@ def test_it_names_the_four_judgment_fields_the_verdict_carries():
     fields again: every property of `verdict-0.1.json` that carries a *judgment*
     (as opposed to identity or the rendered verdict itself) must be named.
 
-    `minimum_rules_found` is the one field exempt. It is the count of an
-    artifact scenario, in place of `minimum_tool_calls_found`, and rb-challenge
-    cannot tell when to write it: its reads are the scenarios, the seed and the
-    expected file, and none of them says that a scenario is artifact-bound. A
-    sentence that told it to write the field on such a scenario would be a
-    condition it cannot follow. PR 2 gives rb-challenge something it can read
-    that marks a scenario as artifact-bound, and then the skill names the field.
+    `minimum_rules_found` and `artifact_answers` are the two fields exempt. Each
+    is written only for an artifact scenario: the count in place of
+    `minimum_tool_calls_found`, and the answers to the four questions for each
+    assertion of the task. rb-challenge cannot tell when to write them: its
+    reads are the scenarios, the seed and the expected file, and none of them
+    says that a scenario is artifact-bound. A sentence that told it to write a
+    field on such a scenario would be a condition it cannot follow. PR 2 gives
+    rb-challenge something it can read that marks a scenario as artifact-bound,
+    and then the skill names both fields.
     """
     schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["verdict"])
     identity = {"schema_version", "scenario_id", "verdict", "flags", "notes"}
-    not_yet_readable = {"minimum_rules_found"}
+    not_yet_readable = {"minimum_rules_found", "artifact_answers"}
     judgments = sorted(set(schema["properties"]) - identity - not_yet_readable)
     body = load(SKILL).body
     missing = [field for field in judgments if field not in body]

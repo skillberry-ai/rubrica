@@ -6694,6 +6694,11 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     every good verdict in the other one, and the count is compared with the hop
     depth in its own unit. A tool verdict is therefore checked as it was before
     units existed.
+
+    The verdict of an active artifact scenario records challenge's answers to
+    the four questions, one per assertion of its task.json, and an accept needs
+    every answer to be the good one (_check_artifact_answers). A tool verdict
+    that has the answers is one finding.
     """
     if not run.verdicts_dir.is_dir():
         return []
@@ -6740,6 +6745,9 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     "verdict is accept but the answer is reported as not uniquely determined; "
                     "those cannot both be true",
                 )
+        # Before the unit check below, which stops reading a verdict whose count
+        # is in the other unit: the answers are checked on every verdict.
+        _check_artifact_answers(report, run, world, by_id.get(sid), sid, verdict)
         scenario = by_id.get(sid, {})
         has = minimum_found_unit(verdict)
         unit = _known_hop_unit(world, by_id.get(sid))
@@ -6801,6 +6809,216 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     Finding(path, "refs", "", f"verdict for {path.stem}, which has no instance")
                 )
     return out
+
+
+# The four questions challenge answers for each assertion of an artifact task,
+# in their order, as a verdict's `artifact_answers` records them: (the key, the
+# good answer, the question in plain words). A good answer says that the
+# assertion is the only correct reading of the seed, and an accept needs every
+# answer to be the good one. Question 4 is only for a forbidden assertion.
+ARTIFACT_QUESTIONS: tuple[tuple[str, bool, str], ...] = (
+    ("seed_implies", True, "does the seed alone imply the assertion"),
+    ("another_correct_output_fails", False, "does another correct output fail the assertion"),
+    (
+        "holds_with_other_traceability",
+        True,
+        "does the assertion still hold when the output lists traceability more widely or "
+        "more narrowly",
+    ),
+    (
+        "forbidden_wrong_in_every_reading",
+        True,
+        "is the forbidden structure wrong in every reading of the seed",
+    ),
+)
+FORBIDDEN_ONLY_QUESTION = "forbidden_wrong_in_every_reading"
+
+
+def _task_assertions(task: Any) -> dict[str, bool] | None:
+    """-> each assertion id of an artifact task, mapped to whether it is forbidden.
+
+    In the task's order: `required`, then `forbidden`. None when the task has no
+    usable assertion list: it is not an object, `required` or `forbidden` is not
+    a list, a member is not an object or has no non-empty string id, or an id
+    comes twice. The verifier names each of these on task.json
+    (va.task_problems), and with one of them the answers a verdict needs are not
+    known. It never raises.
+    """
+    if not isinstance(task, dict):
+        return None
+    found: dict[str, bool] = {}
+    for side in ("required", "forbidden"):
+        members = task.get(side)
+        if not isinstance(members, list):
+            return None
+        for member in members:
+            aid = member.get("id") if isinstance(member, dict) else None
+            if not isinstance(aid, str) or not aid or aid in found:
+                return None
+            found[aid] = side == "forbidden"
+    return found
+
+
+def _check_artifact_answers(
+    report: Callable[[str, str], None],
+    run: RunPaths,
+    world: dict | None,
+    scenario: Any,
+    sid: str,
+    verdict: dict,
+) -> None:
+    """The verdict of an active artifact scenario follows challenge's answers.
+
+    Its `artifact_answers` has one entry for each assertion of the instance's
+    task.json: no assertion left out, no id that task.json does not have, and no
+    id twice. Each entry answers questions 1 to 3 (ARTIFACT_QUESTIONS) with a
+    boolean, and question 4 too exactly when the assertion is in `forbidden`. A
+    verdict of `accept` needs every answer to be the good one. A re-seed or a
+    reject may have any answers: challenge may re-seed or reject for a reason
+    the four questions do not ask about.
+
+    Each finding is on the verdict, at /artifact_answers or /artifact_answers/<i>,
+    so rb-challenge repairs it. The path is outside the instance directory, so
+    rb-instantiate's own check-refs ignores it during a repair. When an entry
+    has no id that task.json has, the findings for an assertion with no answer
+    are held back: that entry may be the answer, with a wrong id, and the
+    entry's own finding lists the assertions.
+
+    Nothing is checked when the scenario's binding kind cannot be known
+    (_kind_unknown, or no world model or no scenario): check_scenarios names
+    that. Nor for a scenario that is not active: a rejected scenario keeps its
+    last verdict as evidence. Nor when task.json is not a file, does not parse,
+    or has no usable assertion list (_task_assertions): then check_instances or
+    check_readable names task.json, or, while the run's pack is not usable,
+    check_pack or check_world_model names the pack. A finding here would blame a
+    file whose writer cannot fix the cause. A task.json that exists and cannot
+    be read raises, for cli.py's exit 2, as in every checker here.
+
+    A verdict of a scenario that is not artifact-bound has no `artifact_answers`,
+    and one that has the field is one finding at it, whatever the scenario's
+    status. A tool-only run without the field gets no finding. It never raises
+    on the content of a file.
+    """
+    if world is None or not isinstance(scenario, dict) or _kind_unknown(world, scenario):
+        return
+    if scenario_binding_kind(world, scenario) != "artifact":
+        if "artifact_answers" in verdict:
+            report(
+                "/artifact_answers",
+                f"scenario {sid} is not artifact-bound, so its verdict has no artifact_answers; "
+                "the four questions are for the assertions of an artifact task",
+            )
+        return
+    if scenario.get("status") != "active":
+        return
+    assertions = _task_assertions(_read_file(run.artifact_task(sid)))
+    if assertions is None:
+        return
+    listed = ", ".join(_json(aid) for aid in assertions)
+    if "artifact_answers" not in verdict:
+        report(
+            "/artifact_answers",
+            f"scenario {sid} is artifact-bound, so its verdict records artifact_answers: "
+            f"challenge's answers to the four questions for each assertion of task.json "
+            f"({listed})",
+        )
+        return
+    answers = verdict["artifact_answers"]
+    if not isinstance(answers, list):
+        report(
+            "/artifact_answers",
+            f"artifact_answers is {_shape_name(answers)}, not an array; it holds one answer for "
+            "each assertion of task.json",
+        )
+        return
+
+    accept = verdict.get("verdict") == "accept"
+    answered: set[str] = set()
+    unmatched = False
+    for i, entry in enumerate(answers):
+        at = f"/artifact_answers/{i}"
+        if not isinstance(entry, dict):
+            report(at, f"answer {i} is {_shape_name(entry)}, not an object")
+            unmatched = True
+            continue
+        aid = entry.get("assertion_id")
+        if not isinstance(aid, str):
+            report(
+                at,
+                f"answer {i} has no string assertion_id, so it answers no assertion of task.json",
+            )
+            unmatched = True
+            continue
+        if aid not in assertions:
+            report(
+                at,
+                f"answer {i} is for assertion {_json(aid)}, which task.json does not have; its "
+                f"assertions are {listed}",
+            )
+            unmatched = True
+            continue
+        if aid in answered:
+            report(
+                at,
+                f"answer {i} is a second answer for assertion {_json(aid)}; a verdict answers "
+                "each assertion once",
+            )
+            continue
+        answered.add(aid)
+        for problem in _answer_problems(entry, _json(aid), assertions[aid], accept):
+            report(at, problem)
+
+    if unmatched:
+        return
+    for aid in assertions:
+        if aid not in answered:
+            report(
+                "/artifact_answers",
+                f"artifact_answers has no answer for assertion {_json(aid)} of task.json; a "
+                "verdict answers each assertion once",
+            )
+
+
+def _answer_problems(entry: dict, aid: str, forbidden: bool, accept: bool) -> list[str]:
+    """-> the problems of one answer: a question left out, or not answered true or false.
+
+    `aid` is the assertion's id as a message shows it. Question 4 is answered
+    exactly when the assertion is `forbidden`. With `accept`, an answer that is
+    not the good one is a problem too. It never raises: a value that is not a
+    boolean is named by its shape.
+    """
+    found: list[str] = []
+    for number, (key, good, question) in enumerate(ARTIFACT_QUESTIONS, start=1):
+        if key == FORBIDDEN_ONLY_QUESTION and not forbidden:
+            if key in entry:
+                found.append(
+                    f"assertion {aid} is in task.json's required list, so its answer has no "
+                    f"{key}; question {number} is only for a forbidden assertion"
+                )
+            continue
+        if key not in entry:
+            if key == FORBIDDEN_ONLY_QUESTION:
+                found.append(
+                    f"assertion {aid} is in task.json's forbidden list, so its answer has "
+                    f"{key} (question {number})"
+                )
+            else:
+                found.append(f"the answer for assertion {aid} has no {key} (question {number})")
+            continue
+        value = entry[key]
+        if not isinstance(value, bool):
+            found.append(
+                f"the answer for assertion {aid} gives {key} as {_shape_name(value)}, not true "
+                "or false"
+            )
+        elif accept and value is not good:
+            found.append(
+                f"the verdict is accept, but question {number} ({key}: {question}?) is answered "
+                f"{_json(value)} for assertion {aid}; accept needs {_json(good)}. That answer "
+                "shows the assertion is not the only correct reading, so the verdict is re-seed "
+                "or reject"
+            )
+    return found
 
 
 # The states of an active artifact instance's calibration verdict
