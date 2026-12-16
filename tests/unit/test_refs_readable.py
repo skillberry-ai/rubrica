@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_readable
+from tests.artifact_graphs import copy_toy_pack
 from tests.builders import minimal_subjects
 from tests.unit.test_refs_states import build_state
 
@@ -57,9 +58,13 @@ def test_every_artifact_kind_layer_two_reads_is_covered(tmp_path):
     list is complete.
     """
     run = build_state(tmp_path, "smoke")
+    # build_state writes no target pack, so the copy is put in by hand. Only
+    # target.json is JSON; the copy's modules are hashed, not parsed.
+    copy_toy_pack(run.pack_dir)
     task = run.task_dir("scn-001")
     for path in (
         run.manifest,
+        run.pack_target,
         run.claims("aap2-api"),
         # The seven reconcile partials, each proved covered individually. Three of
         # them -- entities, goals, gaps -- have no layer-2 checker reading them at
@@ -146,6 +151,29 @@ def test_every_per_round_loop_artifact_is_covered(tmp_path):
         run.batches(1),
         run.scenario_part(1, TOY_BATCH_ID),
         run.score_part(1),
+    ):
+        original = path.read_text(encoding="utf-8")
+        path.write_text("{", encoding="utf-8")
+        assert [f.artifact for f in check_readable(run)] == [path], f"not covered: {path}"
+        path.write_text(original, encoding="utf-8")
+    assert check_readable(run) == []
+
+
+def test_every_artifact_instance_file_is_covered(tmp_path):
+    """The same enumeration guard for an artifact instance's three files beside
+    its seed. The golden fixture has no artifact instance, so the toy artifact
+    run at `instantiate` is the one that reaches them. check_instances reads each
+    one, and treats an unreadable one as absent: a truncated reference_b.json
+    left unnamed here would be reported as a missing file instead."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path, upto="instantiate")
+    assert check_readable(run) == [], "the baseline this state is measured against"
+    for path in (
+        run.seed("scn-plan"),
+        run.artifact_task("scn-plan"),
+        run.reference_a("scn-plan"),
+        run.reference_b("scn-plan"),
     ):
         original = path.read_text(encoding="utf-8")
         path.write_text("{", encoding="utf-8")

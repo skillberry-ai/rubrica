@@ -3,6 +3,23 @@
 Terms used across the artifact contract, the schemas, and the CLI, defined
 from what actually produces or consumes them. Alphabetical.
 
+## binding kind
+
+What a capability's `binding` says the agent does to drive it: `tool`,
+`artifact` or `system` (`src/rubrica/schema/world-model-0.1.json`'s `binding`
+definition, read by `refs.binding_kind`). A tool binding names the tool call
+that a transcript will show. A binding with no `kind` is a tool binding, so a
+world model written before kinds existed reads as it did. An artifact binding
+names the artifact types of the run's **target pack** that the capability
+writes. It is drivable when every type it names is an output type of that
+pack. A system binding names an HTTP endpoint or an internal function that the
+agent cannot call, as the claims name it. It is recorded, and it is never
+drivable. A scenario has the kind that every capability it names shares, and a
+scenario that names two kinds is a `check-refs` finding. The kind decides what
+the scenario's **instance** holds, and what its hop depth counts: tool calls,
+or rules for an artifact scenario. No skill writes an artifact or a system
+binding yet.
+
 ## candidate
 
 One catalogued file (or exploded element of a container file) from a survey's
@@ -29,11 +46,15 @@ One capability × outcome-class pair, and the unit coverage is counted in. Each
 way for goals. How many cells are *counted* is fixed by
 `denominator.capability_cells` before the first round runs, so "coverage" here
 always means a fraction of a frozen set — never a judgment that enough tests
-exist. **Declared and counted are not the same set.** Only the cells whose
-capability declares a `binding.tool` are drivable through the target — and, when
-the world model carries a `services` list (even `[]`), only those whose
-`binding.tool` is exactly the name of one of `services[].tools[]`; a world model
-with no `services` key keeps the older rule, any `binding.tool`. Only drivable
+exist. **Declared and counted are not the same set.** Which cells are drivable
+through the target depends on the capability's **binding kind**. For a tool
+binding, only the cells whose capability declares a `binding.tool` are drivable
+— and, when the world model carries a `services` list (even `[]`), only those
+whose `binding.tool` is exactly the name of one of `services[].tools[]`; a world
+model with no `services` key keeps the older rule, any `binding.tool`. A cell
+of an artifact-bound capability is drivable when every type its binding names
+is an output type of the run's target pack. A cell of a system-bound
+capability, or of one with no binding, never is. Only drivable
 cells are scored; the rest are declared, unscored, and accounted for as computed
 `unreachable` holes. A cell that is not covered is recorded as a `hole` either
 way, with a reason for why not.
@@ -103,7 +124,9 @@ prompt — and frozen at a `version` for the rest of the run.
 `denominator.capability_cells` counts the **drivable** capability × outcome-class
 pairs, those whose capability declares a `binding.tool` that, when the world
 model carries a `services` list, is exactly the name of a tool in it (with no
-`services` key, any `binding.tool` counts), and `denominator.goals`
+`services` key, any `binding.tool` counts), and the pairs of each artifact-bound
+capability whose binding names only output types of the run's target pack. A
+system-bound capability's pairs are never counted. `denominator.goals`
 counts goals (`src/rubrica/schema/world-model-0.1.json`). Goals are not narrowed:
 a goal is closable with no binding anywhere. Every later coverage report
 carries the same `denominator_version` it was computed against, so a round
@@ -161,6 +184,20 @@ than the other way round," `src/rubrica/skills/rb-instantiate/SKILL.md`
 frontmatter) — a seed built to fit an already-chosen answer tends to omit the
 near-misses that would make the test hard to fake.
 
+## exempt
+
+An outcome class kind for an artifact-bound capability only: an exception in
+the rule applies, so the rule must not be applied. For example, an input below
+the target's threshold gets one small output instead of a full plan
+(`src/rubrica/schema/world-model-0.1.json`'s outcome class `kind`). `check-refs`
+reports an `exempt` class on a capability that is not artifact-bound. It also
+reports an `empty`, `not_found` or `error` class on one that is, since those
+three are results of a tool call. A scenario is exempt only when every cell it
+names is exempt, so a scenario that names an exempt cell and a cell that is not
+exempt is a finding. `calibrate` takes `exempt` as a task's outcome class. It
+then does not run the `echo` probe, since one main record can be the correct
+output.
+
 ## gap
 
 Something no input artifact says anything about, recorded by
@@ -193,6 +230,26 @@ overturning one corrects an inference about the target. Gate 0 decides what the
 run can ever know — nothing after `intake` reads the corpus again — which is also
 why `triage` cannot hold it: the same party selecting the inputs and ratifying
 the selection would make the run unfalsifiable.
+
+## grounded literal
+
+A literal of an artifact task that says where its value comes from. A literal
+is a value that an assertion compares a field with: each value of a selector's
+`where` and `not_where`, each element of its `has` and `lacks`, and each
+element of an `every` assertion's `any_of`. Counts and weights are not
+literals. In a run, `check-refs` requires every literal to take one of two
+forms. `{"value": ..., "seed": <pointer>}` points into the seed's
+`collections`, and the pointer must reach a scalar equal to `value`.
+`{"value": ..., "schema": <field>}` names the field the literal sits under, and
+`value` must be one of the values the **target pack** allows for that field:
+the type's `enums` for it, or its `values`. Values are compared as the verifier
+compares them, so `true` does not equal `1`. A bare value, or a pointer to a
+different value, is a finding on `task.json` at the literal's pointer. The
+verifier scores a grounded literal as its `value` alone. The rule exists so
+that a task never requires a value that the agent could only guess. A value
+that the seed holds only inside a longer text cannot be grounded;
+`docs/design/limitations.md` says what that costs. The full rules are under
+"The artifact verifier's inputs" in `docs/reference/artifacts.md`.
 
 ## Harbor
 
@@ -227,15 +284,40 @@ that gap does; `not_yet_attempted` carries no such requirement and implies
 another round of `propose` could still close it — the two reasons are not
 interchangeable even though both leave the cell uncovered today.
 
+## input type
+
+An artifact type of a **target pack** whose `role` is `input`. It is what a
+seed holds, not what the target writes. A type with no `role` is an output
+type. An input type's `records` maps each seed collection it declares to the
+fields of that collection's records, as a `required` list and an `optional`
+one (`src/rubrica/pack.py`'s `input_records`). An artifact scenario's seed is
+checked against the pack's input types instead of the world model's entities:
+each collection must be one that an input type declares, each record must have
+every required field, and no record may have a field that is neither required
+nor optional. There is no type check, since an input type names its fields
+only. Two input types may not declare the same collection. A binding, a task's
+selector or a reference's record that names an input type is a `check-refs`
+finding, since each of those is about what the target writes.
+
 ## instance
 
-One instantiated scenario: the directory `04-instances/<scenario_id>/` holding
-`seed.json`, `expected.json`, and `rationale.md`, written by a single
-`rb-instantiate` fan-out member (`src/rubrica/paths.py`'s `instance_dir`,
-`seed`, `expected` and `rationale`). A scenario becomes an instance only if
+One instantiated scenario: the directory `04-instances/<scenario_id>/`
+(`src/rubrica/paths.py`'s `instance_dir`, and one method for each file in it).
+What it holds depends on the scenario's **binding kind**. A tool scenario's
+instance holds `seed.json` and `expected.json`, written by a single
+`rb-instantiate` fan-out member. An artifact scenario's instance holds
+`seed.json`, `task.json`, `reference_a.json` and `reference_b.json` instead,
+and no `expected.json`. These are the names `calibrate` reads, so an artifact
+instance is a task directory for `calibrate`. `rationale.md` may be in either.
+`check-refs` reports each file that belongs to the other kind, and each of the
+three artifact files that an artifact instance lacks. `rb-instantiate` writes
+tool instances only, so no stage writes an artifact instance yet. A scenario
+becomes an instance only if
 `rb-score` left it `active`, and from there the run's later stages address
 instances rather than scenarios: `rb-challenge` writes one verdict per instance,
-and `emit` compiles one Harbor package per instance whose verdict accepted it.
+and `emit` compiles one Harbor package per tool instance whose verdict accepted
+it. `emit` refuses, with exit 2, a run in which an active scenario names an
+artifact-bound capability, since the artifact emitter is not built yet.
 `RunPaths.scenario_ids_with_instances` is how the rest of the run asks which
 scenarios got that far.
 
@@ -438,12 +520,14 @@ what is already there.
 ## seed
 
 The concrete world one scenario's test runs against, including its
-distractors, written by `rb-instantiate` per instance. The seed schema
-constrains only the envelope — `schema_version` and a `collections` object of
-arrays — because a seed's real shape comes from the world model's entities,
-which `refs.py` checks it against (`src/rubrica/schema/seed-0.1.json`).
-Every seed value is synthetic by construction: the world model has no
-representation for a field's *value domain* — `capability.params` and
+distractors. A tool scenario's seed is written by `rb-instantiate`. The seed
+schema constrains only the envelope — `schema_version` and a `collections`
+object of arrays — because a seed's real shape comes from the world model's
+entities, which `refs.py` checks it against
+(`src/rubrica/schema/seed-0.1.json`). An artifact scenario's seed is checked
+against the target pack's **input types** instead. Every seed value is
+synthetic by construction: the world model has no representation for a
+field's *value domain* — `capability.params` and
 `entity.fields` carry only a name and a type, with `additionalProperties:
 false` on both — a param must additionally state whether it is `required`,
 and a field cannot state that at all
@@ -567,18 +651,26 @@ that objective at all.
 
 The directory that holds everything specific to one target: its
 `target.json`, a parser (`parse_output.py`), a renderer (`render_output.py`),
-and, optionally, `render_echo.py` for the `echo` **probe**. The parser turns
-the files of a run into a **record graph**, and the renderer turns a record
-graph into files. `pack.load_pack` loads it, and `rubrica calibrate --pack`
-names it. A pack is code that a person reviews, and it runs in-process with
-the caller's rights. Its files and their rules are under "The target pack" in
+and, optionally, `render_echo.py` for the `echo` **probe** and
+`render_input.py`, which turns a seed into the input files the target reads.
+The parser turns the files of a run into a **record graph**, and the renderer
+turns a record graph into files. `pack.load_pack` loads it, and
+`rubrica calibrate --pack` names it. `rubrica intake --pack` copies it into a
+run as `00-pack/`. The code that checks or reads a run parses only that copy's
+`target.json`, as JSON. `check-refs` hashes the other files and never imports
+them, so only `calibrate` runs a pack's code. Each artifact type of the pack is
+an output type (what the target writes) or an **input type** (what a seed
+holds). A pack is code that a person reviews, and it runs in-process with the
+caller's rights. Its files and their rules are under "The target pack" in
 `docs/reference/artifacts.md`.
 
 ## verdict
 
 `rb-challenge`'s ruling on one instantiated scenario: `accept`, `re-seed`, or
 `reject`. The schema also requires `uniquely_determined`,
-`derivable_without_guessing`, `minimum_tool_calls_found`, and `notes`
+`derivable_without_guessing`, `notes`, and one count of the fewest hops the
+adversary needed: `minimum_tool_calls_found` for a tool scenario, or
+`minimum_rules_found` for a scenario whose capabilities are artifact-bound
 (`src/rubrica/schema/verdict-0.1.json`); a `false` `uniquely_determined`
 requires at least one `alternative_answers` entry with its own
 `world_consistent_reason`, so a verdict that says the scenario is ambiguous

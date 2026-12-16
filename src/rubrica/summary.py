@@ -41,11 +41,18 @@ from rubrica import phase
 from rubrica.artifacts import is_temp_name
 
 #
-# `drivability_counts` is the three-way drivability split, imported for the same
+# `drivability_counts` is the drivability split, imported for the same
 # reason: gate 1's excluded block and gate 2 already read it from `brief`, and a
 # third copy of the rule is how this page and the gate would come to disagree
 # about which capabilities an agent can drive.
-from rubrica.brief import _dicts, _mapping, _quietly, _strings, drivability_counts
+from rubrica.brief import (
+    PACK_NOT_USABLE_LINE,
+    _dicts,
+    _mapping,
+    _quietly,
+    _strings,
+    drivability_counts,
+)
 
 # The one sort in this module that is not local to it. `dispositions` lists the
 # admits in the order `admit_from_triage` will materialise them, and that order is
@@ -55,6 +62,13 @@ from rubrica.brief import _dicts, _mapping, _quietly, _strings, drivability_coun
 # drifted. It is also documented total, which is why nothing guards the call.
 from rubrica.intake import admit_sort_key
 from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
+
+# The run's target-pack output types, which `drivability_counts` needs for an
+# artifact binding. The same function gate 1 and gate 2 call, for the reason
+# above. `minimum_found` and `minimum_found_unit` are check_verdicts' own reading
+# of a verdict's count, for the same reason: the page and the gate must agree on
+# which count a verdict has.
+from rubrica.refs import minimum_found, minimum_found_unit, pack_not_usable, run_output_types
 
 # The implied suite size, composed rather than recomputed for `claim_utilisation`'s
 # reason: `gate-brief` reports this same number at gates 1 and 2, and a second
@@ -1128,11 +1142,15 @@ class Coverage:
     # sizing diagnostic's failure modes on a page that composes rather than
     # analyses.
     implied: dict | None
-    # (class, capabilities, cells) per `brief.DRIVABILITY_CLASSES`, read from the
-    # world model. None when there is no readable world model or it could not be
-    # counted -- the page says "not computed" rather than printing three zeros,
-    # which would read as a world model that declares nothing.
+    # (class, capabilities, cells) per `brief.DRIVABILITY_CLASSES` (the three
+    # tool-run classes always, each other class when a capability is in it), read
+    # from the world model. None when there is no readable world model or it could
+    # not be counted -- the page says "not computed" rather than printing three
+    # zeros, which would read as a world model that declares nothing.
     drivability: list[tuple[str, int, int]] | None = None
+    # brief.PACK_NOT_USABLE_LINE when the run's target pack is not usable and a
+    # capability is artifact-bound, so `drivability` counts none of them; "" else.
+    drivability_note: str = ""
 
 
 def _round_row(doc: dict) -> RoundRow:
@@ -1270,7 +1288,12 @@ def coverage(run: RunPaths) -> Coverage | Marker:
     except Exception:  # deliberate: the non-numeric ceiling measured in the docstring
         implied = None
     world = _quietly(run.world_model)
-    drivability = drivability_counts(world) if isinstance(world, dict) else None
+    uncounted = bool(pack_not_usable(run, world))
+    drivability = (
+        drivability_counts(world, output_types=run_output_types(run), uncounted=uncounted)
+        if isinstance(world, dict)
+        else None
+    )
     return Coverage(
         rounds=rows,
         # `latest`'s, never the last row's. They are the same on a run `score`
@@ -1283,6 +1306,7 @@ def coverage(run: RunPaths) -> Coverage | Marker:
         holes=holes,
         implied=implied,
         drivability=drivability,
+        drivability_note=PACK_NOT_USABLE_LINE if uncounted and drivability is not None else "",
     )
 
 
@@ -1321,7 +1345,19 @@ class ScenarioRow:
     verdict: str
     uniquely_determined: object
     derivable: object
+    # The adversary's count, in the unit `min_found_unit` names: whichever of
+    # `minimum_tool_calls_found` and `minimum_rules_found` the verdict has
+    # (refs.minimum_found). The field keeps its name from before rules existed, so
+    # a tool-only run reads as it did.
     min_tool_calls: object
+    # "rules" when the verdict counts rules, "tool_calls" otherwise. Also
+    # "tool_calls" for a row with no verdict, or a verdict with neither count or
+    # both, so such a row does not make the scenario table's heading count
+    # rules. Layer 1 rejects both of those verdicts, and `min_tool_calls` is None
+    # for each: with both counts, which one the adversary meant is not known. So
+    # a verdict with both shows no count and raises no flag, where before rules
+    # existed it showed its tool count.
+    min_found_unit: str
     notes: str
     has_instance: bool
     suite_files: list[str]
@@ -1398,7 +1434,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
         joinable = is_safe_segment(sid)
         verdict = _mapping(_quietly(run.verdict(sid))) if joinable else {}
         hop = member.get("hop_depth")
-        found = verdict.get("minimum_tool_calls_found")
+        found = minimum_found(verdict)
         # Whether the two counts can be *compared at all*. See the two flag fields
         # below for what each exclusion closes; it is one name because both flags
         # need the identical guard and a second copy is a second thing to drift.
@@ -1435,6 +1471,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
                 # for all four rows is indistinguishable from a uniform read.
                 derivable=verdict.get("derivable_without_guessing"),
                 min_tool_calls=found,
+                min_found_unit=minimum_found_unit(verdict) or "tool_calls",
                 notes=str(verdict.get("notes", "")),
                 has_instance=(_exists(run.instance_dir(sid)) if joinable else False),
                 suite_files=_suite_files(run, sid),
@@ -1908,7 +1945,15 @@ def flags(run: RunPaths) -> list[Flag]:
         # untested while the matrix reports it covered. The more consequential
         # direction is not allowed to sit below its sibling in a list read
         # top-down.
-        understated = [r.id_ for r in rows if r.difficulty_understated]
+        #
+        # One flag per direction and per unit, because each is its own rule: a
+        # verdict that counts rules is compared through `minimum_rules_found`, and
+        # its flag says so. The two rules flags come after their tool siblings, so
+        # a tool-only run lists exactly the flags it always did. Their detail does
+        # not say "shipped": emit does not write an artifact test yet.
+        understated = [
+            r.id_ for r in rows if r.difficulty_understated and r.min_found_unit == "tool_calls"
+        ]
         if understated:
             found.append(
                 Flag(
@@ -1918,7 +1963,21 @@ def flags(run: RunPaths) -> list[Flag]:
                     detail=", ".join(understated) + " -- shipped tagged shallower than it is",
                 )
             )
-        overstated = [r.id_ for r in rows if r.difficulty_overstated]
+        understated_rules = [
+            r.id_ for r in rows if r.difficulty_understated and r.min_found_unit == "rules"
+        ]
+        if understated_rules:
+            found.append(
+                Flag(
+                    id_="difficulty-understated-rules",
+                    headline=f"{len(understated_rules)} scenario(s) need more rules than claimed",
+                    threshold="minimum_rules_found > hop_depth",
+                    detail=", ".join(understated_rules) + " -- tagged shallower than it is",
+                )
+            )
+        overstated = [
+            r.id_ for r in rows if r.difficulty_overstated and r.min_found_unit == "tool_calls"
+        ]
         if overstated:
             found.append(
                 Flag(
@@ -1926,6 +1985,18 @@ def flags(run: RunPaths) -> list[Flag]:
                     headline=f"{len(overstated)} scenario(s) reachable in fewer calls",
                     threshold="minimum_tool_calls_found < hop_depth",
                     detail=", ".join(overstated),
+                )
+            )
+        overstated_rules = [
+            r.id_ for r in rows if r.difficulty_overstated and r.min_found_unit == "rules"
+        ]
+        if overstated_rules:
+            found.append(
+                Flag(
+                    id_="difficulty-overstated-rules",
+                    headline=f"{len(overstated_rules)} scenario(s) need fewer rules than claimed",
+                    threshold="minimum_rules_found < hop_depth",
+                    detail=", ".join(overstated_rules),
                 )
             )
 

@@ -482,12 +482,20 @@ def test_drivable_means_a_tool_listed_under_services_not_any_binding():
     """The drivable rule was narrowed in code, and this prose had to
     follow it at all three places that define it.
 
-    `refs.binding_is_drivable` counts a cell only if its `binding.tool` is exactly
-    a `services[].tools[].name` when the world model has `services`. Measured on a
-    real run (117 bound capabilities, 7 to a listed tool): the other 110 were bound
-    to HTTP routes or functions. A score part written to the old "declares a
-    binding.tool" rule scores those cells as rows, which `refs.check_coverage`
-    then reports as undrivable -- a repair round spent on prose that was wrong.
+    `refs.binding_is_drivable` counts a tool-bound cell only if its `binding.tool`
+    is exactly a `services[].tools[].name` when the world model has `services`.
+    Measured on a real run (117 bound capabilities, 7 to a listed tool): the other
+    110 were bound to HTTP routes or functions. A score part written to the old
+    "declares a binding.tool" rule scores those cells as rows, which
+    `refs.check_coverage` then reports as undrivable -- a repair round spent on
+    prose that was wrong.
+
+    This is the rule for a tool binding only. The same function also counts an
+    artifact binding whose types are all output types of the run's target pack,
+    and never a system binding. rb-score does not state those two rules yet: no
+    skill changes with them, and docs/design/limitations.md records the gap under
+    "`binding` is tool-shaped". On an artifact run score-seal computes the matrix
+    and the `unreachable` holes in code, so the counts do not rest on the prose.
 
     One sentence per unit has to carry all three of `binding.tool`, `services` and
     `exactly`: `services` names where the tool list lives, `exactly` names the

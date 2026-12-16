@@ -8,6 +8,7 @@ changed what the pipeline produces, and every fixture and recording downstream o
 from __future__ import annotations
 
 import os
+import shutil
 
 import pytest
 
@@ -15,6 +16,7 @@ from rubrica import cli, reconcile, refs, validate
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.errors import UsageError
 from tests.toy import build_toy_run, split_world_model, toy_world_model
+from tests.toy_artifact import build_toy_artifact_run
 from tests.unit.test_phase_pipeline import phase_run_through_seal
 
 
@@ -545,6 +547,28 @@ def test_check_world_model_agrees_with_the_narrowed_seal(tmp_path):
     # on this branch makes check_world_model report every unbound capability:
     # that task was ae1b74e and 11a6c25 reverted it. The scoping is right; that
     # justification described behaviour the tree does not have.
+    assert [f for f in refs.check_world_model(run) if "/denominator/" in f.pointer] == []
+
+
+def test_the_seal_counts_artifact_cells_through_the_runs_pack(tmp_path):
+    """An artifact binding to output types of the run's target pack is drivable,
+    so its cells are in the sealed count. The seal takes the run's output types
+    with refs.run_output_types, as check_world_model does, so the two agree with
+    a pack and without one. Without a pack (no manifest field and no 00-pack/) no
+    artifact cell counts. A pack that is not usable is a refusal instead
+    (tests/unit/test_drivable_artifacts.py)."""
+    run = build_toy_artifact_run(tmp_path / "pack", upto="reconcile-seal")
+    assert read_json(run.world_model)["denominator"]["capability_cells"] == 2
+    assert [f for f in refs.check_world_model(run) if "/denominator/" in f.pointer] == []
+
+    run = build_toy_artifact_run(tmp_path / "no-pack", upto="reconcile-seal")
+    manifest = read_json(run.manifest)
+    del manifest["pack"]
+    write_json(run.manifest, manifest)
+    shutil.rmtree(run.pack_dir)
+    path, findings = reconcile.seal(run)
+    assert findings == []
+    assert read_json(path)["denominator"]["capability_cells"] == 0
     assert [f for f in refs.check_world_model(run) if "/denominator/" in f.pointer] == []
 
 

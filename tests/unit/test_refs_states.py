@@ -36,6 +36,7 @@ from rubrica.paths import RunPaths
 from rubrica.recall import compare_run
 from rubrica.refs import check_all
 from rubrica.review import sample_run
+from tests import toy_artifact
 from tests.builders import (
     MINIMAL_INPUT_BYTES,
     MINIMAL_INPUT_NAME,
@@ -261,6 +262,15 @@ def build_state(root: Path, name: str) -> RunPaths:
 @pytest.mark.parametrize("state", STATE_NAMES)
 def test_check_all_is_clean_in_every_valid_partial_state(tmp_path, state):
     run = build_state(tmp_path, state)
+    assert check_all(run) == []
+
+
+@pytest.mark.parametrize("upto", toy_artifact._UPTO_STAGES)
+def test_check_all_is_clean_in_every_toy_artifact_state(tmp_path, upto):
+    """The same rule for an artifact run: the toy artifact target at each of its
+    checkpoints. Its builder grows a checkpoint with each artifact stage it
+    learns, and the parametrization picks it up."""
+    run = toy_artifact.build_toy_artifact_run(tmp_path, upto=upto)
     assert check_all(run) == []
 
 

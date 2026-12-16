@@ -1527,6 +1527,33 @@ def test_capability_matrix_enumerates_only_drivable_cells():
     }
 
 
+def test_capability_matrix_counts_an_artifact_cell_only_with_the_packs_output_types():
+    """An artifact-bound capability's cells are rows when its types are output
+    types of the run's pack, which seal_score passes as `output_types`. Without
+    them (the default) they are not, so the matrix agrees with refs.drivable_cells
+    under either call."""
+    world = {
+        "capabilities": [
+            {
+                "id": "cap-plan",
+                "binding": {"kind": "artifact", "artifact_types": ["item"]},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+            {
+                "id": "cap-system",
+                "binding": {"kind": "system", "name": "POST /api/plans"},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+        ],
+        "goals": [],
+    }
+    assert rounds.capability_matrix(world, [])["total"] == 0
+    matrix = rounds.capability_matrix(world, [], output_types=frozenset({"item"}))
+    assert [(c["capability_id"], c["outcome_class_id"]) for c in matrix["cells"]] == [
+        ("cap-plan", "oc-ok")
+    ]
+
+
 def test_capability_matrix_pct_divides_by_drivable_cells():
     """The arithmetic the whole issue is about: one covered drivable cell out of
     one is 100%, not 50% because an undrivable cell sits beside it.
@@ -1585,6 +1612,77 @@ def test_a_goal_is_covered_only_when_every_expected_depth_is_present():
     row = rounds.goal_matrix(world, scenarios)["rows"][0]
     assert row["hop_depths_present"] == [1, 2]
     assert row["covered"] is True
+
+
+def test_goal_matrix_counts_only_the_goals_unit(tmp_path):
+    """A goal row counts only the scenarios in the goal's hop unit, so goal
+    coverage never adds tool calls to rules. A tool scenario that names a `rules`
+    goal is not in that goal's row, and an artifact scenario is not in a
+    `tool_calls` row. check_coverage recomputes the row with the same helper,
+    refs.scenario_hop_unit, so it agrees with the seal."""
+    world = _world(caps=1, ocs=1, goals=1)
+    world["capabilities"].append(
+        {
+            "id": "cap-art",
+            "binding": {"kind": "artifact", "artifact_types": ["item"]},
+            "outcome_classes": [{"id": "cap-art-oc-0"}],
+        }
+    )
+    # No pack, so the artifact cell is not drivable. Kept true all the same.
+    world["denominator"]["capability_cells"] = len(refs.drivable_cells(world))
+    world["goals"][0]["expected_hop_depths"] = [1, 2]
+    world["goals"][0]["hop_unit"] = "rules"
+    tool_scenario = _scenario("sc-tool", status="active", depth=1)
+    artifact_scenario = _scenario(
+        "sc-art",
+        status="active",
+        depth=2,
+        refs=[{"capability_id": "cap-art", "outcome_class_id": "cap-art-oc-0"}],
+    )
+    scenarios = [tool_scenario, artifact_scenario]
+
+    # Counted with the tool scenario, the row would be covered at depths 1 and 2.
+    row = rounds.goal_matrix(world, scenarios)["rows"][0]
+    assert row["scenario_ids"] == ["sc-art"]
+    assert row["hop_depths_present"] == [2]
+    assert row["covered"] is False
+
+    tool_calls_goal = {**world, "goals": [{"id": "goal-0", "expected_hop_depths": [1, 2]}]}
+    row = rounds.goal_matrix(tool_calls_goal, scenarios)["rows"][0]
+    assert row["scenario_ids"] == ["sc-tool"]
+    assert row["hop_depths_present"] == [1]
+
+    # The same run through the real seals: check_coverage agrees with the row.
+    run = _run_with_world(tmp_path, world)
+    _part(run, 1, "b01", scenarios)
+    _score_part(
+        run,
+        1,
+        holes=[
+            {
+                "ref": "goal:goal-0",
+                "reason": "not_yet_attempted",
+                "justification": "no scenario reaches the goal at one rule",
+            }
+        ],
+    )
+    rounds.seal_scenarios(run)
+    path, findings = rounds.seal_score(run, round_n=1)
+    assert findings == []
+    assert read_json(path)["goal_matrix"]["rows"][0]["scenario_ids"] == ["sc-art"]
+    assert refs.check_coverage(run) == []
+
+    # A row that counts the tool scenario, as the seal did before units, is a
+    # finding on that scenario's place in the row.
+    coverage = read_json(run.coverage_latest)
+    coverage["goal_matrix"]["rows"][0]["scenario_ids"] = ["sc-art", "sc-tool"]
+    write_json(run.coverage_latest, coverage)
+    findings = refs.check_coverage(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.coverage_latest, "/goal_matrix/rows/0/scenario_ids/1")
+    ], [f.message for f in findings]
+    for word in ("sc-tool", "goal-0", "tool_calls", "rules"):
+        assert word in findings[0].message, findings[0].message
 
 
 def test_expected_hop_depths_come_from_the_goal_not_from_the_scenarios():
@@ -2058,6 +2156,53 @@ def test_seal_score_accounts_for_undrivable_cells_as_unreachable_holes(tmp_path)
     } in doc["holes"]
     # And the document is still one layer 1 accepts, since these holes reach it
     # without ever passing through score-part's schema.
+    assert validate_artifact(path, "coverage") == []
+
+
+def test_seal_score_writes_one_justification_per_undrivable_class(tmp_path):
+    """A gate-2 reader acts differently on each cause, so each has its own text:
+    no binding.tool, an artifact binding whose types the run's target pack does
+    not write as output (this run has no pack, so it has no output types), and a
+    system binding, which is never drivable. The text for a tool not listed in
+    services is test_drivable_services.py's."""
+    run = _score_run_with(
+        tmp_path,
+        capabilities=[
+            {"id": "cap-unbound", "outcome_classes": [{"id": "oc-ok"}]},
+            {
+                "id": "cap-artifact",
+                "binding": {"kind": "artifact", "artifact_types": ["item"]},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+            {
+                "id": "cap-system",
+                "binding": {"kind": "system", "name": "POST /api/plans"},
+                "outcome_classes": [{"id": "oc-ok"}],
+            },
+        ],
+        score_holes=[],
+    )
+
+    path, findings = rounds.seal_score(run, round_n=1)
+
+    assert findings == []
+    doc = read_json(path)
+    why = {h["ref"]: h["justification"] for h in doc["holes"] if h["reason"] == "unreachable"}
+    assert set(why) == {
+        "cell:cap-unbound/oc-ok",
+        "cell:cap-artifact/oc-ok",
+        "cell:cap-system/oc-ok",
+    }
+    assert "declares no binding.tool" in why["cell:cap-unbound/oc-ok"]
+    artifact = why["cell:cap-artifact/oc-ok"]
+    assert "'cap-artifact'" in artifact
+    assert "bound to artifact types the target pack does not write as output" in artifact
+    system = why["cell:cap-system/oc-ok"]
+    assert "'cap-system'" in system
+    assert "a system binding: an endpoint or function the agent cannot call" in system
+    for text in (artifact, system):
+        assert "binding.tool" not in text
+        assert "services" not in text
     assert validate_artifact(path, "coverage") == []
 
 

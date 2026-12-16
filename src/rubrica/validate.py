@@ -113,9 +113,19 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # named constant -- the comment above CONFIG_KINDS records what restating the
     # literal cost the last time.
     "waivers": "waivers-0.1.json",
-    # calibrate's verdict for one artifact task. No stage writes it yet, since
-    # calibrate becomes a stage only in S3, so it is in no STAGE_ARTIFACTS row.
+    # calibrate's verdict for one artifact task. No stage writes it, since
+    # calibrate is not yet a stage, so it is in no STAGE_ARTIFACTS row.
     "calibration": "calibration-0.1.json",
+    # An artifact scenario's instance files: its task (task.json) and its two
+    # reference graphs (reference_a.json, reference_b.json), which take the place
+    # of a tool instance's expected.json. Each schema checks only the root keys and
+    # the contract; check-refs applies the artifact verifier's own rules to the
+    # rest. `reference` has an open root, as the verifier's record graph does.
+    # Both are in no STAGE_ARTIFACTS row yet: rb-instantiate still declares
+    # what a tool instance holds, and a row would make every tool run's
+    # `validate --stage instantiate` ask for a task it should not have.
+    "artifact-task": "artifact-task-0.1.json",
+    "reference": "record-graph-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never
@@ -532,7 +542,30 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
     if kind == "seed":
         return [run.seed(sid) for sid in run.scenario_ids_with_instances()]
     if kind == "expected":
-        return [run.expected(sid) for sid in run.scenario_ids_with_instances()]
+        # Every instance but an artifact one, which has task.json and two
+        # references instead. The instance's own files decide, not its scenario:
+        # this layer reads one artifact at a time. check-refs holds each instance
+        # to the file set its scenario's binding kind gives it.
+        return [
+            run.expected(sid)
+            for sid in run.scenario_ids_with_instances()
+            if not run.artifact_task(sid).is_file()
+        ]
+    if kind == "artifact-task":
+        return [
+            run.artifact_task(sid)
+            for sid in run.scenario_ids_with_instances()
+            if run.artifact_task(sid).is_file()
+        ]
+    if kind == "reference":
+        # Both references of each artifact instance, present or not, so
+        # validate_artifact names a missing one by its path.
+        return [
+            path
+            for sid in run.scenario_ids_with_instances()
+            if run.artifact_task(sid).is_file()
+            for path in (run.reference_a(sid), run.reference_b(sid))
+        ]
     if kind == "suite-expected":
         return [
             run.task_dir(sid) / "tests" / "expected.json" for sid in run.scenario_ids_with_tasks()

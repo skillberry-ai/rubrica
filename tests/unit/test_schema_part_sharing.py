@@ -17,6 +17,7 @@ import pytest
 
 from rubrica import validate
 from tests.toy import toy_world_model
+from tests.toy_artifact import build_toy_artifact_run
 
 
 def _schema(name: str) -> dict:
@@ -173,3 +174,23 @@ def test_a_bad_outcome_class_still_fails_after_the_extraction(tmp_path):
     doc = tmp_path / "01-world-model.json"
     doc.write_text(json.dumps(world), encoding="utf-8")
     assert validate.validate_artifact(doc, "world-model") != []
+
+
+def test_the_partials_take_the_new_binding_kinds_exempt_and_hop_unit(tmp_path):
+    """capabilities-part, outcomes-part and goals-part reach `$defs/binding`,
+    `$defs/outcome_class` and `$defs/goal` by `$ref`, so they accept what the world
+    model accepts: the toy artifact run's parts carry an artifact binding, an
+    `exempt` class and a `hop_unit`. And they refuse what it refuses: an artifact
+    binding with no types fails 01-capabilities.json's own gate."""
+    run = build_toy_artifact_run(tmp_path)
+    for stage in ("reconcile-capabilities", "reconcile-outcomes", "reconcile-goals"):
+        assert validate.validate_stage(run, stage) == [], stage
+
+    part = json.loads(run.capabilities_part.read_text(encoding="utf-8"))
+    del part["capabilities"][0]["binding"]["artifact_types"]
+    run.capabilities_part.write_text(json.dumps(part), encoding="utf-8")
+    findings = validate.validate_stage(run, "reconcile-capabilities")
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.capabilities_part, "/capabilities/0/binding")
+    ]
+    assert "artifact_types" in findings[0].message

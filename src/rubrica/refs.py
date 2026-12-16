@@ -22,14 +22,17 @@ ran, so a caller running them out of order gets a traceback, not a finding.
 from __future__ import annotations
 
 import errno
+import hashlib
+import json
 import math
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rubrica import phase
+from rubrica import pack, phase
 from rubrica.artifacts import (
     ArtifactError,
     dict_members,
@@ -38,6 +41,7 @@ from rubrica.artifacts import (
     sha256_of,
     str_members,
 )
+from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.interfaces import (
     TOOL_NAME,
@@ -54,14 +58,20 @@ from rubrica.paths import (
     RunPaths,
     duplicate_id_pairs,
     is_safe_segment,
+    list_dir,
     list_json,
     scenario_case_collision_message,
     stored_name_collisions,
 )
 from rubrica.seal import _NESTED_READS as _SEAL_READS
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
+from rubrica.suite import verify_artifacts as va
 from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.utilisation import claim_utilisation
+
+# validate.py's RFC 6901 pointer, so a finding's pointer is escaped the way
+# layer 1's are, by the one rule that validate.py and survey.py share.
+from rubrica.validate import _pointer as _json_pointer
 from rubrica.waivers import waived_subjects
 
 _CELL_RE = re.compile(r"\Acell:([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)\Z")
@@ -150,7 +160,9 @@ def _readable_targets(run: RunPaths) -> list[Path]:
     name. tests/unit/test_refs_reconcile_parts.py breaks each of the partials in
     turn.
     """
-    targets = [run.catalogue, run.triage, run.manifest]
+    # The pack copy's target.json after the manifest that records it. It is the
+    # pack's one JSON file; check_pack hashes the modules and parses none of them.
+    targets = [run.catalogue, run.triage, run.manifest, run.pack_target]
     targets += list_json(run.claims_dir)
     targets += [run.subjects]
     targets += list_json(run.contradictions_dir)
@@ -185,8 +197,11 @@ def _readable_targets(run: RunPaths) -> list[Path]:
     for round_n in run.score_part_rounds():
         targets.append(run.score_part(round_n))
     targets += list_json(run.coverage_dir)
+    # Every instance file of either kind: a tool instance's expected.json, and an
+    # artifact instance's task and two references. check_readable skips a file
+    # that is absent, so on a tool run the artifact files add nothing.
     for sid in run.scenario_ids_with_instances():
-        targets += [run.seed(sid), run.expected(sid)]
+        targets += [run.seed(sid), run.expected(sid), *_artifact_instance_files(run, sid)]
     targets += list_json(run.verdicts_dir)
     for sid in run.scenario_ids_with_tasks():
         task = run.task_dir(sid)
@@ -346,7 +361,9 @@ def _cells(world: dict) -> set[tuple[str, str]]:
     }
 
 
-def drivable_cells(world: dict) -> set[tuple[str, str]]:
+def drivable_cells(
+    world: dict, *, output_types: frozenset[str] = frozenset()
+) -> set[tuple[str, str]]:
     """The cells a scenario could actually be driven through the target on.
 
     `_cells` above and this are deliberately two functions, and collapsing them
@@ -359,15 +376,16 @@ def drivable_cells(world: dict) -> set[tuple[str, str]]:
 
     Keyed on `binding.tool` naming a tool in the world model's `services` (see
     `binding_is_drivable`; a world model with no `services` key keeps the older
-    any-`binding.tool` rule). That older floor is one notch tighter than
-    `emit.bindings`' truthiness test on the binding object (the
-    `if cap.get("binding")` clause of its comprehension) because `emit.call_spec`
-    then reads `binding["tool"]` unguarded -- cited by function rather than by
-    line, since line numbers here went stale once already -- so the denominator
-    equals what the pipeline can actually ship, not merely what it retains. The two predicates
-    disagree on exactly one shape, a binding present with no `tool`, and do not
-    "align" them: that shape crashes call_spec, so it belongs outside the
-    denominator rather than inside the suite.
+    any-`binding.tool` rule). That older floor is one notch tighter than the test
+    `emit.bindings` keeps a capability by: a binding object that is not empty and
+    is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
+    clause of its comprehension). It is tighter because `emit.call_spec` then
+    reads `binding["tool"]` unguarded -- cited by function rather than by line,
+    since line numbers here went stale once already -- so the denominator equals
+    what the pipeline can actually ship, not merely what it retains. For a tool
+    binding the two predicates disagree on exactly one shape, a binding that is
+    not empty and has no `tool`, and do not "align" them: that shape crashes
+    call_spec, so it belongs outside the denominator rather than inside the suite.
     Measured on run-20260827-070444: 24 capabilities, 5 bound, 37 of 56 cells
     counted against a suite that could never contain them, with both gate layers
     exiting 0.
@@ -386,12 +404,17 @@ def drivable_cells(world: dict) -> set[tuple[str, str]]:
     A set of distinct pairs, for _cells' reason: the seal writes len() of this and
     check_world_model recomputes it, so a sum of per-capability counts would
     diverge the moment an id repeated.
+
+    `output_types` is the run's `run_output_types`, for an artifact binding (see
+    `binding_is_drivable`). A caller that holds a RunPaths computes it once and
+    passes it on. The default is empty, so a caller that does not pass it counts
+    no artifact cell, and a tool-only run gives the same number either way.
     """
     tools = service_tool_names(world)
     return {
         (cap["id"], oc["id"])
         for cap in world.get("capabilities", [])
-        if binding_is_drivable(cap, tools)
+        if binding_is_drivable(cap, tools, output_types=output_types)
         for oc in cap.get("outcome_classes", [])
     }
 
@@ -424,15 +447,200 @@ def service_tool_names(world: dict) -> set[str] | None:
     }
 
 
-def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
-    """Whether `cap`'s `binding.tool` names something an agent could call.
+# The `kind` values of world-model-0.1.json's `$defs/binding`, in its order.
+BINDING_KINDS = ("tool", "artifact", "system")
 
-    `tools` is `service_tool_names(world)`. With None (no `services` key) any
-    non-empty `binding.tool` counts, which is the rule every run had before this
-    narrowed. With a set, the name must be in it *exactly* -- no prefix or case
-    folding, because `suite/verify.py`'s `call_matches` compares tool names
-    exactly and rb-reconcile-capabilities is told to copy them exactly, so a
-    folded match would count a cell no emitted test could pass.
+
+def binding_kind(cap: dict) -> str | None:
+    """-> the kind of `cap`'s binding: "tool", "artifact" or "system". None when it has none.
+
+    A binding with no `kind` is a tool binding, so every world model written
+    before the key existed reads as it did. None also for a binding that is not
+    an object, or whose `kind` is not one of the three: layer 1 rejects both, and
+    a caller must not count such a binding as any kind. `in` on a tuple compares
+    with `==`, so an unhashable `kind` (a hand-edit, a list) does not raise.
+    """
+    binding = cap.get("binding")
+    if not isinstance(binding, dict):
+        return None
+    kind = binding.get("kind", "tool")
+    return kind if kind in BINDING_KINDS else None
+
+
+# The values of world-model-0.1.json's goal `hop_unit`, in its order.
+HOP_UNITS = ("tool_calls", "rules")
+
+# Why a scenario's hop depth counts its unit (scenario_hop_unit), for the
+# findings that name the unit.
+_HOP_UNIT_REASONS = {
+    "rules": "every capability it names is artifact-bound",
+    "tool_calls": "not every capability it names is artifact-bound",
+}
+
+# The verdict-0.1.json field that records the fewest hops the adversary needed,
+# for each hop unit. A verdict has exactly one of the two (the schema's
+# if/then/else), and check_verdicts holds it to the one of its scenario's unit.
+MINIMUM_FOUND_FIELDS = {
+    "tool_calls": "minimum_tool_calls_found",
+    "rules": "minimum_rules_found",
+}
+
+
+def minimum_found_unit(verdict: dict) -> str | None:
+    """-> the hop unit `verdict`'s count is in: "tool_calls" or "rules".
+
+    The unit of the one MINIMUM_FOUND_FIELDS field the verdict has. None when it
+    has neither or both: layer 1 rejects both shapes, and with both there is no
+    way to tell which count the adversary meant.
+    """
+    units = [unit for unit, field in MINIMUM_FOUND_FIELDS.items() if field in verdict]
+    return units[0] if len(units) == 1 else None
+
+
+def minimum_found(verdict: dict) -> int | None:
+    """-> the fewest hops the adversary needed: whichever of the two counts the verdict has.
+
+    None when it has neither or both (minimum_found_unit). On a verdict that
+    layer 1 accepts the value is an int. A hand-edited value is returned as the
+    document holds it, so a report can show it; a caller that compares it with
+    a hop depth checks its type first, as check_verdicts and summary.scenarios
+    do.
+    """
+    unit = minimum_found_unit(verdict)
+    return None if unit is None else verdict[MINIMUM_FOUND_FIELDS[unit]]
+
+
+def _named_capabilities(world: dict, scenario: dict) -> list[dict | None]:
+    """-> one entry for each of `scenario`'s capability refs, in order.
+
+    The entry is the capability the ref names, or None when the world model does
+    not declare it. A ref that is not an object, or whose `capability_id` is not
+    a string, is None too: layer 1 rejects both, and a string test before the
+    lookup keeps an unhashable id from raising.
+    """
+    by_id = {
+        cap["id"]: cap
+        for cap in _as_list(world.get("capabilities"))
+        if isinstance(cap, dict) and isinstance(cap.get("id"), str)
+    }
+    named: list[dict | None] = []
+    for ref in _as_list(scenario.get("capability_refs")):
+        cap_id = ref.get("capability_id") if isinstance(ref, dict) else None
+        named.append(by_id.get(cap_id) if isinstance(cap_id, str) else None)
+    return named
+
+
+def scenario_binding_kind(world: dict, scenario: dict) -> str | None:
+    """-> the binding kind that every capability `scenario` names shares, or None.
+
+    None when the scenario names capabilities of two or more kinds, a capability
+    the world model does not declare, a capability whose `binding_kind` is None,
+    or no capability at all. check_scenarios reports a scenario that mixes kinds,
+    and a scenario that names a missing capability already has its own finding.
+    It never raises.
+    """
+    kinds = {
+        binding_kind(cap) if cap is not None else None
+        for cap in _named_capabilities(world, scenario)
+    }
+    if len(kinds) != 1:
+        return None
+    (kind,) = kinds
+    return kind
+
+
+def scenario_hop_unit(world: dict, scenario: dict) -> str:
+    """-> what `scenario`'s hop depth counts: "rules" or "tool_calls".
+
+    "rules" only when every capability it names is artifact-bound
+    (`scenario_binding_kind` is "artifact"): such a scenario is driven by the
+    files the target writes, and its depth counts the rules of those files that
+    it combines. "tool_calls" for every other scenario, so a tool-only run counts
+    every depth as it did before units existed.
+
+    The one rule for a scenario's unit. rounds.goal_matrix counts a scenario in a
+    goal's row only when this equals `goal_hop_unit(goal)`, check_coverage
+    recomputes the row with it, and check_scenarios reports a scenario whose unit
+    is not its goal's. So the three cannot disagree. check_verdicts uses it too:
+    a verdict records its count in the field of this unit (MINIMUM_FOUND_FIELDS).
+    """
+    return "rules" if scenario_binding_kind(world, scenario) == "artifact" else "tool_calls"
+
+
+def _kind_unknown(world: dict, scenario: dict) -> bool:
+    """Whether `scenario`'s binding kind cannot be known, for a cause check_scenarios reports.
+
+    Three causes: it names a capability the world model does not declare, which
+    has no binding to read; it names capabilities of two or more known binding
+    kinds; or it names an artifact-bound capability and a capability with no
+    binding of a known kind, so it is neither an artifact scenario nor a tool
+    one. check_scenarios reports each against 02-scenarios.json. A capability
+    that is declared but unbound is not a cause on its own: it is known not to
+    be artifact-bound, and a tool run's scenario may name one. It never raises.
+    """
+    named = _named_capabilities(world, scenario)
+    if any(cap is None for cap in named):
+        return True
+    kinds = {kind for cap in named if (kind := binding_kind(cap)) is not None}
+    if len(kinds) > 1:
+        return True
+    return "artifact" in kinds and scenario_binding_kind(world, scenario) != "artifact"
+
+
+def _known_hop_unit(world: dict | None, scenario: dict | None) -> str | None:
+    """-> scenario_hop_unit(world, scenario), or None when the unit cannot be known.
+
+    It cannot be known with no world model, with no scenario, or when the
+    scenario's binding kind cannot be known (_kind_unknown): it names a
+    capability the world model does not declare, so whether every capability
+    is artifact-bound is not known; it names capabilities of two binding kinds;
+    or it names an artifact-bound capability next to one with no binding. The
+    unit of the last two check_scenarios does not check either. It never raises.
+    """
+    if world is None or not isinstance(scenario, dict) or _kind_unknown(world, scenario):
+        return None
+    return scenario_hop_unit(world, scenario)
+
+
+def goal_hop_unit(goal: dict) -> str:
+    """-> what `goal`'s hop depths count: its `hop_unit`, or "tool_calls".
+
+    "tool_calls" when the key is absent, so every world model written before the
+    key existed reads as it did. Also for a value that is not one of HOP_UNITS:
+    layer 1 rejects it. `in` on a tuple compares with `==`, so an unhashable
+    value does not raise.
+    """
+    unit = goal.get("hop_unit")
+    return unit if unit in HOP_UNITS else "tool_calls"
+
+
+def binding_is_drivable(
+    cap: dict, tools: set[str] | None, *, output_types: frozenset[str] = frozenset()
+) -> bool:
+    """Whether `cap`'s binding names something the agent can drive.
+
+    By the binding's kind (`binding_kind`):
+
+    - An artifact binding is drivable when `artifact_types` is a non-empty list
+      and every type in it is in `output_types`, the output types of the run's
+      target pack (`run_output_types`). The agent drives such a capability by
+      writing those files. An input type is what the target reads, and a type
+      the pack does not have is a name nothing defines, so either one makes the
+      binding not drivable. With no usable pack, `output_types` is empty and no
+      artifact binding is drivable.
+    - A system binding never is: it names an endpoint or a function, and the
+      agent cannot call one.
+    - A tool binding (also when `kind` is absent) follows the rule below, and
+      `output_types` does not change it.
+    - A binding that is not an object, or whose `kind` is not one of the three,
+      is not drivable. Layer 1 rejects both.
+
+    For a tool binding, `tools` is `service_tool_names(world)`. With None (no
+    `services` key) any non-empty `binding.tool` counts, which is the rule every
+    run had before this narrowed. With a set, the name must be in it *exactly* --
+    no prefix or case folding, because `suite/verify.py`'s `call_matches`
+    compares tool names exactly and rb-reconcile-capabilities is told to copy
+    them exactly, so a folded match would count a cell no emitted test could pass.
 
     Measured on hermes run-20261110-150134: 117 capabilities bound, 7 of them to
     one of the 21 tools its services listed (all spelled in full, like
@@ -444,8 +652,20 @@ def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
     excluded list, the injected `unreachable` holes and the denominator cannot
     disagree about which capabilities are out.
     """
-    binding = cap.get("binding")
-    tool = binding.get("tool") if isinstance(binding, dict) else None
+    kind = binding_kind(cap)
+    if kind == "artifact":
+        types = cap["binding"].get("artifact_types")
+        # isinstance before `in`, for the tool rule's reason below: a hand-edited
+        # list member that is not a string (a list) would raise on a frozenset.
+        return (
+            isinstance(types, list)
+            and bool(types)
+            and all(isinstance(name, str) and name in output_types for name in types)
+        )
+    if kind != "tool":
+        return False
+    binding = cap["binding"]
+    tool = binding.get("tool")
     if not tool:
         return False
     # isinstance before `in`: a non-string tool (a hand-edit, a list) would raise
@@ -453,7 +673,9 @@ def binding_is_drivable(cap: dict, tools: set[str] | None) -> bool:
     return tools is None or (isinstance(tool, str) and tool in tools)
 
 
-def narrowed_cells(world: dict) -> set[tuple[str, str]]:
+def narrowed_cells(
+    world: dict, *, output_types: frozenset[str] = frozenset()
+) -> set[tuple[str, str]]:
     """The cells the older drivable rule counted and the current one does not.
 
     Empty unless the world model has a `services` key: without one,
@@ -469,6 +691,10 @@ def narrowed_cells(world: dict) -> set[tuple[str, str]]:
     The owner ruled (2026-11-23) to keep the strict rule and name the cause and
     the fix rather than grandfather such runs, so this feeds a message, never a
     pass.
+
+    `output_types` goes to both rules. The narrowing is about tool names only,
+    so an artifact cell is drivable under both rules or under neither, and it is
+    never in this set.
     """
     tools = service_tool_names(world)
     if tools is None:
@@ -476,22 +702,25 @@ def narrowed_cells(world: dict) -> set[tuple[str, str]]:
     return {
         (cap["id"], oc["id"])
         for cap in world.get("capabilities", [])
-        if binding_is_drivable(cap, None) and not binding_is_drivable(cap, tools)
+        if binding_is_drivable(cap, None, output_types=output_types)
+        and not binding_is_drivable(cap, tools, output_types=output_types)
         for oc in cap.get("outcome_classes", [])
     }
 
 
-def sealed_before_narrowing(world: dict) -> bool:
+def sealed_before_narrowing(world: dict, *, output_types: frozenset[str] = frozenset()) -> bool:
     """Whether the sealed `capability_cells` is the older rule's count, not today's.
 
     True only when some cell narrowed and the declared number equals the current
     count plus exactly those cells -- i.e. what the any-`binding.tool` rule gives.
     A miscount that happens to differ from both rules stays an ordinary finding.
+    `output_types` is `drivable_cells`', so the artifact cells are in the count.
     """
-    narrowed = narrowed_cells(world)
+    narrowed = narrowed_cells(world, output_types=output_types)
     denominator = world.get("denominator")
     declared = denominator.get("capability_cells") if isinstance(denominator, dict) else None
-    return bool(narrowed) and declared == len(drivable_cells(world)) + len(narrowed)
+    current = len(drivable_cells(world, output_types=output_types))
+    return bool(narrowed) and declared == current + len(narrowed)
 
 
 # The fix, spelled once so the finding and gate-brief cannot drift apart on it.
@@ -2061,6 +2290,406 @@ def check_inputs(run: RunPaths) -> list[Finding]:
     return out
 
 
+def check_pack(run: RunPaths) -> list[Finding]:
+    """The run's copy of its target pack, 00-pack/, against the manifest's `pack` field.
+
+    check_inputs' counterpart for the pack. Each file the field records must be
+    in 00-pack/ with the bytes intake hashed, 00-pack/ must hold no other entry
+    but a __pycache__ (Python writes one beside a module it imports), and the
+    copy's target.json must pass pack.target_problems: the checks intake made
+    with read_pack_target, so intake and check-refs cannot disagree about a
+    target. A run with neither the field nor 00-pack/ has no pack, and that is
+    not a finding. A malformed field is one finding against the manifest for
+    each defect (_pack_record_problems), and no file in 00-pack/ is blamed for
+    it. The findings are _examine_pack's, and a pack with any of them is not
+    usable (pack_state).
+
+    A target.json that does not parse is check_readable's finding, so it is not
+    checked here. A file in 00-pack/ that cannot be read, or that is not a
+    regular file (a FIFO, a directory, a device), is a UsageError, exit 2, that
+    names it: check_readable parses only target.json, and the modules are only
+    hashed, here. Exit 2 and not a finding, as for any file of the run that
+    cannot be read: no re-dispatch makes it readable. A file that is missing or
+    edited since intake is a finding, exit 1. Each file is read with
+    _read_pack_copy, so none is opened for a blocking read.
+    """
+    return list(_examine_pack(run).findings)
+
+
+# The three states of a run's target pack (PackState.status).
+PACK_NONE = "none"
+PACK_USABLE = "usable"
+PACK_UNUSABLE = "unusable"
+
+
+@dataclass(frozen=True)
+class PackState:
+    """The run's target pack, as every reader of it sees it (pack_state).
+
+    `status` is one of three:
+
+    - PACK_NONE: the run has no pack. The manifest has no `pack` field and
+      the run has no 00-pack/, or there is no manifest to read.
+    - PACK_USABLE: the manifest records a pack, its record is well formed,
+      00-pack/ holds each file it records with the sha256 it records and no
+      other entry but a __pycache__, and the copy's target.json parses and
+      passes pack.target_problems. `target` is that target.
+    - PACK_UNUSABLE: the manifest records a pack, but one of those does not
+      hold; or the run has a 00-pack/ that the manifest does not record (no
+      `pack` field); or the manifest is not a JSON object. `target` is None.
+      The cause is a finding against the manifest or 00-pack/ (`findings`,
+      which check_pack reports), or check_readable's for a target.json that
+      does not parse, or check_documents' for a manifest that is not an object.
+
+    One notion for every reader: when the pack is not usable, no checker
+    compares the run with the pack's types; the seals and the loop refuse,
+    exit 2, when a capability is artifact-bound (refuse_an_unusable_pack); and
+    the reports say that the pack is not usable and count no artifact capability
+    (pack_not_usable).
+    """
+
+    status: str
+    target: dict | None = None
+    findings: tuple[Finding, ...] = ()
+
+
+def pack_state(run: RunPaths) -> PackState:
+    """-> the run's PackState. It never raises.
+
+    A file of the copy that cannot be read, or that is not a regular file, makes
+    the pack PACK_UNUSABLE here, and check_pack's exit 2. A manifest that cannot
+    be read does too.
+    """
+    # Deliberate, as run_pack_target's catch was: the seal, the loop and the
+    # reports read the state, and a report must state what it could not read
+    # rather than raise. check_pack calls _examine_pack itself, so a file that
+    # cannot be read is still exit 2 there.
+    try:
+        return _examine_pack(run)
+    except Exception:
+        return PackState(PACK_UNUSABLE)
+
+
+def _examine_pack(run: RunPaths) -> PackState:
+    """-> the run's PackState, with check_pack's findings. See check_pack for the rules.
+
+    A file of the copy that cannot be read, or that is not a regular file, is
+    _read_pack_copy's UsageError, so check_pack can exit 2 on it.
+    """
+    manifest = _load(run.manifest)
+    if manifest is None:
+        return PackState(PACK_NONE)
+    if not isinstance(manifest, dict):
+        # check_documents' finding. Whether a pack is recorded cannot be read.
+        return PackState(PACK_UNUSABLE)
+    entries = list_dir(run.pack_dir)
+    if "pack" not in manifest:
+        # A copy that nothing records is not usable: which pack it is cannot be
+        # checked, so no checker compares the run with its types, and this is
+        # the one line.
+        if run.pack_dir.exists():
+            return PackState(
+                PACK_UNUSABLE,
+                findings=(
+                    Finding(
+                        run.pack_dir,
+                        "refs",
+                        "",
+                        "00-pack/ is in the run, but the manifest has no pack field, so nothing "
+                        "records which pack intake copied there",
+                    ),
+                ),
+            )
+        return PackState(PACK_NONE)
+    # A malformed record is named against the manifest, once per defect, and
+    # nothing in 00-pack/ is blamed for it.
+    out = [
+        Finding(run.manifest, "refs", pointer, message)
+        for pointer, message in _pack_record_problems(manifest)
+    ]
+    record = manifest["pack"]
+    if not isinstance(record, dict):
+        return PackState(PACK_UNUSABLE, findings=tuple(out))
+    if not run.pack_dir.is_dir():
+        out.append(
+            Finding(
+                run.pack_dir,
+                "refs",
+                "",
+                "the manifest records a target pack, but the run has no 00-pack/ directory",
+            )
+        )
+        return PackState(PACK_UNUSABLE, findings=tuple(out))
+    recorded = record.get("files")
+    known = pack.PACK_FILES + pack.OPTIONAL_FILES
+    for name, digest in recorded.items() if isinstance(recorded, dict) else ():
+        # A name outside the pack's files is layer 1's finding (the schema's
+        # propertyNames), and it is never joined into a path here. A digest
+        # that is not a sha256 is _pack_record_problems' finding above.
+        if name not in known or not _is_sha256(digest):
+            continue
+        path = run.pack_dir / name
+        # exists() and not is_file(): a path that is there but is not a regular
+        # file goes on to _read_pack_copy, which refuses it by name. Measured
+        # with is_file(): a FIFO, a directory or a link to a device was the
+        # finding "00-pack/ has no such file", exit 1, for a file that is there.
+        if not path.exists():
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"the manifest records {name} in the run's pack, but 00-pack/ has no such file",
+                )
+            )
+            continue
+        actual = _pack_file_sha256(path)
+        if actual != digest:
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"the copy hashes to {actual} but the manifest records {digest}; the run's "
+                    "pack has changed since intake",
+                )
+            )
+    # With `files` not an object nothing is recorded, so no entry is called
+    # unrecorded: the record's own finding above is the one line.
+    for path in entries if isinstance(recorded, dict) else ():
+        if path.name not in recorded and path.name != "__pycache__":
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"00-pack/ holds {path.name}, which the manifest's pack field does not "
+                    "record; intake copies only the pack's own files",
+                )
+            )
+    # A record without target.json, and no copy of one: nothing else names it,
+    # and without a target the pack is not usable.
+    if (
+        isinstance(recorded, dict)
+        and "target.json" not in recorded
+        and not run.pack_target.exists()
+    ):
+        out.append(
+            Finding(
+                run.manifest,
+                "refs",
+                "/pack/files",
+                "the manifest's pack field records no target.json, and 00-pack/ has none, so "
+                "the run's pack has no target; intake copies and records the target.json of "
+                "every pack",
+            )
+        )
+    target = _pack_copy_target(run)
+    if target is not UNSET:
+        out += [
+            Finding(
+                run.pack_target,
+                "refs",
+                "",
+                f"{problem}; intake refuses a pack whose target has this problem",
+            )
+            for problem in pack.target_problems(target)
+        ]
+    # UNSET is a target.json that is missing (named above) or does not parse
+    # (check_readable's finding). A target that is not an object fails a check.
+    if out or not isinstance(target, dict):
+        return PackState(PACK_UNUSABLE, findings=tuple(out))
+    return PackState(PACK_USABLE, target=target)
+
+
+# A recorded digest, as manifest-0.1.json's $defs/sha256 has it.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
+
+
+def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
+    """-> (pointer, message) for each malformed part of the manifest's `pack` field.
+
+    [] when the field is absent or well formed. A `pack` that is not an object
+    is one problem at /pack, and a `files` that is absent or not an object one
+    at /pack or /pack/files: nothing below either can be read. Otherwise each
+    `files` value that is not a sha256 is one problem at its own pointer, with
+    the name escaped by RFC 6901. Each is worded as malformed, never as absent:
+    the field is there. A pack with a malformed record is a pack that is not
+    usable, so no checker compares the run's artifacts with its types
+    (_pack_types_unknown). It never raises.
+    """
+    if "pack" not in manifest:
+        return []
+    record = manifest["pack"]
+    malformed = "the manifest's pack field is malformed"
+    if not isinstance(record, dict):
+        return [
+            (
+                "/pack",
+                f"{malformed}: it is {_shape_name(record)}, not an object, so nothing records "
+                "which files of the target pack intake copied into 00-pack/",
+            )
+        ]
+    if "files" not in record:
+        return [
+            (
+                "/pack",
+                f"{malformed}: it has no files, so nothing records which files of the target "
+                "pack intake copied into 00-pack/",
+            )
+        ]
+    files = record["files"]
+    if not isinstance(files, dict):
+        return [
+            (
+                "/pack/files",
+                f"{malformed}: its files is {_shape_name(files)}, not an object, so nothing "
+                "records the sha256 of each file in 00-pack/",
+            )
+        ]
+    return [
+        (
+            _json_pointer(("pack", "files", name)),
+            f"{malformed}: it records {_json(digest)} for {name}, which is not a sha256 (64 "
+            "lowercase hex digits), so the copy of that file cannot be checked against it",
+        )
+        for name, digest in files.items()
+        if not _is_sha256(digest)
+    ]
+
+
+def _pack_types_unknown(run: RunPaths) -> bool:
+    """Whether the manifest records a target pack whose types no checker can read.
+
+    True when the pack is PACK_UNUSABLE (pack_state): its record is malformed,
+    00-pack/ is not what the record says, or the copy's target.json is not
+    usable. The cause is named against the manifest or 00-pack/, so every
+    comparison that depends on the pack's types is skipped: the denominator,
+    the artifact bindings and the matrix's artifact cells. Each would blame the
+    world model or the coverage file for that one defect. An instance's checks
+    against the pack are skipped too, since run_pack_target is None. It never
+    raises.
+    """
+    return pack_state(run).status == PACK_UNUSABLE
+
+
+def _read_pack_copy(path: Path) -> bytes:
+    """-> the bytes of one file of the run's pack copy, or a UsageError that names it.
+
+    Read with pack.read_pack_file, as intake read the pack: a file that is not
+    a regular file is refused, and no file is opened for a blocking read.
+    Measured before: run_pack_target read a target.json that was a FIFO with a
+    blocking read, so check-refs on a run with artifact bindings was still
+    waiting for a writer after 15 seconds.
+    """
+    try:
+        return pack.read_pack_file(path)
+    except pack.PackError as exc:
+        raise UsageError(f"cannot read the run's pack copy: {exc}") from exc
+
+
+def _pack_file_sha256(path: Path) -> str:
+    """-> the sha256 of one file of the pack copy, or a UsageError that names it."""
+    return hashlib.sha256(_read_pack_copy(path)).hexdigest()
+
+
+def _pack_copy_target(run: RunPaths) -> Any:
+    """-> the copy's target.json, parsed, or UNSET when it is absent or is not parseable JSON.
+
+    UNSET rather than None, so a target.json that holds JSON `null` still goes
+    to pack.target_problems, which refuses it. Not parseable is check_readable's
+    finding. A target.json that cannot be read, or is not a regular file, is
+    _read_pack_copy's UsageError.
+    """
+    if not run.pack_target.exists():
+        return UNSET
+    data = _read_pack_copy(run.pack_target)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except ValueError:
+        # UnicodeDecodeError and json.JSONDecodeError are both ValueErrors.
+        return UNSET
+
+
+def run_pack_target(run: RunPaths) -> dict | None:
+    """-> the run copy's target.json when the pack is usable, else None. It never raises.
+
+    pack_state's target: None for a run without a pack, and for a pack that is
+    not usable (PACK_UNUSABLE), which check_readable or check_pack reports. It
+    reads every file of the copy with _read_pack_copy, so a FIFO there does not
+    block it: the seal, the loop and the reports call it too. A caller that
+    must tell "no pack" from "a pack that is not usable" reads pack_state.
+    """
+    return pack_state(run).target
+
+
+def run_output_types(run: RunPaths) -> frozenset[str]:
+    """-> the output types of the run's target pack, or frozenset(). It never raises.
+
+    Empty when run_pack_target is None: a run without a pack, or with a pack
+    that is not usable. Then no artifact binding is drivable, which is the
+    honest count. Without a pack, check_world_model reports the cause against
+    the binding. A pack that is not usable is named against the manifest or
+    00-pack/, and the checks that depend on its types are skipped
+    (_pack_types_unknown).
+
+    Every consumer of the drivable rule that holds a RunPaths calls this once
+    and passes the result on as `output_types`, so the seal, the checks, the
+    loop and the reports cannot disagree about which artifact cells count. The
+    seals and the loop refuse a pack that is not usable first, and the reports
+    say so (pack_not_usable), so none of them uses the empty set in silence.
+    """
+    target = run_pack_target(run)
+    return frozenset() if target is None else pack.output_types(target)
+
+
+def pack_not_usable(run: RunPaths, world: Any) -> list[str]:
+    """-> the ids of `world`'s artifact-bound capabilities when the run's pack is
+    not usable (PACK_UNUSABLE), in document order, else []. It never raises.
+
+    For the readers of run_output_types that are not checks: the seals, the loop
+    and the reports. With a pack that is not usable, run_output_types is empty,
+    so each would count no artifact cell as drivable, and say nothing about why.
+    A writer refuses (refuse_an_unusable_pack), and a report says so and counts
+    no artifact capability. Keyed on an artifact-bound capability, so a tool-only
+    run is never affected. `world` may be anything a hand-edit left.
+    """
+    ids: list[str] = []
+    if not isinstance(world, dict):
+        return ids
+    for cap in dict_members(world.get("capabilities")):
+        cap_id = cap.get("id")
+        if isinstance(cap_id, str) and binding_kind(cap) == "artifact" and cap_id not in ids:
+            ids.append(cap_id)
+    if not ids or pack_state(run).status != PACK_UNUSABLE:
+        return []
+    return ids
+
+
+def refuse_an_unusable_pack(run: RunPaths, world: Any, *, writer: str) -> None:
+    """Raise UsageError when the run's pack is not usable and a capability is artifact-bound.
+
+    For a writer that counts artifact cells (reconcile-seal, propose-batches,
+    score-seal), called before it writes anything. Without it each counted no
+    artifact cell as drivable and wrote a count, a worklist or a matrix that is
+    wrong once the pack is repaired, with nothing to say why. Exit 2 and not a
+    finding: the cause is the pack, which no re-dispatch of a stage repairs, and
+    check-refs names it against the manifest or 00-pack/.
+    """
+    ids = pack_not_usable(run, world)
+    if ids:
+        raise UsageError(
+            f"{run.pack_dir}: the run's target pack is not usable, so {writer} cannot tell "
+            f"whether the cells of artifact-bound capability {_and_join(ids)} are drivable, "
+            f"and writes nothing; `rubrica check-refs --run {run.root}` names why, against "
+            "the manifest or 00-pack/"
+        )
+
+
 def check_partials(run: RunPaths) -> list[Finding]:
     """The reconcile partials on disk against the digests the seal recorded.
 
@@ -2905,6 +3534,8 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             if not _hashable(claim_id) or claim_id not in known_claims:
                 report(f"/contradictions/{i}/{side}", f"no such claim: {claim_id}")
 
+    _check_bindings(run, world, report)
+
     denominator = _object(world, "denominator", report)
     # A wrong-shaped denominator is one finding (_object's), not that plus one
     # "declared ...=None" line per field below.
@@ -2912,7 +3543,13 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     # drivable_cells, not _cells: the denominator counts what the suite can be
     # scored against, while _cells stays wide because it resolves references. The
     # seal writes len() of this same function, which is what keeps the field an
-    # identity rather than two spellings that can drift.
+    # identity rather than two spellings that can drift. The seal passes the same
+    # run_output_types too. When the run records a pack whose types no checker
+    # can read (_pack_types_unknown), whether an artifact cell is drivable is
+    # not known, so a world model with an artifact binding is not held to a
+    # count: check_pack names the cause.
+    output_types = run_output_types(run)
+    count_unknown = _pack_types_unknown(run) and bool(_artifact_capability_ids(world))
     if not _cells_walkable(world):
         # Only when `capabilities` itself is an array: a wrong-shaped one was
         # reported by _array above, and this would be the same defect twice.
@@ -2923,15 +3560,18 @@ def check_world_model(run: RunPaths) -> list[Finding]:
                 "capability x outcome-class cells could not be counted against "
                 "denominator.capability_cells",
             )
-    elif denominator_readable and denominator.get("capability_cells") != (
-        actual_cells := len(drivable_cells(world))
+    elif (
+        denominator_readable
+        and not count_unknown
+        and denominator.get("capability_cells")
+        != (actual_cells := len(drivable_cells(world, output_types=output_types)))
     ):
         # Still one finding, still exit 1, still against this file: when the sealed
         # number is exactly what the older any-`binding.tool` rule gives, the cause
         # is the rule moving under a sealed run, not a stage miscounting, and the
         # finding says so and names the fix (see narrowed_cells).
         cause = ""
-        if sealed_before_narrowing(world):
+        if sealed_before_narrowing(world, output_types=output_types):
             cause = (
                 "; the declared number matches the older drivable rule, so this run was "
                 "sealed before cells bound to a tool not listed in `services` stopped "
@@ -2950,6 +3590,114 @@ def check_world_model(run: RunPaths) -> list[Finding]:
             f"{actual_goals}",
         )
     return out
+
+
+def _artifact_capability_ids(world: dict) -> set[str]:
+    """-> the string ids of the world model's artifact-bound capabilities. It never raises."""
+    return {
+        cap["id"]
+        for cap in dict_members(world.get("capabilities"))
+        if isinstance(cap.get("id"), str) and binding_kind(cap) == "artifact"
+    }
+
+
+# Outcome kinds that are results of a tool call, so they are not for an
+# artifact-bound capability: a file the target writes is not empty, missing or an
+# error the way a tool's reply is.
+_TOOL_OUTCOME_KINDS = ("empty", "not_found", "error")
+
+# How a finding names a binding kind that is not `artifact`.
+_NOT_ARTIFACT_BOUND = {
+    "tool": "is bound to a tool",
+    "system": "has a system binding",
+    None: "has no binding of a known kind",
+}
+
+
+def _check_bindings(run: RunPaths, world: dict, report: Callable[[str, str], None]) -> None:
+    """Each capability's outcome classes against its binding kind, and each
+    artifact binding against the run's target pack.
+
+    `exempt` is for an artifact-bound capability only, and `empty`, `not_found`
+    and `error` are not for one. An artifact binding must name only output types
+    of the run's pack: a type the pack does not have is a name nothing defines,
+    and an input type is what the target reads, not what it writes.
+
+    By the run's pack_state. With no pack (the manifest has no `pack` field,
+    and the run has no 00-pack/), an artifact binding gets one finding that says
+    so, and its types are not checked. With a pack that is not usable (a
+    malformed record, a copy that is not what the record says or that nothing
+    records, or a target that is not usable), no binding
+    gets a finding: check_pack names the one cause against the manifest or
+    00-pack/, and a finding here would blame the world model for it.
+    Nothing reads the pack unless a capability is artifact-bound, so a tool-only
+    run gives the same findings as before.
+
+    Every read is guarded, for the reason check_world_model's guard block gives:
+    layer 1 may not have run, and a malformed binding must give a finding or
+    nothing, never a raise.
+    """
+    artifact_bound: list[tuple[int, dict]] = []
+    for i, capability in enumerate(_as_list(world.get("capabilities"))):
+        if not isinstance(capability, dict):
+            continue
+        kind = binding_kind(capability)
+        if kind == "artifact":
+            artifact_bound.append((i, capability))
+        for k, outcome_class in enumerate(_as_list(capability.get("outcome_classes"))):
+            if not isinstance(outcome_class, dict):
+                continue
+            oc_kind = outcome_class.get("kind")
+            named = f"outcome class {outcome_class.get('id')} of capability {capability.get('id')}"
+            if oc_kind == "exempt" and kind != "artifact":
+                report(
+                    f"/capabilities/{i}/outcome_classes/{k}",
+                    f"{named} is exempt, but the capability {_NOT_ARTIFACT_BOUND[kind]}; "
+                    "exempt is for an artifact-bound capability only, where an exception in "
+                    "the rule applies, so the rule must not be applied",
+                )
+            elif oc_kind in _TOOL_OUTCOME_KINDS and kind == "artifact":
+                report(
+                    f"/capabilities/{i}/outcome_classes/{k}",
+                    f"{named} is {oc_kind}, but the capability is bound to artifact types; "
+                    f"{oc_kind} is a result of a tool call, and an artifact-bound capability's "
+                    "outcome classes are success, underspecified and exempt",
+                )
+    if not artifact_bound:
+        return
+
+    state = pack_state(run)
+    if state.status == PACK_UNUSABLE:
+        # check_pack names the cause against the manifest or 00-pack/. The
+        # bindings wait for a pack whose types can be read.
+        return
+    target = state.target
+    for i, capability in artifact_bound:
+        if target is None:
+            report(
+                f"/capabilities/{i}/binding",
+                f"capability {capability.get('id')} is bound to artifact types, but the run "
+                "has no target pack (the manifest has no pack field), so nothing says which "
+                "artifact types the target writes",
+            )
+            continue
+        outputs = pack.output_types(target)
+        for j, name in enumerate(_as_list(capability["binding"].get("artifact_types"))):
+            if not isinstance(name, str):
+                continue
+            if name not in target["artifact_types"]:
+                report(
+                    f"/capabilities/{i}/binding/artifact_types/{j}",
+                    f"capability {capability.get('id')} is bound to artifact type {name!r}, "
+                    "which the run's target pack does not have",
+                )
+            elif name not in outputs:
+                report(
+                    f"/capabilities/{i}/binding/artifact_types/{j}",
+                    f"capability {capability.get('id')} is bound to artifact type {name!r}, "
+                    "an input type of the run's target pack; a capability is bound to what "
+                    "the target writes, which is its output types",
+                )
 
 
 # Which claim kinds each reconcile pass is accountable for. Every kind in
@@ -4278,6 +5026,124 @@ def check_score_parts(run: RunPaths) -> list[Finding]:
     return out
 
 
+def _check_scenario_kinds(
+    report: Callable[[str, str], None],
+    world: dict,
+    goals: dict[str, dict],
+    i: int,
+    scenario: dict,
+) -> None:
+    """Three rules for the scenario at /scenarios/<i>, each one finding.
+
+    1. Every capability it names has the same binding kind, because the kind
+       decides how the scenario is driven and what its hop depth counts. Only
+       known kinds count as a second kind: a capability with no binding, or
+       with a kind layer 1 rejects, is not one. But such a capability next to
+       an artifact-bound one is a finding of this rule too: every capability an
+       artifact scenario names must be artifact-bound, and a tool scenario
+       names no artifact-bound capability, so the scenario is neither.
+    2. An `exempt` cell is not next to a cell that is not exempt. A scenario is
+       exempt only when every cell it names is exempt.
+    3. Its hop unit (`scenario_hop_unit`) is its goal's (`goal_hop_unit`).
+       rounds.goal_matrix counts a scenario only in a goal of its own unit, so
+       without this a scenario would drop out of its goal's row with no finding.
+
+    A capability, an outcome class or a goal that the world model does not
+    declare already has its own finding in check_scenarios, so it adds nothing
+    here: rules 1 and 2 skip such a cell, and rule 3 is not checked for a
+    scenario that names a missing capability or goal. Rule 3 is not checked for
+    a scenario that breaks rule 1 either, because its unit is not defined, so
+    such a scenario has the one finding of rule 1. A run
+    written before binding kinds existed has only tool bindings, no exempt class
+    and no hop_unit, so every scenario and every goal counts tool calls and none
+    of the three can fire.
+    """
+    sid = scenario.get("id")
+    refs = _as_list(scenario.get("capability_refs"))
+    named = _named_capabilities(world, scenario)
+
+    ids_by_kind: dict[str, list[str]] = {}
+    for cap in named:
+        kind = None if cap is None else binding_kind(cap)
+        if kind is None:
+            continue
+        ids = ids_by_kind.setdefault(kind, [])
+        if cap["id"] not in ids:
+            ids.append(cap["id"])
+    unbound: list[str] = []
+    for cap in named:
+        if cap is not None and binding_kind(cap) is None and cap["id"] not in unbound:
+            unbound.append(cap["id"])
+    artifact_and_unbound = "artifact" in ids_by_kind and bool(unbound)
+    if len(ids_by_kind) > 1:
+        kinds = [
+            f"{kind} ({', '.join(ids_by_kind[kind])})"
+            for kind in BINDING_KINDS
+            if kind in ids_by_kind
+        ]
+        report(
+            f"/scenarios/{i}/capability_refs",
+            f"scenario {sid} names capabilities of more than one binding kind: "
+            f"{_and_join(kinds)}; every capability a scenario names must have the same "
+            "binding kind, because the kind decides how the scenario is driven and what its "
+            "hop depth counts",
+        )
+    elif artifact_and_unbound:
+        report(
+            f"/scenarios/{i}/capability_refs",
+            f"scenario {sid} names artifact-bound capability "
+            f"{_and_join(ids_by_kind['artifact'])} and {_and_join(unbound)}, "
+            f"which {'has' if len(unbound) == 1 else 'have'} no binding of a known kind; every "
+            "capability an artifact scenario names must be artifact-bound, because the kind "
+            "decides how the scenario is driven and what its hop depth counts",
+        )
+
+    exempt: list[str] = []
+    not_exempt: list[str] = []
+    for ref, cap in zip(refs, named, strict=True):
+        # A ref whose outcome_class_id is not a string names no cell. Without this
+        # test, a ref with no outcome_class_id matched a class with no id (None ==
+        # None), and the class's absent id raised KeyError below.
+        oc_id = ref.get("outcome_class_id") if cap is not None else None
+        if not isinstance(oc_id, str):
+            continue
+        outcome_class = next(
+            (
+                oc
+                for oc in _as_list(cap.get("outcome_classes"))
+                if isinstance(oc, dict) and oc.get("id") == oc_id
+            ),
+            None,
+        )
+        if outcome_class is None:
+            continue
+        cell = cell_ref(cap["id"], outcome_class["id"])
+        cells = exempt if outcome_class.get("kind") == "exempt" else not_exempt
+        if cell not in cells:
+            cells.append(cell)
+    if exempt and not_exempt:
+        report(
+            f"/scenarios/{i}/capability_refs",
+            f"scenario {sid} names exempt cells and cells that are not exempt (exempt: "
+            f"{', '.join(exempt)}; not exempt: {', '.join(not_exempt)}); a scenario is exempt "
+            "only when every cell it names is exempt, so it does not mix exempt with other "
+            "outcome classes",
+        )
+
+    goal = goals.get(_str_or_none(scenario.get("goal_id")))
+    if goal is None or None in named or len(ids_by_kind) > 1 or artifact_and_unbound:
+        return
+    unit = scenario_hop_unit(world, scenario)
+    goal_unit = goal_hop_unit(goal)
+    if unit != goal_unit:
+        report(
+            f"/scenarios/{i}/goal_id",
+            f"the hop depth of scenario {sid} counts {unit} ({_HOP_UNIT_REASONS[unit]}), but "
+            f"the hop depths of its goal {goal['id']} count {goal_unit}; a goal counts only the "
+            "scenarios of its own hop unit, so this scenario does not count toward its goal",
+        )
+
+
 def check_scenarios(run: RunPaths) -> list[Finding]:
     """Scenario references into the world model, and internal consistency.
 
@@ -4302,6 +5168,9 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
     cells = _cells(world) if _cells_walkable(world) else None
     capability_ids = _ids_or_none(world.get("capabilities", []))
     goal_ids = _ids_or_none(world.get("goals", []))
+    goals_by_id = {
+        g["id"]: g for g in dict_members(world.get("goals")) if isinstance(g.get("id"), str)
+    }
     actor_ids = _ids_or_none(world.get("actors", []))
     scenarios = _array(scenarios_doc, "scenarios", report)
     members = dict_members(scenarios)
@@ -4358,6 +5227,7 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
                     f"/scenarios/{i}/capability_refs/{j}/outcome_class_id",
                     f"capability {capability_id} has no outcome class {outcome_class_id}",
                 )
+        _check_scenario_kinds(report, world, goals_by_id, i, scenario)
         provenance = _object(scenario, "provenance", report, at=at)
         # `round` is required, and check_limits compares it with max_rounds; an
         # absent one raised KeyError before T-250.
@@ -4529,7 +5399,8 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # run-20260827-070444, every one of them fabricated.
     # With capabilities that cannot be walked (check_world_model's finding) both
     # directions are skipped: `seen` stands in for the drivable set.
-    drivable = drivable_cells(world) if walkable else seen
+    output_types = run_output_types(run)
+    drivable = drivable_cells(world, output_types=output_types) if walkable else seen
     for missing in sorted(drivable - seen):
         report("/capability_matrix/cells", f"matrix omits cell {cell_ref(*missing)}")
     # `seen - drivable` rather than `seen - cells`: a matrix row on an undrivable
@@ -4548,9 +5419,15 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     # is the same cause, so each points at the one world-model finding that
     # explains it and names the fix, rather than repeating it ~100 times. Not
     # suppressed: each row is still wrong until the run is re-scored.
-    old_seal = walkable and sealed_before_narrowing(world)
-    narrowed = narrowed_cells(world) if old_seal else set()
+    old_seal = walkable and sealed_before_narrowing(world, output_types=output_types)
+    narrowed = narrowed_cells(world, output_types=output_types) if old_seal else set()
+    # With a pack whose types no checker can read (_pack_types_unknown), whether
+    # an artifact cell is drivable is not known, so its row is not called
+    # undrivable: check_pack names the cause.
+    unknown = _artifact_capability_ids(world) if _pack_types_unknown(run) else set()
     for extra in sorted(seen - drivable):
+        if cells is not None and extra in cells and extra[0] in unknown:
+            continue
         if cells is not None and extra in cells:
             pointer_note = (
                 " (sealed before the drivable rule narrowed; see the "
@@ -4617,14 +5494,35 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     goals_by_id = {
         g["id"]: g for g in dict_members(world.get("goals", [])) if "id" in g and _hashable(g["id"])
     }
-    hop_by_scenario = {
-        s["id"]: s.get("hop_depth") for s in scenario_members if "id" in s and _hashable(s["id"])
-    }
+    # The same guarded read as scenario_ids above, keeping each scenario whole:
+    # its hop unit is read below.
+    scenarios_by_id = {s["id"]: s for s in scenario_members if "id" in s and _hashable(s["id"])}
     for i, row in indexed_rows:
-        for j, sid in enumerate(row["scenario_ids"]):
-            if sid not in scenario_ids:
-                report(f"/goal_matrix/rows/{i}/scenario_ids/{j}", f"no such scenario: {sid}")
         goal = goals_by_id.get(row["goal_id"])
+        # The row's scenarios in the goal's hop unit, which are the ones
+        # rounds.goal_matrix counts. Both ask refs.scenario_hop_unit, so the two
+        # cannot disagree. A scenario of the other unit is a finding on its place
+        # in the row, and its depth is not counted below. In a run with only tool
+        # bindings and no hop_unit, every scenario and every goal counts tool
+        # calls, so this keeps every scenario.
+        in_unit: list[dict] = []
+        for j, sid in enumerate(row["scenario_ids"]):
+            scenario = scenarios_by_id.get(sid)
+            if scenario is None:
+                report(f"/goal_matrix/rows/{i}/scenario_ids/{j}", f"no such scenario: {sid}")
+                continue
+            if goal is not None:
+                unit = scenario_hop_unit(world, scenario)
+                goal_unit = goal_hop_unit(goal)
+                if unit != goal_unit:
+                    report(
+                        f"/goal_matrix/rows/{i}/scenario_ids/{j}",
+                        f"goal {row['goal_id']} counts {goal_unit}, but the hop depth of "
+                        f"scenario {sid} counts {unit}; a goal row counts only the scenarios "
+                        "of the goal's own hop unit, so the score stage must recompute coverage",
+                    )
+                    continue
+            in_unit.append(scenario)
         expected_depths: set[int] = set()
         declared_depths = goal.get("expected_hop_depths") if goal is not None else None
         if isinstance(declared_depths, list) and all(_is_number(d) for d in declared_depths):
@@ -4636,9 +5534,9 @@ def check_coverage(run: RunPaths) -> list[Finding]:
                     f"world model declares {sorted(expected_depths)} for {row['goal_id']}",
                 )
         present = {
-            hop_by_scenario[sid]
-            for sid in row["scenario_ids"]
-            if isinstance(hop_by_scenario.get(sid), int)
+            scenario["hop_depth"]
+            for scenario in in_unit
+            if isinstance(scenario.get("hop_depth"), int)
         }
         if set(row["hop_depths_present"]) != present:
             report(
@@ -4785,7 +5683,11 @@ def _is_empty(value: Any) -> bool:
 
 
 def _check_seed_conformance(report, world: dict, seed: dict) -> None:
-    """Seed collections, fields, and types against the world model's entities."""
+    """Seed collections, fields, and types against the world model's entities.
+
+    The rule for a tool scenario's seed. An artifact scenario's seed is held to
+    the target pack's input types instead (_check_artifact_seed_conformance).
+    """
     # Every read below is shape-guarded: seed.json is hand-editable at gate 3,
     # and a malformed member has to be a finding, not an exception that hides
     # every other finding in the run behind one [internal] line.
@@ -4837,6 +5739,494 @@ def _check_seed_conformance(report, world: dict, seed: dict) -> None:
                         f"{pointer}/{field}",
                         f"field {field!r} is declared {type_name} but holds {record[field]!r}",
                     )
+
+
+def _check_artifact_seed_conformance(report, records: dict[str, dict], seed: Any) -> None:
+    """Seed collections and fields against the input types of the run's target pack.
+
+    `records` is pack.input_records of the run's target. The tool rule's checks
+    of collections and fields, with these records in place of the world model's
+    entities: a collection that no input type declares, a record without a
+    required field, and a record with a field that is neither required nor
+    optional. A missing optional field is not a finding. There is no type check,
+    since an input type declares only the names of its fields.
+
+    It never raises, so a seed that layer 1 would reject gives what it can. A
+    wrong shape it reads gets the tool rule's finding, in the same words: a
+    `collections` that is not an object, a collection that is not a list, and a
+    record that is not an object. A seed that is not an object is
+    _check_artifact_instance's finding.
+    """
+    if not isinstance(seed, dict):
+        return
+    collections = seed.get("collections", {})
+    if not isinstance(collections, dict):
+        report("/collections", "collections is not an object")
+        return
+    for name in sorted(set(collections) - set(records)):
+        report(
+            f"/collections/{name}",
+            f"seed declares collection {name!r}, which no input type of the target pack declares",
+        )
+    for name, rows in sorted(collections.items()):
+        fields = records.get(name)
+        if fields is None:
+            continue
+        if not isinstance(rows, list):
+            report(f"/collections/{name}", f"collection {name!r} is not a list of records")
+            continue
+        required = set(fields["required"])
+        declared = required | set(fields["optional"])
+        for i, record in enumerate(rows):
+            pointer = f"/collections/{name}/{i}"
+            if not isinstance(record, dict):
+                report(pointer, "record is not an object")
+                continue
+            for missing in sorted(required - set(record)):
+                report(pointer, f"record is missing required field {missing!r}")
+            for extra in sorted(set(record) - declared):
+                report(
+                    pointer,
+                    f"record carries undeclared field {extra!r}; the pack's input type for "
+                    f"{name!r} neither requires nor allows it",
+                )
+
+
+def _artifact_instance_files(run: RunPaths, sid: str) -> tuple[Path, Path, Path]:
+    """-> the files an artifact scenario's instance holds beside its seed."""
+    return run.artifact_task(sid), run.reference_a(sid), run.reference_b(sid)
+
+
+def _input_type_records(graph: Any, target: dict) -> list[tuple[str, str]]:
+    """-> (pointer, message) for each record of a reference whose type is an input type.
+
+    va.graph_problems accepts a record of any artifact type the target names,
+    and an input type is one of them. But a reference is a plan the target could
+    write, and the target writes only its output types, so check-refs reports
+    the record itself. It never raises: a shape the verifier refuses is the
+    verifier's finding.
+    """
+    outputs = pack.output_types(target)
+    records = graph.get("records") if isinstance(graph, dict) else None
+    found = []
+    for i, record in enumerate(records if isinstance(records, list) else []):
+        rtype = record.get("type") if isinstance(record, dict) else None
+        if isinstance(rtype, str) and rtype in target["artifact_types"] and rtype not in outputs:
+            found.append(
+                (
+                    f"/records/{i}/type",
+                    f"record {record.get('id')!r} has type {rtype!r}, an input type of the "
+                    "target pack; a reference is a plan the target writes, so its records "
+                    f"have output types only ({', '.join(sorted(outputs))})",
+                )
+            )
+    return found
+
+
+# -- an artifact task's literals ---------------------------------------------------
+# A literal is a value an assertion compares a record's field with. Each one must
+# say where its value comes from, the seed or the target pack, so a task can never
+# require a value that neither holds: a fact the agent could only guess.
+
+
+@dataclass(frozen=True)
+class _Literal:
+    """One literal of an artifact task, where _literal_sites found it."""
+
+    pointer: str  # JSON pointer into task.json
+    rtype: str  # the selector's artifact type: its `type`, or the target's main_type
+    field: str  # the field the literal sits under
+    value: Any  # as written
+
+
+# The keys of each assertion kind that hold a selector. va.PARAMETERS has every
+# key a kind takes; `any_of` (every) and `of` (all_of) are read on their own.
+_SELECTOR_KEYS: dict[str, tuple[str, ...]] = {
+    "count": ("select",),
+    "every": ("select",),
+    "distinct_values": ("select",),
+    "reach": ("from", "to"),
+    "differ": ("a", "b"),
+    "all_of": (),
+}
+# The selector parts that hold literals, each a map from a field to its values.
+_LITERAL_PARTS = ("where", "not_where", "has", "lacks")
+
+
+def _task_walk(task: dict, main_type: str) -> tuple[list[_Literal], list[tuple[str, dict]]]:
+    """-> the task's literals, and its selectors as (pointer, selector), in document order.
+
+    Only for a task that va.task_problems accepted: the walk trusts its shape.
+    Every object is read in its key order, so when a selector's reached_by comes
+    before its where, the literals of the reached_by come first, as in the file.
+    """
+    literals: list[_Literal] = []
+    selectors: list[tuple[str, dict]] = []
+
+    def site(parts: tuple, rtype: str, field: str, value: Any) -> None:
+        literals.append(_Literal(_json_pointer(parts), rtype, field, value))
+
+    def walk_selector(selector: dict, parts: tuple) -> None:
+        selectors.append((_json_pointer(parts), selector))
+        rtype = selector.get("type", main_type)
+        for part, value in selector.items():
+            if part == "reached_by":
+                walk_selector(value["from"], (*parts, part, "from"))
+            elif part in _LITERAL_PARTS:
+                # A `where` or `not_where` value is a literal or a list of them.
+                # A `has` or `lacks` value is always a list.
+                for field, want in value.items():
+                    if isinstance(want, list):
+                        for k, element in enumerate(want):
+                            site((*parts, part, field, k), rtype, field, element)
+                    else:
+                        site((*parts, part, field), rtype, field, want)
+
+    def walk_assertion(assertion: dict, parts: tuple) -> None:
+        for key, value in assertion.items():
+            if key in _SELECTOR_KEYS[assertion["kind"]]:
+                walk_selector(value, (*parts, key))
+            elif key == "any_of":
+                rtype = assertion["select"].get("type", main_type)
+                for j, element in enumerate(value):
+                    site((*parts, key, j), rtype, assertion["field"], element)
+            elif key == "of":
+                for j, part in enumerate(value):
+                    walk_assertion(part, (*parts, key, j))
+
+    for side, assertions in task.items():
+        if side in ("required", "forbidden"):
+            for i, assertion in enumerate(assertions):
+                walk_assertion(assertion, (side, i))
+    return literals, selectors
+
+
+def _literal_sites(task: dict, main_type: str) -> list[_Literal]:
+    """-> every literal of a task that va.task_problems accepted, in document order.
+
+    The literals are, in every selector: each value of `where` and `not_where`
+    (a literal, or each element of a list), and each element of `has` and
+    `lacks`. The selectors are an assertion's `select`, reach's `from` and `to`,
+    differ's `a` and `b`, and each `reached_by.from` inside any of them. Then
+    each element of an `every` assertion's `any_of`, which is `field` on the
+    type of its `select`. The parts of an `all_of` are read the same way. Counts
+    and weights are never literals.
+    """
+    return _task_walk(task, main_type)[0]
+
+
+def _resolve_in_collections(collections: Any, pointer: Any) -> tuple[bool, Any]:
+    """-> (True, value) where the RFC 6901 `pointer` resolves in `collections`, else (False, None).
+
+    The pointer starts inside the seed's `collections`, not at the seed's root,
+    so "/areas/0/name" is collections["areas"][0]["name"]. A null resolves, so
+    (True, None) is a null, and (False, None) is a pointer that does not
+    resolve. A pointer that is not a string, or that is not "" and does not start
+    with "/", does not resolve. It never raises, on any `collections`.
+
+    The walk is resolve_pointer's, so a list index follows its one RFC 6901
+    rule. resolve_pointer raises on a pointer that is not a string, or that is
+    not "" and does not start with "/", so each is refused here first.
+    """
+    if not isinstance(pointer, str) or (pointer and not pointer.startswith("/")):
+        return False, None
+    value = resolve_pointer(collections, pointer)
+    return (False, None) if value is UNSET else (True, value)
+
+
+def _json(value: Any) -> str:
+    """`value` as JSON, so a message shows true and null, not Python's True and None."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+_GROUNDED_KEYS = ("value", "seed", "schema")
+_GROUNDED_FORMS = (
+    'a literal in an artifact task is {"value": ..., "seed": <a pointer into the '
+    'seed\'s collections>} or {"value": ..., "schema": <the field it sits under>}'
+)
+
+
+def _grounding_problems(site: _Literal, seed: Any, target: dict) -> list[str]:
+    """-> the problems that keep one literal from being grounded; [] when it is grounded.
+
+    A literal is grounded when it is an object with `value`, a scalar, and
+    exactly one of `seed` and `schema`, and no other key, and:
+
+    - `seed`: the pointer resolves in the seed's `collections` to a scalar
+      equal to `value` by va.same, so a seed's 1 does not ground true;
+    - `schema`: it names the field the literal sits under, and `value` is one
+      of the values that pack.allowed_values gives for that field on the
+      literal's type (its enums, then its values), by va.same.
+
+    A literal of the wrong shape gets one problem for each thing wrong with its
+    shape, and its grounding is not checked. A grounding gets at most one.
+
+    `seed` is the instance's seed.json as read, in any shape, or UNSET when it
+    is missing or does not parse. With UNSET a seed literal's pointer is not
+    checked, since layer 1 or check_readable reports the seed; a schema literal
+    still is. It never raises.
+    """
+    literal = site.value
+    named = f"literal {_json(literal)} for {site.rtype}.{site.field}"
+    if not isinstance(literal, dict):
+        return [f"{named} is not grounded: {_GROUNDED_FORMS}"]
+    problems = []
+    if "value" not in literal:
+        problems.append(f'{named} has no "value"; {_GROUNDED_FORMS}')
+    elif not _is_scalar(literal["value"]):
+        problems.append(
+            f"{named} has the value {_json(literal['value'])}, which is not a string, "
+            "number, boolean or null"
+        )
+    extra = [key for key in literal if key not in _GROUNDED_KEYS]
+    if extra:
+        problems.append(
+            f"{named} has the key{'s' if len(extra) > 1 else ''} "
+            f"{', '.join(_json(key) for key in extra)}; a grounded literal holds only "
+            '"value" and one of "seed" and "schema"'
+        )
+    if "seed" in literal and "schema" in literal:
+        problems.append(
+            f'{named} has both "seed" and "schema"; a grounded literal has exactly one of them'
+        )
+    elif "seed" not in literal and "schema" not in literal:
+        problems.append(f'{named} has neither "seed" nor "schema"; {_GROUNDED_FORMS}')
+    if problems:
+        return problems
+
+    # The shape is right, so a message names the value and not the whole object.
+    value = literal["value"]
+    named = f"literal {_json(value)} for {site.rtype}.{site.field}"
+    if "seed" in literal:
+        if seed is UNSET:
+            return []
+        pointer = literal["seed"]
+        collections = seed.get("collections", UNSET) if isinstance(seed, dict) else UNSET
+        resolved, held = (
+            (False, None) if collections is UNSET else _resolve_in_collections(collections, pointer)
+        )
+        at = f"{named} is grounded at {_json(pointer)}"
+        if not resolved:
+            return [f"{at}, which does not resolve in the seed's collections"]
+        if isinstance(held, (dict, list)):
+            shape = "an object" if isinstance(held, dict) else "a list"
+            return [f"{at}, which holds {shape}, not a scalar"]
+        if not va.same(held, value):
+            return [f"{at}, where the seed holds {_json(held)}, not {_json(value)}"]
+        return []
+
+    # A field name, not a grounded value, so plain equality: site.field is a
+    # string, and nothing that is not a string names it.
+    field = literal["schema"]
+    if field != site.field:
+        return [
+            f"{named} names the schema field {_json(field)}, but it sits under "
+            f"{_json(site.field)}; a schema literal names the field it sits under"
+        ]
+    allowed = pack.allowed_values(target, site.rtype, site.field)
+    if not allowed:
+        return [
+            f"{named} is grounded in the schema, but the pack lists no values for "
+            f"{site.rtype}.{site.field} (in its enums or its values)"
+        ]
+    if not any(va.same(value, option) for option in allowed):
+        return [
+            f"{named} is not one of the values {site.rtype}.{site.field} allows: {_json(allowed)}"
+        ]
+    return []
+
+
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def _seed_scalars(seed: Any) -> list:
+    """-> every scalar in the seed's `collections`, at any depth; [] when it has none.
+
+    Iterative rather than recursive, so a deeply nested seed cannot raise.
+    """
+    collections = seed.get("collections") if isinstance(seed, dict) else None
+    found: list = []
+    todo = [collections] if isinstance(collections, (dict, list)) else []
+    while todo:
+        node = todo.pop()
+        for child in node.values() if isinstance(node, dict) else node:
+            if isinstance(child, (dict, list)):
+                todo.append(child)
+            else:
+                found.append(child)
+    return found
+
+
+def _artifact_task_problems(task: dict, seed: Any, target: dict) -> list[tuple[str, str]]:
+    """-> (pointer, message) for check-refs' own rules on a task that the verifier accepted.
+
+    Three rules, which the verifier does not apply:
+
+    - a selector's `type` is an output type. The verifier accepts any artifact
+      type of the target, but a task selects records that the target writes;
+    - every literal is grounded (_grounding_problems);
+    - each value of the task's `vocabulary` is a value the seed holds: it is
+      equal by va.same to some scalar in the seed's collections, at any depth.
+      The verifier unwraps a grounded literal there (va.literal), so this
+      check compares the value that the verifier compares.
+
+    `seed` is UNSET when seed.json is missing or does not parse. A seed whose
+    `collections` is not an object is read as UNSET too. Then the seed literals
+    and the vocabulary are not checked, since layer 1 or check_readable reports
+    the seed, and each literal would otherwise get a second finding for it.
+    """
+    if not (isinstance(seed, dict) and isinstance(seed.get("collections"), dict)):
+        seed = UNSET
+    found: list[tuple[str, str]] = []
+    literals, selectors = _task_walk(task, target["main_type"])
+    outputs = pack.output_types(target)
+    for pointer, selector in selectors:
+        rtype = selector.get("type")
+        if rtype is not None and rtype not in outputs:
+            found.append(
+                (
+                    f"{pointer}/type",
+                    f"selector type {_json(rtype)} is an input type of the target pack; a task "
+                    "selects records that the target writes, so a selector's type is one of "
+                    f"its output types ({', '.join(sorted(outputs))})",
+                )
+            )
+    for site in literals:
+        found += [(site.pointer, problem) for problem in _grounding_problems(site, seed, target)]
+    if seed is UNSET:
+        return found
+    held = _seed_scalars(seed)
+    for rtype, fields in task.get("vocabulary", {}).items():
+        for field, values in fields.items():
+            for i, value in enumerate(values):
+                if not any(va.same(va.literal(value), scalar) for scalar in held):
+                    found.append(
+                        (
+                            _json_pointer(("vocabulary", rtype, field, i)),
+                            f"vocabulary value {_json(value)} for {rtype}.{field} does not "
+                            "occur in the seed; a vocabulary value names a value that the "
+                            "seed holds",
+                        )
+                    )
+    return found
+
+
+def _check_artifact_instance(
+    out: list[Finding], run: RunPaths, sid: str, target: dict | None
+) -> None:
+    """An artifact scenario's instance: its file set, its seed, its task, its references.
+
+    The file set is checked first and always: seed.json, task.json,
+    reference_a.json and reference_b.json, and no expected.json. Then the seed's
+    shape, also always: as for a tool instance, a missing seed is layer 1's
+    finding, and one that is not a JSON object is a finding on it. The rest
+    needs the run's target pack, so it is skipped when `target` is None:
+    check_world_model reports a run with no pack, and check_pack (or
+    check_readable) a run whose pack is not usable (pack_state). A file that is
+    not parseable JSON is check_readable's finding, and is skipped here; one
+    that cannot be read at all still raises, for cli.py's exit 2. One that
+    parses but nests too deep for the checks to walk is one finding on it.
+
+    A task that the verifier accepts is then held to check-refs' own rules
+    (_artifact_task_problems): its selectors' types, its grounded literals and
+    its vocabulary.
+    """
+    expected = run.expected(sid)
+    if expected.exists():
+        out.append(
+            Finding(
+                expected,
+                "refs",
+                "",
+                f"scenario {sid} is artifact-bound, so its instance holds task.json, "
+                "reference_a.json and reference_b.json beside its seed, not expected.json",
+            )
+        )
+    present = []
+    for path in _artifact_instance_files(run, sid):
+        if path.is_file():
+            present.append(path)
+        else:
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"scenario {sid} is artifact-bound, but its instance has no {path.name}; "
+                    "an artifact instance holds seed.json, task.json, reference_a.json and "
+                    "reference_b.json",
+                )
+            )
+    # A seed that is not an object gets the tool instance's finding, in its
+    # words, and with or without a usable pack: its shape is not a pack type.
+    # A `null` one is check_documents' finding (_null_documents).
+    seed_path = run.seed(sid)
+    seed = _read_file(seed_path)
+    if seed is not UNSET and seed is not None and not isinstance(seed, dict):
+        out.append(Finding(seed_path, "refs", "", f"{seed_path.name} is not a JSON object"))
+    if target is None:
+        return
+
+    if isinstance(seed, dict):
+
+        def report(pointer: str, message: str) -> None:
+            out.append(Finding(seed_path, "refs", pointer, message))
+
+        _check_artifact_seed_conformance(report, pack.input_records(target), seed)
+    for path in present:
+        payload = _read_file(path)
+        if payload is UNSET:
+            continue
+        # The verifier walks a selector's reached_by and a record's fields
+        # recursively, and so does _task_walk, so a file json.loads still reads
+        # (a list 3,000 deep, a reached_by 1,200 deep) can raise RecursionError.
+        # It is one finding on that file, and the rest of the run is checked.
+        try:
+            if path == run.artifact_task(sid):
+                found = _artifact_task_findings(path, payload, seed, target)
+            else:
+                found = _reference_findings(path, payload, target)
+        except RecursionError:
+            found = [Finding(path, "refs", "", pack.too_deep(path.name))]
+        out.extend(found)
+
+
+def _artifact_task_findings(path: Path, task: Any, seed: Any, target: dict) -> list[Finding]:
+    """-> the findings on an artifact instance's task.json: the verifier's, then check-refs'."""
+    problems = va.task_problems(task, target)
+    if problems:
+        # check-refs' own rules walk the task, so they wait for a task whose
+        # shape the verifier accepts.
+        return [Finding(path, "refs", "", p) for p in problems]
+    return [
+        Finding(path, "refs", pointer, message)
+        for pointer, message in _artifact_task_problems(task, seed, target)
+    ]
+
+
+def _reference_findings(path: Path, graph: Any, target: dict) -> list[Finding]:
+    """-> the findings on one reference: the verifier's, then the output-types rule."""
+    return [Finding(path, "refs", "", p) for p in va.graph_problems(graph, target)] + [
+        Finding(path, "refs", pointer, message)
+        for pointer, message in _input_type_records(graph, target)
+    ]
+
+
+def _read_file(path: Path) -> Any:
+    """-> the JSON at `path`, or UNSET when it is not a file or is not parseable JSON.
+
+    UNSET rather than _load's None, so a file that holds JSON `null` still goes
+    to the verifier, which refuses it by name. A path that is not a regular file
+    is not opened, since reading a directory would raise. A file that cannot be
+    read still raises, for cli.py's exit 2.
+    """
+    if not path.is_file():
+        return UNSET
+    try:
+        return read_json(path)
+    except ArtifactError:
+        return UNSET
 
 
 def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
@@ -5020,6 +6410,15 @@ def check_instances(run: RunPaths) -> list[Finding]:
         return []
     by_id = _scenarios_by_id(_load(run.scenarios))
     out: list[Finding] = []
+    # Each instance's kind comes from its scenario, before any of its files is
+    # read, so an artifact instance is never skipped for having no expected.json.
+    # The run's pack target is read only when some instance needs it.
+    kinds = {
+        sid: scenario_binding_kind(world, by_id[sid])
+        for sid in run.scenario_ids_with_instances()
+        if sid in by_id
+    }
+    target = run_pack_target(run) if "artifact" in kinds.values() else None
 
     # A directory name that is not a safe path segment cannot be a scenario id,
     # so no artifact under it can be read. That is a repairable defect in the
@@ -5091,6 +6490,43 @@ def check_instances(run: RunPaths) -> list[Finding]:
                     "or rejected after the fact) should have been instantiated",
                 )
             )
+
+        if kinds[sid] == "artifact":
+            _check_artifact_instance(out, run, sid, target)
+            continue
+        # A tool or system instance holds no artifact file. When the scenario's
+        # kind cannot be known (_kind_unknown: it mixes kinds, names a capability
+        # the world model does not declare, or names an artifact-bound capability
+        # next to an unbound one) the file set its instance should hold is not
+        # known either, and the defect is in 02-scenarios.json, which
+        # check_scenarios names. So that instance gets no file-set finding: one
+        # would blame a correct file, and no re-dispatch of instantiate could
+        # fix it.
+        if not _kind_unknown(world, scenario):
+            out.extend(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"scenario {sid} is not artifact-bound, so its instance holds seed.json and "
+                    f"expected.json; {path.name} belongs only in an artifact scenario's instance",
+                )
+                for path in _artifact_instance_files(run, sid)
+                if path.exists()
+            )
+        # Layer 1 lists expected.json only for an instance without task.json, so
+        # it has not checked this one, and the tool checks below index it as
+        # though it had. So the tool checks below skip this instance until the
+        # stray file is removed: check_instances gives it only its stray-file
+        # findings, beside the status finding above when its status is wrong,
+        # and check_readable still parses its expected.json. An instance whose
+        # kind cannot be known and that holds a task.json is skipped here too,
+        # with no finding: it is an artifact instance whose scenario
+        # check_scenarios reports. One with no task.json gets the tool checks,
+        # as every instance did before binding kinds: a tool run's scenario
+        # that names an undeclared capability got them too.
+        if run.artifact_task(sid).is_file():
+            continue
 
         seed = _load(run.seed(sid))
         expected = _load(run.expected(sid))
@@ -5172,14 +6608,30 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     still in flight, is therefore *not* tolerated; the guard is `is_dir()`, not
     a count. That is deliberate: check-refs is dispatched after the fan-out
     completes, so a missing verdict at that point is real.
+
+    The count a verdict records is in its scenario's hop unit
+    (scenario_hop_unit): `minimum_rules_found` for a scenario whose capabilities
+    are all artifact-bound, `minimum_tool_calls_found` for every other one. A
+    verdict whose count is in the other unit is one finding at that count, and
+    the count is not compared with the hop depth, because it does not count this
+    scenario's hops. The world model decides the unit, so the unit cannot be
+    known when no world model can be read, when the scenario is not in
+    02-scenarios.json, when it names a capability the world model does not
+    declare, when it names capabilities of two binding kinds, or when it names
+    an artifact-bound capability next to one with no binding (_known_hop_unit).
+    Then this check is skipped, since a guessed unit blamed
+    every good verdict in the other one, and the count is compared with the hop
+    depth in its own unit. A tool verdict is therefore checked as it was before
+    units existed.
     """
     if not run.verdicts_dir.is_dir():
         return []
     # Read through _scenarios_by_id: a malformed 02-scenarios.json is that
     # document's own finding, never a reason for this checker to raise.
-    hop_depths = {
-        sid: s.get("hop_depth") for sid, s in _scenarios_by_id(_load(run.scenarios)).items()
-    }
+    by_id = _scenarios_by_id(_load(run.scenarios))
+    world = _load(run.world_model)
+    if not isinstance(world, dict):
+        world = None
     instantiated = run.scenario_ids_with_instances()
     out: list[Finding] = []
 
@@ -5217,8 +6669,22 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     "verdict is accept but the answer is reported as not uniquely determined; "
                     "those cannot both be true",
                 )
-        claimed = hop_depths.get(sid)
-        found = verdict.get("minimum_tool_calls_found")
+        scenario = by_id.get(sid, {})
+        has = minimum_found_unit(verdict)
+        unit = _known_hop_unit(world, by_id.get(sid))
+        if unit is None:
+            unit = has or "tool_calls"
+        elif has is not None and has != unit:
+            report(
+                f"/{MINIMUM_FOUND_FIELDS[has]}",
+                f"the hop depth of scenario {sid} counts {unit} ({_HOP_UNIT_REASONS[unit]}), so "
+                f"its verdict records {MINIMUM_FOUND_FIELDS[unit]}, not "
+                f"{MINIMUM_FOUND_FIELDS[has]}",
+            )
+            continue
+        field = MINIMUM_FOUND_FIELDS[unit]
+        claimed = scenario.get("hop_depth")
+        found = minimum_found(verdict)
         flags = verdict.get("flags", [])
         # `"x" not in None` raises TypeError, so a non-list flags is reported
         # and then read as empty -- which still lets the required-flag findings
@@ -5226,6 +6692,8 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
         if not isinstance(flags, list):
             report("/flags", f"flags is {flags!r}, not a list")
             flags = []
+        # "call(s)" for a tool scenario is the text these findings have always had.
+        hops = "rule(s)" if unit == "rules" else "call(s)"
         if isinstance(claimed, int) and isinstance(found, int):
             # Both directions since the unrecordable understatement was closed, and
             # each is required rather than merely permitted for the same reason: both
@@ -5243,14 +6711,14 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
             # limitations.md).
             if found < claimed and "difficulty_overstated" not in flags:
                 report(
-                    "/minimum_tool_calls_found",
-                    f"adversary solved this in {found} call(s) but the scenario claims hop_depth "
+                    f"/{field}",
+                    f"adversary solved this in {found} {hops} but the scenario claims hop_depth "
                     f"{claimed}; the difficulty_overstated flag is required",
                 )
             if found > claimed and "difficulty_understated" not in flags:
                 report(
-                    "/minimum_tool_calls_found",
-                    f"adversary needed {found} call(s) but the scenario claims hop_depth "
+                    f"/{field}",
+                    f"adversary needed {found} {hops} but the scenario claims hop_depth "
                     f"{claimed}; the difficulty_understated flag is required",
                 )
 
@@ -5597,6 +7065,7 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_triage(run))
     findings.extend(check_manifest(run))
     findings.extend(check_inputs(run))
+    findings.extend(check_pack(run))
     findings.extend(check_admitted_inputs(run))
     findings.extend(check_limits(run))
     findings.extend(check_subjects(run))

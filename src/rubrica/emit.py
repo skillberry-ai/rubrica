@@ -34,7 +34,13 @@ from rubrica.artifacts import read_json_or_none, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import binding_is_drivable, service_tool_names
+from rubrica.refs import (
+    MINIMUM_FOUND_FIELDS,
+    binding_is_drivable,
+    binding_kind,
+    minimum_found_unit,
+    service_tool_names,
+)
 from rubrica.suite.verify import CONTRACT, DATA_KINDS, DEFAULT_WEIGHTS, TRAJECTORY_KINDS
 
 # Harbor task metadata. Pinned rather than discovered: a suite emitted against
@@ -96,9 +102,37 @@ def bindings(world: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
     Absence is the caller's problem to report, not this function's to paper
     over: a guessed binding is a wrong tool name in the scoring path.
+
+    Tool bindings only, and only a binding that is not empty: the
+    `if cap.get("binding") and binding_kind(cap) == "tool"` clause below. An
+    artifact or a system binding has no `tool`, so call_spec could not read one;
+    to_contract reports a capability of another kind by its kind
+    (`_other_kinds`). The truthiness test comes first because binding_kind reads
+    a binding with no `kind` as a tool binding, `{}` included, and `{}` has no
+    `tool` either; to_contract reports it as declaring no binding.
     """
     return {
-        cap["id"]: cap["binding"] for cap in world.get("capabilities", []) if cap.get("binding")
+        cap["id"]: cap["binding"]
+        for cap in world.get("capabilities", [])
+        if cap.get("binding") and binding_kind(cap) == "tool"
+    }
+
+
+# How a finding names a binding kind emit cannot drive: binding_kind's values
+# other than "tool".
+_KIND_WORDS = {
+    "artifact": "bound to an artifact type",
+    "system": "bound to a system",
+}
+
+
+def _other_kinds(world: dict[str, Any]) -> dict[str, str]:
+    """Capability id -> its binding kind, for each capability bound to a kind
+    other than a tool: the capabilities `bindings` leaves out on purpose."""
+    return {
+        cap["id"]: kind
+        for cap in world.get("capabilities", [])
+        if (kind := binding_kind(cap)) in _KIND_WORDS
     }
 
 
@@ -130,9 +164,29 @@ def to_contract(
     the verifier checks something it cannot.
     """
     bound = bindings(world)
+    other_kinds = _other_kinds(world)
     problems: list[tuple[str, str]] = []
 
     def unbound(pointer: str, capability_id: str) -> None:
+        # A capability bound to an artifact type or a system is not unbound, and
+        # telling the user to add binding.tool would replace a binding of the
+        # right kind. emit_run refuses a scenario whose capability_refs name an
+        # artifact-bound capability, but an oracle can still name one, or a
+        # system-bound one, that its scenario does not list: check-refs lets
+        # tool_not_called name any declared capability. Every trajectory assertion
+        # and every trajectory operation whose capability has no tool binding
+        # comes here, whatever its kind, so none of them reaches call_spec.
+        kind = other_kinds.get(capability_id)
+        if kind is not None:
+            problems.append(
+                (
+                    pointer,
+                    f"capability {capability_id!r} is {_KIND_WORDS[kind]}, not to a tool, so it "
+                    "cannot be turned into a tool call: emit drives only tool bindings; name a "
+                    "tool-bound capability here, or drop this entry",
+                )
+            )
+            return
         problems.append(
             (
                 pointer,
@@ -143,7 +197,9 @@ def to_contract(
 
     # The same rule the coverage denominator uses (refs.binding_is_drivable), not a
     # second copy, so emit can never ship a test for a cell the denominator already
-    # excluded. It is a backstop: a scenario can claim an undrivable capability next
+    # excluded. No `output_types`: this is a question about tool names, and only a
+    # tool binding reaches here, because `bound` holds nothing else. It is a
+    # backstop: a scenario can claim an undrivable capability next
     # to a drivable one, or a gate-1 hand edit can let one through, and a test whose
     # tool_called or trajectory names a route like `GET /x` is one no agent can pass
     # (verify.py's call_matches compares tool names exactly). With no `services` key
@@ -274,6 +330,10 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
         f"{ref['capability_id']}/{ref['outcome_class_id']}"
         for ref in scenario.get("capability_refs", [])
     ]
+    # The count the verdict has, named by its own field, as review names it. emit
+    # refuses a run with an artifact test before it reads any verdict, so this is
+    # the tool count on every package emit writes today.
+    found_field = MINIMUM_FOUND_FIELDS[minimum_found_unit(verdict) or "tool_calls"]
     lines = [
         "# Provenance",
         "",
@@ -294,7 +354,7 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
         f"- **Verdict:** {verdict.get('verdict')}",
         f"- **Uniquely determined:** {verdict.get('uniquely_determined')}",
         f"- **Derivable without guessing:** {verdict.get('derivable_without_guessing')}",
-        f"- **`minimum_tool_calls_found`:** {verdict.get('minimum_tool_calls_found')} "
+        f"- **`{found_field}`:** {verdict.get(found_field)} "
         f"(against a declared hop depth of {scenario['hop_depth']})",
         f"- **Notes:** {verdict.get('notes', '')}",
     ]
@@ -341,6 +401,51 @@ def _unreadable_instance(run: RunPaths, sid: str, seed: Any | None, expected: An
     return f"instance {sid} " + " and ".join(clauses)
 
 
+def _refuse_artifact_tests(run: RunPaths, world: dict[str, Any], scenarios: Any) -> None:
+    """Raise UsageError if an active scenario names an artifact-bound capability.
+
+    emit writes tool tests only: an artifact instance has no expected.json, and
+    call_spec reads binding["tool"], which an artifact binding does not have. No
+    stage can repair that, so it is exit 2, as a setup problem is, and not a
+    per-instance finding (exit 1), which the orchestrator re-dispatches a stage
+    for. Any artifact-bound capability is enough, so a scenario that mixes kinds
+    (check-refs' finding) is refused too, rather than half translated. Every
+    active scenario in 02-scenarios.json counts, in its order there, whether or
+    not its instance exists yet. The one line names each with the first
+    artifact-bound capability it names.
+    """
+    artifact_bound = {
+        cap["id"]
+        for cap in world.get("capabilities", [])
+        if isinstance(cap, dict)
+        and isinstance(cap.get("id"), str)
+        and binding_kind(cap) == "artifact"
+    }
+    named: list[str] = []
+    for scenario in scenarios:
+        if not isinstance(scenario, dict) or scenario.get("status") != "active":
+            continue
+        refs = scenario.get("capability_refs", [])
+        artifact_cap = next(
+            (
+                ref["capability_id"]
+                for ref in (refs if isinstance(refs, list) else [])
+                if isinstance(ref, dict)
+                and isinstance(ref.get("capability_id"), str)
+                and ref["capability_id"] in artifact_bound
+            ),
+            None,
+        )
+        if artifact_cap is not None:
+            named.append(f"{scenario.get('id')} ({artifact_cap})")
+    if named:
+        raise UsageError(
+            f"{run.scenarios} names an artifact-bound capability in active scenario(s) "
+            f"{', '.join(named)}; emit does not write artifact tests yet, and no re-dispatch "
+            "fixes this. Nothing in 06-suite was changed"
+        )
+
+
 def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     """Write a Harbor package for every accepted instance, and prune the rest.
 
@@ -371,6 +476,13 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     so repairing the oracle and re-emitting restores the package byte for byte:
     the cost is bounded to one re-run, which is the right trade against shipping
     a test that looks accepted and is not.
+
+    A run with an artifact test -- an active scenario that names an
+    artifact-bound capability -- is refused with a UsageError (exit 2) as soon as
+    the world model and the scenario list are read, and before anything else is
+    read or written: emit writes tool tests only, the artifact emitter is not
+    built yet, and no re-dispatch of a stage can change that. An exit-1 finding
+    would tell the orchestrator that one re-dispatch can repair it.
     """
     world = _load(run.world_model)
     if world is None:
@@ -383,6 +495,7 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     if scenarios_doc is None:
         return [], [Finding(run.root, "emit", "", "no scenario list: emit needs 02-scenarios.json")]
     by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
+    _refuse_artifact_tests(run, world, scenarios_doc.get("scenarios", []))
     # Before the loop below deletes or writes anything: a bad template folder is
     # a setup error (exit 2), and it must leave 06-suite exactly as it was.
     templates = _read_templates()

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from datetime import UTC, datetime
@@ -32,6 +33,13 @@ from rubrica.digest import is_message_list
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.manifest import is_encodable, utc_stamp
+from rubrica.pack import (
+    OPTIONAL_FILES,
+    PACK_FILES,
+    PackError,
+    read_pack_file,
+    read_pack_target,
+)
 from rubrica.paths import (
     RunPaths,
     is_safe_segment,
@@ -338,6 +346,7 @@ def register(
     max_scenarios: int,
     created: datetime,
     phase: dict | None = None,
+    pack: dict | None = None,
 ) -> None:
     """Write manifest.json from already-built input entries.
 
@@ -349,6 +358,10 @@ def register(
     candidate could have been deferred -- and omitted means the key is absent, not
     null, so a manifest from a run that declared no phase is indistinguishable from
     one written before the field existed.
+
+    `pack` is the run's pack field, as copy_pack returns it, or None. It works
+    as `phase` does: omitted means the key is absent, so a run without a pack
+    has the manifest it had before the field existed.
     """
     document = {
         "schema_version": "0.1",
@@ -361,7 +374,81 @@ def register(
     }
     if phase is not None:
         document["phase"] = phase
+    if pack is not None:
+        document["pack"] = pack
     write_json(run.manifest, document)
+
+
+def _pack_files(pack: Path) -> list[str]:
+    """-> the names of the pack files in the directory `pack`, or a PackError.
+
+    The names come in the order of PACK_FILES, then OPTIONAL_FILES. It refuses
+    a directory that holds any other entry, except __pycache__, a pack file that
+    is not a regular file, and a pack that pack.read_pack_target refuses. It
+    imports no module of the pack. Python writes __pycache__/ beside a module
+    that it imports, so a pack whose modules were imported may hold one, and
+    intake does not copy it. calibrate writes none, since it compiles each
+    module from the bytes it read.
+    """
+    known = PACK_FILES + OPTIONAL_FILES
+    try:
+        present = set(os.listdir(pack))
+    except OSError as exc:
+        raise PackError(f"target pack {pack} cannot be read: {exc.strerror or exc}") from exc
+    unknown = sorted(present - set(known) - {"__pycache__"})
+    if unknown:
+        raise PackError(
+            f"target pack {pack} holds {', '.join(unknown)}, which is not a pack file; "
+            f"a pack holds only {', '.join(known)}, and a __pycache__ that intake does not copy"
+        )
+    names = [name for name in known if name in present]
+    # A stat, which never opens the file, so a FIFO cannot block here. It
+    # refuses before anything is written; copy_pack's own read refuses a file
+    # that is swapped in after it.
+    for name in names:
+        if not (pack / name).is_file():
+            raise PackError(f"{pack / name} is not a regular file")
+    read_pack_target(pack)
+    return names
+
+
+def copy_pack(pack: Path, run: RunPaths) -> dict:
+    """Copy the target pack at `pack` into run.pack_dir, and return the manifest's pack field.
+
+    -> {"files": {name: sha256}}, one entry per file copied, hashed from the
+    copy. Only the pack's own files are copied: their bytes, and not their mode
+    or their times. The pack is checked first, and then every file is read
+    before 00-pack/ is made, so a PackError leaves no 00-pack/.
+
+    Each file is read with pack.read_pack_file, as calibrate reads a pack, so
+    no pack file is opened for a blocking read, and a file that is not a
+    regular file is a PackError that names it, even when it was swapped in
+    after the check. Measured with shutil.copyfile, which this replaces, on a
+    file swapped in after the check: a link to /dev/null was copied as an empty
+    file, with no error, and a FIFO or a directory raised shutil's own OSError,
+    not a PackError.
+    """
+    return _write_pack(_read_pack(pack), run)
+
+
+def _read_pack(pack: Path) -> dict[str, bytes]:
+    """-> {name: bytes} for each pack file at `pack`, checked, or a PackError.
+
+    The read half of copy_pack. intake() calls it before it mints the run, so
+    a pack file that cannot be read mints nothing.
+    """
+    pack = Path(pack)
+    return {name: read_pack_file(pack / name) for name in _pack_files(pack)}
+
+
+def _write_pack(contents: dict[str, bytes], run: RunPaths) -> dict:
+    """Write the bytes _read_pack read into run.pack_dir -> the manifest's pack field."""
+    run.pack_dir.mkdir()
+    files = {}
+    for name, data in contents.items():
+        (run.pack_dir / name).write_bytes(data)
+        files[name] = sha256_of(run.pack_dir / name)
+    return {"files": files}
 
 
 def _phase_for_manifest(triage: dict) -> dict | None:
@@ -689,6 +776,7 @@ def intake(
     max_rounds: int,
     max_scenarios: int,
     now: datetime | None = None,
+    pack: Path | None = None,
 ) -> RunPaths:
     """Create a run directory, register the inputs, and write the manifest.
 
@@ -699,6 +787,10 @@ def intake(
     theirs -- but every argument check below still runs *before* mint_run is
     called, exactly where it ran before the split: a bad --target-name or
     --max-rounds must mint nothing, not a run directory with no manifest.
+
+    `pack`, when given, is a target pack's directory. It is checked and read
+    before the run is minted too, and the bytes read are then written into the
+    run as 00-pack/.
     """
     if not inputs:
         raise UsageError("intake needs at least one input artifact")
@@ -745,6 +837,13 @@ def intake(
     collisions = stored_name_collisions(list(zip(ids, names, strict=True)))
     if collisions:
         raise UsageError("intake refused: " + "; ".join(_collision_message(*c) for c in collisions))
+    # The pack is the person's input too, so a refused one is a PackError (exit
+    # 2) that mints nothing. Its bytes are read here, before mint_run, and the
+    # copy below writes these bytes. So a file that changes after the check,
+    # for example one that becomes unreadable or stops being a regular file, is
+    # refused here as well. Read after mint_run, as it was, such a file left a
+    # run with 00-inputs/ filled and no manifest.
+    pack_contents = _read_pack(pack) if pack is not None else None
 
     run, stamp = mint_run(runs_dir, now=now)
     run.inputs_dir.mkdir(parents=True)
@@ -771,6 +870,7 @@ def intake(
         max_rounds=max_rounds,
         max_scenarios=max_scenarios,
         created=stamp,
+        pack=_write_pack(pack_contents, run) if pack_contents is not None else None,
     )
     return run
 
@@ -922,7 +1022,7 @@ def read_stage_record(path: Path, consequence: str) -> tuple[object, list[Findin
     ]
 
 
-def admit_from_triage(run: RunPaths) -> list[Finding]:
+def admit_from_triage(run: RunPaths, *, pack: Path | None = None) -> list[Finding]:
     """Register every admitted candidate and write the manifest.
 
     Returns findings and writes nothing when the triage record is internally
@@ -930,6 +1030,11 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
     re-dispatching triage. Only an unreadable or absent artifact is a
     UsageError, which cli.py maps to 2 -- the distinction the orchestrator
     branches on.
+
+    `pack`, when given, is a target pack's directory, copied into the run as
+    00-pack/ with the inputs. survey takes no pack, so admission is where a
+    triage run gets one. A refused pack is a PackError (exit 2), and the run is
+    left as it was.
     """
     if not run.triage.is_file():
         raise UsageError(
@@ -1183,6 +1288,19 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
             source = _source_path(candidate, Path(roots[candidate.get("root_index", 0)]))
             _refuse_changed_digest(candidate, sha256_of(source), f"file {source}")
 
+    # After the corpus checks, for the reason they come last: a catalogue defect
+    # that is a finding is reported as one. A 00-pack/ that is already in the
+    # run is refused here, before anything is written, because the cleanup below
+    # removes 00-pack/ and must remove only a copy that this call made.
+    if pack is not None:
+        pack = Path(pack)
+        _pack_files(pack)
+        if run.pack_dir.exists():
+            raise FileExistsError(
+                f"{run.pack_dir} already exists; intake --run copies the pack there "
+                "and does not replace a copy that it did not make"
+            )
+
     run.inputs_dir.mkdir(parents=True)
     try:
         entries = []
@@ -1219,6 +1337,7 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
             max_scenarios=registration["max_scenarios"],
             created=registration["created"],
             phase=_phase_for_manifest(triage),
+            pack=copy_pack(pack, run) if pack is not None else None,
         )
     except Exception:
         # A source file can vanish between survey and intake -- deleted,
@@ -1238,6 +1357,10 @@ def admit_from_triage(run: RunPaths) -> list[Finding]:
         # read-only run directory or a full disk would otherwise leave exactly
         # the populated-inputs-no-manifest state that strands the run.
         shutil.rmtree(run.inputs_dir, ignore_errors=True)
+        # The pack copy goes too, so the run is as it was. Only when this call
+        # was given a pack: the check above refused a 00-pack/ it did not make.
+        if pack is not None:
+            shutil.rmtree(run.pack_dir, ignore_errors=True)
         raise
 
     return []

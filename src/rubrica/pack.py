@@ -1,10 +1,20 @@
 """Load a target pack: the one directory of target-specific code that calibrate runs.
 
-A pack is `target.json` and three small Python modules. `parse_output.py`
+A pack is `target.json` and a few small Python modules. `parse_output.py`
 defines parse(files, seed), files to a record graph; `render_output.py` defines
-render(graph, seed), a record graph to files, and new_id(graph, record, seed);
-and `render_echo.py`, which is optional, defines echo(seed). `files` maps POSIX
-relative paths to text, and a parser never touches the disk.
+render(graph, seed), a record graph to files, and new_id(graph, record, seed).
+Two modules are optional: `render_echo.py` defines echo(seed), and
+`render_input.py` defines render_input(seed), a seed to the input files the
+target reads. `files` maps POSIX relative paths to text, and a parser never
+touches the disk.
+
+`target.json` is the verifier's target document, with keys the verifier does
+not read. An artifact type may have a `role`, `output` or `input`, and it is
+`output` when it has none. An output type is what the target writes, and it may
+carry `values`: allowed values for grounding only, which change no score. An
+input type is what a seed holds: its `records` name each seed collection and
+its fields. read_pack_target checks all of this and imports nothing, so a
+caller that only needs the target never runs pack code.
 
 A pack is code, and it is trusted the way this repository's own code is: a human
 reviews it before naming it, and load_pack executes it in-process with the
@@ -24,6 +34,7 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import stat
 import sys
@@ -36,7 +47,7 @@ from rubrica.errors import UsageError
 from rubrica.suite import verify_artifacts as va
 
 PACK_FILES = ("target.json", "parse_output.py", "render_output.py")
-OPTIONAL_FILES = ("render_echo.py",)
+OPTIONAL_FILES = ("render_echo.py", "render_input.py")
 
 # The functions each module must define, keyed by every module PACK_FILES and
 # OPTIONAL_FILES name. A module that imports but lacks one is refused at load,
@@ -46,7 +57,15 @@ FUNCTIONS = {
     "parse_output.py": ("parse",),
     "render_output.py": ("render", "new_id"),
     "render_echo.py": ("echo",),
+    "render_input.py": ("render_input",),
 }
+
+ROLES = ("output", "input")
+# The keys that describe a record the target writes. An input type carries none
+# of them: its records are in the seed, and no check reads these keys for a seed
+# record, so on an input type such a key would check nothing.
+OUTPUT_KEYS = ("required_fields", "enums", "vocabulary_fields", "list_fields", "values")
+RECORD_KEYS = ("required", "optional")
 
 
 class PackError(UsageError):
@@ -66,23 +85,30 @@ class Pack:
     render: Callable[[dict, dict], dict[str, str]]
     new_id: Callable[[dict, dict, dict], str]
     echo: Callable[[dict], dict] | None
+    render_input: Callable[[dict], dict[str, str]] | None
     single_valued_edges: frozenset[str]
+
+
+def read_pack_target(root: Path) -> dict:
+    """-> the target.json of the pack at `root`, checked, or a PackError naming the file.
+
+    It checks what load_pack checks before load_pack imports anything: the pack
+    has its required files, and its target passes this module's target_problems:
+    the verifier's target_problems, the single_valued_edges check and
+    target_extension_problems. It imports no module of the pack.
+    """
+    root = Path(root)
+    _list_pack(root)
+    return _read_target(root / "target.json")
 
 
 def load_pack(root: Path) -> Pack:
     """-> the pack at `root`, or a PackError naming the file that stopped it."""
     root = Path(root)
-    # Listed rather than probed file by file. Measured on Python 3.13 with the
-    # directory at mode 000: os.path.isfile() is False for each file in it, so a
-    # probe reports an unreadable pack as one missing all three files.
-    try:
-        present = set(os.listdir(root))
-    except OSError as exc:
-        raise PackError(f"target pack {root} cannot be read: {exc.strerror or exc}") from exc
-    missing = [name for name in PACK_FILES if name not in present]
-    if missing:
-        raise PackError(f"target pack {root} has no {', '.join(missing)}")
-    target = _read_target(root / "target.json")
+    target = read_pack_target(root)
+    # Listed again, for the optional modules: read_pack_target returns only the
+    # target, since that is all a caller that imports nothing needs.
+    present = _list_pack(root)
     found = {}
     for name, functions in FUNCTIONS.items():
         if name in present:
@@ -95,8 +121,24 @@ def load_pack(root: Path) -> Pack:
         render=found["render"],
         new_id=found["new_id"],
         echo=found.get("echo"),
+        render_input=found.get("render_input"),
         single_valued_edges=frozenset(target.get("single_valued_edges", [])),
     )
+
+
+def _list_pack(root: Path) -> set[str]:
+    """-> the names in the pack directory, or a PackError if it cannot be read or lacks a file."""
+    # Listed rather than probed file by file. Measured on Python 3.13 with the
+    # directory at mode 000: os.path.isfile() is False for each file in it, so a
+    # probe reports an unreadable pack as one missing all three files.
+    try:
+        present = set(os.listdir(root))
+    except OSError as exc:
+        raise PackError(f"target pack {root} cannot be read: {exc.strerror or exc}") from exc
+    missing = [name for name in PACK_FILES if name not in present]
+    if missing:
+        raise PackError(f"target pack {root} has no {', '.join(missing)}")
+    return present
 
 
 def _read_regular(path: Path) -> bytes:
@@ -126,16 +168,29 @@ def _read_regular(path: Path) -> bytes:
         os.close(fd)
 
 
+def read_pack_file(path: Path) -> bytes:
+    """-> the bytes of one pack file, read as load_pack reads it, or a PackError naming it.
+
+    For code that reads a pack's files and loads no pack: intake copies a
+    pack, and check-refs hashes and reads the run's copy, 00-pack/. Each reads
+    through here, so every reader refuses a file that is not a regular file the
+    same way, and none of them opens a pack file for a blocking read.
+    """
+    return _read_regular(Path(path))
+
+
 def _read_target(path: Path) -> dict:
-    """-> target.json, held to the verifier's target_problems and to single_valued_edges.
+    """-> target.json, held to target_problems, single_valued_edges and the pack's own keys.
 
     A target.json nested too deeply is a PackError too, whether json.loads
-    cannot read it or the verifier cannot walk it. Measured on Python 3.13
+    cannot read it or the checks cannot walk it. Measured on Python 3.13
     through `rubrica calibrate`, before either catch: a document nested
     100,000 deep made json.loads raise RecursionError, and a list nested
-    2,000 deep in an enum loaded but made target_problems raise it. Each got
-    out of load_pack, and the catch-all printed an [internal] line, exit 1,
-    where a pack that does not load is a 2.
+    2,000 deep in an enum loaded but made the verifier's target_problems raise
+    it. Each got out of load_pack, and the catch-all printed an [internal]
+    line, exit 1, where a pack that does not load is a 2. The first is caught
+    here, around json.loads. The second is the one too_deep problem that
+    target_problems gives, since it never raises.
     """
     data = _read_regular(path)
     try:
@@ -147,21 +202,202 @@ def _read_target(path: Path) -> dict:
         # json decoder raises it, not JSONDecodeError, for a document nested past its
         # limit, and it is no ValueError.
         raise PackError(f"{path} is not parseable JSON: {exc}") from exc
-    try:
-        problems = va.target_problems(target)
-    except RecursionError as exc:
-        # The verifier walks each enum's values to find a non-finite number, and
-        # json.loads reads a list nested deeper than that walk can go.
-        raise PackError(f"{path} is nested too deeply to check: {exc}") from exc
+    problems = target_problems(target)
     if problems:
         raise PackError(f"{path}: {'; '.join(problems)}")
+    return target
+
+
+def too_deep(name: str) -> str:
+    """-> the problem for a JSON file that parses but nests too deep for a check to walk."""
+    return f"{name} nests deeper than the checks can read"
+
+
+def target_problems(target: object) -> list[str]:
+    """-> the problems read_pack_target finds in a loaded target.json; [] when it has none.
+
+    It makes three checks, in this order, and gives the problems of the first
+    check that finds any: the verifier's target_problems, the single_valued_edges
+    check and target_extension_problems. The later checks read the target the
+    earlier ones accepted. It never raises, so check-refs can hold the run's copy
+    of a pack to the same checks that intake made.
+
+    A target that nests deeper than Python's recursion limit gets one problem,
+    too_deep("target.json"). json.loads reads a list 3,000 deep, but the
+    verifier walks `enums` recursively, so such a target raised RecursionError
+    out of check-refs, gate-brief, run-summary and intake. The verifier is not
+    changed: it must stay a file that imports nothing of rubrica's, and its own
+    main() already turns any exception into an exit 2.
+    """
+    try:
+        return _target_problems(target)
+    except RecursionError:
+        return [too_deep("target.json")]
+
+
+def _target_problems(target: object) -> list[str]:
+    problems = va.target_problems(target)
+    if problems:
+        return problems
     # The verifier ignores this key, since a target's keys are open, so nothing
     # downstream would notice a malformed one: a bare string would be iterated as
     # its characters and declare no real edge kind single-valued.
     single = target.get("single_valued_edges", [])
     if not (isinstance(single, list) and all(isinstance(kind, str) for kind in single)):
-        raise PackError(f"{path}: single_valued_edges is not a list of edge kinds")
-    return target
+        return ["single_valued_edges is not a list of edge kinds"]
+    return target_extension_problems(target)
+
+
+def target_extension_problems(target: dict) -> list[str]:
+    """-> the problems with the keys the pack adds to a target: role, records and values.
+
+    The verifier does not read these keys, since a target's keys are open, so
+    nothing else would notice a malformed one. Each problem names the artifact
+    type and the key. A type whose role is unknown gets that one problem, and
+    its other keys are not checked, since its role decides which keys it may
+    have.
+
+    It reads the target as target_problems accepted it. On a target that
+    target_problems refuses it does not raise: it skips what it cannot read.
+    """
+    if not isinstance(target, dict) or not isinstance(target.get("artifact_types"), dict):
+        return []
+    types = target["artifact_types"]
+    found = []
+    declared = {}  # seed collection -> the input type that declares it
+    for name, spec in types.items():
+        if not isinstance(spec, dict):
+            continue
+        role = _role(spec)
+        if role not in ROLES:
+            found.append(f"target artifact type {name!r}: role {role!r} is not 'output' or 'input'")
+        elif role == "input":
+            found += _input_type_problems(name, spec, declared)
+        else:
+            found += _output_type_problems(name, spec)
+    main_type = target.get("main_type")
+    if isinstance(main_type, str) and _role(types.get(main_type)) == "input":
+        found.append(
+            f"target main_type {main_type!r} is an input type, "
+            "and the main type must be an output type"
+        )
+    return found
+
+
+def _input_type_problems(name: str, spec: dict, declared: dict[str, str]) -> list[str]:
+    where = f"target artifact type {name!r}"
+    found = [
+        f"{where}: an input type may not have {key}, which only an output type takes"
+        for key in OUTPUT_KEYS
+        if key in spec
+    ]
+    records = spec.get("records")
+    if not (isinstance(records, dict) and records):
+        return [*found, f"{where}: records does not map each seed collection to its fields"]
+    for collection, fields in records.items():
+        at = f"{where}: records[{collection!r}]"
+        if collection in declared:
+            found.append(
+                f"{at}: input type {declared[collection]!r} declares that collection too, "
+                "and a collection belongs to one input type only"
+            )
+        else:
+            declared[collection] = name
+        if not isinstance(fields, dict):
+            found.append(f"{at} is not an object with required and optional")
+            continue
+        found += [
+            f"{at} has the key {key!r}, which is not 'required' or 'optional'"
+            for key in fields
+            if key not in RECORD_KEYS
+        ]
+        if not _strings(fields.get("required")):
+            found.append(f"{at}: required is not a list of field names")
+        if not _strings(fields.get("optional", [])):
+            found.append(f"{at}: optional is not a list of field names")
+    return found
+
+
+def _output_type_problems(name: str, spec: dict) -> list[str]:
+    where = f"target artifact type {name!r}"
+    found = []
+    if "records" in spec:
+        found.append(
+            f"{where}: an output type may not have records, which only an input type takes"
+        )
+    values = spec.get("values", {})
+    if not isinstance(values, dict):
+        return [*found, f"{where}: values does not map each field to its allowed values"]
+    enums = spec.get("enums", {})
+    for field, allowed in values.items():
+        at = f"{where}: values[{field!r}]"
+        if isinstance(enums, dict) and field in enums:
+            found.append(f"{at}: the field is in enums too, and a field may be in only one of them")
+        if not (isinstance(allowed, list) and allowed):
+            found.append(f"{at} is not a non-empty list")
+            continue
+        # Compared with va.same, as the grounding check will compare them: so
+        # true and 1 are two values, while 1 and 1.0 are one. NaN is refused, as
+        # the verifier refuses it in enums, since it equals nothing.
+        seen = []
+        for value in allowed:
+            if not _is_scalar(value):
+                found.append(
+                    f"{at} holds {value!r}, which is not a string, number, boolean or null"
+                )
+            elif isinstance(value, float) and not math.isfinite(value):
+                found.append(f"{at} holds {value!r}, a non-finite number, which cannot be compared")
+            elif any(va.same(value, other) for other in seen):
+                found.append(f"{at} holds {value!r} twice")
+            else:
+                seen.append(value)
+    return found
+
+
+def _role(spec: object) -> str | None:
+    """-> the role of an artifact type: its `role`, or "output" when it has none."""
+    return spec.get("role", "output") if isinstance(spec, dict) else None
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _is_scalar(value: object) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def output_types(target: dict) -> frozenset[str]:
+    """-> the names of the target's output types: role "output", or no role."""
+    return frozenset(
+        name for name, spec in target["artifact_types"].items() if _role(spec) == "output"
+    )
+
+
+def input_records(target: dict) -> dict[str, dict]:
+    """-> {seed collection: {"required": [...], "optional": [...]}}, over every input type.
+
+    `optional` is [] when the type gives none. The collections come in the
+    order of the types, then of each type's records.
+    """
+    found = {}
+    for spec in target["artifact_types"].values():
+        if _role(spec) == "input":
+            for collection, fields in spec["records"].items():
+                found[collection] = {
+                    "required": list(fields["required"]),
+                    "optional": list(fields.get("optional", [])),
+                }
+    return found
+
+
+def allowed_values(target: dict, rtype: str, field: str) -> list:
+    """-> the values type `rtype` allows for `field`: its enums, then its values, in that order.
+
+    [] when neither names the field, or when the target has no type `rtype`.
+    """
+    spec = target["artifact_types"].get(rtype, {})
+    return [*spec.get("enums", {}).get(field, []), *spec.get("values", {}).get(field, [])]
 
 
 def _import(path: Path) -> ModuleType:

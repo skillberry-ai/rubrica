@@ -35,7 +35,7 @@ docstring wrong.
 
 from __future__ import annotations
 
-from rubrica import summary
+from rubrica import brief, refs, summary
 from rubrica.paths import RunPaths, is_safe_segment
 from rubrica.summary import Malformed, Marker, esc
 
@@ -987,11 +987,18 @@ def _coverage(run: RunPaths):
                 num=("capabilities", "cells"),
             )
         )
+        # "the other two classes" is a tool-only run's table, which always has
+        # three rows. A table with an off-pack or a system row has more rows that
+        # are not drivable, so the count is not named then.
+        others = sum(1 for klass, _, _ in got.drivability if klass not in brief.DRIVABLE_CLASSES)
         parts.append(
             '<p class="note">Read from 01-world-model.json. Only the drivable cells '
-            "can be exercised by an agent; the other two classes are cells the suite "
-            "cannot reach.</p>"
+            f"can be exercised by an agent; the other {'two ' if others == 2 else ''}"
+            "classes are cells the suite cannot reach.</p>"
         )
+        if got.drivability_note:
+            note = got.drivability_note
+            parts.append(f'<p class="note">{esc(note[:1].upper() + note[1:])}.</p>')
     else:
         parts.append('<p class="absent">Drivability not computed: no readable world model.</p>')
     parts.append(f"<h3>Capability matrix ({esc(len(got.cells))} cells)</h3>")
@@ -1048,6 +1055,16 @@ def _coverage(run: RunPaths):
     return "\n".join(parts)
 
 
+def _counts_rules(rows) -> bool:
+    """Whether some scenario row counts rules rather than tool calls.
+
+    The scenario table's heading and the glossary's hop depth entry both ask
+    this, so the two cannot disagree. A Marker (no readable scenarios) counts
+    no rules.
+    """
+    return not isinstance(rows, Marker) and any(row.min_found_unit == "rules" for row in rows)
+
+
 def _scenarios(run: RunPaths):
     got = summary.scenarios(run)
     if isinstance(got, Marker):
@@ -1077,16 +1094,24 @@ def _scenarios(run: RunPaths):
         # is, and coverage is credited per hop depth. `<b>` on that one alone, for
         # the same reason -- the flag table already ranks them, and a row a reader
         # lands on from the flag should not read as its sibling's equal.
+        #
+        # A count of rules says so in the cell, and its title names the field it
+        # was read from. A count of tool calls renders as it always did, so a
+        # tool-only run's page does not change.
+        field = refs.MINIMUM_FOUND_FIELDS[row.min_found_unit]
+        unit = " rule(s)" if row.min_found_unit == "rules" else ""
         calls = _val(row.min_tool_calls)
+        if calls != _NOT_RECORDED:
+            calls += unit
         if row.difficulty_understated:
             calls = (
-                f'<span title="minimum_tool_calls_found &gt; hop_depth">'
-                f"{esc(row.min_tool_calls)} <b>(understated)</b></span>"
+                f'<span title="{field} &gt; hop_depth">'
+                f"{esc(row.min_tool_calls)}{unit} <b>(understated)</b></span>"
             )
         elif row.difficulty_overstated:
             calls = (
-                f'<span title="minimum_tool_calls_found &lt; hop_depth">'
-                f"{esc(row.min_tool_calls)} (overstated)</span>"
+                f'<span title="{field} &lt; hop_depth">'
+                f"{esc(row.min_tool_calls)}{unit} (overstated)</span>"
             )
         # Spec 3.5 asks for three hrefs per row -- `04-instances/<id>/`,
         # `05-verdicts/<id>.json` and `06-suite/<id>/` -- because the drill-in path
@@ -1124,6 +1149,9 @@ def _scenarios(run: RunPaths):
             f'<td class="mono">{package}</td>'
             "</tr>"
         )
+    # The column says rules too once any row counts rules, so a heading of tool
+    # calls never stands over a count of rules. A tool-only run keeps its heading.
+    found_heading = "min tool calls or rules" if _counts_rules(got) else "min tool calls"
     return "\n".join(
         [
             f"<p>{esc(len(got))} scenario(s) proposed.</p>",
@@ -1144,13 +1172,13 @@ def _scenarios(run: RunPaths):
                     "verdict",
                     "uniquely determined",
                     "derivable",
-                    "min tool calls",
+                    found_heading,
                     "instance",
                     "package",
                 ),
                 rows,
                 css_id="scn-table",
-                num=("min tool calls",),
+                num=(found_heading,),
             )
             + "</div>",
             '<p class="note">Hover a title for the fact the scenario turns on, and a '
@@ -1478,8 +1506,20 @@ _GLOSSARY = (
 )
 
 
-def _glossary() -> str:
-    body = "".join(f"<dt>{esc(term)}</dt><dd>{esc(text)}</dd>" for term, text in _GLOSSARY)
+# Added to the hop depth entry only when some scenario counts rules
+# (_counts_rules), so a tool-only run's glossary keeps the text it had.
+_HOP_DEPTH_RULES = (
+    " A scenario whose capabilities are all bound to artifact types counts rules "
+    "instead: how many rules a correct output must combine."
+)
+
+
+def _glossary(*, counts_rules: bool = False) -> str:
+    entries = [
+        (term, text + _HOP_DEPTH_RULES if counts_rules and term == "hop depth" else text)
+        for term, text in _GLOSSARY
+    ]
+    body = "".join(f"<dt>{esc(term)}</dt><dd>{esc(text)}</dd>" for term, text in entries)
     return f'<dl class="glossary">{body}</dl>'
 
 
@@ -1658,7 +1698,7 @@ def render(run: RunPaths) -> str:
         section("Decisions", _decisions(run)),
         section("Run record", _header(run)),
         section("Pipeline progress", _spine(run)),
-        section("Glossary", _glossary()),
+        section("Glossary", _glossary(counts_rules=_counts_rules(summary.scenarios(run)))),
         # Stated once, at the foot, because it is a property of the whole page and
         # of one flag: every link is relative to the run directory, which is
         # correct for the default destination and dead for every `-o` outside it --

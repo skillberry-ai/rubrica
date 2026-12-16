@@ -3,12 +3,18 @@
   "main_type": "item",
   "artifact_types": {
     "item": {
+      "role": "output",
       "required_fields": ["name", "kind"],
       "enums": {"kind": ["build", "study"]},
       "vocabulary_fields": ["area", "tags"],
-      "list_fields": ["tags"]
+      "list_fields": ["tags"],
+      "values": {"extra": [true, false]}
     },
-    "summary": {}
+    "summary": {"role": "output"},
+    "brief": {
+      "role": "input",
+      "records": {"run": {"required": ["title"]}, "areas": {"required": ["name"]}}
+    }
   },
   "acyclic_edges": ["needs"],
   "single_valued_edges": ["blocks"],

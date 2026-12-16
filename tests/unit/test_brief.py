@@ -20,6 +20,7 @@ from rubrica.paths import RunPaths, list_json
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import validate_artifact
 from tests.toy import build_toy_catalogue_and_triage, build_toy_run
+from tests.toy_artifact import build_toy_artifact_run
 from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
 
 CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
@@ -2118,6 +2119,85 @@ def test_gate_one_excluded_listing_survives_an_unreadable_claims_file(tmp_path):
         assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
     finally:
         target.chmod(0o644)
+
+
+def test_gate_one_banner_names_each_class_when_an_off_pack_or_system_capability_is_out(
+    tmp_path,
+):
+    """The tool-run banner says "0 of N capabilities declare binding.tool", or that
+    they are bound but not to a tool in services. Neither sentence is true of an
+    artifact binding to an input type or of a system binding, and each needs its
+    own action. So with either one present the banner names every class that is
+    out, with its count, by the class's own label."""
+    run = build_toy_artifact_run(tmp_path, upto="reconcile-seal")
+    world = read_json(run.world_model)
+    plan = world["capabilities"][0]
+    plan["binding"] = {"kind": "artifact", "artifact_types": ["brief"]}
+    world["capabilities"] += [
+        dict(plan, id="cap-system", binding={"kind": "system", "name": "POST /api/plans"}),
+        {key: value for key, value in plan.items() if key != "binding"} | {"id": "cap-none"},
+    ]
+    world["denominator"]["capability_cells"] = 0
+    write_json(run.world_model, world)
+
+    section = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER)
+    banner = [line for line in section.splitlines() if line.strip().startswith("***")]
+    assert banner[:4] == [
+        "  *** NOTHING IS DRIVABLE: 0 of 3 capabilities are drivable, by class: ***",
+        f"  ***   {brief.OFF_PACK}: 1 ***",
+        f"  ***   {brief.SYSTEM}: 1 ***",
+        f"  ***   {brief.UNBOUND}: 1 ***",
+    ]
+    for line in banner:
+        assert len(line) <= 100, line
+    assert "declare binding.tool" not in section
+    assert "declare no binding.tool" not in section
+    # The action for each new class, beside the general one.
+    assert "bind it only to output types of the run's target pack" in section
+    assert "A system binding is never drivable" in section
+    assert "point binding.tool at the exact name" not in section
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
+
+
+_ADD_A_TOOL = (
+    "  Acting on this means editing 01-world-model.json: add binding.tool and "
+    "binding.fixed_args to the capability, or accept the reduced surface and record "
+    "that as a decision (rubrica decide)."
+)
+
+
+def test_gate_one_asks_for_binding_tool_only_when_a_tool_class_is_out(tmp_path):
+    """Adding binding.tool cannot help an off-pack or a system capability: each
+    has a binding of its own kind, and its own action line. So with only those
+    out, the general line names the world model and the decision, and no tool
+    field. With an unbound capability beside them, the tool line is back,
+    word for word as a tool-only run prints it."""
+    run = build_toy_artifact_run(tmp_path, upto="reconcile-seal")
+    world = read_json(run.world_model)
+    plan = world["capabilities"][0]
+    plan["binding"] = {"kind": "artifact", "artifact_types": ["brief"]}
+    world["capabilities"].append(
+        dict(plan, id="cap-system", binding={"kind": "system", "name": "POST /api/plans"})
+    )
+    world["denominator"]["capability_cells"] = 0
+    write_json(run.world_model, world)
+
+    section = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER).splitlines()
+    assert _ADD_A_TOOL not in section
+    assert not [line for line in section if "add binding.tool" in line]
+    assert (
+        "  Acting on this means editing 01-world-model.json, or accepting the reduced "
+        "surface and recording that as a decision (rubrica decide)."
+    ) in section
+    assert [line for line in section if "bind it only to output types" in line]
+    assert [line for line in section if "A system binding is never drivable" in line]
+
+    world["capabilities"].append(
+        {key: value for key, value in plan.items() if key != "binding"} | {"id": "cap-none"}
+    )
+    write_json(run.world_model, world)
+    section = _section(brief.gate_brief(run, 1), brief.EXCLUDED_HEADER).splitlines()
+    assert _ADD_A_TOOL in section
 
 
 def test_gate_1_points_at_the_target_brief(tmp_path):

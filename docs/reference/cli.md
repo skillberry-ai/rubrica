@@ -132,8 +132,29 @@ A `--target-name` or `--target-interface` that is not valid UTF-8 is refused
 at exit 2, naming the flag, before the run is minted, so nothing is left on disk.
 
 `--run PATH` path: mints the manifest from the catalogue and triage record at
-that run instead — the five flags above are illegal alongside it, since the
+that run instead. `--runs-dir`, `--target-name`, `--target-interface`,
+`--max-rounds` and `--max-scenarios` are illegal alongside it, since the
 catalogue already carries their equivalents.
+
+`--pack DIR` works on both paths. It names a target pack
+([`artifacts.md`](artifacts.md#the-target-pack)), and intake copies the pack's
+files into the run as `00-pack/` and records the sha256 of each in the
+manifest's `pack` field. `survey` takes no pack, so on the triage path the pack
+comes at admission, with `intake --run`. Intake checks the pack before it
+writes anything, and it imports none of the pack's modules. It makes the checks
+`calibrate` makes before it imports a pack, and one more: the directory holds
+only pack files and, at most, a `__pycache__`, which is not copied. A pack that
+fails a check is exit 2, naming the file at fault: a required file that is
+missing, a pack file that is not a regular file (a FIFO, a directory, or a
+device), a `target.json` that is not JSON or that a check refuses (one that
+nests too deep for the checks to walk included), or an entry that is not a pack
+file. On `--input` nothing is minted; on `--run` the run is
+left as it was. A run that already holds a `00-pack/` is exit 2 on
+`--run --pack` too, and the directory is left alone. Intake reads each pack file
+as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
+no process writes to cannot hang the command. A file that stops being a regular
+file after the check is refused too, by the copy's own read. On `--input` that
+read comes before the run is minted, so then too nothing is minted.
 
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
@@ -256,6 +277,26 @@ Layer 2: cross-artifact references, seed conformance, reachability, and
 invariant evaluation over the whole run so far.
 
 Required: `--run RUN`. Exits 0 clean, or 1 with findings.
+
+A file in the run's `00-pack/` that cannot be read, or that is not a regular
+file (a FIFO, a directory, or a device), is exit 2, naming the file. That holds
+for `target.json` and for each file the manifest's `pack` field records; any
+other entry there is named in a finding and never read. It is exit 2 and not a
+finding, as for any file of the run that cannot be read: no re-dispatch makes
+it readable. A file there that is missing, or edited since intake, is a
+finding, exit 1. check-refs refuses such a file before it reads it, so a FIFO
+that no process writes to cannot hang the command. A malformed `pack` field in
+the manifest is one finding against `manifest.json` for each defect. When the
+run's pack is not usable (a malformed field, a `00-pack/` that is not what the
+field records or that no field records, or a `target.json` that does not parse
+or fails a check), check-refs compares nothing with the pack's types, so the
+manifest or `00-pack/` is the only file it names for that defect: never the
+world model, the coverage file or an instance.
+
+A `00-pack/target.json`, `task.json` or `reference_*.json` that parses but nests
+too deep for the checks to walk is one finding on that file (`<name> nests
+deeper than the checks can read`), never an exception. `gate-brief` and
+`run-summary` read that `target.json` too, and still exit 0 on such a run.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -578,7 +619,12 @@ direction of that comparison sees anything. The seal is the only place a duplica
 outcomes record is ever caught.
 
 Exits 0 clean, 1 with one finding per line on stdout, or 2 if the run directory
-itself cannot be read. A missing **singleton** partial is a repairable stage defect
+itself cannot be read. It is exit 2 too, and writes nothing, when the run's
+target pack is not usable (the cases `check-refs` lists under the manifest's
+`pack` field) and a capability is artifact-bound: the seal cannot count that
+capability's cells, and a count of 0 would be wrong once the pack is repaired.
+The one line on stderr names `00-pack/` and says that `rubrica check-refs`
+names why. A missing **singleton** partial is a repairable stage defect
 and so is a 1, naming that partial; several missing ones are listed with the
 earliest pass first, the one a repair should start from. An absent
 `01-contradictions/` directory is *not* reported here — it assembles to an empty
@@ -625,14 +671,17 @@ accounted for. Rounds are numbered from 1, so `--round 0` is a usage error.
 Reads `01-world-model.json` for the worklist on round 1 — every **drivable**
 capability × outcome-class cell and every goal, because round 1 has no coverage
 report and that is the normal shape rather than a missing file. Drivable, not
-declared: a capability with no `binding.tool` cannot be closed by proposing at
-all, since `emit.call_spec` has no tool name to build the call from, so offering
-the cell spends a round on a scenario `emit` will drop. When the world model
-carries a `services` list (even `[]`), a `binding.tool` must also be exactly the
-name of a tool in `services[].tools[]` — no prefix or case folding — or the cell
-is undrivable too: a binding to an HTTP route or a function is a call no agent can
-make. A world model with no `services` key keeps the older any-`binding.tool`
-rule. Goals are not filtered,
+declared, and the rule depends on the binding's kind. A capability with no
+binding, or a tool binding with no `binding.tool`, cannot be closed by proposing
+at all, since `emit.call_spec` has no tool name to build the call from, so
+offering the cell spends a round on a scenario `emit` will drop. When the world
+model carries a `services` list (even `[]`), a `binding.tool` must also be
+exactly the name of a tool in `services[].tools[]` — no prefix or case folding —
+or the cell is undrivable too: a binding to an HTTP route or a function is a
+call no agent can make. A world model with no `services` key keeps the older
+any-`binding.tool` rule. An artifact binding is drivable when every type it
+names is an output type of the run's target pack. A system binding never is.
+Goals are not filtered,
 so a world model with no binding anywhere still has a worklist for as long as it
 declares a goal.
 
@@ -665,7 +714,11 @@ finding there would send the orchestrator to repair a propose member that has
 nothing wrong with it and no batch to read. It reports no findings at all, so it
 never exits 1: an unreadable or malformed `01-world-model.json`, `manifest.json`,
 `02-scenarios.json` or `03-coverage/latest.json`, and a budget below one scenario,
-are all exit 2. A hole whose `ref` or `reason` is missing, or is not a non-empty
+are all exit 2. So is a run whose target pack is not usable when a capability is
+artifact-bound, on either round: whether that capability's cells are drivable
+cannot be told, and leaving them out would shrink the worklist in silence. The
+one line on stderr names `00-pack/` and says that `rubrica check-refs` names
+why, and nothing is written. A hole whose `ref` or `reason` is missing, or is not a non-empty
 string, is refused rather than skipped — the empty string is refused too, and it
 *is* a string — because a skipped hole shrinks the worklist in
 silence — and a worklist that empties that way is indistinguishable from the
@@ -748,18 +801,26 @@ copied through untouched: each hole's `reason` and `justification`, and the
 a second composition, so the two cannot drift.
 
 The hole list is the one place this command adds to what score wrote. The
-capability matrix scores the **drivable** cells only — those whose capability
+capability matrix scores the **drivable** cells only, by the rule for each
+binding kind (`refs.binding_is_drivable`). A tool binding is drivable when it
 declares a `binding.tool`, and, when the world model carries `services`, one that
-names a tool there exactly — so for every other declared cell this command writes
-a computed `unreachable` hole. Its justification says either that the capability
-declares no `binding.tool` and `emit` cannot turn it into a tool call, or that the
-binding names something that is not a tool in `services` (an HTTP route or a
-function, for example). Matrix plus holes therefore still account for
-every cell the world model declares, which is what keeps a narrowed denominator a
-denominator rather than a silent cap. It is computed rather than asked of the
-prompt because binding absence is a fact on disk and not a judgment, and a hole
-score wrote for the same cell wins: `rb-score` may prefer `out_of_scope` there,
-and the copied-through rule above outranks the injection.
+names a tool there exactly. An artifact binding is drivable when every type it
+names is an output type of the run's target pack, `00-pack/target.json`; a run
+with no pack has none, and a run whose pack is not usable is refused (below). A
+system binding is never drivable. For every
+other declared cell this command writes a computed `unreachable` hole. Its
+justification gives the cause. Either the capability declares no
+`binding.tool` and `emit` cannot turn it into a tool call, or the binding names
+something that is not a tool in `services` (an HTTP route or a function, for
+example). For the other kinds, either the binding names artifact types that the
+target pack does not write as output, or it is a system binding, which the agent
+cannot call. A tool-only run gets the tool texts only, as before. Matrix plus
+holes therefore still account for every cell the world model declares, which is
+what keeps a narrowed denominator a denominator rather than a silent cap. It
+is computed rather than asked of the prompt because binding absence is a fact on
+disk and not a judgment, and a hole score wrote for the same cell wins:
+`rb-score` may prefer `out_of_scope` there, and the copied-through rule above
+outranks the injection.
 
 Required: `--run RUN` and `--round N`, on the same reasoning `propose-batches`
 gives for its own `--round`; rounds are numbered from 1 there too.
@@ -790,6 +851,12 @@ cases — including no `latest.json` — for the reason `propose-seal` writes no
 Those last three overlap `check-refs`' own coverage check deliberately: that check
 reports after the fact over any coverage document, including one this command
 never composed.
+
+A run whose target pack is not usable when a capability is artifact-bound is
+exit 2, and nothing is written: without the pack's output types the matrix would
+score no artifact cell and give each one an `unreachable` hole, which is wrong
+once the pack is repaired. The one line on stderr names `00-pack/` and says that
+`rubrica check-refs` names why.
 
 The verdict is copied, never computed here: `continue`, `converged`,
 `halted_no_progress` and `halted_round_cap` are `rb-score`'s ruling, and only the
@@ -1012,12 +1079,26 @@ input, read coverage per reconcile pass, the implied suite size and one block pe
 service at gate 1; the coverage matrix and the drivability counts at gate 2; the
 verdict tally at gate 3.
 
-Gate 2's **drivability** block splits the world model's capabilities three ways —
-drivable (bound to a tool an agent has), bound but not to an agent tool, and
-unbound — and gives each class in capabilities and in cells, so a reader approving
-the matrix sees how much of it an agent can actually drive rather than finding the
-skew in the emitted suite. It uses the same rule as gate 1's excluded-capability
-block and the coverage denominator, so the three cannot disagree. A world model
+Gate 2's **drivability** block splits the world model's capabilities into
+classes — drivable (bound to a tool an agent has), bound but not to an agent
+tool, and unbound — and gives each class in capabilities and in cells, so a
+reader approving the matrix sees how much of it an agent can actually drive
+rather than finding the skew in the emitted suite. Those classes always print,
+even at zero. The classes for the other binding kinds print only when a
+capability is in them: drivable (bound to a target-pack output type), bound to
+an artifact type that is not a target-pack output type, and system. So a
+tool-only run prints the same rows as before the other kinds existed. It uses
+the same rule as gate 1's excluded-capability block and the coverage
+denominator, so the three cannot disagree. When the run's target pack is not
+usable, no artifact-bound capability is in any class: gate 1's excluded block
+and gate 2's drivability block each print one line in their place ("the run's
+target pack is not usable (check-refs names why, against the manifest or
+00-pack/), so no artifact capability is counted"), and gate 1 gives no action on
+`01-world-model.json` for them. Gate 1's block then counts only the
+capabilities that are not artifact-bound, and says so. It prints no "NOTHING IS
+DRIVABLE" banner, even when none of those is drivable: whether the suite has
+capability coverage is not known until the pack is repaired. `run-summary` says
+the same under its drivability table. A world model
 that is missing, not JSON, or unreadable prints "not computed" in place of the
 numbers, and the brief still exits 0.
 
@@ -1091,10 +1172,13 @@ or carries no readable rows is named as such rather than omitted, and a run with
 no partial carrying an accounting at all says so instead.
 
 Gate 1 also lists **the capabilities the coverage denominator excludes** — every
-capability declaring no `binding.tool`, or (when the world model carries
-`services`) bound to a name that is not a tool there, with the cells it would have
-added, its `operation`, the inputs whose claims it rests on, and for a bound one
-the name it is bound to. Its timing is what makes it
+capability with no binding, or with a tool binding that has no `binding.tool`,
+every one (when the world model carries `services`) bound to a name that is not
+a tool there, every one bound to artifact types that are not all output types
+of the run's target pack, and every one with a system binding. Each comes with the cells it would have added, its
+`operation`, the inputs whose claims it rests on, and for a bound one what it is
+bound to: the tool name, the artifact types or the system binding's name. Its
+timing is what makes it
 matter, not uniqueness: the same exclusion surfaces twice more, and both are too
 late to act on. `score-seal` writes one `unreachable` hole per undrivable cell into
 the round's coverage document, which a reader meets at gate 2, and `emit` names a
@@ -1129,6 +1213,14 @@ is named, because a reader at this gate is the last person who can act on it: ad
 `binding.tool` and `binding.fixed_args`, or accept the reduced surface and record
 that decision; for a capability bound to a name that is not a tool in
 `services`, point `binding.tool` at the exact name of one, or correct `services`.
+For a capability bound to artifact types, bind it only to output types of the
+run's target pack (`00-pack/target.json`), or correct the pack. A system binding
+is never drivable, so bind the capability to an agent tool or to output types of
+the pack, or accept the reduced surface. The two tool fields are named only when
+an unbound capability, or one bound to a name that is not a tool in `services`,
+is excluded: when every excluded capability is bound to artifact types or to a
+system, the general line says only to edit the world model or record the
+decision.
 A world model in which *nothing* is drivable is called out
 separately and loudly, in a fenced banner, which says which of the two causes it
 is — "bound, but not to any tool in services" apart from "declares no
@@ -1137,7 +1229,12 @@ left to close, `propose-batches` prints the same `no closable holes` a genuinely
 converged round prints and exits 0, and gate 1 is the last place a human can tell
 those two apart. The banner states that condition rather than asserting the halt,
 because a goal hole is closable with no binding anywhere — an all-unbound world
-model with goals keeps proposing, against no capability surface at all.
+model with goals keeps proposing, against no capability surface at all. When
+some capability is bound to an artifact type that is not an output type, or has
+a system binding, the banner takes another form. It says that no capability is
+drivable, and gives one line for each class that holds a capability, with its
+count. A tool-only run never gets that form, so its banner is the same as
+before.
 
 Gate 1 closes with one block per **service a simulator would stand in for**: the
 grouping and the `grouping_evidence` cited for it, the service's tools, any
@@ -1249,7 +1346,9 @@ agents, the tasks the reference agent did not pass, and every task's rewards);
 the challenge tally and emitted packages; one line per scenario joined to its
 verdict and package; the coverage progression with both of `latest.json`'s
 matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
-same drivable / bound-but-not-to-an-agent-tool / unbound counts gate 2 shows, in
+same drivability counts gate 2 shows (drivable /
+bound-but-not-to-an-agent-tool / unbound, and a class for another binding kind
+when a capability is in it), in
 capabilities and cells, read from the world model ("not computed" when it cannot
 be read); world-model counts;
 claim utilisation; gaps; contradictions; the manifest's inputs; the objective
@@ -1525,19 +1624,33 @@ exit 1.
 A missing or unreadable suite template (`verify.py` or `test.sh` in the
 folder `RUBRICA_SUITE_DIR` names, or in the installed package data) is exit 2,
 and emit checks it before touching anything, so nothing in `06-suite/` changes.
+`emit` writes tool tests only, so a run in which an active scenario names an
+artifact-bound capability is exit 2 too. Its one line on stderr names
+`02-scenarios.json` and each such scenario, with the first artifact-bound
+capability it names ("emit does not write artifact tests yet, and no
+re-dispatch fixes this"). emit checks this right after it reads the world model
+and the scenario list, before it reads any instance file or a template, so
+nothing in `06-suite/` changes. It is not exit 1, because no stage can repair
+it until the artifact emitter exists.
 
 Each finding names the upstream artifact to change, and an instance with any
 finding gets no package. Against `04-instances/<sid>/expected.json`, a
-`tool_called` assertion or a trajectory operation is refused when its capability
-declares no binding (`declares no binding`), or — when the world model carries
-`services` — when its `binding.tool` is not exactly a `services[].tools[].name`
-(`bound to a tool the agent does not have`). The second uses the same rule as the
-coverage denominator, as a backstop for a scenario that claims such a capability
-anyway or a gate-1 hand edit that let one through: a test for an HTTP route or a
-function is one no agent can pass. A world model with no `services` key is not
-held to it, and a `tool_not_called` assertion is not either, since asserting the
-agent never calls a tool it does not have is trivially true rather than wrong.
-Both are exit `1`, a repairable stage defect.
+`tool_called` or `tool_not_called` assertion, or a trajectory operation, is
+refused when its capability declares no binding (`declares no binding`), or when
+it is bound to an artifact type or a system (`bound to an artifact type`, `bound
+to a system`), because emit drives only tool bindings. That holds when the
+scenario's `capability_refs` do not name the capability, too: `check-refs` lets
+a `tool_not_called` assertion name any declared capability. A `tool_called`
+assertion or a trajectory operation is also refused when the world model carries
+`services` and its `binding.tool` is not exactly a `services[].tools[].name`
+(`bound to a tool the agent does not have`). This last rule uses the coverage
+denominator's rule for a tool binding, as a backstop for a scenario that
+claims such a capability anyway or a gate-1 hand edit that let one through: a
+test for an HTTP route or a function is one no agent can pass. A world model
+with no `services` key is not held to it, and a `tool_not_called` assertion is
+not either, since asserting the agent never calls a tool it does not have is
+trivially true rather than wrong.
+Each is exit `1`, a repairable stage defect.
 
 ```bash
 rubrica emit --run runs/run-20260806-123005

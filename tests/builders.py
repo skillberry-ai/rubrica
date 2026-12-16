@@ -458,6 +458,20 @@ def minimal_verdict(**over: Any) -> dict[str, Any]:
     return payload
 
 
+def minimal_rules_verdict(**over: Any) -> dict[str, Any]:
+    """minimal_verdict as the adversary of an artifact scenario writes it.
+
+    It counts rules, so it has `minimum_rules_found` and no
+    `minimum_tool_calls_found`: the verdict schema allows exactly one of the two.
+    The count is minimal_verdict's 2.
+    """
+    payload = minimal_verdict()
+    del payload["minimum_tool_calls_found"]
+    payload["minimum_rules_found"] = 2
+    payload.update(over)
+    return payload
+
+
 def minimal_catalogue(**over: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "schema_version": "0.1",
@@ -887,6 +901,41 @@ def minimal_calibration(**over: Any) -> dict[str, Any]:
         ],
         "checks": [{"check": "wrong_r3 < 1.0", "ok": True, "detail": "0.800"}],
         "ok": True,
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_artifact_task(**over: Any) -> dict[str, Any]:
+    # One required count over the main type: a task the artifact verifier accepts
+    # against the toy pack's target, which has an `item` main type.
+    payload: dict[str, Any] = {
+        "contract": "rubrica-artifact/v1",
+        "task_id": "scn-plan",
+        "vocabulary": {},
+        "required": [{"id": "r1", "weight": 1.0, "kind": "count", "select": {}}],
+        "forbidden": [],
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_record_graph(**over: Any) -> dict[str, Any]:
+    # One item and no edge: a graph the artifact verifier accepts against the toy
+    # pack's target.
+    payload: dict[str, Any] = {
+        "contract": "rubrica-graph/v1",
+        "records": [
+            {
+                "type": "item",
+                "id": "i1",
+                "fields": {"name": "i1", "kind": "build", "extra": False},
+                "file": "out/i1.txt",
+            }
+        ],
+        "edges": [],
+        "problems": [],
+        "complete": True,
     }
     payload.update(over)
     return payload

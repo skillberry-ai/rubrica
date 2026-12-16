@@ -4,8 +4,11 @@ from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica.refs import UNSET, check_all, check_instances, check_verdicts, resolve_pointer
 from tests.builders import (
+    MINIMAL_INPUT_BYTES,
+    MINIMAL_INPUT_NAME,
     minimal_claims,
     minimal_expected,
+    minimal_manifest,
     minimal_scenarios,
     minimal_seed,
     minimal_verdict,
@@ -52,6 +55,60 @@ def test_unresolvable_pointers_return_unset(pointer):
 def test_pointer_without_a_leading_slash_raises():
     with pytest.raises(ValueError):
         resolve_pointer({"a": 1}, "a")
+
+
+# "²" is a digit to str.isdigit() and not to int(), and int() refuses a string
+# of more than 4300 digits, even one that is an RFC 6901 index. None of these
+# is an index resolve_pointer reads, so none of them resolves.
+_NOT_AN_INDEX = ["²", "1" * 4301, "0" * 4300 + "1"]
+
+
+@pytest.mark.parametrize("token", _NOT_AN_INDEX, ids=["superscript", "long", "long-zeros"])
+def test_an_index_int_cannot_read_does_not_resolve(token):
+    doc = {"collections": {"jobs": [{"job_id": 7}]}}
+    assert resolve_pointer(doc, f"/collections/jobs/{token}/job_id") is UNSET
+
+
+def test_a_canonical_index_resolves_and_a_leading_zero_does_not():
+    """resolve_pointer and the artifact path's seed walk share one rule, since
+    the seed walk calls resolve_pointer: "1" is the index 1, and "01" is no
+    RFC 6901 index at all."""
+    doc = {"collections": {"jobs": [{"job_id": 7}, {"job_id": 8}]}}
+    assert resolve_pointer(doc, "/collections/jobs/1/job_id") == 8
+    assert resolve_pointer(doc, "/collections/jobs/01/job_id") is UNSET
+    assert resolve_pointer(doc, "/collections/jobs/2") is UNSET
+
+
+@pytest.mark.parametrize("token", _NOT_AN_INDEX, ids=["superscript", "long", "long-zeros"])
+def test_a_seed_pointer_with_an_index_int_cannot_read_is_a_finding(tmp_path, capsys, token):
+    """A hand-edited expected.json passes layer 1, which checks only that the
+    pointer starts with "/". check-refs then gives a finding on the file, the
+    pointer does not resolve, and never an [internal] line."""
+    from rubrica.cli import main
+
+    expected = minimal_expected()
+    pointer = f"/collections/jobs/{token}/job_id"
+    expected["assertions"][0]["grounded_in"]["seed_pointer"] = pointer
+    run = _run(tmp_path, expected=expected)
+    assert [(f.artifact, f.pointer, f.message) for f in check_instances(run)] == [
+        (
+            run.expected("scn-001"),
+            "/assertions/0/grounded_in/seed_pointer",
+            f"{pointer} does not resolve in this scenario's seed",
+        )
+    ]
+    # A manifest and the input it names: check-refs refuses a folder that holds
+    # neither manifest.json nor 00-catalogue.json as "not a run" (exit 2).
+    write_json(run.manifest, minimal_manifest())
+    run.input_file(MINIMAL_INPUT_NAME).parent.mkdir(parents=True, exist_ok=True)
+    run.input_file(MINIMAL_INPUT_NAME).write_bytes(MINIMAL_INPUT_BYTES)
+    assert main(["check-refs", "--run", str(run.root)]) == 1
+    out = capsys.readouterr().out
+    assert "[internal]" not in out
+    assert (
+        f"[refs] {run.expected('scn-001')}#/assertions/0/grounded_in/seed_pointer: "
+        f"{pointer} does not resolve in this scenario's seed\n"
+    ) in out
 
 
 # -- seed conformance ---------------------------------------------------

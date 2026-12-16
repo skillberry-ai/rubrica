@@ -1747,19 +1747,20 @@ which is worth more than the line it costs.
 
 ### `binding` is tool-shaped, so real agent-level behaviour can be neither driven nor counted
 
-`capability.binding` is `{tool, fixed_args}`, and `binding.tool` is the predicate
-`refs.drivable_cells` keys the coverage denominator on — now held to
+A tool binding is `{tool, fixed_args}`, and `binding.tool` is the predicate
+`refs.drivable_cells` keys a tool binding's cells on — now held to
 the tool names in the world model's `services` whenever that key is present (see
 "The drivable rule narrowed to tools listed in `services`" below). Even without
 `services` it is **one notch tighter than `emit.bindings`, not identical to it**,
 and the difference is worth stating because the obvious reading is wrong:
-`emit.bindings` tests the binding *object*'s truthiness (the `if cap.get("binding")`
-clause of its comprehension) and drops the capability outright, while
+`emit.bindings` keeps a capability only when its binding *object* is not empty and
+is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
+clause of its comprehension) and drops every other capability outright, while
 `emit.call_spec` then reads `binding["tool"]` unguarded. Cited by function rather
-than by line, because line numbers here went stale once already. The two therefore disagree
-on exactly one shape — a binding present with no `tool` — and that shape crashes
-`call_spec`, so it belongs outside the denominator rather than inside the suite.
-Do not "align" them.
+than by line, because line numbers here went stale once already. For a tool binding
+the two therefore disagree on exactly one shape — a binding that is not empty and
+has no `tool` — and that shape crashes `call_spec`, so it belongs outside the
+denominator rather than inside the suite. Do not "align" them.
 
 For most undrivable capabilities that predicate is the right one: a
 `pyproject.toml` dependency declaration is not target behaviour at all, and a
@@ -1817,6 +1818,79 @@ wants its own design rather than a field added under a denominator fix. The
 narrowing is still the right move meanwhile, because the alternative is scoring
 against cells nothing can drive. What the narrowing must not do is imply those
 cells are junk, which is why they are written down here.
+
+**What has changed since, and what is still open.** A binding now has a `kind`
+(`refs.binding_kind`). Beside the tool binding, whose `kind` is `"tool"` or
+absent, there are two more. An artifact binding,
+`{"kind": "artifact", "artifact_types": [...]}`, is for a target whose output is
+files: the agent drives the capability by writing artifacts of those types. A
+system binding, `{"kind": "system", "name": ...}`, names an endpoint or a
+function the agent cannot call. An artifact binding whose types are all output
+types of the run's target pack is drivable, so its cells are now in the
+denominator, the worklist and the matrix; a system binding never is, and
+`score-seal` accounts for its cells as `unreachable` holes with a text of their
+own. "The drivable rule narrowed to tools listed in `services`" below has the
+rule and the consumers. What is still open:
+
+- **The emitter writes tool tests only.** `emit` refuses a run in which an
+  active scenario names an artifact-bound capability. It exits 2, with one line
+  on stderr that names `02-scenarios.json` and each such scenario ("emit does
+  not write artifact tests yet, and no re-dispatch fixes this"). It does so
+  right after it reads the world model and the scenario list, so it reads no
+  instance file and changes nothing in `06-suite/`. Exit 2 and not exit 1,
+  because exit 1 tells the orchestrator that one re-dispatch of a stage can
+  repair the run, and no stage can repair this. So an artifact run is scored
+  and gated, and ships no artifact test until the artifact emitter exists; it
+  is not built yet. A tool scenario's `expected.json` can still name a
+  capability bound to an artifact type or a system, in a `tool_called` or
+  `tool_not_called` assertion or a trajectory operation. Each such entry is one
+  finding on that file, which names the kind and says that emit drives only
+  tool bindings.
+- **Two skills name only some of the causes of exit 2.** `rb-emit`'s text
+  names one cause of emit's exit 2: "the run directory or an artifact could
+  not be read at all". `rb-orchestrate`'s exit-2 table names "a usage error,
+  or a run directory or artifact that could not be read at all", and says
+  that "the harness is misconfigured". Two refusals of an artifact run are
+  exit 2 too: `emit` refuses an artifact run, as the entry above says, and
+  `reconcile-seal`, `propose-batches` and `score-seal` refuse a run whose
+  target pack is not usable ("The drivable rule narrowed to tools listed in
+  `services`" below). Until the skill texts name these, the skills report them
+  as a harness problem. The flow is still right: `rb-emit` halts and does not
+  retry, `rb-orchestrate` halts with no repair attempt spent, and each
+  command's stderr line names the real cause. The skill texts change when the
+  stages learn to write an artifact run.
+- **A system binding is recorded, and nothing drives it.** It holds the name of
+  an endpoint or a function, as the claims name it, and nothing else. Its cells
+  are in no denominator and no worklist, `score-seal` gives each one an
+  `unreachable` hole, and no emitter writes a test for one. Nothing can yet
+  choose to test such a capability by calling the endpoint instead of through
+  the agent. That choice waits for an emitter that can drive an endpoint. Until
+  then, a system binding records why a capability is not drivable, and it does
+  nothing more.
+- **No skill writes an artifact run yet.** `rb-reconcile-capabilities` writes
+  tool bindings only. `rb-propose` counts hop depth in tool calls, and
+  `rb-instantiate` writes `seed.json` and `expected.json` only. One skill
+  mentions an artifact-bound capability, and only to limit one value to it:
+  `rb-reconcile-outcomes` says that `exempt` is for such a capability.
+  `rb-challenge` does not name `minimum_rules_found`: it reads the scenarios,
+  the seed and the expected file, and none of them says that a scenario is
+  artifact-bound, so it cannot tell when to write that field. So every artifact
+  binding, artifact scenario and artifact instance that the checks read today
+  was written by hand or by a script, as the toy artifact run in
+  `tests/toy_artifact.py` is. The code
+  stages count such a run, and `check-refs` checks it. The skill changes are
+  parked because each one needs a real dispatch of the changed skill, and the
+  record of that dispatch belongs in the skill's `exercise.md`.
+- **`rb-score`'s prose states the tool rule only.** Its Method and Invariant 1
+  describe `binding.tool` and `services`, and say nothing of artifact or system
+  bindings. No skill changes with this rule. On an artifact run `score-seal`
+  computes the matrix and the `unreachable` holes in code, so the counts do not
+  rest on that prose. But a score dispatch that follows it may give an uncovered
+  artifact cell an `unreachable` hole of its own, which `score-seal` copies
+  through as score's ruling, and the worklist then leaves that cell out.
+- **The conversational turn is not one of the three kinds.** The agent-level
+  behaviour this entry is about — what the agent says after a tool returns —
+  stays undrivable and parked for the reason above.
 
 **Not the same question as the magnitude, which has no entry of its own.** On
 the same run 10 of the 19 unbound capabilities cite `pyproject-toml` among their
@@ -2630,11 +2704,53 @@ in one place for that reason: `refs.drivable_cells`, through
 `refs.binding_is_drivable`, now also requires a capability's `binding.tool` to be
 exactly the name of one of `services[].tools[]` whenever the world model carries
 a `services` key. Every consumer goes through that function and none keeps its own
-copy — the sealed denominator (`reconcile.seal`, which now passes the services it
-folds in), `refs.check_world_model` and `refs.check_coverage`, the worklist
-(`rounds.closable_holes`), the capability matrix, `score-seal`'s injected
-`unreachable` holes, and gate 1's counts and excluded list. Sizing reads the sealed
-number. Three rulings, by the owner on 2026-11-23:
+copy:
+
+- the sealed denominator (`reconcile.seal`, which now passes the services it
+  folds in) and its recomputation (`refs.check_world_model`);
+- the matrix check (`refs.check_coverage`), and the two functions that tell a run
+  sealed under the older rule apart (`refs.narrowed_cells`,
+  `refs.sealed_before_narrowing`);
+- the worklist (`rounds.closable_holes`), the capability matrix
+  (`rounds.capability_matrix`) and `score-seal`'s injected `unreachable` holes
+  (`rounds.seal_score`);
+- gate 1's counts and excluded list (`brief._excluded_lines`, `brief._cell_counts`),
+  gate 2's drivability block and its "predates the rule" line
+  (`brief.drivability_lines`, `brief._predates_rule_lines`), and the run summary's
+  drivability table (`summary.coverage`), all three through
+  `brief.drivability_counts` and `brief._drivability_class`;
+- `emit.to_contract`'s backstop for a tool binding.
+
+Sizing reads the sealed number.
+
+**The rule has one branch per binding kind.** A tool binding (`kind` `"tool"` or
+absent) follows the rule this entry describes. An artifact binding is drivable when
+its `artifact_types` is not empty and every type in it is an output type of the
+run's target pack — a type with the role `output`, or with no role, in the run's
+copy `00-pack/target.json`. An input type, a type the pack does not have, or a run
+with no pack makes it not drivable; with a pack that is not usable,
+`reconcile-seal`, `propose-batches` and `score-seal` refuse (exit 2) rather than
+count it so. A system binding names an endpoint or a
+function the agent cannot call, so it is never drivable. The pack's output types
+come from `refs.run_output_types`. Each consumer above that holds a run calls it
+once and passes the result on as `output_types`; the ones that hold only a world
+model take `output_types` as a keyword whose default is empty. So a call that
+forgets it counts no artifact cell, with no error, and that is why each consumer
+has its own case in `tests/unit/test_drivable_artifacts.py`.
+
+Gate 1, gate 2 and the run summary print the three tool classes always, and each
+of `drivable (bound to a target-pack output type)`, `bound to an artifact type, but
+not to a target-pack output type` and `system (an endpoint or function the agent
+cannot call)` only when a capability is in it; each class is counted on its own,
+never as a difference. `score-seal`'s `unreachable` hole says that an off-pack
+capability is "bound to artifact types the target pack does not write as output",
+and that a system capability has "a system binding: an endpoint or function the
+agent cannot call". A tool-only run gives the same numbers and the same text as
+before, except the header of gate 1's excluded block, which now reads
+"Capabilities excluded from the denominator (not drivable)", since an artifact
+binding can be drivable too.
+
+Three rulings on the tool rule, by the owner on 2026-11-23:
 
 - **No `services` key keeps the older rule** — any `binding.tool` counts. The
   rule applies whenever the key is present, even as `[]`, since a present list is
@@ -2752,14 +2868,86 @@ a `source` at its top and a `role`, a `path`, an `id`, `references` and
 `derived_fields` on its artifact types, and closing the keys would refuse a
 correct pack.
 
-Both halves are parked until the world model carries artifact types and
-`check-refs` grounds an artifact task. The checks belong there, not in
-`verify_artifacts.py`: the verifier sees only its three inputs and must never
-import rubrica, so it has no world model to ask what a type's fields are, and
-no declared list to tell a descriptive key from a misspelt one. It is
-unreachable through the pipeline today, because no stage writes an artifact
+Both halves were parked until `check-refs` could ground an artifact task. The
+checks belong there, not in `verify_artifacts.py`: the verifier sees only its
+three inputs and must never import rubrica, so it has no world model to ask
+what a type's fields are, and no declared list to tell a descriptive key from a
+misspelt one. `check-refs` now reads the run's pack and grounds every literal
+of an artifact task, but it checks no field name and no edge kind either. A
+misspelt field is caught only by accident: a schema literal under it finds no
+values in the pack for that field, and that is a finding. A seed literal under
+it is not caught. Measured on the toy artifact run (`tests/toy_artifact.py`):
+a `where` whose seed literal sits under `aera` for `area` left `check-refs` at
+exit 0, and one whose schema literal sits under `knid` for `kind` gave one
+finding, `the pack lists no values for item.knid`. Nothing declares every field of a
+type, so the field-name check is still owed, and it needs that list first. It
+is unreachable through the pipeline today, because no stage writes an artifact
 task or a target yet, so a misspelling comes from whoever wrote the file, never
 from a stage.
+
+### A literal that the seed holds only inside a longer text cannot be grounded
+
+`check-refs` grounds a literal of an artifact task in one of two ways. A seed
+literal's pointer must reach a scalar equal to its value. A schema literal's
+value must be one that the pack allows for its field, in the type's `enums` or
+its `values`. A value that the seed holds only inside a longer text, such as a
+team name that occurs only in a strategy's prose, meets neither rule. A pointer
+reaches a whole field, never a part of its text, so it reaches the whole text,
+which is not equal to the value. And a pack lists values for a field only when
+the target's own schema code fixes them, so a free name such as a team's is in
+no list. So the literal is reported as not grounded. A task fact that needs
+such a value cannot pass `check-refs`. It has to be dropped, or rewritten to
+use only values the seed holds as scalars, which changes what the task tests.
+
+Measured on the epic-creator example, which is outside this repository. One
+task translated from epicbench has the forbidden fact "no epic owned by
+NVIDIA". The name occurs only in the prose of the strategy's problem
+statement: it is no scalar of the seed, and no value that the pack allows. The
+example drops the fact. Its task then has one forbidden fact left, and
+`calibrate` refuses it: the `fabricate` probe scores 0.5, above its limit of
+0.35 and above `mute`'s score. The same task passes `calibrate` with the fact.
+
+This matters because a fact the source task tested is lost, and with it some of
+the task's power to tell a wrong output from a right one. It matters most for a
+task translated from an existing benchmark, whose facts were written before
+this rule existed.
+
+It is parked, and the ruling is that a literal that cannot be grounded is fixed
+in the task, never in the check. A rule that grounded a value found inside a
+text would let a task require a fact that the seed states only in prose.
+Whether a word in a sentence names a team is a judgment about meaning, and
+layer 2 does not make judgments about meaning, for the reason "Layer 2 checks
+that an element *references* a resolvable claim, never that the claim
+*supports* it" gives. A literal does ground when the seed holds the value as a
+scalar of its own, in a field that an input type declares.
+
+### `validate --stage instantiate` fails a run whose every instance is an artifact instance
+
+`validate.STAGE_ARTIFACTS` gives the `instantiate` stage two kinds, `seed` and
+`expected`. Layer 1 looks for an `expected.json` only in an instance with no
+`task.json`, since an artifact instance holds a task and two references
+instead. So on a run where every instance is an artifact instance, the list of
+`expected` files is empty, and `validate --stage instantiate` exits 1 with one
+finding: `stage 'instantiate' produced no expected artifact`. Measured on the
+toy artifact run (`tests/toy_artifact.py`, built up to `challenge`): that one
+finding, while `check-refs` exits 0 on the same run. The stage does not check
+`task.json` or the references at layer 1 either: their kinds, `artifact-task`
+and `reference`, are in no `STAGE_ARTIFACTS` row. `check-refs` holds both to
+the verifier's own rules, so their content is checked, but only there.
+
+This matters because the finding is false. The stage did not fail to write
+anything, since an artifact instance has no `expected.json` by design.
+`rb-orchestrate` runs this command after the instantiate fan-out, and it reads
+an exit 1 as a stage defect worth one repair. No re-dispatch can clear this
+finding, so an orchestrated artifact run would stop at this gate. Reasoned, not
+measured: no orchestrated run has held an artifact instance.
+
+It is parked because no stage writes an artifact instance yet, so the pipeline
+cannot reach it: it comes from a run built by hand or by a script. The fix
+belongs with the change that makes `rb-instantiate` write artifact instances.
+That change decides what the stage declares, and so what
+`validate --stage instantiate` must find. A row that asked for a `task.json`
+today would make every tool run's `validate` ask for a file it should not have.
 
 ### `calibrate` is not yet a stage, so gate 3 does not show it and `check-refs` does not require it
 
@@ -2768,6 +2956,19 @@ in `paths.STAGES`, and its `calibration` verdict is in no
 `validate.STAGE_ARTIFACTS` row. So `gate-brief --gate 3` shows no calibration
 result, and `check-refs` does not check that each instance has a verdict. No
 skill invokes the command, and `rb-orchestrate` does not run it.
+
+A run can hold artifact tasks now. `intake --pack` copies a pack into the run
+as `00-pack/`, and an artifact instance holds the files `calibrate` reads,
+under the names it reads (`calibrate.TASK_FILES`). `check-refs` checks each
+artifact instance: its files, its seed, its task and every literal in it. But
+it neither runs `calibrate` nor asks for a verdict, so an instance can pass
+`check-refs` and fail the gate. The entry "A literal that the seed holds only
+inside a longer text cannot be grounded" gives a measured case. A person can
+run the gate on an instance by hand, with the run's `00-pack/` as `--pack` and
+the instance directory as `--task-dir`. Measured on the toy artifact run: both
+instances passed, each verdict was written into its instance directory as
+`calibration.json`, and `check-refs` still exited 0, since it does not read the
+file.
 
 This matters because nothing makes the gate run. An artifact task passes the
 gate only if a person ran `calibrate` on it and read the exit code. A verdict
@@ -2779,11 +2980,13 @@ flag, any argparse error, or a refused `--out`) stops before the removal and
 keeps an older verdict. And the files can change after a run writes its
 verdict: nothing ties a verdict to the files it read.
 
-It is parked because no run holds an artifact task yet. No stage writes a
-`task.json`, a reference plan or a pack name, so a `calibrate` stage would have
-nothing to read. The stage, its place before gate 3, its part of the gate-3
-brief and the `check-refs` check come in one change, together with the first
-stage that writes artifact tasks. It is unreachable through the pipeline today.
+It is parked because no stage writes an artifact task yet. `rb-instantiate`
+writes tool instances only, so every artifact instance in a run today was
+written by hand or by a script, and a `calibrate` stage would have nothing that
+a stage wrote to read. The stage, its place before gate 3, its part of the
+gate-3 brief and the `check-refs` check come in one change, together with the
+first stage that writes artifact tasks. It is unreachable through the pipeline
+today.
 
 ### No method makes a `differ` assertion true
 
@@ -4080,7 +4283,12 @@ adversary that found the more consequential of the two errors had only free-text
 declared depth of 1, recorded in prose, with
 `cap-check-availability/oc-check-no-availability` credited at hop 1 by it.
 `refs.check_verdicts` now requires whichever flag holds, `summary.flags` raises
-one per direction, and the scenario table annotates the row.
+one per direction and per hop unit, and the scenario table annotates the row. A
+verdict on an artifact scenario records `minimum_rules_found` in place of
+`minimum_tool_calls_found`, and the same two verdict flags apply to it. The run
+summary's flags are `difficulty-understated` and `difficulty-overstated` for
+tool calls, and `difficulty-understated-rules` and `difficulty-overstated-rules`
+for rules.
 
 **Why it forces no verdict.** The remedy for an understated depth is an edit to
 `hop_depth` in `02-scenarios.json`, which `rb-propose` owns. `rb-instantiate`

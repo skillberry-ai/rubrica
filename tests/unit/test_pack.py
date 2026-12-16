@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -12,10 +13,22 @@ from pathlib import Path
 import pytest
 
 from rubrica.errors import UsageError
-from rubrica.pack import PACK_FILES, Pack, PackError, load_pack
+from rubrica.pack import (
+    PACK_FILES,
+    Pack,
+    PackError,
+    allowed_values,
+    input_records,
+    load_pack,
+    output_types,
+    read_pack_target,
+    target_extension_problems,
+    target_problems,
+)
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_artifact
 from tests.artifact_graphs import TARGET, TOY_PACK, copy_toy_pack, graph, item, rec
+from tests.toy_artifact import nest_deeply
 
 SEED = {
     "schema_version": "0.1",
@@ -63,13 +76,171 @@ def test_the_toy_pack_loads():
     pack = load_pack(TOY_PACK)
     assert isinstance(pack, Pack)
     assert callable(pack.parse) and callable(pack.render) and callable(pack.new_id)
-    assert callable(pack.echo)
+    assert callable(pack.echo) and callable(pack.render_input)
     assert pack.single_valued_edges == frozenset({"blocks"})
+
+
+def test_toy_pack_target_is_target_plus_its_additions():
     expected = copy.deepcopy(TARGET)
-    expected["artifact_types"]["item"]["vocabulary_fields"].append("tags")
-    expected["artifact_types"]["item"]["list_fields"] = ["tags"]
+    types = expected["artifact_types"]
+    types["item"]["vocabulary_fields"].append("tags")
+    types["item"]["list_fields"] = ["tags"]
+    types["item"]["role"] = "output"
+    types["item"]["values"] = {"extra": [True, False]}
+    types["summary"]["role"] = "output"
+    types["brief"] = {
+        "role": "input",
+        "records": {"run": {"required": ["title"]}, "areas": {"required": ["name"]}},
+    }
     expected["single_valued_edges"] = ["blocks"]
-    assert pack.target == expected
+    assert load_pack(TOY_PACK).target == expected
+
+
+def test_output_and_input_helpers():
+    toy = read_pack_target(TOY_PACK)
+    assert output_types(toy) == {"item", "summary"}
+    assert input_records(toy) == {
+        "run": {"required": ["title"], "optional": []},
+        "areas": {"required": ["name"], "optional": []},
+    }
+    assert allowed_values(toy, "item", "kind") == ["build", "study"]
+    extra = allowed_values(toy, "item", "extra")
+    # == alone would also accept [1, 0], since True == 1 in Python.
+    assert extra == [True, False] and all(isinstance(v, bool) for v in extra)
+    assert allowed_values(toy, "item", "name") == []
+
+
+def _toy_types(target):
+    return target["artifact_types"]
+
+
+# Each change makes the toy target wrong in one way: (change, the type, the key).
+# The verifier's target_problems still accepts every changed target, since a
+# target's keys are open, so each problem is one only the pack's own check finds.
+EXTENSION_CASES = {
+    "unknown role": (
+        lambda t: _toy_types(t)["summary"].update(role="reference"),
+        "summary",
+        "role",
+    ),
+    "input main_type": (lambda t: t.update(main_type="brief"), "brief", "main_type"),
+    "input type without records": (
+        lambda t: _toy_types(t)["brief"].pop("records"),
+        "brief",
+        "records",
+    ),
+    "input type with enums": (
+        lambda t: _toy_types(t)["brief"].update(enums={"name": ["north"]}),
+        "brief",
+        "enums",
+    ),
+    "output type with records": (
+        lambda t: _toy_types(t)["summary"].update(records={"notes": {"required": []}}),
+        "summary",
+        "records",
+    ),
+    "a collection of two input types": (
+        lambda t: _toy_types(t).update(
+            other={"role": "input", "records": {"areas": {"required": []}}}
+        ),
+        "other",
+        "records",
+    ),
+    "values with an empty list": (
+        lambda t: _toy_types(t)["item"]["values"].update(extra=[]),
+        "item",
+        "values",
+    ),
+    "values with a duplicate": (
+        lambda t: _toy_types(t)["item"]["values"].update(extra=[True, True]),
+        "item",
+        "values",
+    ),
+    "values with a list value": (
+        lambda t: _toy_types(t)["item"]["values"].update(extra=[True, ["a"]]),
+        "item",
+        "values",
+    ),
+    "values with NaN": (
+        lambda t: _toy_types(t)["item"]["values"].update(extra=[math.nan]),
+        "item",
+        "values",
+    ),
+    "a field in enums and values": (
+        lambda t: _toy_types(t)["item"]["values"].update(kind=["review"]),
+        "item",
+        "values",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", EXTENSION_CASES)
+def test_target_extension_problems(case):
+    change, rtype, key = EXTENSION_CASES[case]
+    target = read_pack_target(TOY_PACK)
+    assert target_extension_problems(target) == []
+    change(target)
+    assert va.target_problems(target) == []
+    [problem] = target_extension_problems(target)
+    assert repr(rtype) in problem
+    assert key in problem
+
+
+def test_an_extension_problem_is_a_pack_error(tmp_path):
+    root = copy_toy_pack(tmp_path / "pack")
+    target = _edit_target(root, lambda t: t.update(main_type="brief"))
+    [problem] = target_extension_problems(target)
+    for read in (read_pack_target, load_pack):
+        with pytest.raises(PackError) as raised:
+            read(root)
+        assert "target.json" in str(raised.value)
+        assert problem in str(raised.value)
+
+
+def test_a_target_without_roles_still_loads(tmp_path):
+    """role defaults to output, so a pack written before roles existed loads unchanged."""
+    root = copy_toy_pack(tmp_path / "pack")
+
+    def strip(target):
+        types = target["artifact_types"]
+        del types["brief"]
+        for spec in types.values():
+            spec.pop("role")
+
+    target = _edit_target(root, strip)
+    assert all("role" not in spec for spec in target["artifact_types"].values())
+    pack = load_pack(root)
+    assert pack.target == target
+    assert output_types(pack.target) == {"item", "summary"}
+    assert input_records(pack.target) == {}
+
+
+def test_read_pack_target_imports_nothing(tmp_path):
+    root = copy_toy_pack(tmp_path / "pack")
+    modules = sorted(root.glob("*.py"))
+    assert [m.name for m in modules] == [
+        "parse_output.py",
+        "render_echo.py",
+        "render_input.py",
+        "render_output.py",
+    ]
+    for module in modules:
+        module.write_text('raise RuntimeError("imported")\n', encoding="utf-8")
+    assert read_pack_target(root) == read_pack_target(TOY_PACK)
+    with pytest.raises(PackError, match="RuntimeError"):
+        load_pack(root)
+
+
+def test_load_pack_reads_the_optional_render_input(tmp_path, toy_pack):
+    seed = {"schema_version": "0.1", "collections": {"areas": [{"name": "north"}]}}
+    assert toy_pack.render_input(seed) == {"brief.md": "area: north\n"}
+    # One line per record, in the seed's order.
+    assert toy_pack.render_input(SEED) == {"brief.md": "area: north\narea: south\n"}
+    root = copy_toy_pack(tmp_path / "pack")
+    (root / "render_input.py").unlink()
+    pack = load_pack(root)
+    assert pack.render_input is None
+    assert callable(pack.parse) and callable(pack.echo)
 
 
 def test_the_toy_pack_round_trips(toy_pack):
@@ -151,12 +322,13 @@ def test_echo_copies_the_seed(toy_pack):
     assert echoed["edges"] == []
 
 
+@pytest.mark.parametrize("read", [load_pack, read_pack_target])
 @pytest.mark.parametrize("name", PACK_FILES)
-def test_a_missing_pack_file_is_a_pack_error(tmp_path, name):
+def test_a_missing_pack_file_is_a_pack_error(tmp_path, name, read):
     root = copy_toy_pack(tmp_path / "pack")
     (root / name).unlink()
     with pytest.raises(PackError, match=re.escape(name)):
-        load_pack(root)
+        read(root)
 
 
 def test_a_pack_error_is_a_usage_error():
@@ -228,7 +400,50 @@ def test_single_valued_edges_must_be_a_list_of_strings(tmp_path):
         load_pack(root)
 
 
-def test_an_unreadable_pack_dir_is_a_pack_error(tmp_path):
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.update(contract="rubrica-target/v0"),
+        lambda t: t.update(single_valued_edges="blocks"),
+        lambda t: t.update(main_type="brief"),
+    ],
+    ids=["verifier", "single_valued_edges", "extension"],
+)
+def test_target_problems_is_what_read_pack_target_refuses(tmp_path, change):
+    """check-refs holds a run's copy to target_problems, so it must be intake's own check."""
+    assert target_problems(read_pack_target(TOY_PACK)) == []
+    root = copy_toy_pack(tmp_path / "pack")
+    target = _edit_target(root, change)
+    problems = target_problems(target)
+    assert problems
+    with pytest.raises(PackError) as raised:
+        read_pack_target(root)
+    assert str(raised.value) == f"{root / 'target.json'}: {'; '.join(problems)}"
+
+
+def test_target_problems_does_not_raise_on_a_target_that_is_not_an_object():
+    assert target_problems(["not", "a", "target"]) == ["the target is a list, not an object"]
+
+
+def test_target_problems_does_not_raise_on_a_target_nested_too_deep(tmp_path):
+    """The verifier walks `enums` recursively, looking for a non-finite number. A
+    target that json.loads still reads but whose enums nest deeper than Python's
+    recursion limit gets one problem, not a RecursionError: check-refs, the seal
+    and the reports read the run's copy, and intake gives the problem with
+    target.json's path."""
+    root = copy_toy_pack(tmp_path / "pack")
+    nest_deeply(root / "target.json", "artifact_types", "item", "enums", "kind")
+    target = json.loads((root / "target.json").read_text(encoding="utf-8"))
+    assert target_problems(target) == ["target.json nests deeper than the checks can read"]
+    with pytest.raises(PackError) as raised:
+        read_pack_target(root)
+    assert str(raised.value) == (
+        f"{root / 'target.json'}: target.json nests deeper than the checks can read"
+    )
+
+
+@pytest.mark.parametrize("read", [load_pack, read_pack_target])
+def test_an_unreadable_pack_dir_is_a_pack_error(tmp_path, read):
     """Named as unreadable, not as missing every file: a listing that fails is not an empty one."""
     if _running_as_root:
         pytest.skip("root reads a chmod-000 directory, so it is not unreadable")
@@ -236,7 +451,7 @@ def test_an_unreadable_pack_dir_is_a_pack_error(tmp_path):
     root.chmod(0)
     try:
         with pytest.raises(PackError, match="cannot be read") as raised:
-            load_pack(root)
+            read(root)
     finally:
         root.chmod(0o755)  # so tmp_path cleanup can remove it
     assert str(root) in str(raised.value)

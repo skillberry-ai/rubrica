@@ -8,6 +8,7 @@ import pytest
 
 from rubrica.artifacts import write_json
 from rubrica.emit import bindings, call_spec, emit_run, to_contract
+from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica.suite.verify import CONTRACT
 from tests.builders import (
@@ -266,3 +267,178 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
     emitted, findings = emit_run(run)
     assert findings == []
     assert _suite_bytes(run) == with_rule
+
+
+def test_an_artifact_capability_beside_the_toy_tools_changes_no_tool_test(tmp_path):
+    """emit refuses a run only when an active scenario names an artifact-bound
+    capability. One that no toy scenario names leaves every toy package byte for
+    byte as it was, and gives no finding."""
+    run = build_toy_run(tmp_path / "runs")
+    emitted, findings = emit_run(run)
+    assert findings == []
+    before = _suite_bytes(run)
+
+    world = json.loads(run.world_model.read_text())
+    world["capabilities"].append(
+        {
+            "id": "cap-plan",
+            "operation": "planner.plan",
+            "binding": {"kind": "artifact", "artifact_types": ["item"]},
+            "outcome_classes": [{"id": "oc-plan-ok", "kind": "success"}],
+        }
+    )
+    write_json(run.world_model, world)
+    emitted_after, findings = emit_run(run)
+    assert findings == []
+    assert emitted_after == emitted == sorted(SIDS)
+    assert _suite_bytes(run) == before
+
+
+# -- a capability bound to another kind ---------------------------------------
+# emit drives tool bindings only. A capability bound to an artifact type or to a
+# system has no `tool`, so every place an oracle names one -- any trajectory
+# assertion kind, any trajectory operation -- is one finding on expected.json
+# that names the kind, never a KeyError. check-refs lets tool_not_called name any
+# declared capability, so this input reaches emit on a run check-refs accepts.
+
+_OTHER_BINDINGS = {
+    "artifact": (
+        {"kind": "artifact", "artifact_types": ["item"]},
+        "bound to an artifact type",
+    ),
+    "system": ({"kind": "system", "name": "POST /api/plans"}, "bound to a system"),
+}
+
+
+def _world_with_other_kind(kind: str, *, services: bool):
+    world = minimal_world_model()
+    if services:
+        world["services"] = minimal_services_part()["services"]
+    world["capabilities"].append(
+        {
+            "id": "cap-other",
+            "operation": "plan",
+            "params": [],
+            "outcome_classes": [{"id": "oc-other", "kind": "success", "description": "x"}],
+            "claims": ["clm-001"],
+            "confidence": "high",
+            "binding": _OTHER_BINDINGS[kind][0],
+        }
+    )
+    return world
+
+
+def _naming_cap_other(where: str):
+    expected = minimal_expected()
+    if where == "trajectory":
+        expected["trajectory"]["operations"][0]["capability_id"] = "cap-other"
+        return expected, "/trajectory/operations/0/capability_id"
+    assert expected["assertions"][1]["kind"] == "tool_called"
+    expected["assertions"][1]["kind"] = where
+    expected["assertions"][1]["capability_id"] = "cap-other"
+    return expected, "/assertions/1/capability_id"
+
+
+@pytest.mark.parametrize("services", [True, False], ids=["services", "no-services"])
+@pytest.mark.parametrize("kind", sorted(_OTHER_BINDINGS))
+@pytest.mark.parametrize("where", ["tool_called", "tool_not_called", "trajectory"])
+def test_a_capability_bound_to_another_kind_is_one_finding_on_expected(
+    tmp_path, where, kind, services
+):
+    expected, pointer = _naming_cap_other(where)
+    world = _world_with_other_kind(kind, services=services)
+    run, emitted, findings = _emit(tmp_path, world, expected)
+    assert emitted == []
+    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "emit", pointer)
+    ]
+    (finding,) = findings
+    assert f"capability 'cap-other' is {_OTHER_BINDINGS[kind][1]}" in finding.message
+    assert "emit drives only tool bindings" in finding.message
+    assert "declares no binding" not in finding.message
+    assert not run.task_dir("scn-001").exists()
+
+
+# A binding that is empty, null or absent declares nothing. binding_kind reads a
+# binding with no `kind` as a tool binding, so `{}` reads as one, but it has no
+# `tool` for call_spec to read: emit gives it the no-binding finding instead.
+
+
+def _world_with_no_binding(spelling: str, *, services: bool):
+    world = _world_with_other_kind("artifact", services=services)
+    cap = world["capabilities"][-1]
+    if spelling == "absent":
+        del cap["binding"]
+    else:
+        cap["binding"] = {"empty": {}, "null": None}[spelling]
+    return world
+
+
+@pytest.mark.parametrize("services", [True, False], ids=["services", "no-services"])
+@pytest.mark.parametrize("spelling", ["empty", "null", "absent"])
+@pytest.mark.parametrize("where", ["tool_called", "tool_not_called", "trajectory"])
+def test_a_capability_with_an_empty_or_absent_binding_declares_no_binding(
+    tmp_path, where, spelling, services
+):
+    expected, pointer = _naming_cap_other(where)
+    world = _world_with_no_binding(spelling, services=services)
+    run, emitted, findings = _emit(tmp_path, world, expected)
+    assert emitted == []
+    assert [(f.artifact, f.layer, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "emit", pointer)
+    ]
+    (finding,) = findings
+    assert "capability 'cap-other' declares no binding" in finding.message
+    assert "add binding.tool" in finding.message
+    assert not run.task_dir("scn-001").exists()
+    assert "cap-other" not in bindings(world)
+
+
+def test_bindings_index_tool_bindings_only():
+    """A binding of another kind has no `tool`, so call_spec could not read it."""
+    world = _world_with_other_kind("artifact", services=False)
+    world["capabilities"].append({**world["capabilities"][-1], "id": "cap-sys"})
+    world["capabilities"][-1]["binding"] = _OTHER_BINDINGS["system"][0]
+    assert bindings(world) == {
+        "cap-find-jobs": {"tool": "query_aap2", "fixed_args": {"action": "find_jobs"}}
+    }
+
+
+def test_the_cli_gives_a_finding_not_an_internal_line_for_another_kind(tmp_path, capsys):
+    from rubrica.cli import main
+
+    expected, _ = _naming_cap_other("tool_not_called")
+    run, _, _ = _emit(tmp_path, _world_with_other_kind("system", services=False), expected)
+    capsys.readouterr()
+    assert main(["emit", "--run", str(run.root)]) == 1
+    out = capsys.readouterr().out
+    assert "[internal]" not in out
+    assert str(run.expected("scn-001")) in out
+    assert "bound to a system" in out
+
+
+def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tmp_path):
+    """Any artifact-bound capability ref makes the scenario an artifact test, so a
+    run with a scenario that names one beside a tool capability is refused, exit
+    2, before its oracle is read, and gets no package."""
+    world = _world_with_other_kind("artifact", services=True)
+    run = RunPaths(tmp_path)
+    run.root.mkdir(parents=True, exist_ok=True)
+    scenarios = minimal_scenarios()
+    scenarios["scenarios"][0]["capability_refs"].append(
+        {"capability_id": "cap-other", "outcome_class_id": "oc-other"}
+    )
+    write_json(run.manifest, minimal_manifest())
+    write_json(run.world_model, world)
+    write_json(run.scenarios, scenarios)
+    write_json(run.seed("scn-001"), minimal_seed())
+    # Not an oracle at all: the refusal comes before emit reads it.
+    run.expected("scn-001").write_text("not json", encoding="utf-8")
+    write_json(run.verdict("scn-001"), minimal_verdict())
+    with pytest.raises(UsageError) as raised:
+        emit_run(run)
+    message = str(raised.value)
+    assert message.startswith(f"{run.scenarios} ")
+    assert "scn-001 (cap-other)" in message
+    assert "emit does not write artifact tests yet" in message
+    assert not run.suite_dir.exists()

@@ -285,7 +285,18 @@ def test_every_registered_artifact_kind_now_has_a_schema_file():
 # path, and carry no id-shaped field -- role is a closed enum, not a segment --
 # so there is nothing here for paths.safe_segment's \\A..\\Z convention to apply
 # to. They are exempt from the pattern-anchoring check below.
-@pytest.mark.parametrize("kind", sorted(set(ARTIFACT_SCHEMAS) - CONFIG_KINDS))
+#
+# The artifact verifier's task and record graph are exempt too. Their schemas
+# check only the root keys and the `contract`, and the verifier checks the rest
+# (va.task_problems, va.graph_problems, run by check-refs). Their ids are the
+# target's own -- a task id, record ids, edge kinds -- and none is joined into a
+# run path, so a pattern there would only refuse what the verifier accepts.
+VERIFIER_INPUT_KINDS = frozenset({"artifact-task", "reference"})
+
+
+@pytest.mark.parametrize(
+    "kind", sorted(set(ARTIFACT_SCHEMAS) - CONFIG_KINDS - VERIFIER_INPUT_KINDS)
+)
 def test_no_schema_pattern_uses_a_caret_dollar_anchor(kind, tmp_path):
     """Python's re lets $ match before a trailing newline; \\Z does not.
 

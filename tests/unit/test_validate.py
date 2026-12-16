@@ -16,6 +16,7 @@ from rubrica.validate import (
 from tests.builders import (
     minimal_adoptions,
     minimal_agents,
+    minimal_artifact_task,
     minimal_audit,
     minimal_batches,
     minimal_calibration,
@@ -34,6 +35,7 @@ from tests.builders import (
     minimal_manifest,
     minimal_objective,
     minimal_outcomes_part,
+    minimal_record_graph,
     minimal_report,
     minimal_scenarios,
     minimal_scenarios_part,
@@ -127,6 +129,8 @@ MINIMAL_BUILDERS = {
     "gold": minimal_gold,
     "waivers": minimal_waivers,
     "calibration": minimal_calibration,
+    "artifact-task": minimal_artifact_task,
+    "reference": minimal_record_graph,
 }
 
 
@@ -152,7 +156,12 @@ def test_the_minimal_payload_for_every_kind_is_valid(tmp_path, kind):
 # and each path item, where a second HTTP method would be a synthesis defect --
 # is closed, and test_the_interface_document_closes_the_blocks_this_project_owns
 # below is what holds that half, so the property is moved rather than dropped.
-OPEN_ROOT_KINDS = frozenset({"interface"})
+#
+# `reference` is the second: a record graph's root is open in the artifact
+# verifier, which reads only the keys it knows, so a parser may add keys of its
+# own. Its `contract` is closed, and
+# test_the_reference_graph_is_open_at_the_root_and_checks_its_contract holds that.
+OPEN_ROOT_KINDS = frozenset({"interface", "reference"})
 
 
 @pytest.mark.parametrize("kind", sorted(set(ARTIFACT_SCHEMAS) - OPEN_ROOT_KINDS))
@@ -177,15 +186,15 @@ def test_the_interface_document_closes_the_blocks_this_project_owns(tmp_path):
     defect -- the carrier convention is one `post` per tool -- and an
     unrecognised key inside `x-rubrica` is a stage inventing provenance.
     """
-    # The exemption is a singleton, pinned here rather than left implicit: this
-    # test is hand-written for `interface` and not parameterised, so a second
-    # kind added to OPEN_ROOT_KINDS would silently lose the closed-root property
-    # with nothing going red. Extending the exemption now forces whoever does it
-    # to extend the replacement too.
-    # `sorted(...)` rather than `== frozenset({"interface"})`: ruff SIM300 reads an
+    # The exemption is pinned here rather than left implicit: this test is
+    # hand-written for `interface` and not parameterised, so another kind added
+    # to OPEN_ROOT_KINDS would silently lose the closed-root property with
+    # nothing going red. Extending the exemption forces whoever does it to write
+    # the replacement too; `reference` has its own, after this test.
+    # `sorted(...)` rather than `== frozenset({...})`: ruff SIM300 reads an
     # ALL_CAPS name as the constant and calls that form a Yoda condition. Same
-    # predicate -- a set equals a one-element set exactly when its sorted list does.
-    assert sorted(OPEN_ROOT_KINDS) == ["interface"]
+    # predicate -- two sets are equal exactly when their sorted lists are.
+    assert sorted(OPEN_ROOT_KINDS) == ["interface", "reference"]
 
     path = tmp_path / "interface.json"
 
@@ -214,6 +223,63 @@ def test_the_interface_document_closes_the_blocks_this_project_owns(tmp_path):
     findings = validate_artifact(path, "interface")
     assert findings, "x-rubrica accepted an unknown key"
     assert any("surprise_key" in f.message for f in findings), [f.message for f in findings]
+
+
+def test_the_reference_graph_is_open_at_the_root_and_checks_its_contract(tmp_path):
+    """The open root of `reference`, bounded. A key the verifier does not read is
+    carried; a wrong contract and a missing key the verifier reads are refused.
+    Every rule below the root is the verifier's (va.graph_problems), which
+    check-refs runs with the run's target pack."""
+    path = tmp_path / "reference_a.json"
+    write_json(path, minimal_record_graph(parser="toy 0.1"))
+    assert validate_artifact(path, "reference") == []
+
+    write_json(path, minimal_record_graph(contract="rubrica-artifact/v1"))
+    assert [f.pointer for f in validate_artifact(path, "reference")] == ["/contract"]
+
+    graph = minimal_record_graph()
+    del graph["complete"]
+    write_json(path, graph)
+    findings = validate_artifact(path, "reference")
+    assert [f.pointer for f in findings] == [""]
+    assert "'complete'" in findings[0].message
+
+
+def test_the_artifact_task_root_is_closed_and_checks_its_contract(tmp_path):
+    path = tmp_path / "task.json"
+    write_json(path, minimal_artifact_task(contract="rubrica-graph/v1"))
+    assert [f.pointer for f in validate_artifact(path, "artifact-task")] == ["/contract"]
+
+    # `vocabulary` may be left out, as the verifier reads a missing one as {}.
+    task = minimal_artifact_task()
+    del task["vocabulary"]
+    write_json(path, task)
+    assert validate_artifact(path, "artifact-task") == []
+
+
+def test_instance_paths_split_by_the_task_file(tmp_path):
+    """An instance with task.json is an artifact instance: its task and its two
+    references are listed, and its expected.json is not. Every other instance
+    is listed for expected.json as before, so the artifact instance no longer
+    fails `validate --stage instantiate` for lacking one."""
+    from rubrica.validate import _artifact_paths
+
+    run = RunPaths(tmp_path)
+    write_json(run.seed("scn-tool"), minimal_seed())
+    write_json(run.expected("scn-tool"), minimal_expected())
+    write_json(run.seed("scn-art"), minimal_seed())
+    write_json(run.artifact_task("scn-art"), minimal_artifact_task())
+    assert _artifact_paths(run, "seed") == [run.seed("scn-art"), run.seed("scn-tool")]
+    assert _artifact_paths(run, "expected") == [run.expected("scn-tool")]
+    assert _artifact_paths(run, "artifact-task") == [run.artifact_task("scn-art")]
+    # Listed though absent, so validate_artifact names the missing reference.
+    assert _artifact_paths(run, "reference") == [
+        run.reference_a("scn-art"),
+        run.reference_b("scn-art"),
+    ]
+    findings = validate_artifact(run.reference_a("scn-art"), "reference")
+    assert "missing artifact" in findings[0].message
+    assert validate_stage(run, "instantiate") == []
 
 
 def test_minimal_claims_is_valid(tmp_path):
@@ -251,6 +317,33 @@ def test_the_world_model_carries_services_optionally_and_still_checks_them(tmp_p
     findings = validate_artifact(path, "world-model")
     assert findings, "a service with no signals must be rejected"
     assert any("signals" in f.message for f in findings), [f.message for f in findings]
+
+
+@pytest.mark.parametrize(
+    "hop_unit,valid", [("tool_calls", True), ("rules", True), ("hops", False), (None, False)]
+)
+def test_a_goal_hop_unit_is_tool_calls_or_rules(tmp_path, hop_unit, valid):
+    """Optional, so every goal written before it still validates: minimal_world_model's
+    goal has none. Present, it names what the goal's hop depths count."""
+    world = minimal_world_model()
+    world["goals"][0]["hop_unit"] = hop_unit
+    path = tmp_path / "wm.json"
+    write_json(path, world)
+    findings = validate_artifact(path, "world-model")
+    if valid:
+        assert findings == []
+    else:
+        assert [f.pointer for f in findings] == ["/goals/0/hop_unit"], findings
+
+
+def test_an_outcome_class_may_be_exempt(tmp_path):
+    """Layer 1 accepts `exempt` on any capability; check-refs holds it to an
+    artifact-bound one, because only check-refs reads the binding beside it."""
+    world = minimal_world_model()
+    world["capabilities"][0]["outcome_classes"][0]["kind"] = "exempt"
+    path = tmp_path / "wm.json"
+    write_json(path, world)
+    assert validate_artifact(path, "world-model") == []
 
 
 def test_claim_without_evidence_is_rejected(tmp_path):

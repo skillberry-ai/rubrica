@@ -37,6 +37,7 @@ case outlives its `finally`.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 from fnmatch import fnmatch
@@ -48,6 +49,7 @@ from rubrica import cli
 from rubrica.emit import emit_run
 from rubrica.refs import UNSET, resolve_pointer
 from tests.toy import build_toy_run
+from tests.toy_artifact import build_toy_artifact_run
 from tests.unit.test_refs_states import build_state
 
 SHAPES: tuple[object, ...] = (None, [], {}, 7, "x")
@@ -92,6 +94,17 @@ ARTIFACTS: dict[str, tuple[str, ...]] = {
     ),
     # The smoke report, which only the state table's last state carries.
     "smoke": ("07-report.json",),
+    # build_toy_artifact_run through challenge: the files only an artifact run
+    # has, and the manifest, whose `pack` field only this run carries. The kinds
+    # a tool-only run has too are fuzzed on the full run.
+    "artifact": (
+        "manifest.json",
+        "00-pack/target.json",
+        "04-instances/scn-plan/seed.json",
+        "04-instances/scn-plan/task.json",
+        "04-instances/scn-plan/reference_a.json",
+        "04-instances/scn-plan/reference_b.json",
+    ),
 }
 
 # JSON files a built run holds that layer 2 parses (check_readable) but never
@@ -118,6 +131,9 @@ NOT_WALKED: dict[str, frozenset[str]] = {
     "03-score/*.json": frozenset({"schema_version", "holes", "verdict"}),
     "03-coverage/latest.json": frozenset({"schema_version", "progress", "verdict"}),
     "04-instances/*/seed.json": frozenset({"schema_version"}),
+    # The verifier holds task_id to a non-empty string, and nothing ties it to
+    # the scenario id, so "x" is a task_id layer 2 accepts.
+    "04-instances/*/task.json": frozenset({"task_id"}),
     "04-instances/*/expected.json": frozenset({"schema_version", "answer_reference", "completion"}),
     "05-verdicts/*.json": frozenset(
         {
@@ -157,7 +173,13 @@ def runs(tmp_path_factory) -> dict[str, Path]:
     assert emitted and not findings, findings
     triage = build_toy_run(tmp_path_factory.mktemp("triage") / "runs", upto="triage-seal")
     smoke = build_state(tmp_path_factory.mktemp("smoke") / "run", "smoke")
-    return {"full": full.root, "triage": triage.root, "smoke": smoke.root}
+    artifact = build_toy_artifact_run(tmp_path_factory.mktemp("artifact") / "runs")
+    return {
+        "full": full.root,
+        "triage": triage.root,
+        "smoke": smoke.root,
+        "artifact": artifact.root,
+    }
 
 
 def _check_refs(root: Path) -> tuple[int, str, str]:
@@ -165,6 +187,39 @@ def _check_refs(root: Path) -> tuple[int, str, str]:
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = cli.main(["check-refs", "--run", str(root)])
     return code, out.getvalue(), err.getvalue()
+
+
+# The manifest records the sha256 of each file of 00-pack/, so a written
+# target.json would be named by the hash line alone ("the copy hashes to ...
+# but the manifest records ...") and never reach the target checks. So each
+# write to it records the new sha256 in the manifest too, and the manifest is
+# restored with it.
+REHASHED: tuple[str, ...] = ("00-pack/target.json",)
+_HASH_LINE = "the copy hashes to"
+
+
+@contextlib.contextmanager
+def _fuzzing(root: Path, rel: str):
+    """-> a write(document) for `root`/`rel`. Restores the file, and the manifest
+    when `rel` is rehashed, however the block ends."""
+    path = root / rel
+    saved = {path: path.read_bytes()}
+    if rel in REHASHED:
+        saved[root / "manifest.json"] = (root / "manifest.json").read_bytes()
+
+    def write(document: object) -> None:
+        path.write_text(json.dumps(document), encoding="utf-8")
+        if rel in REHASHED:
+            manifest = json.loads(saved[root / "manifest.json"])
+            name = rel.split("/", 1)[1]
+            manifest["pack"]["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    try:
+        yield write
+    finally:
+        for saved_path, data in saved.items():
+            saved_path.write_bytes(data)
 
 
 def _names(stdout: str, path: Path) -> bool:
@@ -224,6 +279,12 @@ def test_the_artifact_list_covers_every_json_file_layer_two_reads(runs, base):
     }
     if base == "smoke":
         read = {rel for rel in read if rel == "07-report.json"}
+    if base == "artifact":
+        read = {
+            rel
+            for rel in read
+            if not any(fnmatch(rel, _sibling_pattern(listed)) for listed in ARTIFACTS["full"])
+        }
     assert read <= covered, sorted(read - covered)
 
 
@@ -253,24 +314,24 @@ def test_no_wrong_shape_raises_and_each_one_is_named(runs, base, rel):
     accepted_fields = _not_walked(rel)
 
     failures: list[str] = []
-    try:
+    with _fuzzing(root, rel) as write:
         for field, before, shape in cases:
-            document = {**original, field: shape} if field else shape
-            path.write_text(json.dumps(document), encoding="utf-8")
+            write({**original, field: shape} if field else shape)
             code, out, err = _check_refs(root)
             label = f"{field or '<document>'}={shape!r}: exit {code}"
             if code not in (0, 1):
                 failures.append(f"{label} (a stage defect must never be exit 2)\n{out}{err}")
             elif "[internal]" in out or "Traceback" in err:
                 failures.append(f"{label} raised\n{out}{err.strip().splitlines()[-1:]}")
+            elif rel in REHASHED and _HASH_LINE in out:
+                failures.append(f"{label}: the hash line named it, not the checks\n{out}")
             elif _empty_of_its_type(before, shape):
                 continue
             elif code == 1 and not _names(out, path):
                 failures.append(f"{label} but no finding names {rel}\n{out}")
             elif code == 0 and field not in accepted_fields:
                 failures.append(f"{label}: a wrong shape went unreported")
-    finally:
-        path.write_bytes(original_bytes)
+    assert path.read_bytes() == original_bytes
     assert not failures, "\n".join(failures)
 
 
@@ -325,30 +386,128 @@ def _same_kind(before: object, shape: object) -> bool:
 
 @pytest.mark.parametrize(("rel", "pointer"), NESTED, ids=[f"{r}#{p}" for r, p in NESTED])
 def test_a_wrong_shape_below_the_top_level_is_a_finding_naming_the_artifact(runs, rel, pointer):
-    root = runs["full"]
+    failures = _nested_failures(runs["full"], rel, pointer)
+    assert not failures, "\n".join(failures)
+
+
+# NESTED's twin for the artifact run: the fields below the top level of its own
+# files that a checker walks. The manifest's pack record; an artifact seed's
+# collection and record, which _check_artifact_seed_conformance walks; the
+# copy's target.json, which pack.target_problems walks once the manifest is
+# rehashed (REHASHED); and the task and a reference, which the verifier's
+# va.task_problems and va.graph_problems walk.
+_TARGET = "00-pack/target.json"
+_TASK = "04-instances/scn-plan/task.json"
+_REFERENCE = "04-instances/scn-plan/reference_a.json"
+NESTED_ARTIFACT: tuple[tuple[str, str], ...] = (
+    ("manifest.json", "/pack/files"),
+    ("04-instances/scn-plan/seed.json", "/collections/areas"),
+    ("04-instances/scn-plan/seed.json", "/collections/areas/0"),
+    (_TARGET, "/artifact_types/item"),
+    (_TARGET, "/artifact_types/item/role"),
+    (_TARGET, "/artifact_types/item/required_fields"),
+    (_TARGET, "/artifact_types/item/required_fields/0"),
+    (_TARGET, "/artifact_types/item/enums"),
+    (_TARGET, "/artifact_types/item/enums/kind"),
+    (_TARGET, "/artifact_types/item/vocabulary_fields"),
+    (_TARGET, "/artifact_types/item/list_fields"),
+    (_TARGET, "/artifact_types/item/values"),
+    (_TARGET, "/artifact_types/item/values/extra"),
+    (_TARGET, "/artifact_types/summary"),
+    (_TARGET, "/artifact_types/brief"),
+    (_TARGET, "/artifact_types/brief/records"),
+    (_TARGET, "/artifact_types/brief/records/run"),
+    (_TARGET, "/artifact_types/brief/records/run/required"),
+    (_TARGET, "/penalties/enum"),
+    (_TARGET, "/caps"),
+    (_TARGET, "/acyclic_edges/0"),
+    (_TASK, "/required/0"),
+    (_TASK, "/required/0/select"),
+    (_TASK, "/required/0/select/where"),
+    (_TASK, "/required/0/select/where/kind"),
+    (_TASK, "/required/2/any_of"),
+    (_TASK, "/forbidden/0/select/not_where/area"),
+    (_TASK, "/vocabulary/item"),
+    (_TASK, "/vocabulary/item/area"),
+    (_REFERENCE, "/records/0"),
+    (_REFERENCE, "/records/0/fields"),
+    (_REFERENCE, "/records/0/type"),
+    (_REFERENCE, "/edges"),
+    (_REFERENCE, "/problems"),
+)
+
+# Shapes at a nested pointer that are legal, measured. For target.json the
+# target checks accept them, so the copy's target.json gets no finding; the
+# instances may no longer fit it, and then their own files are named, which is
+# right. Each case must still raise nothing, exit 0 or 1, and give only lines
+# that name a file of the run.
+LEGAL_NESTED: dict[tuple[str, str], tuple[object, ...]] = {
+    # va.graph_problems holds `fields` to an object of finite values. Which
+    # fields a record has is what a score compares, so {"k": 5} is a record.
+    (_REFERENCE, "/records/0/fields"): ({"k": 5},),
+    # An unknown key in a type: the task's literals no longer fit the type.
+    (_TARGET, "/artifact_types/item"): ({"k": 5},),
+    # An enum of numbers: the task's schema literal "build" is not allowed now.
+    (_TARGET, "/artifact_types/item/enums/kind"): ([5],),
+    # values are for grounding only, and no task literal uses `extra`.
+    (_TARGET, "/artifact_types/item/values/extra"): ([5],),
+    # An output type with an unknown key and no fields.
+    (_TARGET, "/artifact_types/summary"): ({"k": 5},),
+    # `brief` loses its role and its records, so it is an output type, and the
+    # seeds' collections are declared by no input type.
+    (_TARGET, "/artifact_types/brief"): ({"k": 5},),
+    # A penalty of 7, and caps with an unknown key: numbers the checks accept.
+    (_TARGET, "/penalties/enum"): (7,),
+    (_TARGET, "/caps"): ({"k": 5},),
+}
+
+
+@pytest.mark.parametrize(
+    ("rel", "pointer"), NESTED_ARTIFACT, ids=[f"{r}#{p}" for r, p in NESTED_ARTIFACT]
+)
+def test_a_wrong_shape_below_the_top_level_of_an_artifact_file_is_named(runs, rel, pointer):
+    failures = _nested_failures(
+        runs["artifact"], rel, pointer, legal=LEGAL_NESTED.get((rel, pointer), ())
+    )
+    assert not failures, "\n".join(failures)
+
+
+def _nested_failures(
+    root: Path, rel: str, pointer: str, *, legal: tuple[object, ...] = ()
+) -> list[str]:
+    """Each wrong shape at `pointer` in `root`/`rel`: check-refs must exit 1, raise
+    nothing, and name the artifact. A shape in `legal` must raise nothing and
+    exit 0 or 1, and each of its lines must name a file of the run. The
+    original bytes are restored (_fuzzing)."""
     path = root / rel
     original_bytes = path.read_bytes()
     before = resolve_pointer(json.loads(original_bytes), pointer)
     assert before is not UNSET, f"{pointer} is not in the built run's {rel}"
     failures: list[str] = []
-    try:
+    with _fuzzing(root, rel) as write:
         for shape in (*SHAPES, [5], {"k": 5}):
             if shape == before or _same_kind(before, shape):
                 continue
             document = json.loads(original_bytes)
             _set(document, pointer, shape)
-            path.write_text(json.dumps(document), encoding="utf-8")
+            write(document)
             code, out, err = _check_refs(root)
             label = f"{pointer}={shape!r}: exit {code}"
             if "[internal]" in out or "Traceback" in err:
                 failures.append(f"{label} raised\n{out}")
+            elif rel in REHASHED and _HASH_LINE in out:
+                failures.append(f"{label}: the hash line named it, not the checks\n{out}")
+            elif shape in legal:
+                if code not in (0, 1) or not all(
+                    line.split("] ", 1)[-1].startswith(str(root)) for line in out.splitlines()
+                ):
+                    failures.append(f"{label}: a legal shape names a line off the run\n{out}")
             elif code != 1:
                 failures.append(f"{label}: a wrong shape went unreported\n{out}")
             elif not _names(out, path):
                 failures.append(f"{label} but no finding names {rel}\n{out}")
-    finally:
-        path.write_bytes(original_bytes)
-    assert not failures, "\n".join(failures)
+    assert path.read_bytes() == original_bytes
+    return failures
 
 
 def test_a_seed_pointer_without_a_leading_slash_is_a_finding_naming_the_instance(runs):

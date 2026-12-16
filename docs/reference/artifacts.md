@@ -14,15 +14,17 @@ outputs. `adoptions` sits right after `triage`, which folds it in. `waivers` sit
 last, before `superseded/` and the configs. `superseded/` is neither: the
 dispatcher writes it and nothing in the pipeline reads it.
 
-The artifact verifier's inputs sit outside both groups. They have no schema
-under `src/rubrica/schema/`, and no stage reads them: a file does,
+The artifact verifier's inputs sit outside both groups. A file reads them,
 `src/rubrica/suite/verify_artifacts.py`, which checks each document's
 `contract` itself. Their entry follows `suite-expected`, the other verifier's
-input.
+input. In a run, an artifact scenario's instance holds two of the three: a
+task, and two record graphs as its references. Those are the kinds
+`artifact-task` and `reference`, whose entries follow `expected`.
 
 Two entries follow theirs. The target pack is the code that writes and reads
 those documents for one target. `calibration` is the verdict `rubrica
-calibrate` writes for one artifact task. No stage writes either of them yet.
+calibrate` writes for one artifact task. No stage writes either of them yet,
+though `intake` copies a pack into a run.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -339,6 +341,7 @@ The run's identity: `run_id`, `target` (name and interface), the registered
 `max_scenarios`, and the optional `max_scenario_part_bytes` — absent means
 `rounds.DEFAULT_SCENARIO_PART_BYTES`), the optional `phase` block
 ([above](#the-phase-block-on-four-artifacts)) with the `deferred_count` `intake` adds,
+the optional `pack` field ([below](#the-manifests-pack-field)),
 and `stages` — one entry per stage that
 has actually run,
 recording the `model`, `effort`, and `skill_sha256` `record-stage` computed
@@ -384,6 +387,60 @@ came from inside a container file or from a projection — `container_sha256`
 + `json_pointer`, or `projection_id` + `source_candidate_ids`); a recorded
 `skill_sha256` that no longer matches the file on disk on re-inspection means
 the skill was edited after that stage ran — the hook working, not a defect.
+
+### The manifest's `pack` field
+
+`pack` is there only when `intake` was given a target pack (`--pack DIR`, on
+either intake path). It is `{"files": {<file name>: <sha256>}}`: one entry per
+file intake copied into `00-pack/`, hashed from the copy. The names are the
+pack's files ([below](#the-target-pack)), and it always has every required
+one. It sits at the manifest's top level and not under `target`, because
+`reconcile-seal` copies `target` into the world model's closed `target` object.
+A run with neither the field nor `00-pack/` has no pack, and that is not a
+finding.
+
+`refs.check_pack` holds the copy to the field, as `check_inputs` holds
+`00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
+missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
+run whose manifest has no `pack` field, and a copy's `target.json` that fails a
+check `intake` makes are each a finding that names the file. So is a field
+that records no `target.json` in a run whose `00-pack/` has none. A malformed
+field is a finding against the manifest, worded as malformed, and nothing in
+`00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
+`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
+a `files` value that is not a sha256 (at `/pack/files/<name>`).
+
+A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
+field and no `00-pack/`), recorded and usable, or not usable. It is usable when
+the field is well formed, `00-pack/` holds each file it records with the sha256
+it records and no other entry but a `__pycache__`, and the copy's `target.json`
+parses and passes the checks `intake` makes. Each finding the paragraph above
+lists makes it not usable, and so does a `target.json` that does not parse
+(`check-refs`' parse finding on that file). Those findings include a `00-pack/`
+in a run whose manifest has no `pack` field: nothing records which pack it is.
+Then `check-refs` compares nothing in the run with the pack's types: not the
+denominator, not the artifact bindings, not the coverage matrix's artifact
+cells, and not an artifact instance's seed, task or references. The finding on
+the manifest or on `00-pack/` is the one line, so a repair goes to the pack and
+not to the world model or the coverage file.
+
+The seals, the loop and the reports read the same state, and none of them
+counts an artifact cell in silence while the pack is not usable. When a
+capability is artifact-bound, `reconcile-seal`, `propose-batches` and
+`score-seal` refuse with exit 2 and write nothing, naming `00-pack/` and
+pointing to `check-refs` for the cause. Gate 1, gate 2 and `run-summary` count
+no artifact-bound capability, and print one line that says the pack is not
+usable, in place of calling those capabilities off-pack. A tool-only run is not
+affected.
+
+A file in `00-pack/` that cannot be read, or that is not a regular file (a
+FIFO, a directory or a device), is exit 2, naming the file: `target.json`, or a
+file the field records. That is exit 2 as for any file of the run that cannot
+be read, since no re-dispatch makes it readable. `check_pack` and
+`refs.run_pack_target` read these files with `pack.read_pack_file`, as
+`calibrate` reads a pack, so a FIFO that no process writes to cannot hang
+`check-refs`, and `run_pack_target` gives `None` for such a `target.json`
+without waiting on it.
 
 ## `claims`
 
@@ -577,8 +634,11 @@ silently.
 Fields worth knowing: `capabilities[].binding` (optional in the schema and
 required by `emit`, which reports a finding for an accepted scenario whose
 capability has none — so a capability without one is a defect deferred, not
-avoided); `inputs_seen[].own_kind_total` (how many `capability`-kind claims the
-named input holds — the one kind this pass is accountable for).
+avoided; it has one of the three kinds the [`world-model`](#world-model) entry
+describes, and this file's gate holds each kind to its own keys, because
+`binding` is the world model's `$defs/binding`); `inputs_seen[].own_kind_total`
+(how many `capability`-kind claims the named input holds — the one kind this
+pass is accountable for).
 
 ## `outcomes-part`
 
@@ -593,11 +653,13 @@ array. Each entry names a `capability_id` from `01-capabilities.json` and the
 outcome classes for it, and `reconcile-seal` folds each entry into its
 capability.
 
-Fields worth knowing: `outcomes[].outcome_classes[].kind` (the same five-value
-enum the world model uses — `success`, `empty`, `not_found`, `error`,
-`underspecified`; `underspecified` is the one that records "nothing addresses
+Fields worth knowing: `outcomes[].outcome_classes[].kind` (the same enum the
+world model uses — `success`, `empty`, `not_found`, `error`, `underspecified`
+and `exempt`; `underspecified` is the one that records "nothing addresses
 this", which is not the same as silence, and dropping it costs the coverage
-denominator a column for every capability the target can be driven on);
+denominator a column for every capability the target can be driven on;
+`exempt` is for an artifact-bound capability only, as the
+[`world-model`](#world-model) entry says);
 `outcomes[].outcome_classes[].claims` (required and non-empty, as on every other
 element — and for an `underspecified` class it is the claims that establish the
 *operation* the class belongs to, since evidence for an outcome nothing states
@@ -643,7 +705,11 @@ because goals are half the frozen denominator: `reconcile-seal` counts them,
 every goal needs a real `actor_id` to resolve.
 
 Fields worth knowing: `goals[].expected_hop_depths` (as in the world model, the
-multi-hop depths a goal is expected to be tested at);
+multi-hop depths a goal is expected to be tested at); `goals[].hop_unit`
+(optional, as in the world model: what those depths count, `tool_calls` or
+`rules`; the goal's row in the [`coverage`](#coverage) goal matrix counts only
+the scenarios of this unit, so a goal that artifact-bound capabilities serve
+needs `rules`);
 `inputs_seen[].own_kind_total` (how many claims of this pass's two kinds —
 `actor` and `goal` — the named input holds); both element arrays lack `minItems`,
 because a corpus that establishes no actor is a fact for `rb-reconcile-gaps` to
@@ -835,12 +901,54 @@ So every concrete value anywhere downstream of the seal is a prescription
 [`docs/design/limitations.md`](../design/limitations.md) for what this rules
 out checking.
 
+**A capability's `binding` has a `kind`.** There are three:
+
+- `tool`: `{"tool": ..., "fixed_args": {...}}`, the tool name a transcript
+  will show and the arguments that pick this capability out among the ones
+  that share the tool. A binding with no `kind` is a tool binding, so every
+  world model written before kinds existed stays valid.
+- `artifact`: `{"kind": "artifact", "artifact_types": [...]}`, the artifact
+  types of the run's [target pack](#the-target-pack) that the capability
+  writes: at least one, none twice.
+- `system`: `{"kind": "system", "name": ...}`, an HTTP endpoint or an internal
+  function, named as the claims name it, that the agent cannot call. It is
+  recorded, and it is never drivable.
+
+The schema branches on `kind` with `if`/`then`/`else`, and each kind is closed
+to its own keys, so a binding that does not fit its kind gets one error that
+names the failing key. The world model does not copy artifact types: a
+binding names them, and the run's pack copy, `00-pack/target.json`, is their
+one source.
+
+`check-refs` holds an artifact binding to that pack. A type the pack does not
+have, or one of its input types, is a finding at
+`/capabilities/<i>/binding/artifact_types/<j>`: a capability is bound to what
+the target writes, its output types. An artifact binding in a run with no
+target pack (the manifest has no `pack` field, and the run has no `00-pack/`)
+is one finding at `/capabilities/<i>/binding`. In a run whose pack is not usable
+([the manifest's `pack` field](#the-manifests-pack-field)), the bindings get no
+finding, and neither does `denominator.capability_cells`: `check-refs` names the
+cause against the manifest or `00-pack/`.
+
+**`exempt` is for an artifact-bound capability only:** an exception in the
+rule applies, so the rule must not be applied. For example, an input below the
+target's threshold gets one small output instead of a full plan; the toy
+artifact target's quiet brief gets one item and a summary note. `empty`,
+`not_found` and `error` are results of a tool call, so they are not for an
+artifact-bound capability. Layer 1 accepts each outcome kind on any
+capability, because a class does not sit beside its binding in
+`01-outcomes.json`; `check-refs` reports each class that breaks these rules,
+at `/capabilities/<i>/outcome_classes/<k>`.
+
 Fields worth knowing: `entities[].invariants[].machine` (one of four typed
 forms — `compare`, `count`, `join`, `unique` — evaluated mechanically by
 `check-refs` against a seed; an invariant may instead carry `prose` and no
 `machine`, which no check layer evaluates); `goals[].expected_hop_depths`
 (the multi-hop depths a goal is expected to be tested at, read by `rb-score`'s
-goal matrix).
+goal matrix); `goals[].hop_unit` (optional: what those depths count, either
+`tool_calls`, the default when the key is absent, or `rules`, for a goal that
+artifact-bound capabilities serve, where a hop depth counts the rules a
+scenario combines).
 
 ## The propose/score loop's parts
 
@@ -999,6 +1107,32 @@ task folder, and on a case-insensitive filesystem `sc-001` and `SC-001` are the
 same one. `propose-seal` refuses such a pair across parts, and `check-refs` reports
 it against this document, worded to say the ids differ only in case.
 
+**A scenario has one binding kind:** the kind that every capability in its
+`capability_refs` shares (see the [`world-model`](#world-model) entry). The kind
+decides how the scenario is driven and what its `hop_depth` counts: for an
+artifact scenario, whose every capability is artifact-bound, the depth counts
+the rules it combines; for every other scenario it counts tool calls.
+`check-refs` holds each scenario to three rules, each one finding:
+
+- The capabilities it names have one binding kind. Two kinds, for example an
+  artifact-bound capability and a tool-bound one, are a finding at
+  `/scenarios/<i>/capability_refs`. So is an artifact-bound capability next to
+  a capability with no binding of a known kind: such a scenario is neither an
+  artifact scenario nor a tool one. A scenario with this finding is not held to
+  the third rule, since its unit is not defined.
+- An `exempt` cell is not next to a cell that is not exempt: a scenario is
+  exempt only when every cell it names is exempt. A finding at
+  `/scenarios/<i>/capability_refs`.
+- Its hop unit is its goal's `hop_unit` (`tool_calls` when the goal has none).
+  A goal counts only the scenarios of its own unit in the
+  [`coverage`](#coverage) goal matrix, so a scenario of the other unit would not
+  count toward its goal. A finding at `/scenarios/<i>/goal_id`.
+
+A capability or an outcome class that the world model does not declare has its
+own finding, and these rules add none for it. A run written before binding
+kinds existed has only tool bindings, no `exempt` cell and no `hop_unit`, so
+none of the three rules can give a finding there.
+
 ## `coverage`
 
 - **Schema:** `src/rubrica/schema/coverage-0.1.json`
@@ -1011,13 +1145,19 @@ it against this document, worded to say the ids differ only in case.
 - **Path:** `03-coverage/round-<N>.json`, `03-coverage/latest.json`
 
 One round's coverage report against the frozen `denominator`: a
-`capability_matrix` (the **drivable** capability × outcome-class cells — those
-whose capability declares a `binding.tool` that, when the world model carries a
-`services` list, is exactly the name of a tool in it — each `covered` or not, with the
-`scenario_ids` that cover it), a `goal_matrix` (same shape, per goal), a list of
-uncovered `holes` (each with a `reason` — `not_yet_
-attempted`, `unreachable`, `out_of_scope`, or `blocked_by_gap`, the last
-requiring a `gap_id`), `progress` counters, and the round's `verdict`.
+`capability_matrix` (the **drivable** capability × outcome-class cells, each
+`covered` or not, with the `scenario_ids` that cover it), a `goal_matrix` (same
+shape, per goal; a goal's row counts only the scenarios of the goal's
+`hop_unit`, as the [`scenarios`](#scenarios) entry says, and `check-refs`
+reports a row that lists a scenario of the other unit), a list of uncovered
+`holes` (each with a `reason` — `not_yet_attempted`, `unreachable`,
+`out_of_scope`, or `blocked_by_gap`, the last requiring a `gap_id`), `progress`
+counters, and the round's `verdict`. Whether a cell is drivable depends on its
+capability's binding kind. A tool binding's cell is drivable when the binding
+declares a `binding.tool` that, when the world model carries a `services` list,
+is exactly the name of a tool in it. An artifact binding's cell is drivable when
+the binding names only output types of the run's target pack. A system
+binding's cell is never drivable.
 
 Matrix and holes together account for every cell the world model declares, not
 just the scored ones: `score-seal` writes one computed `unreachable` hole for each
@@ -1045,6 +1185,18 @@ The schema constrains only the envelope — `schema_version` and a `collections`
 object of arrays of objects — because a seed's real shape comes from the
 world model's entities, which `refs.py` checks it against rather than a
 second copy of the schema.
+
+An artifact scenario's seed is checked against the run's target pack instead:
+its input types (see [the target pack](#the-target-pack)). Each collection must
+be one that an input type declares, and each record must have every required
+field and no field that is neither required nor optional. An optional field may
+be missing. There is no type check, since an input type names its fields only,
+and no invariant is evaluated, since invariants belong to entities. A seed
+that is not a JSON object, a `collections` that is not an object, a collection
+that is not a list and a record that is not an object each get the finding a
+tool scenario's seed gets, in the same words. When the run's pack is missing or
+not usable, the seed is not checked against it, and the pack's own finding says
+why; a seed that is not a JSON object is still named.
 
 **Seed conformance is one-directional.** `check-refs` verifies every
 collection, field, and type a seed *does* declare against the world model
@@ -1093,6 +1245,77 @@ part of the number unless a letter or digit sits before it, so "job-42" and the
 range "10-40" still satisfy `42` and `40`. Ids and names keep the plain
 letter-or-digit boundary.
 
+Only a scenario that is not artifact-bound has an `expected.json`. `check-refs`
+reports an `expected.json` in an artifact scenario's instance, and `validate
+--stage instantiate` looks for an `expected.json` only in an instance without a
+`task.json`.
+
+## `artifact-task`
+
+- **Schema:** `src/rubrica/schema/artifact-task-0.1.json`
+- **Written by:** no stage yet. It is in `validate.ARTIFACT_SCHEMAS` and in no
+  `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
+- **Read by:** `check-refs`
+- **Path:** `04-instances/<scenario_id>/task.json`
+
+An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
+(`rubrica-artifact/v1`), its vocabulary and its required and forbidden
+assertions. It takes the place of a tool scenario's `expected.json`. An
+artifact scenario is one whose capabilities are all artifact-bound
+(`refs.scenario_binding_kind`), and its instance holds `seed.json`, `task.json`,
+`reference_a.json` and `reference_b.json`. A tool scenario's instance holds
+`seed.json` and `expected.json`. `check-refs` reports each file in an instance
+that belongs to the other kind, and each of `task.json`, `reference_a.json` and
+`reference_b.json` that an artifact instance lacks. A scenario whose binding
+kind cannot be known (one that mixes kinds, names a capability the world
+model does not declare, or names an artifact-bound capability next to one with
+no binding of a known kind) is reported against `02-scenarios.json`, and its
+instance gets no file-set finding: which files it should hold is not known.
+Such an instance with a `task.json` gets no other check either. One without a
+`task.json` gets the tool checks, as before. A missing `seed.json` or
+`expected.json` is layer 1's finding, as before. Layer 1 skips the
+`expected.json` of a tool instance with a stray `task.json`, so
+`check_instances` gives that instance only its stray-file findings, and none on
+its `expected.json`. Both check the `expected.json` once the stray file is
+removed.
+`rationale.md` may be in either.
+
+The schema checks only the root keys and the `contract`. `check-refs` holds
+the rest to the verifier's own rules, `va.task_problems`, read against the
+run's target pack. Each problem is a finding on `task.json` with the
+verifier's message. A task that those rules accept must then have every
+literal grounded in the seed or in the pack, as
+[the verifier's inputs](#the-artifact-verifiers-inputs) describe. When the
+run's pack is missing or not usable, the task is not checked, and the pack's
+own finding says why. A `task.json` that parses but nests too deep for these
+checks to walk, such as a `reached_by` 1,200 deep, is one finding on it
+(`task.json nests deeper than the checks can read`), not an exception.
+
+## `reference`
+
+- **Schema:** `src/rubrica/schema/record-graph-0.1.json`
+- **Written by:** no stage yet. Like `artifact-task`, it is in no
+  `validate.STAGE_ARTIFACTS` entry.
+- **Read by:** `check-refs`
+- **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
+
+A reference plan for an artifact scenario's task: a
+[record graph](#the-artifact-verifiers-inputs) (`rubrica-graph/v1`) of a correct
+output, as the target's parser would give it. `calibrate` requires the task
+to score both references 1.0, so they should differ in structure, not only in
+ids: two references that differ only in ids test one plan twice.
+
+The schema checks only the root keys and the `contract`, and the root is open,
+as the verifier's record graph is. `check-refs` holds the rest to the
+verifier's own rules, `va.graph_problems`, read against the run's target pack,
+with the verifier's message on each finding. It adds one rule of its own: a
+record's `type` must be an output type of the pack. The verifier accepts a
+record of any artifact type the target names, an input type included, but a
+reference is a plan the target writes, and the target writes only its output
+types. A reference that parses but nests too deep for these checks to walk is
+one finding on it (`reference_a.json nests deeper than the checks can read`),
+not an exception.
+
 ## `verdict`
 
 - **Schema:** `src/rubrica/schema/verdict-0.1.json`
@@ -1104,17 +1327,32 @@ letter-or-digit boundary.
 
 `rb-challenge`'s adversarial ruling on one instantiated scenario: `accept`,
 `re-seed`, or `reject`, plus `uniquely_determined`, `derivable_without_
-guessing`, and `minimum_tool_calls_found`. A `false` `uniquely_determined`
-requires at least one `alternative_answers` entry with its own
-`world_consistent_reason` — a verdict claiming ambiguity must show the
+guessing`, and the fewest hops the adversary needed. A `false`
+`uniquely_determined` requires at least one `alternative_answers` entry with
+its own `world_consistent_reason` — a verdict claiming ambiguity must show the
 ambiguity it found, not merely assert it.
+
+The count of hops is in the scenario's hop unit, so a verdict has exactly one
+of two fields, and the schema rejects a verdict with both or with neither:
+`minimum_tool_calls_found` (the fewest tool calls) for a tool scenario, and
+`minimum_rules_found` (the fewest rules a correct output must chain) for a
+scenario whose capabilities are all artifact-bound. A verdict with neither is
+read as a tool verdict, so its finding is that `minimum_tool_calls_found` is
+missing. `check-refs` reads the scenario's unit from the world model. A verdict
+whose count is in the other unit is one finding at that field, and that count
+is not compared with the hop depth. The unit cannot be known when no world
+model can be read, when the scenario is not in `02-scenarios.json`, when it
+names a capability the world model does not declare, when it names
+capabilities of two binding kinds, or when it names an artifact-bound
+capability next to one with no binding of a known kind. Then the verdict is not
+held to a unit, and its count is compared with the hop depth in its own unit.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the
-adversary's own `minimum_tool_calls_found` against the scenario's claimed
-`hop_depth`; `check-refs` requires whichever one holds, the schema rejects a
-verdict carrying both, and neither changes the verdict); `notes` (required on
-every verdict — the field `rb-orchestrate` quotes verbatim on a `re-seed`
+adversary's own count against the scenario's claimed `hop_depth`;
+`check-refs` requires whichever one holds, the schema rejects a verdict
+carrying both, and neither changes the verdict); `notes` (required on every
+verdict — the field `rb-orchestrate` quotes verbatim on a `re-seed`
 re-dispatch, so its wording is what the next attempt actually receives).
 
 ## `suite-expected`
@@ -1174,7 +1412,10 @@ run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
   whose capability shows in the files an agent writes rather than in its tool
   calls — not itself a pipeline stage
 - **Written by:** no stage yet. A target's parser writes the record graph; the
-  target and task documents are written by hand for now.
+  target and task documents are written by hand for now. In a run, the target
+  is the pack copy's `00-pack/target.json`, and an artifact instance holds a
+  task (`artifact-task`) and two record graphs (`reference`), which `check-refs`
+  checks with the verifier's `task_problems` and `graph_problems`.
 
 Three JSON documents, each carrying its own `contract` string, which the
 verifier checks before it trusts anything else in the file:
@@ -1205,6 +1446,37 @@ two checks only: `where`, `not_where`, and the `every` and `distinct_values`
 kinds still compare a field's whole value, and `has` and `lacks` look inside
 a list whether or not the field is declared.
 
+In a run, every literal of a task must be **grounded**: it says where its
+value comes from, so a task never requires a value that only a guess could
+give. A literal is a value that an assertion compares a field with: each value
+of a selector's `where` and `not_where` (one value, or each element of a
+list), each element of its `has` and `lacks`, and each element of an `every`
+assertion's `any_of`. This holds in every selector, also in each
+`reached_by.from` and in each part of an `all_of`. Counts and weights are not
+literals. A grounded literal is an object with a `value` (a string, a number,
+a boolean or null) and exactly one of two keys, and no other key:
+
+- `{"value": "north", "seed": "/areas/0/name"}`: `seed` is an RFC 6901
+  pointer that starts inside the seed's `collections`, so this one reads
+  `collections["areas"][0]["name"]`. It must resolve to a value equal to
+  `value`, and not to an object or a list;
+- `{"value": "build", "schema": "kind"}`: `schema` names the field the
+  literal sits under. `value` must be one of the values the pack allows for
+  that field on the selector's type (its `type`, or the target's
+  `main_type`): the type's `enums` for the field, or its `values`.
+
+Values are compared as the verifier compares them, so `true` does not equal
+`1`. The verifier scores a grounded literal as its `value` alone. `check-refs`
+applies two more rules to a task: a selector's `type` must be an output type
+of the pack, since a task selects records that the target writes, and each
+value of the task's `vocabulary` must be equal to some value in the seed's
+collections, at any depth. Each problem is a finding on `task.json` at the
+literal's pointer, at the selector's `type`, or at the vocabulary value. These
+rules run only on a task that the verifier's own rules accept. When
+`seed.json` is missing or does not parse, the seed literals and the vocabulary
+are not checked against it, since layer 1 or `check-refs` reports the seed
+itself; the schema literals are still checked.
+
 The score is completion × validity × facts. The selectors, the assertion kinds
 and the formula are stated once, in the verifier's own docstrings.
 
@@ -1232,8 +1504,10 @@ NaN equals nothing, itself included, and would be scored wrongly.
 
 ## The target pack
 
-- **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`
-- **Written by:** a person. No stage writes it, and no run names one yet.
+- **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`;
+  `intake --pack DIR`, through `pack.read_pack_target`
+- **Written by:** a person. No stage writes it.
+- **Path:** anywhere outside a run; a run's copy is `00-pack/`
 
 One directory that holds everything specific to one target: its target
 document and the code that writes and reads its files. `calibrate` uses the
@@ -1246,6 +1520,7 @@ those files back into a record graph.
 | `parse_output.py` | yes | `parse(files, seed)`: the files of one run to a record graph (`rubrica-graph/v1`). |
 | `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
+| `render_input.py` | no | `render_input(seed)`: the seed to the input files the target reads, in the same `{path: text}` shape. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
 same shape. `parse` must not read the disk: `files` is all it may use.
@@ -1328,6 +1603,43 @@ record of that type. A probe that takes records out of a selection takes the
 last selected record first. So a pack's `parse` should list the records in a
 canonical order: for example, the most typical record of the main type first.
 
+An artifact type in `target.json` may have a `role`: `output` or `input`. A
+type without a `role` is an output type, so a pack written before roles
+existed loads unchanged. The `main_type` must be an output type. The verifier
+ignores `role`, `records` and `values`, since a target's keys are open, so
+`load_pack` checks them itself.
+
+- An **output type** is what the target writes. It takes the keys described
+  under the verifier's inputs above. It may also take `values`: a map from a
+  field to the values that field allows. Each list has at least one value, and
+  each value is a string, a finite number, a boolean or null, with no value
+  twice (`true` and `1` are two values). `values` is for grounding only: it
+  states the values a task may use for a field whose values cost no validity,
+  such as a field the parser derives from a file name. It changes no score. A
+  field may be in `enums` or in `values`, not in both. An output type has no
+  `records`.
+- An **input type** is what a seed holds. Its `records` maps at least one seed
+  collection to the fields of its records, as `{"required": [...],
+  "optional": [...]}` and no other key; `optional` may be left out, and is then
+  empty. An input type has none of the output keys (`required_fields`, `enums`,
+  `vocabulary_fields`, `list_fields` and `values`). Two input types may not
+  declare the same collection.
+
+Part of the toy pack's `artifact_types`, for example:
+
+```json
+"item": {
+  "role": "output",
+  "required_fields": ["name", "kind"],
+  "enums": {"kind": ["build", "study"]},
+  "values": {"extra": [true, false]}
+},
+"brief": {
+  "role": "input",
+  "records": {"run": {"required": ["title"]}, "areas": {"required": ["name"]}}
+}
+```
+
 `single_valued_edges` is an optional key of `target.json`: a list of the edge
 kinds of which a record has at most one. The verifier ignores the key, since a
 target's keys are open. When a probe adds an edge of such a kind, it first
@@ -1337,16 +1649,34 @@ would describe a plan that the target's format cannot write.
 `load_pack` refuses a pack with a `PackError` that names the file at fault:
 a directory it cannot read, a required file that is missing, a pack file that
 is not a regular file (a FIFO, a directory or a device), a `target.json`
-that is not JSON or that the verifier's `target_problems` refuses, a
-`target.json` nested too deeply to parse or to check, a
-`single_valued_edges` that is not a list of edge kinds, a module that raises
-when it is imported or is nested too deeply to compile, or a module that
-lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
+that is not JSON or is nested too deeply to parse, that nests too deep for
+the checks to walk (`target.json nests deeper than the checks can read`), or
+that the verifier's `target_problems` refuses, a `single_valued_edges` that is
+not a list of edge kinds, a `role`, `records` or
+`values` that breaks a rule above (`pack.target_extension_problems`), a module
+that raises when it is imported or is nested too deeply to compile, or a module
+that lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
 import counts the same exceptions as a raise in a pack function: every one but
 `KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
 a pack function is a finding. A pack file that is not a regular file is
 refused before it is read or imported, and it is never opened for a blocking
 read, so a FIFO that no process writes to cannot hang the command.
+`pack.read_pack_target` makes the same checks on the directory and on
+`target.json`, and returns the target. It imports no module, so it runs none of
+the pack's code.
+
+`intake --pack DIR` copies a pack into the run as `00-pack/`, so a run holds
+the exact pack it was built with. It checks the pack first with
+`pack.read_pack_target`, so it runs no pack code, and it refuses a directory
+that holds any entry other than the files in the table and a `__pycache__`, and
+a pack file that is not a regular file. It copies only those files: it reads
+each one with `pack.read_pack_file`, the reader `load_pack` uses, and writes its
+bytes, not its mode or its times. So no pack file is opened for a blocking read,
+and a file that stops being a regular file after the check is refused too. It
+records the sha256 of each copy in the manifest's
+[`pack` field](#the-manifests-pack-field). Code that checks a run reads only the
+copy's `target.json`, as JSON, and holds it to the checks `read_pack_target`
+makes (`pack.target_problems`).
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's

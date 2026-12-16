@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "record-graph-0.1.json",
+  "title": "Record graph: one reference plan of an artifact scenario (root keys and contract only)",
+  "description": "04-instances/<scenario_id>/reference_a.json and reference_b.json: a record graph, the form a target's parser gives the files an agent writes. This schema checks only the root keys and the contract. The root is open, as the artifact verifier reads only the keys it knows. The rest of a graph's rules are the verifier's own (va.graph_problems), and check-refs applies them with the run's target pack.",
+  "type": "object",
+  "required": ["contract", "records", "edges", "problems", "complete"],
+  "properties": {
+    "contract": { "const": "rubrica-graph/v1" },
+    "records": { "type": "array" },
+    "edges": { "type": "array" },
+    "problems": { "type": "array" },
+    "complete": { "type": "boolean" },
+    "incomplete": { "type": "array" }
+  }
+}

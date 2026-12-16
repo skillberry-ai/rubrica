@@ -87,6 +87,39 @@ def test_a_malformed_services_value_narrows_rather_than_raises():
     assert refs.drivable_cells({"capabilities": odd, "services": _services("t")}) == set()
 
 
+def test_the_services_rule_holds_tool_bindings_only():
+    """`services` lists the agent's tools, so it holds a tool binding and nothing
+    else. An artifact binding is drivable by the run's target-pack output types
+    whether `services` is present or not, and a system binding never is. Nor
+    does `output_types` move a tool binding either way."""
+    artifact = {
+        "id": "cap-plan",
+        "binding": {"kind": "artifact", "artifact_types": ["item"]},
+        "outcome_classes": [{"id": "oc-ok"}],
+    }
+    system = {
+        "id": "cap-system",
+        "binding": {"kind": "system", "name": "query_tickets"},
+        "outcome_classes": [{"id": "oc-ok"}],
+    }
+    caps = [_cap("cap-tool", "query_tickets"), _cap("cap-route", "GET /x"), artifact, system]
+    outputs = frozenset({"item"})
+    world = {"capabilities": caps, "services": _services("query_tickets")}
+    assert refs.drivable_cells(world, output_types=outputs) == {
+        ("cap-tool", "oc-ok"),
+        ("cap-plan", "oc-ok"),
+    }
+    assert refs.drivable_cells(world) == {("cap-tool", "oc-ok")}
+    # Only the route narrowed: the artifact cell is drivable under both rules.
+    assert refs.narrowed_cells(world, output_types=outputs) == {("cap-route", "oc-ok")}
+    # No `services` key: the older rule for the tools, the same rule for the rest.
+    assert refs.drivable_cells({"capabilities": caps}, output_types=outputs) == {
+        ("cap-tool", "oc-ok"),
+        ("cap-route", "oc-ok"),
+        ("cap-plan", "oc-ok"),
+    }
+
+
 # -- the toy run is unchanged -------------------------------------------
 def test_the_toy_run_is_unchanged_because_query_tickets_is_a_service_tool(tmp_path):
     run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
