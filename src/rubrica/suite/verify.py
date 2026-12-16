@@ -17,7 +17,6 @@ the executed file cannot differ.
 """
 
 import argparse
-import bisect
 import decimal
 import json
 import math
@@ -247,45 +246,80 @@ def _contains(answer, value):
     return value.lower() in answer.lower()
 
 
-# A value shaped like a number: an optional sign, digits, and digit groups
+# A value shaped like a number: an optional sign, ASCII digits, and digit groups
 # joined by "." or "," ("3", "-40", "3.5", "1,300"). Only these get the
-# longer-number rule in _delimited; an id or a name keeps the plain
-# alphanumeric boundary it always had.
-_NUMBER_SHAPED = re.compile(r"[+-]?\d+(?:[.,]\d+)*")
+# number-token rule in _delimited; an id or a name keeps the plain alphanumeric
+# boundary it always had. ASCII only, as _NUMBER_TOKEN is: "\d" would call "٣"
+# number-shaped and then find no token it could ever equal.
+_NUMBER_SHAPED = re.compile(r"[+-]?[0-9]+(?:[.,][0-9]+)*")
 
 
 def _inside_longer_number(haystack, index, end, needle):
     """Whether the match haystack[index:end] is part of a longer number.
 
-    "1,300" holds "300" and "3.5" holds "3" with only a "," or "." between them,
-    and neither is an alphanumeric, so the plain boundary test credited both. A
-    "." or "," counts as part of the number only with a digit on its far side,
-    which keeps a sentence-ending "the count is 3." and a list "3, 4 and 5"
-    delimited. A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a
-    letter or digit sits before it, as in the id "job-42" or the range "10-40".
+    Used only for a number-shaped value that is not one readable number
+    ("3,4,5", "1.2.3") or is zero-padded ("0042"), which has no value to compare
+    a token against. A "." counts as part of the number only with a digit on its
+    far side, which keeps a sentence-ending "the count is 3." delimited. A ","
+    counts only when it is a real thousands separator (_thousands_comma), the
+    rule _NUMBER_TOKEN uses: T-260 sent zero-padded values down this path, and
+    counting any "," with a digit beyond it made "02134" fail in "02134,02135".
+    A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a letter or
+    digit sits before it, as in the id "job-42" or the range "10-40".
     """
     before = haystack[index - 1] if index > 0 else ""
     before2 = haystack[index - 2] if index > 1 else ""
     after = haystack[end] if end < len(haystack) else ""
     after2 = haystack[end + 1] if end + 1 < len(haystack) else ""
-    if before in ".," and before and before2.isdigit():
+    if before == "." and before2.isdigit():
+        return True
+    if before == "," and _thousands_comma(haystack, index - 1):
         return True
     if before in "-+" and before and needle[0].isdigit() and not before2.isalnum():
         return True
-    return bool(after in ".," and after and after2.isdigit())
+    if after == "," and _thousands_comma(haystack, end):
+        return True
+    return bool(after == "." and after2.isdigit())
 
 
-# One number as prose writes it: digits, "," thousands groups and "." parts. A
-# "," joins only when exactly three digits follow it, so "1,300" is one number
-# and "3,4,5" is a list of three; a "," is never a decimal mark. Any number of
-# "." parts is taken, so a version "1.2.3" stays one token -- it then fails
-# _PROSE_NUMBER and credits nothing, rather than splitting into "1.2" and "3"
-# and handing "3" a point it never earned.
+def _digit_run(haystack, start, step):
+    """How many ASCII digits run from haystack[start] in direction `step`."""
+    count, i = 0, start
+    while 0 <= i < len(haystack) and haystack[i] in "0123456789":
+        count += 1
+        i += step
+    return count
+
+
+def _thousands_comma(haystack, comma):
+    """Whether the "," at haystack[comma] joins two groups of one number.
+
+    It does when exactly three digits follow it (then a non-digit or the end)
+    and one to three digits precede it, so "1,300" is one number while "3,4,5"
+    and "0042,0043" are lists. A preceding run longer than three cannot open a
+    thousands number, which is what keeps a zero-padded id in a list findable.
+    """
+    return 1 <= _digit_run(haystack, comma - 1, -1) <= 3 and (
+        _digit_run(haystack, comma + 1, 1) == 3
+    )
+
+
+# One number as prose writes it: ASCII digits, "," thousands groups and "."
+# parts. A "," joins only when exactly three digits follow it, so "1,300" is one
+# number and "3,4,5" is a list of three; a "," is never a decimal mark. Any
+# number of "." parts is taken, so a version "1.2.3" stays one token -- it then
+# fails _PROSE_NUMBER and credits nothing, rather than splitting into "1.2" and
+# "3" and handing "3" a point it never earned. The scan is leftmost-longest, so
+# no token ever starts inside another: "1,300" and "13" offer no "300" or "3".
 _NUMBER_TOKEN = re.compile(r"[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
 
-# A number _number_value can read: an optional sign, digits, thousands groups,
-# and at most one decimal part.
-_PROSE_NUMBER = re.compile(r"[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?")
+# A number _number_value can read: an optional sign, an integer part, thousands
+# groups, and at most one decimal part. The integer part follows _JSON_NUMBER's
+# rule -- "0" alone, or starting 1-9 -- so a zero-padded id, zip code or PIN
+# ("0042", "02134", "0000") is never a number: T-259 read "0042" as 42 and so
+# credited "Your order 42 shipped" for 0042, which a tool argument never does
+# (values_equal("007", 7) is False). "0.5" and "0" stay numbers.
+_PROSE_NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*(?:,[0-9]{3})*)(?:\.[0-9]+)?")
 
 
 def _number_value(text):
@@ -303,72 +337,77 @@ def _number_value(text):
         return None
 
 
-def _number_spans(haystack):
-    """(start, stop) of every number in `haystack`, its sign included.
+def _touches(haystack, start, stop):
+    """Whether the span haystack[start:stop] runs into more of a word or number.
 
-    A "-" or "+" right before a number is its sign -- "-40" is not 40 -- unless
-    a letter or digit sits before it, as in the id "job-42" or the range "10-40".
+    A letter or any Unicode digit right beside it ("job13", "3.0x", "١3") makes
+    it part of something longer, and so does a "." or "," with a digit beyond it
+    that _NUMBER_TOKEN could not take: "3.٥" and "3.５" are one number written
+    with a non-ASCII digit, not a 3 followed by punctuation. str.isalnum is
+    Unicode-aware, which is what covers every script's digits here.
     """
-    spans = []
+    before = haystack[start - 1] if start > 0 else ""
+    after = haystack[stop] if stop < len(haystack) else ""
+    if before.isalnum() or after.isalnum():
+        return True
+    before2 = haystack[start - 2] if start > 1 else ""
+    after2 = haystack[stop + 1] if stop + 1 < len(haystack) else ""
+    # An ASCII digit beyond a "," is a list item ("3,4,5", "12,1,300"); the
+    # regex already took any "." with an ASCII digit after it.
+    if before in ".," and before2.isdigit() and not ("0" <= before2 <= "9" and before == ","):
+        return True
+    return after in ".," and after2.isdigit() and not ("0" <= after2 <= "9" and after == ",")
+
+
+def _has_number(haystack, want):
+    """Whether some number token in `haystack` has the value `want`.
+
+    Every token is compared by value, the way values_equal compares a tool
+    argument: "$3.50" holds 3.5 and "2.0" holds 2.00, while "1,300" is not 300
+    and "3.5" is not 3. A "-" or "+" right before a token is its sign -- "-40"
+    is not 40 -- unless a letter or digit sits before it, as in the id "job-42"
+    or the range "10-40". One left-to-right scan, so a long answer costs one
+    pass however many numbers it holds.
+    """
     for match in _NUMBER_TOKEN.finditer(haystack):
-        start = match.start()
+        start, stop = match.start(), match.end()
         if (
             start > 0
             and haystack[start - 1] in "-+"
             and not (start > 1 and haystack[start - 2].isalnum())
         ):
             start -= 1
-        spans.append((start, match.end()))
-    return spans
-
-
-def _same_number(haystack, spans, values, index, end, want):
-    """Whether the number holding haystack[index:end] has the value `want`.
-
-    "300.00" holds "300" and has its value, so it counts; "1,300" and "300.5"
-    hold "300" without having its value, so they do not. `values` caches each
-    span's reading by position: "3.3.3..." is one long span every "3" falls in,
-    and re-reading it per match made a 400,000-character answer take seconds.
-    """
-    position = bisect.bisect_right(spans, (index, len(haystack) + 1)) - 1
-    if position < 0:
-        return False
-    start, stop = spans[position]
-    if stop < end:
-        return False
-    before = haystack[start - 1] if start > 0 else ""
-    after = haystack[stop] if stop < len(haystack) else ""
-    if before.isalnum() or after.isalnum():
-        # "3.0x" is not a number followed by a boundary.
-        return False
-    if position not in values:
-        values[position] = _number_value(haystack[start:stop])
-    got = values[position]
-    return got is not None and got == want
+        if _touches(haystack, start, stop):
+            continue
+        if _number_value(haystack[start:stop]) == want:
+            return True
+    return False
 
 
 def _delimited(answer, value):
     """Whether `value` occurs in `answer` as a whole token.
 
     This is what separates value_equals from answer_contains: an answer of
-    "job 13 failed" must not satisfy an asserted count of "3". A match flanked
-    by an alphanumeric is never delimited. A number-shaped value that sits
-    inside a longer number counts only when that whole number has the same
-    value: "300.00" and "3.0" satisfy "300" and "3" (as values_equal would for
-    a tool argument, and so does "version 2.0" for "2"), while "1,300" does not
-    satisfy "300", "3.5" does not satisfy "3" and "-40" does not satisfy "40".
-    rb-instantiate relies on this to rule out a near-miss answer.
+    "job 13 failed" must not satisfy an asserted count of "3". A value that
+    reads as one number is matched against the answer's number tokens by value
+    (_has_number), never found as a substring first: a substring search for
+    "3.5" stops at the "0" of "$3.50" and never gets to compare it. rb-instantiate
+    relies on this to rule out a near-miss answer and to credit the same amount
+    written another way.
 
-    A number-shaped value that is not one readable number ("3,4,5", "1.2.3")
-    keeps the plainer rule: it does not count next to a "." or "," that has a
-    digit beyond it, nor after a sign.
+    Any other value -- an id, a name, or a number-shaped value that is not one
+    readable number ("3,4,5", "1.2.3", the zero-padded "02134") -- is found as
+    a substring and counts
+    when no letter or digit flanks it; the number-shaped ones additionally do
+    not count inside a longer number (_inside_longer_number).
     """
     haystack, needle = answer.lower(), value.lower()
     if not needle:
         return False
     numeric = _NUMBER_SHAPED.fullmatch(needle) is not None
     want = _number_value(needle) if numeric else None
-    spans = None
+    if want is not None:
+        return _has_number(haystack, want)
     start = 0
     while True:
         index = haystack.find(needle, start)
@@ -380,14 +419,7 @@ def _delimited(answer, value):
         if not before.isalnum() and not after.isalnum():
             if not numeric:
                 return True
-            if want is not None:
-                # Built once, on the first boundary-clean match, so a long
-                # answer full of matches is scanned once rather than per match.
-                if spans is None:
-                    spans, values = _number_spans(haystack), {}
-                if _same_number(haystack, spans, values, index, after_index, want):
-                    return True
-            elif not _inside_longer_number(haystack, index, after_index, needle):
+            if not _inside_longer_number(haystack, index, after_index, needle):
                 return True
         start = index + 1
 

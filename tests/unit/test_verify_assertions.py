@@ -13,6 +13,7 @@ import pytest
 from rubrica.suite.verify import (
     CONTRACT,
     _delimited,
+    _inside_longer_number,
     call_matches,
     main,
     parse_transcript,
@@ -250,67 +251,132 @@ def test_value_equals_is_satisfied_at_the_end_of_the_answer():
     assert score == 1.0
 
 
-# A wrong number that contains the right digits used to satisfy value_equals,
-# because ".", "," and "-" are not alphanumeric and so counted as boundaries.
-NEAR_MISSES = [
-    ("there were 1,300 failed jobs", "300"),
-    ("the rate was 3.5 per hour", "3"),
-    ("job 90420.7 failed", "90420"),
-    ("balance is -40", "40"),
-    ("300.5", "300"),
+# The whole value_equals rule, one row per decision: (answer, value, expected).
+# This check has changed four times (T-254, T-255, T-259, T-260), and each
+# change was at risk of quietly flipping an earlier ruling. Every case those
+# changes pinned lives here with its result, so a fifth change that flips one
+# goes red on the row that records the decision rather than nowhere.
+VALUE_EQUALS_RULE = [
+    # T-254: a wrong number that contains the right digits used to satisfy
+    # value_equals, because ".", "," and "-" are not alphanumeric and so
+    # counted as boundaries.
+    ("job 13 failed", "3", False),
+    ("there were 1,300 failed jobs", "300", False),
+    ("the rate was 3.5 per hour", "3", False),
+    ("job 90420.7 failed", "90420", False),
+    ("balance is -40", "40", False),
+    ("300.5", "300", False),
+    ("the rate was 13.5", "3.5", False),
+    ("rate 3.55", "3.5", False),
     # A version string is not one readable number, so neither part credits.
-    ("version 1.2.3 released", "2"),
-    ("version 1.2.3 released", "3"),
+    ("version 1.2.3 released", "2", False),
+    ("version 1.2.3 released", "3", False),
     # A number followed by a letter is not delimited.
-    ("3.0x", "3"),
-]
-
-EXACT_MATCHES = [
-    ("the count is 3.", "3"),
-    ("3, 4 and 5", "3"),
-    ("job 3 failed", "3"),
-    ("the rate was 3.5", "3.5"),
-    ("balance is -40", "-40"),
-    ("there were 1,300 jobs", "1,300"),
-    # A longer number with the same value counts, as it does for a tool
-    # argument (values_equal). T-254 rejected these; T-255 credits them.
-    ("The total is 300.00", "300"),
-    ("It costs $1,300.00", "1,300"),
-    ("3.0 jobs", "3"),
-    ("+40 degrees", "40"),
+    ("3.0x", "3", False),
+    ("the count was 3.", "3", True),
+    ("the count was 3", "3", True),
+    ("the count is 3.", "3", True),
+    ("3, 4 and 5", "3", True),
+    ("job 3 failed", "3", True),
+    ("the rate was 3.5", "3.5", True),
+    ("balance is -40", "-40", True),
+    ("there were 1,300 jobs", "1,300", True),
+    ("Your order 42 shipped", "42", True),
+    # T-255: a longer number with the same value counts, as it does for a tool
+    # argument (values_equal). T-254 rejected these.
+    ("The total is 300.00", "300", True),
+    ("It costs $1,300.00", "1,300", True),
+    ("3.0 jobs", "3", True),
+    ("+40 degrees", "40", True),
     # "Same value counts" also credits a version written "2.0" for 2. T-254
     # listed this as a near miss; under the by-value rule it is a match.
-    ("version 2.0 released", "2"),
+    ("version 2.0 released", "2", True),
     # A "," followed by other than exactly three digits is a list, not a
-    # thousands separator, so each item stands alone.
-    ("jobs 3,4,5", "3"),
-    ("count: 3.", "3"),
-    ("12,1,300", "1,300"),
+    # thousands separator, so each item stands alone. "12,1,300" for "1,300"
+    # was a near miss under T-254.
+    ("jobs 3,4,5", "3", True),
+    ("count: 3.", "3", True),
+    ("12,1,300", "1,300", True),
+    # T-259: every number token is compared by value, so a match that a
+    # substring search would cut short at a digit still counts. T-255 found
+    # "3.5" inside "3.50", saw the "0" and never compared the whole number.
+    ("price $3.50", "3.5", True),
+    ("total 12.50 EUR", "12.5", True),
+    ("total 1.00", "1.0", True),
+    ("price 2.0", "2.00", True),
+    # T-259: a digit from another script is still a digit, so "3.٥" and
+    # "3.５" are one number written oddly, never a 3 and a full stop. T-255's
+    # ASCII-only token read the "." as punctuation and credited 3.
+    ("rate 3.٥ per hour", "3", False),
+    ("rate 3.５ per hour", "3", False),
+    ("rate ٣3 per hour", "3", False),
+    ("job13 failed", "13", False),
     # Ids and names keep the plain alphanumeric boundary.
-    ("job-42 failed", "42"),
-    ("the host is prod0.", "prod0"),
-    ("ran job-42.", "job-42"),
+    ("job-42 failed", "42", True),
+    ("the host is prod0.", "prod0", True),
+    ("ran job-42.", "job-42", True),
+    # T-260: a zero-padded id, zip code or PIN is not a number on either side,
+    # the way a tool argument "007" is not 7. T-259 read "0042" as 42 and
+    # credited each of the False rows below. As a value it must appear exactly.
+    ("zip 02134", "02134", True),
+    ("Use pin 0000", "0000", True),
+    ("Your order 0042 shipped", "0042", True),
+    ("Your order 42 shipped", "0042", False),
+    ("Your order 0042 shipped", "42", False),
+    ("zip 2134", "02134", False),
+    ("zip 102134", "02134", False),
+    ("Use pin 0000", "0", False),
+    # T-261: a zero-padded value in a comma list with no space is still found.
+    # T-260 sent it down the text path, which read any "," with a digit beyond
+    # it as part of a longer number and failed all three True rows below.
+    ("ids 0042,0043", "0042", True),
+    ("ids 0043,0042", "0042", True),
+    ("zips 02134,02135", "02134", True),
+    ("ids 42,43", "42", True),
+    ("ids 0042, 0043", "0042", True),
+    ("3,4,5", "4", True),
+    ("1,300", "300", False),
+    ("1,300", "1", False),
+    ("-40", "40", False),
+    # "0" alone and a "0." decimal are still numbers.
+    ("the balance is 0", "0", True),
+    ("the balance is 0.00", "0", True),
+    ("a rate of 0.50", "0.5", True),
+    ("a rate of 0.5", "0", False),
+]
+
+NEAR_MISSES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RULE if not expected]
+EXACT_MATCHES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RULE if expected]
+
+
+@pytest.mark.parametrize(("answer", "value", "expected"), VALUE_EQUALS_RULE)
+def test_value_equals_rule_table(answer, value, expected):
+    assert _delimited(answer, value) is expected
+
+
+# T-261: the text path's own "," rule, which _delimited reaches only for a value
+# that is not one readable number. A "," joins a longer number only as a real
+# thousands separator, the rule _NUMBER_TOKEN uses.
+INSIDE_LONGER_NUMBER = [
+    ("ids 0042,0043", "0042", False),
+    ("ids 0043,0042", "0042", False),
+    ("zips 02134,02135", "02134", False),
+    ("3,4,5", "4", False),
+    ("1,300", "300", True),
+    ("1,300", "1", True),
+    ("1,000,000", "000", True),
+    ("v1.2", "1", True),
+    ("v1.2", "2", True),
+    ("the count is 3.", "3", False),
+    ("-40", "40", True),
+    ("job-42", "42", False),
 ]
 
 
-@pytest.mark.parametrize(("answer", "value"), NEAR_MISSES)
-def test_delimited_rejects_a_match_inside_a_longer_number(answer, value):
-    assert _delimited(answer, value) is False
-
-
-@pytest.mark.parametrize(("answer", "value"), EXACT_MATCHES)
-def test_delimited_accepts_a_whole_token(answer, value):
-    assert _delimited(answer, value) is True
-
-
-@pytest.mark.parametrize(
-    ("answer", "value"),
-    # "12,1,300" for "1,300" moved to EXACT_MATCHES with T-255: a "," before a
-    # single digit is a list separator, so "1,300" stands alone there.
-    [("the rate was 13.5", "3.5"), ("rate 3.55", "3.5")],
-)
-def test_a_punctuated_value_does_not_match_inside_a_longer_number(answer, value):
-    assert _delimited(answer, value) is False
+@pytest.mark.parametrize(("haystack", "needle", "expected"), INSIDE_LONGER_NUMBER)
+def test_inside_longer_number_comma_rule(haystack, needle, expected):
+    index = haystack.rindex(needle) if needle == "000" else haystack.index(needle)
+    assert _inside_longer_number(haystack, index, index + len(needle), needle) is expected
 
 
 def _verify_run(tmp_path, answer, value):
