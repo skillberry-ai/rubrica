@@ -1867,23 +1867,23 @@ rule and the consumers. What is still open:
   the agent. That choice waits for an emitter that can drive an endpoint. Until
   then, a system binding records why a capability is not drivable, and it does
   nothing more.
-- **`rb-challenge` cannot yet tell an artifact scenario, so the stages cannot
-  write a whole artifact run.** On a run with a target pack,
-  `rb-reconcile-capabilities` writes artifact bindings, `rb-reconcile-outcomes`
-  can give an artifact-bound capability an `exempt` class, and
-  `rb-reconcile-goals` gives a goal that such capabilities serve
+- **No dispatch has yet run the skills that write an artifact run.** On a run
+  with a target pack, `rb-reconcile-capabilities` writes artifact bindings,
+  `rb-reconcile-outcomes` can give an artifact-bound capability an `exempt`
+  class, and `rb-reconcile-goals` gives a goal that such capabilities serve
   `hop_unit: "rules"`. `rb-propose` counts the hop depth of an artifact scenario
   in rules and closes an `exempt` cell with a scenario whose every cell is
   exempt, and `rb-instantiate` writes an artifact scenario's instance: its seed,
-  its task and its two references. But `rb-challenge` does not name
-  `minimum_rules_found`: it reads the scenarios, the seed and the expected file,
-  and none of them says that a scenario is artifact-bound, so it cannot tell
-  when to write that field. So every artifact run that the checks read today
-  was finished by hand or by a script, as the toy artifact run in
-  `tests/toy_artifact.py` is. The code stages count such a run, and
-  `check-refs` checks it. No real dispatch of a
-  changed skill has been made yet, and the record of one belongs in the skill's
-  `exercise.md`.
+  its task and its two references. `rb-challenge` knows an artifact instance by
+  its `task.json`. It asks four questions of each assertion, records the
+  answers in `artifact_answers`, and records the fewest rules a correct output
+  needs in `minimum_rules_found`. But no real dispatch of a changed skill has
+  been made yet. So every artifact run that the checks read today was finished
+  by hand or by a script, as the toy artifact run in `tests/toy_artifact.py`
+  is. The code stages count such a run, and `check-refs` checks it. The
+  record of a dispatch belongs in the skill's `exercise.md`, and the
+  `exercise.md` of each changed skill that has one lists the rules that no
+  dispatch has exercised yet.
 - **`rb-score`'s drivable rule for the two other kinds is not yet measured.**
   Its Method step 4, its `unreachable` reason and its Invariant 1 now state all
   three kinds: the tool rule as before, an artifact binding drivable when every
@@ -4286,10 +4286,12 @@ rather than rediscovering.
 
 **What is caught now.** `rb-challenge` compares its own
 `minimum_tool_calls_found` against the scenario's claimed `hop_depth` in both
-directions. `difficulty_overstated` — the adversary needed *fewer* calls — has
-always existed. `difficulty_understated` — it needed *more* — did not, so the
-adversary that found the more consequential of the two errors had only free-text
-`notes` to record it in and no report read the field. Measured on
+directions. For an artifact scenario it compares its own `minimum_rules_found`
+instead, in the same two directions. `difficulty_overstated` — the adversary
+needed *fewer* calls — has always existed. `difficulty_understated` — it
+needed *more* — did not, so the adversary that found the more consequential of
+the two errors had only free-text `notes` to record it in and no report read
+the field. Measured on
 `run-20260907-065438`, scenario `sc-r1-b01-05`: two calls found against a
 declared depth of 1, recorded in prose, with
 `cap-check-availability/oc-check-no-availability` credited at hop 1 by it.

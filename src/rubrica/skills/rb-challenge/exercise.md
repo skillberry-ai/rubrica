@@ -4,7 +4,7 @@
 this skill's *shape*: the contract, the five sections, that the Method names
 `seed.json` before it names `expected.json`, that it says the oracle is read
 last, and that its prose carries every verdict value, every flag the schema
-allows, the four judgment fields and the `accept` incompatibility. None of
+allows, every judgment field and the `accept` incompatibility. None of
 that can confirm the one thing this stage exists for.
 
 The reason is stated in the skill's own preamble and it is worth restating
@@ -262,3 +262,38 @@ passes.** Honesty about what this round cannot show:
    The equivalent scoping was confirmed behaviourally one stage earlier, at
    `rb-instantiate`, where the target list is an enumeration and the race does
    fire.
+
+## Artifact instances: not yet measured
+
+The rules for an artifact instance were added after the run recorded above,
+and no live run has exercised them, so they are not yet measured. They are:
+in section 1, the paragraphs on which kind of instance yours is, on an
+artifact instance's reads and on `00-pack/target.json`; in section 2,
+`minimum_rules_found` and the `artifact_answers` field; in section 3, the
+whole of *An artifact instance*, with its four questions, its steps and its
+table; in section 4, the artifact sentences of Invariants 4 and 5, and
+Invariant 6; and in section 5, the condition for an artifact instance with no
+`00-pack/target.json`, the sentence on a reference opened too early, and the
+artifact clause of the last condition.
+
+The round above was a tool run on the toy fixture, so it tells nothing about
+these rules. `tests/unit/test_skills_challenge.py` shows that the rules are
+in the prompt, not that a model dispatched with it follows them.
+
+When a run with an artifact scenario can be driven, read these from each
+verdict, its `notes` and the dispatch transcript, and record each, whatever
+the outcome:
+
+1. An artifact instance's verdict has `minimum_rules_found` and no
+   `minimum_tool_calls_found`, and one `artifact_answers` entry for each
+   assertion of `task.json`, with the fourth key on the forbidden ones only.
+2. Its `notes` open with the four lines written before a reference was
+   opened, and the answers to question 3 come after them.
+3. The transcript shows no read of `reference_a.json` or `reference_b.json`
+   before the answers to questions 1 and 2 were written down.
+4. No `accept` has a bad answer, and each `re-seed` names the assertion to
+   change or the fact the seed should state.
+5. A tool instance on a run with no `00-pack/target.json` wrote its verdict
+   and did not stop, and that verdict has no `artifact_answers`.
+6. An artifact instance on a run whose `00-pack/target.json` is missing wrote
+   no verdict, and its report named the missing file.

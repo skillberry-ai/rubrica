@@ -1264,7 +1264,8 @@ list to know that.
 - **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
   scenario. It is in `validate.ARTIFACT_SCHEMAS` and in no
   `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
-- **Read by:** `check-refs`; `rubrica calibrate --run`
+- **Read by:** `rb-challenge`, which also knows an artifact instance by it;
+  `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/task.json`
 
 An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
@@ -1311,7 +1312,8 @@ so with a usable pack that task gets that finding too.
 - **Schema:** `src/rubrica/schema/record-graph-0.1.json`
 - **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
   scenario. Like `artifact-task`, it is in no `validate.STAGE_ARTIFACTS` entry.
-- **Read by:** `check-refs`; `rubrica calibrate --run`
+- **Read by:** `rb-challenge`, only after it has answered questions 1 and 2
+  of each assertion; `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
 A reference plan for an artifact scenario's task: a
@@ -1560,7 +1562,8 @@ NaN equals nothing, itself included, and would be scored wrongly.
   `target.json` (`00-pack/target.json`), for the names and roles of its
   artifact types; `rb-instantiate`, which reads the same copy for an artifact
   scenario, for the input types its seed holds and the output types and values
-  its task and references use
+  its task and references use; `rb-challenge`, which reads it for an artifact
+  instance, for the output types and values a correct output is made of
 - **Written by:** a person. No stage writes it.
 - **Path:** anywhere outside a run; a run's copy is `00-pack/`
 

@@ -659,8 +659,10 @@ that looks official.
 **Write your files at the same paths a first pass writes.** For a tool
 scenario, `seed.json`, `expected.json` and `rationale.md` under
 `04-instances/<scenario_id>/` are what `rb-emit` compiles and what the next
-`rb-challenge` reads; for an artifact scenario, its five files there are what
-the next `rb-challenge` and `calibrate` read. A world written anywhere else is a
+`rb-challenge` reads; for an artifact scenario, the next `rb-challenge` and
+`calibrate` each read `seed.json`, `task.json`, `reference_a.json` and
+`reference_b.json` there, and neither reads `rationale.md`, which is for a
+reviewer. A world written anywhere else is a
 world nothing sees: no variant filename and no second directory. Keeping the
 earlier attempt is the dispatcher's job, not yours.
 

@@ -35,7 +35,7 @@ tell them apart. Only you can keep them apart, and only by not looking.
 
 ```toml
 stage = "challenge"
-reads = ["scenarios", "seed", "expected"]
+reads = ["scenarios", "seed", "expected", "artifact_task", "pack_target", "reference_a", "reference_b"]
 writes = ["verdict"]
 schemas = ["verdict"]
 invokes = ["validate"]
@@ -43,11 +43,21 @@ invokes = ["validate"]
 
 ## 1. Inputs
 
-You read exactly the three artifacts this skill's contract names under
-`reads` -- but **not at the same time, and the order is not yours to
-choose.**
+You read only the artifacts this skill's contract names under `reads` --
+but **not all of them, not at the same time, and the order is not yours to
+choose.** Which of them you read depends on the kind of instance yours is.
 
-Two of them are yours from the start:
+**Which kind of instance yours is.** Your instance directory tells you, by
+one file. When `04-instances/<scenario_id>/` holds `task.json`
+(`artifact_task`), yours is an **artifact instance**: the target writes files
+instead of making tool calls, and `task.json` holds the assertions its output
+must meet. When it holds no `task.json`, yours is a **tool instance**.
+Everything in this document that does not name an artifact instance is about
+a tool instance, as it always was. Find out by opening `task.json`, never by
+opening `expected.json`: a tool instance's `expected.json` stays closed until
+Method step 4.
+
+For a tool instance, two of them are yours from the start:
 
 - `02-scenarios.json` (`scenarios`) -- the scenario list. Locate your entry
   by matching `id` against the `scenario_id` you were dispatched for. Its
@@ -70,6 +80,38 @@ can check afterwards -- it is the entire value you add to this run. Do not
 open it "just to get oriented", do not open it to find out what kind of
 answer is wanted, and do not skim it and tell yourself you did not read it.
 
+**An artifact instance has no `expected.json`.** For an artifact instance,
+four of your reads are yours from the start:
+
+- `02-scenarios.json` (`scenarios`), read as for a tool instance. For an
+  artifact scenario, `hop_depth` counts rules, not tool calls.
+- `04-instances/<scenario_id>/seed.json` (`seed`) -- the records the target
+  reads.
+- `04-instances/<scenario_id>/task.json` (`artifact_task`) -- the assertions,
+  in its `required` and `forbidden` lists, each with an `id`. The four
+  questions of the Method are asked of each one, so you cannot judge the
+  instance without it.
+- `00-pack/target.json` (`pack_target`) -- the run's copy of the target
+  pack's target document. Its output types, their fields and the values each
+  field may take are what any correct output is made of. You need them to
+  judge whether a different correct output exists, and to count the rules a
+  correct output must meet. No other file under `00-pack/` is yours to read.
+
+The last two, `reference_a.json` and `reference_b.json` (`reference_a`,
+`reference_b`), are two correct outputs that `rb-instantiate` wrote. Open
+them only after you have answered questions 1 and 2 for every assertion, and
+not one moment earlier. Question 1 asks whether the seed alone implies an
+assertion, without knowledge of a reference plan, and once you have read a
+reference plan you have that knowledge. Question 3 is the one that needs
+them.
+
+**`00-pack/target.json` is for an artifact instance only.** A run has it only
+when it was made with a target pack. A tool instance needs nothing from the
+file: for a tool instance, its absence is the normal shape of a run whose
+target is driven through tool calls, not a missing input and not a reason to
+stop. For an artifact instance, the file is required: when it is absent or
+cannot be read, stop (section 5).
+
 **Nothing else on disk is yours to read**, and one of the forbidden files is
 sitting inside your own instance directory. `rationale.md` is not in your
 `reads`: it is `rb-instantiate`'s prose explaining which near-misses it put
@@ -78,7 +120,8 @@ step 2 handed to you by the party whose work you are checking. Reading it
 would make step 2 a reading-comprehension exercise instead of a search.
 Likewise not yours: any other scenario's instance directory, `01-claims/`,
 `01-world-model.json`, `03-coverage/`, another scenario's verdict under
-`05-verdicts/`, and `07-report.json`.
+`05-verdicts/`, a calibration verdict under `05-calibration/`, and
+`07-report.json`.
 
 You are dispatched with no memory of any conversation that came before you,
 and nothing you write here carries forward as memory either. Whatever you
@@ -102,9 +145,9 @@ opening a file you were told not to open:
   discriminating. The distribution across the suite is the orchestrator's
   problem and it can see all four; you cannot, and a verdict that reaches
   for the distribution is a verdict about something you were not shown.
-- Comparing your `minimum_tool_calls_found` against what another scenario
-  claims or against what you imagine a sibling adversary found. The number
-  is what *this* world cost *you*.
+- Comparing your `minimum_tool_calls_found`, or your `minimum_rules_found`,
+  against what another scenario claims or against what you imagine a sibling
+  adversary found. The number is what *this* world cost *you*.
 - Deciding a second answer exists because a sibling scenario draws that
   distinction, or deciding one does not exist because a sibling covers it.
   Ambiguity is a property of your `user_intent` against your seed and of
@@ -157,37 +200,48 @@ approval prompt that `claude -p` cannot answer.
 directory you judged and the filename you write), `uniquely_determined`,
 `derivable_without_guessing`, `minimum_tool_calls_found`, `verdict` and
 `notes`. All seven are required; an incomplete verdict is a validation
-failure, not a smaller verdict. Two fields are conditional:
+failure, not a smaller verdict. For an artifact instance,
+`minimum_rules_found` takes the place of `minimum_tool_calls_found`: the
+verdict has one of the two counts, never both, and the schema rejects a
+verdict with both. Three fields are conditional:
 
 - **`alternative_answers`** -- an array of `{answer, world_consistent_reason}`
   objects. Required, with at least one entry, whenever
   `uniquely_determined` is `false`; the schema enforces that, and the
   *quality* of the reason is yours (Invariant 2).
+- **`artifact_answers`** -- for an artifact instance only: one entry for each
+  assertion of `task.json`, with the assertion's `assertion_id` and your
+  answers to the four questions of the Method (*An artifact instance*). A
+  tool instance's verdict has no `artifact_answers`.
 - **`flags`** -- an array with two permitted values,
   `difficulty_overstated` and `difficulty_understated`. They are the two
-  directions of one comparison -- your `minimum_tool_calls_found` against
-  the scenario's claimed `hop_depth` -- and each is required whenever its
-  direction holds. Invariant 4 states both. They are mutually exclusive on
-  any one scenario: at most one of the two can be true at a time, and
-  neither is true when the two numbers agree. **The schema rejects a
-  verdict carrying both**, so a document claiming a scenario is at once
-  easier and harder than declared fails `validate` rather than reaching a
-  reader.
+  directions of one comparison -- your count, `minimum_tool_calls_found` or
+  `minimum_rules_found`, against the scenario's claimed `hop_depth` -- and
+  each is required whenever its direction holds. Invariant 4 states both.
+  They are mutually exclusive on any one scenario: at most one of the two
+  can be true at a time, and neither is true when the two numbers agree.
+  **The schema rejects a verdict carrying both**, so a document claiming a
+  scenario is at once easier and harder than declared fails `validate`
+  rather than reaching a reader.
 
 `verdict` is one of three values and nothing else: `accept`, `re-seed`,
-`reject`. `minimum_tool_calls_found` is a non-negative integer. Every object
-in this schema is `additionalProperties: false`, so there is no room for an
-extra field you invent: everything you need to say that has no field of its
-own goes in `notes`, which is the only free-text field in the document.
+`reject`. `minimum_tool_calls_found` and `minimum_rules_found` are
+non-negative integers. Every object in this schema is
+`additionalProperties: false`, so there is no room for an extra field you
+invent: everything you need to say that has no field of its own goes in
+`notes`, which is the only free-text field in the document.
 
 **You never touch the instance.** You do not edit `seed.json`, you do not
-edit `expected.json`, you do not add a distractor, and you do not fix the
-oracle. `re-seed` is a *request* the orchestrator acts on by re-dispatching
-`rb-instantiate`; repairing the world yourself would destroy the only
-independent reading anyone will ever get of it, and would make you the
-author of the test you were asked to attack.
+edit `expected.json`, `task.json` or a reference, you do not add a
+distractor, and you do not fix the oracle. `re-seed` is a *request* the
+orchestrator acts on by re-dispatching `rb-instantiate`; repairing the world
+yourself would destroy the only independent reading anyone will ever get of
+it, and would make you the author of the test you were asked to attack.
 
 ## 3. Method
+
+A tool instance takes the four steps below. An artifact instance takes the
+steps under *An artifact instance*, at the end of this section.
 
 Four steps. Steps 1 to 3 are done against `seed.json` and your entry in
 `02-scenarios.json`; `expected.json` is read **last**, at step 4, and stays
@@ -405,6 +459,110 @@ worth nothing at all unless steps 1 to 3 finished first.
    intent to tighten, specifically enough to act on, because there is no
    second round in which to clarify what you meant.
 
+### An artifact instance
+
+Your instance holds `task.json` and no `expected.json`, so steps 1 to 4
+above do not fit it. There is no single answer to reach and no oracle to
+compare it with. A correct output is a set of files the target writes, read
+back as a record graph, and many outputs can be correct for one seed: the two
+references are two of them, and they differ in structure on purpose. What you
+test is each assertion of `task.json`: whether it is the only correct reading
+of the seed, so that every correct output meets it. The first two steps
+below are done against `seed.json`, `task.json`, `00-pack/target.json` and
+your entry in `02-scenarios.json`. `reference_a.json` and `reference_b.json`
+stay closed until the third step.
+
+**The four questions.** Ask them of each assertion in `task.json`, `required`
+and `forbidden` alike, and record the answers in `artifact_answers`: one
+entry for each assertion, with its `id` as the entry's `assertion_id` and
+each answer under its key. A good answer says that the assertion is the only
+correct reading of the seed.
+
+1. `seed_implies` -- does the seed alone imply the assertion, without
+   knowledge of a reference plan? The good answer is `true`.
+2. `another_correct_output_fails` -- is there a different correct output that
+   fails the assertion? For example, an output that splits the work another
+   way, or adds a record that the seed also allows. The good answer is
+   `false`.
+3. `holds_with_other_traceability` -- does the assertion still hold if the
+   output lists traceability more widely, or more narrowly, than the
+   reference plans do? Traceability is how an output's records point back at
+   the seed: which seed records each one names. The good answer is `true`.
+4. `forbidden_wrong_in_every_reading` -- for a forbidden assertion only: is
+   the forbidden structure wrong in every reading of the seed, and not only
+   unusual? The good answer is `true`. A required assertion's entry has no
+   such key.
+
+**Before the references: what a correct output holds.** Read `seed.json`,
+your scenario's `user_intent` and the output types of `00-pack/target.json`.
+Write down the records and links that a correct output for this seed must
+hold, specifically enough to be wrong: name the seed records each one rests
+on. Then write down **`minimum_rules_found`**: the fewest rules a correct
+output must chain, that is, the target's rules that an output for this seed
+must meet together. It counts rules, not tool calls, because the `hop_depth`
+of an artifact scenario counts rules. Justify it in one clause, as step 1
+does for a tool instance: "each of the two areas needs a build item, and
+every item must sit in an area of the brief" is a justification; "it felt
+like two rules" is not.
+
+**Before the references: questions 1, 2 and 4.** For each assertion, answer
+questions 1 and 2, and question 4 for a forbidden one, from the seed,
+`task.json` and `00-pack/target.json` alone. Hold the bar at *reasonable*, as
+step 2 does. A different output counts only if it is correct for this seed:
+it holds every record the seed implies and none that the seed rules out, and
+every type and value in it is one the pack target allows. Then pre-register,
+as step 1 does for a tool instance, and finish before you open a reference.
+These lines are the beginning of the `notes` you file:
+
+```
+What a correct output for this seed holds: <the records and links, and the seed records they rest on>
+Minimum rules needed, and why: <count, one-clause justification>
+Questions 1, 2 and 4, for each assertion: <assertion id: each answer, and its reason>
+Derivable without guessing: <yes/no, and on which seed records>
+```
+
+**Only then open the references: question 3.** Now read `reference_a.json`
+and `reference_b.json`. For each assertion, answer question 3: look at how
+each reference lists traceability, and ask whether a correct output that
+lists more of it, or less, still meets the assertion. Append your answers,
+and what the references showed, to the pre-registered notes. Revise nothing
+you wrote before this step.
+
+**The verdict follows the answers.** First set, from the answers, the two
+judgments every verdict carries. `derivable_without_guessing` is `false`
+when question 1 got a "no" for any assertion. `uniquely_determined` is
+`false` when some correct output fails an assertion: a "yes" to question 2,
+or a "no" to question 3 or 4. Each such output goes in `alternative_answers`,
+with the `world_consistent_reason` that makes it correct for this seed. Then
+read the verdict off this table:
+
+| Adversary result | Verdict |
+|---|---|
+| Every answer is the good one | `accept` |
+| `seed_implies: false` -- a "no" to question 1 | `re-seed` or `reject`, never `accept` |
+| `another_correct_output_fails: true` -- a "yes" to question 2 | `re-seed` or `reject`, never `accept` |
+| `holds_with_other_traceability: false` -- a "no" to question 3 | `re-seed` or `reject`, never `accept` |
+| `forbidden_wrong_in_every_reading: false` -- the forbidden structure is only unusual | `re-seed` or `reject`, never `accept` |
+| `minimum_rules_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
+| `minimum_rules_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
+
+A bad answer shows that the assertion is not the only correct reading of the
+seed, and a test that scores a correct output as wrong punishes the target
+that wrote it. Choose `re-seed` when a new instance of this scenario could
+fix it, and name the change specifically enough to act on: the assertion to
+drop or narrow, or the fact the seed should state. Choose `reject` when no
+instance of this scenario could. As in step 4, when more than one row
+applies, the more severe verdict wins, and `refs.check_verdicts` reports an
+`accept` that has a bad answer.
+
+The last two rows are rows 5 and 6 of step 4, with `minimum_rules_found` in
+place of `minimum_tool_calls_found`, and what step 4 says of those rows holds
+for these. They add a flag to the verdict the answers decide, and they never
+decide it. `refs.check_verdicts` recomputes them from your count, and you
+never adjust the count to make a flag unnecessary. An understated depth stays
+`accept` on that ground, with `difficulty_understated` set, because
+`hop_depth` lives in `02-scenarios.json`, which `rb-propose` owns.
+
 ## 4. Invariants
 
 1. `scenario_id` matches the directory the instance lives in, and the file
@@ -429,9 +587,14 @@ worth nothing at all unless steps 1 to 3 finished first.
 4. `minimum_tool_calls_found` is what **you** needed, not what the scenario
    claimed. If it is below the claimed `hop_depth`, the
    `difficulty_overstated` flag is **required**; if it is above,
-   `difficulty_understated` is **required**. Layer 2 reports either
-   absence, on any verdict. Neither flag changes the verdict -- see rows 5
-   and 6 of the Method table for why the second one in particular does not.
+   `difficulty_understated` is **required**. For an artifact instance the
+   count is `minimum_rules_found`, and the same holds for it: below the
+   claimed `hop_depth`, which counts rules for such a scenario,
+   `difficulty_overstated` is required; above it, `difficulty_understated`
+   is. Layer 2 reports either absence, on any verdict, and it reports a
+   count in the field of the other kind. Neither flag changes the verdict --
+   see rows 5 and 6 of the Method table, and the last two rows of the table
+   for an artifact instance, for why the second one in particular does not.
 
 5. `notes` says what you actually did, and it **opens with the four
    pre-registered lines of Method step 1** -- the answer you reached, the
@@ -441,7 +604,18 @@ worth nothing at all unless steps 1 to 3 finished first.
    oracle was open. Not a restatement of the verdict, and not a paraphrase of
    `answer_reference`. All four lines have to be there: the call-count
    justification and the derivability line are what make the field evidence
-   about an attempt rather than a description of a test.
+   about an attempt rather than a description of a test. For an artifact
+   instance, `notes` opens instead with the four lines you wrote before you
+   opened a reference, followed by what you appended at question 3.
+
+6. For an artifact instance, `artifact_answers` has one entry for each
+   assertion of `task.json`: no assertion left out, no id that `task.json`
+   does not have, and no id twice. Each entry answers questions 1 to 3, and
+   question 4 exactly when the assertion is in `forbidden`. A verdict of
+   `accept` needs every answer to be the good one. `refs.check_verdicts`
+   reports each of these on your verdict, so each is yours to repair. A tool
+   instance's verdict has no `artifact_answers`, and layer 2 reports one that
+   has it.
 
 Before you report done, run `rubrica validate --stage challenge --run <run>`,
 where `<run>` is the run directory you were dispatched with. `--run` is
@@ -521,7 +695,18 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   useful than a confident verdict nobody can trust. This is the one refusal
   condition that is entirely about your own conduct, and it is the only
   mechanism by which the ordering this stage rests on can ever be reported
-  at all.
+  at all. The same holds for an artifact instance whose references you
+  opened before you answered questions 1 and 2: say so, and mark the verdict
+  `re-seed`.
+
+- **Your instance is an artifact instance, and `00-pack/target.json` is
+  absent or cannot be read.** Do not write a verdict. Report that the file is
+  missing and that your instance holds `task.json`. Without the file you
+  cannot know the output types and values a correct output is made of, so
+  every answer to questions 2 to 4, and your rule count, would be a guess.
+  `check-refs` names the cause, against the world model, the manifest or
+  `00-pack/`. This condition is for an artifact instance only: a tool
+  instance reads nothing from the file (section 1).
 
 - **The seed contradicts itself.** Verdict `reject`. A denormalised count
   that disagrees with the records it counts, an id used by two records where
@@ -552,4 +737,6 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   acting on it reaches the oracle's answer without ever consulting the seed
   -- which is the anchoring the separate-subagent design exists to prevent,
   arriving without you ever having opened `expected.json`. Answer from this
-  world's records, from your scenario's `user_intent`, and from nothing else.
+  world's records, from your scenario's `user_intent` -- and, for an
+  artifact instance, from `task.json`, `00-pack/target.json` and, at
+  question 3, the two references -- and from nothing else.
