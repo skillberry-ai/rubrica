@@ -37,6 +37,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Container
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -100,16 +101,21 @@ _ACTIVE = (QUEUED, RUNNING)
 # folder called `notes-app` once sent the findings on both 01-claims/notes.json and
 # 01-claims/trace.json to `notes`, and `trace` was never repaired.
 # 05-calibration/ is not one of them, on purpose. The calibrate code stage writes it,
-# never a member, so a finding on a verdict there (out of date, missing, malformed,
-# or a stray one) names no member: running calibrate again rewrites such a verdict,
-# and re-dispatching instantiate cannot. A failing verdict's own findings name the
-# instance file calibrate blamed, under 04-instances/<id>/, so they route as usual.
+# never a member, so a finding on a verdict there (malformed, or a stray one) names
+# no member: running calibrate again rewrites such a verdict. A failing verdict's own
+# findings name the instance file calibrate blamed, under 04-instances/<id>/, so they
+# route as usual. One exception, in the instantiate step's repair once its recipe
+# calibrates: a verdict still out of date or missing after calibrate is one calibrate
+# could not write, because it could not read that instance, so its line goes to that
+# instance's member (_unread_instances).
 _SLICE_DIR = re.compile(
     r"(?P<dir>00-dispositions|01-claims|01-contradictions|02-scenarios/round-\d+"
     r"|04-instances|05-verdicts)(?:/(?P<slice>[^/#:\s]+))?(?=[/#]|: )"
 )
 # findings.Finding.__str__: `[waived] ` (optional), then `[<layer>] `, then the path.
 _FINDING_HEAD = re.compile(r"^(?:\[waived\] )?\[[^\]\s]*\] ")
+# A calibration verdict's path, relative to the run root: 05-calibration/<id>.json.
+_VERDICT_PATH = re.compile(r"05-calibration/(?P<id>[^/#:\s]+)\.json(?=#|: )")
 # How many finding lines that name no member a stopped repair quotes in its message;
 # the rest are counted, and all of them are in repair/<job id>/unrouted.txt.
 _UNROUTED_SHOWN = 3
@@ -160,6 +166,48 @@ def _finding_owners(line: str, root: Path, members: list[str]) -> list[str]:
     if not sep:
         return []
     return [m for m in members if _named_in(message, m)]
+
+
+def _calibration_verdict_id(line: str, root: Path) -> str | None:
+    """The scenario id of the calibration verdict a finding line is on, or None.
+
+    Read from the line's path, as _finding_owners reads a slice: a line on
+    `<root>/05-calibration/<id>.json` gives `<id>`, any other line None.
+    """
+    head = _FINDING_HEAD.match(line)
+    if head is None:
+        return None
+    prefix = f"{root}/"
+    rest = line[head.end() :]
+    if not rest.startswith(prefix):
+        return None
+    found = _VERDICT_PATH.match(rest, len(prefix))
+    return found["id"] if found else None
+
+
+class _VerdictLines:
+    """A `leave` for _gate: every finding line on the calibration verdict of one of `ids`."""
+
+    def __init__(self, root: Path, ids: frozenset[str]) -> None:
+        self._root, self._ids = root, ids
+
+    def __contains__(self, line: object) -> bool:
+        return isinstance(line, str) and _calibration_verdict_id(line, self._root) in self._ids
+
+
+def _unread_instances(run: RunPaths, step: pipeline.Step) -> frozenset[str]:
+    """B9a: the instantiate members calibrate could not read, so their verdict lines are theirs.
+
+    Only for the instantiate step, once its recipe has the calibrate op, which
+    runs calibrate before check-refs: a verdict out of date or missing after that
+    is one calibrate could not write (pipeline.unwritten_calibrations). The line
+    goes to that instance's re-dispatch, with the lines on its files. Any other
+    step gets none. A stray verdict, for an unknown or a tool scenario's id, is
+    never one, so its line still names no member and the repair does not start.
+    """
+    if step.stage != "instantiate" or not any(op["op"] == "calibrate" for op in step.recipe):
+        return frozenset()
+    return pipeline.unwritten_calibrations(run) & {*step.members_done, *step.members_todo}
 
 
 def _skill_from_log(log: Path) -> str | None:
@@ -1531,7 +1579,9 @@ class Console:
             ids = op["ids"]
             per_member: dict[str, Path] = {}
             if findings_from:
-                ids, per_member = self._split_findings(job, Path(findings_from), step, run.root)
+                ids, per_member = self._split_findings(
+                    job, Path(findings_from), step, run.root, unread=_unread_instances(run, step)
+                )
             self._dispatch_members(job, run, op["stage"], ids, opts, per_member=per_member)
         elif kind == "cli":
             self._gate(job, [*op["args"], *rid], op["args"][0])
@@ -1661,7 +1711,7 @@ class Console:
         is a plain check-refs.
         """
         if always or pipeline.calibration_ran(run):
-            self._calibrate(job, run)
+            self._calibrate(job, run, unwritten_to_check_refs=True)
         leave = pipeline.failing_calibration_lines(run, accepted=True)
         self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
 
@@ -1731,17 +1781,30 @@ class Console:
         self._gate(job, ["score-seal", *rid, "--round", r], f"score-seal {r}")
         self._gate(job, ["validate", "--stage", "score-seal", *rid], "validate score-seal")
 
-    def _calibrate(self, job, run) -> str:
+    def _calibrate(self, job, run, *, unwritten_to_check_refs: bool = False) -> str:
         """B9a: `rubrica calibrate --run`, then `validate --stage calibrate`. -> calibrate's stdout.
 
         An exit 1 is not a defect of the step that runs it. Each line names an
         instance file the target's own gate blamed, and a follow-up acts on it, so
         the job goes on and the lines stay in the log. An exit 2 halts, as for any
         command: an unusable pack, say, which no re-dispatch fixes.
+
+        With `unwritten_to_check_refs`, for a check-refs that runs next: validate's
+        lines on a verdict calibrate could not write (its instance could not be
+        read, pipeline.unwritten_calibrations) do not fail this gate. check-refs
+        reports that verdict too, beside the lines on the instance's own files, so
+        a repair gets both.
         """
         rid = ["--run", str(run.root)]
         out = self._gate(job, ["calibrate", *rid], "calibrate", go_on=True)
-        self._gate(job, ["validate", "--stage", "calibrate", *rid], "validate calibrate")
+        leave = (
+            _VerdictLines(run.root, pipeline.unwritten_calibrations(run))
+            if unwritten_to_check_refs
+            else frozenset()
+        )
+        self._gate(
+            job, ["validate", "--stage", "calibrate", *rid], "validate calibrate", leave=leave
+        )
         return out
 
     def _calibration_findings(
@@ -1776,7 +1839,7 @@ class Console:
         return files
 
     def _split_findings(
-        self, job, findings: Path, step, root: Path
+        self, job, findings: Path, step, root: Path, *, unread: frozenset[str] = frozenset()
     ) -> tuple[list[str], dict[str, Path]]:
         """A fan-out repair goes to the members its findings name, each with its own lines.
 
@@ -1792,6 +1855,10 @@ class Console:
         line does not count toward the exit code, so it never blocks the repair.
         `findings` is the file _recheck just wrote, not the first failure's, so a fix
         or waiver made after an earlier stop is already reflected in it.
+
+        `unread` names the members whose calibration verdict calibrate could not
+        write (_unread_instances): a line on such a verdict goes to that member,
+        beside the lines on its own files.
         """
         try:
             lines = findings.read_text(encoding="utf-8").splitlines()
@@ -1804,6 +1871,8 @@ class Console:
             if not line.strip() or line.startswith("[waived] "):
                 continue
             owners = _finding_owners(line, root, members)
+            if not owners and (verdict := _calibration_verdict_id(line, root)) in unread:
+                owners = [verdict]
             if not owners:
                 unrouted.append(line)
             for owner in owners:
@@ -1871,13 +1940,14 @@ class Console:
         label: str,
         *,
         repairable: bool = True,
-        leave: frozenset[str] = frozenset(),
+        leave: Container[str] = frozenset(),
         go_on: bool = False,
     ) -> str:
         """Run one CLI command; turn its exit code into continue / findings / halt.
 
         `leave` holds finding lines a later step acts on, so they do not fail this
-        one (pipeline.failing_calibration_lines). With `go_on`, an exit 1 is no
+        one (pipeline.failing_calibration_lines), or that a later command reports
+        with more context (_VerdictLines). With `go_on`, an exit 1 is no
         failure at all: calibrate's lines are a follow-up's (B9a). Either way the
         lines stay in the command's log.
         """

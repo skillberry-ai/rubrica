@@ -387,6 +387,22 @@ def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str
     )
 
 
+def unwritten_calibrations(run: RunPaths) -> frozenset[str]:
+    """The active artifact instances whose calibration verdict is out of date or missing.
+
+    Read after calibrate has run, each one is an instance calibrate could not
+    read. It writes a verdict for every instance whose files it can read, and its
+    own lines name the file it could not. So the instance is what needs repair,
+    and a re-dispatch of instantiate for it is the fix (B9a). Only an active
+    artifact instance has a state (refs.calibration_states), so a stray verdict,
+    for an unknown or a tool scenario's id, is never one of these. Empty when the
+    states cannot be read.
+    """
+    states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
+    unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING)
+    return frozenset(state.scenario_id for state in states if state.state in unwritten)
+
+
 # -- recipes -----------------------------------------------------------------
 
 

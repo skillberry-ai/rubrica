@@ -398,6 +398,24 @@ def test_the_instance_fanouts_calibrate_before_check_refs_once_calibrate_has_run
         assert now[:2] + now[3:] == was[:2] + was[3:]
 
 
+@pytest.mark.parametrize("verdict", ["out-of-date", "missing"])
+def test_only_an_active_artifact_instance_has_an_unwritten_verdict(tmp_path, verdict):
+    """After calibrate, scn-plan's verdict is out of date or missing: calibrate could
+    not read its instance. A stray verdict sits beside it, and that is no instance's.
+    A failing verdict is the calibration follow-up's, so it is not unwritten either."""
+    run = build_toy_artifact_run(tmp_path / "run")
+    run.reference_b("scn-plan").unlink()
+    if verdict == "missing":
+        run.calibration("scn-plan").unlink()
+    shutil.copyfile(run.calibration("scn-quiet"), run.calibration("scn-stray"))
+    assert calibrate_run(run), "fixture-cannot-reach: calibrate must fail to read scn-plan"
+    assert pipeline.unwritten_calibrations(run) == {"scn-plan"}
+    failing = build_toy_artifact_run(tmp_path / "failing")
+    reference_b_below_1(failing)
+    calibrate_run(failing)
+    assert pipeline.unwritten_calibrations(failing) == frozenset()
+
+
 def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     """app.js shows each op as the commands it runs (OP_TEXT), before anything runs.
 

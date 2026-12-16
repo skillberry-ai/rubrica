@@ -2807,6 +2807,77 @@ def test_with_no_calibration_the_step_runs_no_calibrate(
     assert not run.calibration_dir.exists()
 
 
+@pytest.mark.parametrize(
+    ("case", "verdict_line"),
+    [("reference_b-gone", True), ("reference_b-and-verdict-gone", True), ("task-gone", False)],
+)
+def test_an_instance_calibrate_cannot_read_is_repaired_with_its_verdict_line(
+    tmp_path, fake, monkeypatch, artifact_reference, case, verdict_line
+):
+    """After calibrate, a verdict still out of date or missing means calibrate could
+    not read that instance. In the instantiate step's repair, that line goes to the
+    instance's member with the lines on its files, so the repair starts rather than
+    stopping on a line that names no member. With task.json gone, layer 1 stops the
+    re-check first, on the expected.json it then asks for, and that line routes as
+    any instance file's does."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    if case == "task-gone":
+        run.artifact_task("scn-plan").unlink()
+    else:
+        run.reference_b("scn-plan").unlink()
+    if case == "reference_b-and-verdict-gone":
+        run.calibration("scn-plan").unlink()
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan"
+    sent = inst["findings_text"]
+    assert "04-instances/scn-plan/" in sent
+    assert ("05-calibration/scn-plan.json" in sent) is verdict_line
+    # Rebuilt and calibrated again: the verdict is current, and passes.
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.DONE
+    assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
+
+
+def test_a_stray_verdict_stops_an_instantiate_repair_unspent(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A verdict for no scenario is no instance's to repair: its line names no
+    member, so the repair does not start, nothing is dispatched, and the step keeps
+    its one repair."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    shutil.copyfile(run.calibration("scn-quiet"), run.calibration("scn-stray"))
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=60)
+    assert job.status == FAILED
+    assert "name no member" in job.message and "05-calibration/scn-stray.json" in job.message
+    assert _calls(fake) == []
+    assert console._state(name).data["attempts"]["instantiate"] == 1
+
+
+def test_only_the_instantiate_step_takes_an_unread_instances_verdict_line(tmp_path):
+    """instantiate rebuilds the instance, so only its repair takes the line on a
+    verdict calibrate could not write, and only once its recipe calibrates.
+    Challenge's members write verdicts of their own, not instance files."""
+    ledger = pipeline.Ledger(accepted=set(_ARTIFACT_RUN_SKIPS))
+    run = build_toy_artifact_run(tmp_path / "after")
+    run.reference_b("scn-plan").unlink()
+    assert calibrate_run(run), "fixture-cannot-reach: calibrate must fail to read scn-plan"
+    steps = pipeline.steps(run, ledger)
+    assert jobs_mod._unread_instances(run, pipeline.find(steps, "instantiate")) == {"scn-plan"}
+    assert jobs_mod._unread_instances(run, pipeline.find(steps, "challenge")) == frozenset()
+    before = build_toy_artifact_run(tmp_path / "before", upto="challenge")
+    step = pipeline.find(pipeline.steps(before, ledger), "instantiate")
+    assert jobs_mod._unread_instances(before, step) == frozenset()
+
+
 # -- the console's own credentials ---------------------------------------------------
 
 

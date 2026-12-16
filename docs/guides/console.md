@@ -238,6 +238,16 @@ verdicts**. Each of them can dispatch a test again (a Run or a Repair), and
 test that challenge accepted does not fail these steps: it is left to **Act on
 failed calibrations**.
 
+A verdict that is still out of date or missing after calibrate means that
+calibrate could not read the test's files (a missing reference, say). In these
+three steps and in **Calibrate each artifact instance**, `validate --stage
+calibrate` leaves that verdict to the `check-refs` after it, which names both the
+verdict and the test's files. In a Repair of **Build a test instance for each
+active scenario**, the line on the verdict goes to that test's member, with the
+lines on its files, because rebuilding the test is the fix. A verdict for no
+active artifact scenario names no member, so the repair does not start, as for
+any such line.
+
 ## Gates
 
 A gate shows its `gate-brief` split into sections, one card each. A long section
