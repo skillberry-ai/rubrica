@@ -44,8 +44,9 @@
 #                        and notes into an instantiate re-dispatch, verbatim
 #   RUBRICA_REJECT       space-separated scenario ids whose rejection is being
 #                        carried into a score re-dispatch, verbatim: from the
-#                        scenario's calibration verdict when it has ok false,
-#                        and from its challenge verdict otherwise
+#                        challenge verdict when it is reject or re-seed, and from
+#                        the calibration verdict when challenge accepted and that
+#                        verdict is current and failing
 #   RUBRICA_FINDINGS_FILE  path to a file holding a gate's stdout, appended to a
 #                        repair re-dispatch verbatim. Takes a FILE, never a
 #                        string, so the text is a gate's bytes and not the
@@ -735,12 +736,32 @@ fi
 # orchestrator's ruling and not something the verdict file says.
 #
 # The calibration notice. An artifact instance that still fails calibration
-# after its one re-dispatch is rejected with `failed_calibration`. So the
-# scenario's calibration verdict, 05-calibration/<sid>.json, is read first. If it
-# exists and has `ok: false`, the scenario gets this notice, and its challenge
-# verdict is not read: challenge can accept an instance that calibration fails.
-# Any other calibration verdict, or none, leaves the challenge notice in charge.
-# This script does not check that the verdict is current; check-refs does that.
+# after its one re-dispatch is rejected with `failed_calibration`. The challenge
+# verdict decides first:
+#
+#   - `reject` or `re-seed`: the challenge notice, whatever 05-calibration/
+#     holds. The calibration verdict is not moved aside when rb-instantiate is
+#     re-dispatched, so the failing verdict found there may be about an instance
+#     that no longer exists, while the re-challenge's verdict is about this one.
+#   - `accept`: the calibration notice, but only when check-refs would call the
+#     scenario's calibration verdict current and failing. That is
+#     refs.calibration_states' "fail": the verdict still matches every file it
+#     records, and its `ok` is false. Challenge can accept an instance that
+#     calibration fails, so this is the case the notice exists for.
+#   - `accept`, and the verdict is out of date, missing or malformed: exit 2, one
+#     stderr line, and nothing is dispatched. A stale verdict is no evidence for
+#     a rejection, and running `rubrica calibrate --run` writes a current one.
+#     The same goes for a verdict file that check-refs does not hold to anything,
+#     because the scenario is not an active artifact instance.
+#   - `accept`, and calibration says nothing at all about the scenario (no state
+#     and no file, as for every tool scenario): today's "would invent one",
+#     byte for byte, so a run with no pack sees no change.
+#
+# The state comes from refs.calibration_states over the world model and the
+# scenario list, read as check-refs reads them, so this script and check-refs
+# cannot disagree about which verdict is current. The path comes from
+# RunPaths.calibration, which applies safe_segment, so a scenario id from the
+# environment is never joined into a path unchecked.
 #
 # This notice names the reason, and that is not the conclusion-passing above.
 # Code found the failure (`rubrica calibrate`), not a judging stage, and
@@ -755,12 +776,6 @@ fi
 # gate repair of rb-instantiate has a budget of its own and this script cannot
 # tell the two apart. So "after its one re-dispatch" is the caller's ruling, and
 # it is announced on stderr, as an escalated re-seed is.
-#
-# A calibration verdict that this script cannot use is exit 2: one that is not
-# one JSON document, has no boolean `ok`, or has `ok: false` and no finding to
-# quote. A fall-back to the challenge notice would hide a failure that the
-# verdict may record, and a calibration notice with nothing in it would reject
-# on no evidence.
 # ---------------------------------------------------------------------------
 REJECT_BLOCK=""
 CALIBRATION_BLOCK=""
@@ -770,44 +785,6 @@ if [ -n "${RUBRICA_REJECT:-}" ]; then
     exit 2
   fi
   for sid in $RUBRICA_REJECT; do
-    CAL="$RUN/05-calibration/$sid.json"
-    if [ -e "$CAL" ]; then
-      # One word for the verdict's state. Slurped (-s), so a file that holds no
-      # JSON document, or two, is refused rather than read as its first one.
-      cal_state=$(jq -rs '
-        if length != 1 then "unreadable"
-        elif (.[0] | type) != "object" or (.[0].ok | type) != "boolean" then "no-ok"
-        elif .[0].ok then "pass"
-        elif (.[0].findings | type) != "array" or (.[0].findings | length) == 0
-          then "no-findings"
-        else "fail" end' "$CAL" 2>/dev/null) || cal_state="unreadable"
-      case "$cal_state" in
-        fail)
-          echo "note: $sid's calibration verdict has ok false; carrying it as a" >&2
-          echo "      failed_calibration rejection. This script does not count re-dispatches:" >&2
-          echo "      that the one re-dispatch is spent is the caller's ruling." >&2
-          CALIBRATION_BLOCK="$CALIBRATION_BLOCK
-$sid, quoted verbatim from $CAL:
-
-$(jq '.findings' "$CAL")
-"
-          continue
-          ;;
-        pass) ;;
-        unreadable)
-          echo "cannot build a rejection notice from $CAL: it cannot be read, or is not one JSON document" >&2
-          exit 2
-          ;;
-        no-ok)
-          echo "cannot build a rejection notice from $CAL: it has no boolean ok" >&2
-          exit 2
-          ;;
-        *)
-          echo "cannot build a rejection notice from $CAL: it has ok false and no finding to quote" >&2
-          exit 2
-          ;;
-      esac
-    fi
     V="$RUN/05-verdicts/$sid.json"
     if [ ! -f "$V" ]; then
       echo "no verdict to build a rejection notice from: $V" >&2
@@ -819,6 +796,57 @@ $(jq '.findings' "$CAL")
       re-seed)
         echo "note: $sid's verdict is 're-seed'; carrying it as a rejection per" >&2
         echo "      rb-orchestrate section 3 (re-seed, second time -> treat as a rejection)." >&2
+        ;;
+      accept)
+        # Two lines: the calibration state of this scenario ("none" when
+        # calibration_states has no entry for it), then its verdict's path. Any
+        # failure is one stderr line from Python, not a traceback, and exit 2.
+        CAL_OUT=$("$REPO/.venv/bin/python" -c '
+import sys
+try:
+    from rubrica import refs
+    from rubrica.artifacts import read_json_or_none
+    from rubrica.paths import RunPaths
+    run, sid = RunPaths(sys.argv[1]), sys.argv[2]
+    path = run.calibration(sid)
+    states = refs.calibration_states(
+        run, read_json_or_none(run.world_model), read_json_or_none(run.scenarios)
+    )
+except Exception as exc:
+    print(f"cannot tell whether {sys.argv[2]} failed calibration: {exc}", file=sys.stderr)
+    sys.exit(2)
+print(next((s.state for s in states if s.scenario_id == sid), "none"))
+print(path)
+' "$RUN" "$sid") || exit 2
+        mapfile -t CAL_LINES <<<"$CAL_OUT"
+        cal_state=${CAL_LINES[0]:-}
+        CAL=${CAL_LINES[1]:-}
+        case "$cal_state" in
+          fail)
+            echo "note: $sid's calibration verdict is current and has ok false; carrying it" >&2
+            echo "      as a failed_calibration rejection. This script does not count" >&2
+            echo "      re-dispatches: that the one re-dispatch is spent is the caller's ruling." >&2
+            CALIBRATION_BLOCK="$CALIBRATION_BLOCK
+$sid, quoted verbatim from $CAL:
+
+$(jq '.findings' "$CAL")
+"
+            continue
+            ;;
+          out_of_date | missing | malformed)
+            echo "cannot build a rejection notice for $sid: its calibration verdict $CAL is ${cal_state//_/ }; run \`rubrica calibrate --run $RUN\` first" >&2
+            exit 2
+            ;;
+          none)
+            if [ -e "$CAL" ]; then
+              echo "cannot build a rejection notice for $sid: its calibration verdict $CAL is not about an active artifact instance; run \`rubrica calibrate --run $RUN\` first" >&2
+              exit 2
+            fi
+            ;;
+        esac
+        # "pass", or no calibration verdict at all: as for any other verdict.
+        echo "$sid's verdict is '$actual'; a rejection notice for it would invent one" >&2
+        exit 2
         ;;
       *)
         echo "$sid's verdict is '$actual'; a rejection notice for it would invent one" >&2
@@ -956,8 +984,9 @@ fi
 # stays as evidence. check-refs holds it to the instance files, so once the
 # member rewrites them the verdict is out of date, and that finding names only
 # the verdict's own path, outside the instance directory, which rb-instantiate's
-# own check-refs leaves alone. And a rejected scenario's last verdict is what a
-# `failed_calibration` rejection cites.
+# own check-refs leaves alone. The rejection notice above will not quote it
+# either until calibrate runs again. And a rejected scenario's last verdict is
+# what a `failed_calibration` rejection cites.
 #
 # After the two print-only modes on purpose: a mode that dispatches nothing must
 # not change the run. Every failure here is a `2` before anything is dispatched,

@@ -564,69 +564,88 @@ def test_a_second_reseed_carried_as_a_rejection_announces_the_escalation(tmp_pat
 # --- the calibration rejection notice -------------------------------------------
 #
 # An artifact instance that fails calibration after its one re-dispatch is
-# rejected through rb-score, with `failed_calibration`. The script reads the
-# scenario's calibration verdict, 05-calibration/<sid>.json, before its challenge
-# verdict. A verdict with `ok: false` gives the calibration notice. It names the
-# reason, because a code stage found the failure and only one reason describes
-# it, and it quotes the verdict's `findings` as `jq` prints them. Any other
-# verdict leaves today's notice in charge.
+# rejected through rb-score, with `failed_calibration`. The challenge verdict
+# decides first. `reject` or `re-seed` gives today's challenge notice, whatever
+# 05-calibration/ holds. `accept` gives the calibration notice only when check-refs
+# would call the scenario's calibration verdict current and failing
+# (refs.calibration_states). An out-of-date, missing or malformed verdict is
+# exit 2, with one stderr line that says to run `rubrica calibrate --run` first.
+# The notice names the reason, because a code stage found the failure and only
+# one reason describes it, and it quotes the verdict's `findings` as `jq` prints
+# them.
+#
+# These tests build the toy artifact run up to challenge and run the calibrate
+# stage over it, so each verdict is the one the code writes, and it is current
+# until a test changes a file it records. Challenge accepted both instances.
 #
 # Measured on 2026-12-16, each mutation made in place in the script and reverted
-# after: with no calibration check, the failed-calibration, side-by-side and every
-# unreadable-verdict test turn red. Quoting the whole verdict, or building the
-# challenge notice as well, turns the failed-calibration and side-by-side tests
-# red. One heading for both notices, or no stderr note, turns the
-# failed-calibration test red. Without the findings guard the three no-finding
-# cases turn red; without the slurp, the empty-file and two-document cases do. A
-# passing verdict read as failing turns both passing-verdict tests red.
+# after. A stale or malformed verdict treated as failing turns the out-of-date
+# test and every malformed case red. Reading the calibration verdict before a
+# challenge `reject` turns the reject-wins and side-by-side tests red. A bare
+# `05-calibration/<sid>.json` path turns the unsafe-id test red. Without the
+# `try` around the lookup, the unsafe-id and unopenable tests go red (a traceback).
+# "Run calibrate" with no state and no file turns the tool-scenario test red, and
+# a stray file treated as nothing turns the held-to-nothing test red. Quoting the
+# whole verdict, or no `continue` after the calibration notice, turns the
+# failed-calibration and side-by-side tests red. One heading for both notices, or
+# no stderr note, turns the failed-calibration test red.
 
-CALIBRATION_FINDINGS = [
-    {"file": "reference_b.json", "message": "CANARY-CAL-ONE: reference_b scores 0.75, not 1.0"},
-    {"file": "task.json", "message": 'CANARY-CAL-TWO: probe "mute" scores 0.6; `$(not run)`'},
-]
-
-FAILING_CALIBRATION = {
-    "schema_version": "0.1",
-    "task_id": "scn-042",
-    "outcome_class": "success",
-    "thresholds": {"reference": 1.0, "empty": 0.25, "mute": 0.5, "echo": 0.35, "fabricate": 0.35},
-    "probes": [{"probe": "CANARY-CAL-PROBE", "score": 0.6}],
-    "checks": [{"check": "CANARY-CAL-CHECK", "ok": False, "detail": "mute is over its limit"}],
-    "ok": False,
-    "scenario_id": "scn-042",
-    "inputs": {"04-instances/scn-042/task.json": "0" * 64},
-    "findings": CALIBRATION_FINDINGS,
-}
+# tests/toy_artifact.py's ARTIFACT_SIDS. _calibrated_artifact_run checks it.
+PLAN, QUIET = "scn-plan", "scn-quiet"
 
 
-def _run_with_calibration(tmp_path, calibration, verdict=None, sid="scn-042"):
-    """A run with a challenge verdict (accept by default) and a calibration verdict.
+def _calibrated_artifact_run(tmp_path, *, failing=True):
+    """-> the root of the toy artifact run up to challenge, with calibrate run over it.
 
-    `calibration` is a dict, written as JSON, or a string, written as it is.
+    With `failing`, scn-plan's reference_b scores below 1.0 first, so its
+    verdict is current and has `ok: false`. scn-quiet's verdict passes.
     """
-    run = _run_with_verdict(tmp_path, verdict or {**REJECT_VERDICT, "verdict": "accept"}, sid=sid)
-    (run / "05-calibration").mkdir(exist_ok=True)
-    body = calibration if isinstance(calibration, str) else json.dumps(calibration)
-    (run / "05-calibration" / f"{sid}.json").write_text(body, encoding="utf-8")
-    return run
+    from rubrica.calibrate_stage import calibrate_run
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
+
+    assert (PLAN, QUIET) == ARTIFACT_SIDS
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    if failing:
+        reference_b_below_1(run, PLAN)
+    calibrate_run(run)
+    assert json.loads(run.calibration(PLAN).read_text())["ok"] is (not failing)
+    return run.root
+
+
+def _calibration(run, sid=PLAN):
+    return run / "05-calibration" / f"{sid}.json"
+
+
+def _set_challenge_verdict(run, sid, **over):
+    path = run / "05-verdicts" / f"{sid}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **over}), encoding="utf-8")
+
+
+def _the_calibrate_line(proc):
+    """-> the one stderr line that says to run `rubrica calibrate --run` first."""
+    [line] = [text for text in proc.stderr.splitlines() if "rubrica calibrate --run" in text]
+    return line
 
 
 def test_a_failed_calibration_builds_a_rejection_notice(tmp_path):
-    """Challenge accepted the instance, and its calibration verdict still rejects it.
+    """Challenge accepted the instance, and its current calibration verdict fails it.
 
     The notice names `failed_calibration` and quotes the findings verbatim. The
     rest of the verdict stays out, and so does the challenge verdict: it accepted,
     so its fields are no reason for this rejection.
     """
-    run = _run_with_calibration(tmp_path, FAILING_CALIBRATION)
-    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT="scn-042")
+    run = _calibrated_artifact_run(tmp_path)
+    findings = json.loads(_calibration(run).read_text())["findings"]
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
     _, _, prompt_file = _paths(proc)
     prompt = Path(prompt_file).read_text()
     assert "failed_calibration" in prompt
-    assert json.dumps(CALIBRATION_FINDINGS, indent=2) in prompt
-    assert "05-calibration/scn-042.json" in prompt
-    for absent in ("CANARY-CAL-PROBE", "CANARY-CAL-CHECK", "thresholds", "CANARY-REJECT-NOTES"):
-        assert absent not in prompt, absent
+    assert json.dumps(findings, indent=2, ensure_ascii=False) in prompt
+    assert f"05-calibration/{PLAN}.json" in prompt
+    for key in ("probes", "checks", "thresholds", "inputs"):
+        assert f'"{key}":' not in prompt, key
+    challenge = json.loads((run / "05-verdicts" / f"{PLAN}.json").read_text())
+    assert challenge["notes"] not in prompt
     assert "uniquely_determined" not in prompt, "the challenge notice was built as well"
     # This script does not count the one re-dispatch, so it says that it carries
     # the caller's ruling, as it does for an escalated re-seed.
@@ -635,55 +654,94 @@ def test_a_failed_calibration_builds_a_rejection_notice(tmp_path):
 
 def test_a_passing_calibration_is_no_rejection(tmp_path):
     """`ok: true` and an `accept` verdict: exit 2, and nothing is dispatched."""
-    run = _run_with_calibration(tmp_path, {**FAILING_CALIBRATION, "ok": True, "findings": []})
+    run = _calibrated_artifact_run(tmp_path, failing=False)
     proc, record = _dispatch_with_stub_claude(
-        tmp_path, "score", str(run), run=run, expect_exit=2, RUBRICA_REJECT="scn-042"
+        tmp_path, "score", str(run), run=run, expect_exit=2, RUBRICA_REJECT=PLAN
     )
     assert "would invent one" in proc.stderr
     assert not record.exists(), "the stub was dispatched"
 
 
-def test_a_passing_calibration_leaves_a_challenge_rejection_as_it_was(tmp_path):
-    run = _run_with_calibration(
-        tmp_path, {**FAILING_CALIBRATION, "ok": True, "findings": []}, verdict=REJECT_VERDICT
+@pytest.mark.parametrize("challenge", ["reject", "re-seed"])
+def test_a_challenge_reject_wins_over_a_failing_calibration(tmp_path, challenge):
+    """A `reject` or `re-seed` verdict gives today's notice, whatever 05-calibration/ holds.
+
+    The failing verdict here may be an old one: the calibration verdict is not
+    moved aside when rb-instantiate is re-dispatched, and a re-challenge can
+    reject before calibrate runs again.
+    """
+    run = _calibrated_artifact_run(tmp_path)
+    _set_challenge_verdict(
+        run, PLAN, verdict=challenge, uniquely_determined=False, notes="CANARY-PLAN-REJECT"
     )
-    _, _, prompt_file = _paths(
-        _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT="scn-042")
-    )
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    _, _, prompt_file = _paths(proc)
     prompt = Path(prompt_file).read_text()
-    assert "CANARY-REJECT-NOTES" in prompt
+    assert "CANARY-PLAN-REJECT" in prompt
+    assert '"uniquely_determined": false' in prompt
     assert "failed_calibration" not in prompt
+    assert "failed_calibration" not in proc.stderr
 
 
 def test_one_notice_carries_a_failed_calibration_and_a_challenge_rejection(tmp_path):
-    run = _run_with_calibration(tmp_path, FAILING_CALIBRATION)
-    second = {**REJECT_VERDICT, "scenario_id": "scn-043", "notes": "CANARY-SECOND-NOTES"}
-    (run / "05-verdicts" / "scn-043.json").write_text(json.dumps(second))
+    run = _calibrated_artifact_run(tmp_path)
+    _set_challenge_verdict(run, QUIET, verdict="reject", notes="CANARY-QUIET-NOTES")
+    findings = json.loads(_calibration(run).read_text())["findings"]
     _, _, prompt_file = _paths(
-        _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT="scn-042 scn-043")
+        _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=f"{PLAN} {QUIET}")
     )
     prompt = Path(prompt_file).read_text()
-    assert json.dumps(CALIBRATION_FINDINGS, indent=2) in prompt
-    assert "CANARY-SECOND-NOTES" in prompt
-    assert "CANARY-REJECT-NOTES" not in prompt, "scn-042's accept verdict was quoted"
+    assert json.dumps(findings, indent=2, ensure_ascii=False) in prompt
+    assert "CANARY-QUIET-NOTES" in prompt
+    plan_notes = json.loads((run / "05-verdicts" / f"{PLAN}.json").read_text())["notes"]
+    assert plan_notes not in prompt, "scn-plan's accept verdict was quoted"
 
 
-_NO_OK = {key: value for key, value in FAILING_CALIBRATION.items() if key != "ok"}
-_NO_FINDINGS = {key: value for key, value in FAILING_CALIBRATION.items() if key != "findings"}
+def test_an_out_of_date_failing_calibration_is_exit_2(tmp_path):
+    """A failing verdict whose instance file changed after calibrate wrote it.
+
+    It may describe an instance that no longer exists, so it is no evidence for a
+    rejection until calibrate runs again. Exit 2, and nothing is dispatched.
+    """
+    run = _calibrated_artifact_run(tmp_path)
+    seed = run / "04-instances" / PLAN / "seed.json"
+    seed.write_text(seed.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    proc, record = _dispatch_with_stub_claude(
+        tmp_path, "score", str(run), run=run, expect_exit=2, RUBRICA_REJECT=PLAN
+    )
+    line = _the_calibrate_line(proc)
+    assert str(_calibration(run)) in line
+    assert "out of date" in line
+    assert f"rubrica calibrate --run {run}" in line
+    assert not record.exists(), "the stub was dispatched"
+
+
+def test_an_accepted_instance_with_no_calibration_verdict_is_exit_2(tmp_path):
+    run = _calibrated_artifact_run(tmp_path)
+    _calibration(run).unlink()
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    line = _the_calibrate_line(proc)
+    assert str(_calibration(run)) in line
+    assert "missing" in line
+
+
+def _without(key):
+    return lambda verdict: json.dumps({k: v for k, v in verdict.items() if k != key})
 
 
 @pytest.mark.parametrize(
-    "body, expected_in_stderr",
+    "rewrite",
     [
-        ("{not json", "is not one JSON document"),
-        ("", "is not one JSON document"),
-        ('{"ok": false} {"ok": false}', "is not one JSON document"),
-        ("[]", "has no boolean ok"),
-        (json.dumps({**FAILING_CALIBRATION, "ok": "false"}), "has no boolean ok"),
-        (json.dumps(_NO_OK), "has no boolean ok"),
-        (json.dumps({**FAILING_CALIBRATION, "findings": []}), "has ok false and no finding"),
-        (json.dumps({**FAILING_CALIBRATION, "findings": "x"}), "has ok false and no finding"),
-        (json.dumps(_NO_FINDINGS), "has ok false and no finding"),
+        lambda verdict: "{not json",
+        lambda verdict: "",
+        lambda verdict: json.dumps(verdict) + " " + json.dumps(verdict),
+        lambda verdict: "[]",
+        lambda verdict: json.dumps({**verdict, "ok": "false"}),
+        _without("ok"),
+        lambda verdict: json.dumps({**verdict, "findings": []}),
+        lambda verdict: json.dumps({**verdict, "findings": "x"}),
+        _without("findings"),
     ],
     ids=[
         "not-json",
@@ -697,28 +755,81 @@ _NO_FINDINGS = {key: value for key, value in FAILING_CALIBRATION.items() if key 
         "no-findings",
     ],
 )
-def test_a_calibration_verdict_that_cannot_be_read_is_a_usage_error(
-    tmp_path, body, expected_in_stderr
-):
-    """Exit 2, even beside a challenge `reject`: the script cannot tell which notice is true."""
-    run = _run_with_calibration(tmp_path, body, verdict=REJECT_VERDICT)
-    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT="scn-042")
+def test_a_malformed_calibration_verdict_is_exit_2(tmp_path, rewrite):
+    """Each shape check-refs calls malformed, made from the real failing verdict."""
+    run = _calibrated_artifact_run(tmp_path)
+    path = _calibration(run)
+    path.write_text(rewrite(json.loads(path.read_text())), encoding="utf-8")
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
     assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
-    assert expected_in_stderr in proc.stderr
-    assert "05-calibration/scn-042.json" in proc.stderr
+    line = _the_calibrate_line(proc)
+    assert str(path) in line
+    assert "malformed" in line
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
-def test_a_calibration_verdict_that_cannot_be_opened_is_a_usage_error(tmp_path):
-    run = _run_with_calibration(tmp_path, FAILING_CALIBRATION, verdict=REJECT_VERDICT)
-    verdict = run / "05-calibration" / "scn-042.json"
-    verdict.chmod(0o000)
+def test_a_calibration_verdict_that_cannot_be_opened_is_exit_2(tmp_path):
+    """One stderr line from the script, not a traceback."""
+    run = _calibrated_artifact_run(tmp_path)
+    path = _calibration(run)
+    path.chmod(0o000)
     try:
-        proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT="scn-042")
+        proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
     finally:
-        verdict.chmod(0o644)
+        path.chmod(0o644)
+    assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    assert "Traceback" not in proc.stderr
+    assert str(path) in proc.stderr
+
+
+def test_an_unsafe_scenario_id_reads_no_calibration_path(tmp_path):
+    """The calibration path comes from RunPaths.calibration, which applies safe_segment."""
+    run = tmp_path / "run"
+    (run / "05-verdicts" / "sub").mkdir(parents=True)
+    accept = {**REJECT_VERDICT, "verdict": "accept"}
+    (run / "05-verdicts" / "sub" / "scn.json").write_text(json.dumps(accept))
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT="sub/scn")
     assert proc.returncode == 2
-    assert "is not one JSON document" in proc.stderr
+    assert "unsafe path segment" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_an_accepted_tool_scenario_keeps_todays_message(tmp_path):
+    """A run with no pack: the stderr is today's, byte for byte.
+
+    calibrate writes no verdict for a tool scenario, so there is nothing to run
+    `rubrica calibrate --run` for, and the message must not say so.
+    """
+    from tests.toy import SIDS, build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="challenge").root
+    sid = SIDS[0]
+    assert json.loads((run / "05-verdicts" / f"{sid}.json").read_text())["verdict"] == "accept"
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=sid)
+    assert proc.returncode == 2
+    assert (
+        proc.stderr == f"{sid}'s verdict is 'accept'; a rejection notice for it would invent one\n"
+    )
+
+
+def test_a_calibration_verdict_check_refs_holds_to_nothing_is_exit_2(tmp_path):
+    """A verdict file for a scenario that is not an active artifact instance.
+
+    calibration_states has no entry for it, so nothing says whether it is
+    current. It is no evidence for a rejection, and the line says so.
+    """
+    from tests.toy import SIDS, build_toy_run
+
+    run = build_toy_run(tmp_path / "runs", upto="challenge").root
+    sid = SIDS[0]
+    stray = run / "05-calibration" / f"{sid}.json"
+    stray.parent.mkdir()
+    stray.write_text('{"ok": false, "findings": [{"file": "task.json", "message": "m"}]}')
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=sid)
+    assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    line = _the_calibrate_line(proc)
+    assert str(stray) in line
+    assert "not about an active artifact instance" in line
 
 
 # --- the repair append --------------------------------------------------------

@@ -260,7 +260,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the calibration verdict when it has `ok: false`, and from the challenge verdict otherwise (§5) |
+| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, and from the calibration verdict when challenge accepted and that verdict is current and failing (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
 | `RUBRICA_PRINT_TRANSCRIPT` | unset | as above, then print the transcript path this dispatch would write, dispatch nothing |
@@ -440,7 +440,7 @@ by whoever dispatches:
 |---|---|---|
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
-| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a scenario whose `05-calibration/<sid>.json` has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for any other, its challenge verdict's `uniquely_determined`, `derivable_without_guessing` and `notes` |
+| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
@@ -457,15 +457,21 @@ conclusion-passing the orchestrator's own rules forbid. An empty or missing
 repair dispatch carrying nothing is indistinguishable from a first dispatch.
 
 A calibration rejection is the one notice that names its reason. It is for an
-artifact instance that still fails calibration after its one re-dispatch. The
-script reads the calibration verdict before the challenge verdict, so this
-notice is built even when challenge accepted the instance. Code found the
+artifact instance that still fails calibration after its one re-dispatch, and
+challenge can accept such an instance. The challenge verdict decides first. A
+`reject` or `re-seed` gives the challenge notice, whatever `05-calibration/`
+holds: the calibration verdict is not moved aside on a re-dispatch, so a failing
+one there may be about an instance that no longer exists. An `accept` gives the
+calibration notice only when check-refs would call the calibration verdict
+current and failing (`refs.calibration_states`). When that verdict is out of
+date, missing or malformed, or check-refs holds it to nothing, the script exits
+`2` with one line that names the verdict and says to run
+`rubrica calibrate --run <run>` first. With no calibration verdict at all, as
+for a tool scenario, an `accept` is refused as it always was. Code found the
 failure, not a judging stage, and `failed_calibration` is the only reason that
 describes it. check-refs holds that reason to a failing verdict too. The script
 does not count the re-dispatch: the caller keeps that budget, so the script says
-on stderr that it carries the caller's ruling. A calibration verdict it cannot
-use — not one JSON document, no boolean `ok`, or `ok: false` with no finding —
-is exit `2`.
+on stderr that it carries the caller's ruling.
 
 One thing a re-dispatch *loses* rather than gains: before it dispatches a
 `challenge` or `instantiate` member, the script moves that member's own earlier
