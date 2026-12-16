@@ -197,3 +197,20 @@ downstream effect, which is what makes a pruning report information rather than
 a line item. It also noted that `scn-open-dup` never had an instance directory
 and so is not part of the accounting. Method step 4 landed without being asked
 for.
+
+## The refusal of an artifact run: not yet measured
+
+Method step 2's exit-2 bullet and the exit-2 refusal condition now name one
+known refusal: on a run with an active artifact scenario, `rubrica emit` exits
+2, because it writes tool tests only, and its one stderr line names
+`02-scenarios.json` and each such scenario. The text says to report that line
+as this refusal, not as a broken harness, and not to retry.
+
+No dispatch has exercised that text, so it is not yet measured. The round above
+ran on a tool run, where emit does not refuse. `tests/unit/test_skills_emit.py`
+shows that the text is in the prompt; the refusal itself is code, and
+`tests/unit/test_emit_contract.py` tests it. What a dispatch would show, and
+what to record: on an artifact run, the report names the refusal and the
+scenarios from the stderr line, calls it a known refusal rather than a
+misconfigured harness, does not run emit a second time, and writes nothing
+under `06-suite/`.

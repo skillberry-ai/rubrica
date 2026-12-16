@@ -35,7 +35,7 @@ invokes = [
   "check-skills", "validate", "check-refs", "record-stage", "decide",
   "synthesise-interfaces", "reconcile-seal",
   "propose-batches", "propose-seal", "score-seal", "dedupe-candidates",
-  "emit", "smoke", "claim-utilisation",
+  "calibrate", "emit", "smoke", "claim-utilisation",
 ]
 ```
 
@@ -64,7 +64,9 @@ What you need is the state of the run, and no slice of it will do.
   missing knowledge, and acting on that is Method step B4, a branch that
   exists nowhere else in this system: **no deterministic gate reads
   `blocks`.** `check-refs` never looks at it. If you do not halt on a
-  blocking gap, nothing else will.
+  blocking gap, nothing else will. You also read each capability's
+  `binding.kind`, and nothing else of it, to tell whether the run has an
+  artifact scenario (B9a).
 - **`02-batches/round-N.json` (`batches`)** -- for the `id` of every batch in
   the round you are about to run, which is the roster of the `rb-propose`
   fan-out: one member per batch id. Nothing else surfaces that roster --
@@ -73,8 +75,10 @@ What you need is the state of the run, and no slice of it will do.
   ids and nothing else from it: a batch's `hole_refs` are the member's to read
   out of the same file, never yours to paste into its prompt.
 - **`02-scenarios.json` (`scenarios`)** -- for `status`, which decides who is
-  in the `rb-instantiate` fan-out (`active`, and only `active`), and for the
-  ids you name when a fan-out member has to be told which slice is its own.
+  in the `rb-instantiate` fan-out (`active`, and only `active`), for the
+  ids you name when a fan-out member has to be told which slice is its own,
+  and for each active scenario's `capability_refs`, which B9a reads with the
+  world model's bindings.
 - **`03-coverage/latest.json` (`coverage_latest`)** -- for `verdict`, the one
   value the round loop branches on, plus the covered/total numbers that go
   into each round's decision line.
@@ -256,9 +260,13 @@ loop (round = 1..K):                           # K = manifest.limits.max_rounds
                                              → HUMAN GATE 2: scenarios and coverage (the cost gate)
 fan out rb-instantiate per active scenario   → validate --stage instantiate → check-refs (after all members finish)   ← reachability gate
 fan out rb-challenge per instantiated one    → validate --stage challenge → check-refs (after all members finish)
+    (on a run with an artifact scenario, rubrica calibrate --run comes before that check-refs: B9a)
     re-seed → re-dispatch rb-instantiate ONCE, the adversary's alternatives appended
     reject  → re-dispatch rb-score: rule it rejected, then both seals again
-                                             → HUMAN GATE 3: rejects and re-seeds
+if the run has an artifact scenario          → rubrica calibrate --run → validate --stage calibrate → check-refs
+    an instance fails → its one re-dispatch: rb-instantiate, calibrate's lines appended, then rb-challenge
+    it fails again, or its re-dispatch is spent → rb-score rules it rejected, then both seals again
+                                             → HUMAN GATE 3: rejects, re-seeds and calibration verdicts
 rb-emit                                      → 06-suite/, via the rubrica emit it runs
 rubrica smoke --agents <roster>              → 07-report.json
 ```
@@ -354,7 +362,10 @@ a conclusion:
    re-dispatch of `rb-score` after a rejection appends the **rejected scenario
    ids and the verdict judgments behind them** (see step B9, and note that
    neither of those stages can read verdicts, so the notice is the only way the
-   adversary's reading reaches the stage that has to act on it).
+   adversary's reading reaches the stage that has to act on it). A rejection of
+   an instance that failed calibration appends the scenario id, the reason
+   `failed_calibration`, and calibrate's own lines for that instance, verbatim
+   (step B9a).
 
 If what you are about to append is not a finding, a verdict field quoted from
 the file that holds it, or a named artifact defect, it does not go in the prompt.
@@ -393,6 +404,19 @@ misconfigured harness and then halts anyway with the real cause buried under a
 second failure. And a **`1` always comes with lines on stdout**: if you ever
 see an exit 1 with nothing printed, that is a bug in the tool, not a stage
 defect to guess at -- report it and halt rather than re-dispatching blind.
+
+**Some exit 2s are known refusals of an artifact run.** `rubrica calibrate
+--run` exits 2 when the run's target pack is not usable, when the pack's own
+code fails to load (a `PackError`; when PyYAML is missing, it names the `packs`
+extra to install). `reconcile-seal`, `propose-batches` and `score-seal` exit 2 when the run's
+target pack is not usable and a capability is artifact-bound: they cannot tell
+which artifact cells are drivable, so they write nothing. `emit` exits 2 on a
+run with an active artifact scenario, because it writes tool tests only. Each
+prints one line on stderr that names the cause. None of them is a mistyped path
+or a broken file: each is the code saying that this run, as it is, cannot go
+on. So report the line as the known refusal it is, and halt, with no repair
+spent. No re-dispatch of a stage changes the pack, installs a library, or
+teaches `emit` to write an artifact test.
 
 **A4. One bounded repair, then halt.** On a gate failure at exit 1,
 re-dispatch **the same stage, once**, with the validator's findings appended
@@ -481,7 +505,7 @@ id and the timestamps no skill may invent; `survey`, `triage-slices` and
 and `reconcile-seal`, which you run yourself as `rubrica synthesise-interfaces`
 and `rubrica reconcile-seal` at B3; `propose-batches`, `propose-seal` and
 `score-seal`, which you run yourself in the round loop at B6; `calibrate`, which
-runs the target pack's gate on each artifact instance; and `smoke`, which
+you run yourself at B9a on a run with an artifact scenario; and `smoke`, which
 executes the suite. None of them has an `rb-` skill, so nothing is recorded for
 any of them, and that absence is the design rather than a stage you forgot. Do
 not reach for `record-stage` after a seal: it would need a skill file that does
@@ -851,7 +875,10 @@ a label that points at nothing before the suite is compiled.
 given its own `scenario_id`. Gate with `validate --stage challenge`, then
 `check-refs` **only after every member has finished** -- `refs.check_verdicts`
 reports every instance without a verdict from the moment `05-verdicts/`
-exists, so mid-fan-out most of them are missing by construction.
+exists, so mid-fan-out most of them are missing by construction. On a run with
+an artifact scenario, run `rubrica calibrate --run <run>` and
+`validate --stage calibrate` before that `check-refs`, as B9a says, so that it
+never reads a calibration verdict older than the instance files.
 
 Then read each verdict and act:
 
@@ -918,7 +945,86 @@ there. The re-score you dispatch is a recompute, and whatever `verdict` it
 writes does not reopen the loop -- the loop closed at gate 2, and reopening it
 here is precisely the unbounded path this rule exists to close.
 
-**B10. Human gate 3: rejects and re-seeds.** Present the verdicts and stop.
+**B9a. Calibrate, on a run with an artifact scenario.** A run has one when an
+`active` scenario in `02-scenarios.json` names, in its `capability_refs`, a
+capability whose `binding.kind` in `01-world-model.json` is `artifact`. The
+instance of each such scenario is a task for the target's own gate, and
+`rubrica calibrate --run <run>` runs that gate. It is code: it reads the run's
+`00-pack/` and each active artifact instance, and writes one verdict for each
+instance to `05-calibration/<scenario_id>.json`. On a run with no artifact
+scenario, skip this step: there is nothing to calibrate. Record nothing for it
+with `record-stage`, since it has no skill (A5).
+
+Run it at three points, each time before the `check-refs` that follows: after
+the `rb-challenge` members (B9), after every re-dispatch of `rb-instantiate` or
+`rb-challenge` for an artifact instance, and once more when all of B9's
+follow-up is done, before gate 3. Each time it is `rubrica calibrate --run <run>`,
+then `rubrica validate --stage calibrate --run <run>`, then
+`rubrica check-refs --run <run>`. That order keeps `check-refs` from reading a
+verdict older than the files it was computed from.
+
+Its exit codes:
+
+- **0** -- every active artifact instance passed the gate. Nothing is printed.
+- **1** -- one line on stdout per failure, each naming a file under
+  `04-instances/<scenario_id>/`: a file the gate blames, or one it could not
+  read. Repair each instance the lines name, as below. This is not A4's repair
+  of a stage: the budget is the instance's, and the steps are these.
+- **2** -- halt, with no repair spent. A3 names its known refusals.
+
+**The repair, for each instance the lines name.** The challenge verdict decides
+first. An instance whose challenge verdict is `reject` or `re-seed` is B9's, and
+you act on that verdict as B9 says. A re-seed (B9) and a calibration repair
+spend the same one re-dispatch of an instance, and nothing in the run counts
+it: you keep that count, as B9 says of a re-seed, and record each spend with
+`decide`, so `decisions.md` shows which instance spent it. For an instance whose
+challenge verdict is `accept`:
+
+1. If its one re-dispatch is spent, go to step 4. If not, re-dispatch
+   `rb-instantiate` for it, with calibrate's lines that name its files
+   appended, verbatim. That is A1's first exception, the gate's own findings;
+   `scripts/dispatch-stage.sh` carries the same lines in the file that
+   `RUBRICA_FINDINGS_FILE` names. Record the spend with `decide`.
+2. Re-dispatch `rb-challenge` for it, and act on its verdict as B9 says: a
+   `reject` goes through `rb-score`, and a `re-seed` is treated as a
+   rejection, because the one re-dispatch is spent.
+3. Run `rubrica calibrate --run <run>` again, then `validate --stage calibrate`
+   and `check-refs`.
+4. If step 1 sent you here, or if calibrate names the instance again while its
+   challenge verdict is still `accept`, reject it: re-dispatch `rb-score` with
+   a calibration notice, then
+   `rubrica propose-seal --run <run>` and `rubrica score-seal --run <run> --round N`,
+   as B9 does for a `reject`. The notice names the scenario id, the reason
+   `failed_calibration`, and calibrate's lines for it from its last run,
+   verbatim. `scripts/dispatch-stage.sh` builds this notice from
+   `RUBRICA_REJECT=<scenario_id>`, and quotes the same findings from the
+   verdict file. It is the one rejection notice that names its reason: code
+   found the failure, not a judging stage, and `failed_calibration` is the only
+   reason that describes it. Calibrate must have run since the
+   instance's last re-dispatch, so that the rejection cites the verdict of the
+   instance as it is now. `dispatch-stage.sh` refuses, with exit 2, to reject an
+   accepted instance whose verdict is out of date.
+
+After calibrate, `check-refs` names the files a failing verdict blames: the
+same failures calibrate printed, so they are this repair's, not a second one
+under A4. If calibrate could not read an instance, it wrote no new verdict for
+it, and `check-refs` names that verdict as missing or out of date: that is the
+next paragraph, not a rejection.
+
+**A finding on a file under `05-calibration/`.** `check-refs` names a verdict
+there when it is missing, out of date or malformed, and the finding says to
+re-run calibrate. For that one, run `rubrica calibrate --run <run>` and gate
+again, with no repair spent: the stage is code, and running it writes the
+verdict again. If the same finding comes back, calibrate could not write that
+verdict: halt, and report the finding with calibrate's lines. Any other finding
+on a file under `05-calibration/` -- a verdict for a scenario that is not an
+artifact scenario, or for no scenario at all -- names a file that calibrate
+never writes and never removes, and that no stage you dispatch writes: halt, and
+report it as a harness problem, as A4 says of a repair that cannot be spent.
+
+**B10. Human gate 3: rejects and re-seeds.** Present the verdicts and, on a run
+with an artifact scenario, each instance's calibration verdict in
+`05-calibration/`, and stop.
 Mostly informational -- by this point the expensive decisions are made -- but
 it is where a pattern of rejections gets noticed by somebody who can act on
 it.
@@ -931,6 +1037,11 @@ run them again anyway: a stage's account of its own gate is a report, not
 evidence, and this is the last artifact before the suite ships. (`emit` is in your own `invokes` because a
 re-emit after an upstream repair is yours to run; the first emit of a run goes
 through the skill.)
+
+On a run with an active artifact scenario, `rubrica emit` exits 2: it writes
+tool tests only, and says so in one line on stderr. That is one of A3's known
+refusals. Report it, halt, and do not run `smoke`, since there is no suite for
+it to run.
 
 Then:
 
@@ -981,6 +1092,12 @@ points at:
 | Verdict `re-seed`, first time | Re-dispatch `rb-instantiate` once, alternatives appended, then re-challenge | B9 |
 | Verdict `re-seed`, second time | Treat as a rejection | B9 |
 | Verdict `reject` | Re-dispatch `rb-score` to rule it rejected, then `propose-seal` and `score-seal`; do not return to `rb-propose` | B9 |
+| A run with an artifact scenario, after the `rb-challenge` members or a re-dispatch for an artifact instance | `rubrica calibrate --run`, then `validate --stage calibrate`, then `check-refs` | B9, B9a |
+| `calibrate` exits 1 on an accepted instance whose one re-dispatch is not spent | Re-dispatch `rb-instantiate` with calibrate's lines for it, then `rb-challenge`; act on the verdict as B9 says; run `calibrate` again | B9a |
+| `calibrate` names that instance again, or its one re-dispatch is spent | Re-dispatch `rb-score` with a `failed_calibration` notice, then `propose-seal` and `score-seal` | B9a |
+| `check-refs` says to re-run calibrate, on a verdict under `05-calibration/` | Run `rubrica calibrate --run`, with no repair spent; if the finding comes back, halt | B9a |
+| Any other finding on a file under `05-calibration/` | Halt; report it as a harness problem | B9a |
+| `calibrate`, a seal or `emit` refuses an artifact run with exit 2 | Halt; report its stderr line as a known refusal | A3 |
 | A human gate reached, no `--no-gate` | Stop and present the artifact | A7, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
 
@@ -1078,7 +1195,9 @@ exactly like the run you wanted.
   means the harness is misconfigured -- a path that does not exist, an
   artifact that cannot be read at all, a malformed human-authored file -- and
   re-running the stage cannot change any of that. Report the command, its
-  stderr, and stop.
+  stderr, and stop. The known refusals of A3 -- `calibrate`, three of the seals
+  or `emit` refusing an artifact run -- halt the same way; report each as the
+  known refusal it is, not as a misconfigured harness.
 
 - **A gap blocks a stage still to come.** Halt and name the gap and the input
   artifact that would close it. Do not ask a later stage to work around it,

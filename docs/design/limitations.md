@@ -1846,19 +1846,19 @@ rule and the consumers. What is still open:
   `tool_not_called` assertion or a trajectory operation. Each such entry is one
   finding on that file, which names the kind and says that emit drives only
   tool bindings.
-- **Two skills name only some of the causes of exit 2.** `rb-emit`'s text
-  names one cause of emit's exit 2: "the run directory or an artifact could
-  not be read at all". `rb-orchestrate`'s exit-2 table names "a usage error,
-  or a run directory or artifact that could not be read at all", and says
-  that "the harness is misconfigured". Two refusals of an artifact run are
-  exit 2 too: `emit` refuses an artifact run, as the entry above says, and
+- **Two skills name the known refusals of exit 2, and a run halts on each.**
+  `rb-emit` and `rb-orchestrate` say that exit 2 means a usage error, or a run
+  directory or artifact that could not be read. Beside that, they name the
+  refusals of an artifact run that also exit 2, and call them known refusals,
+  not a misconfigured harness. `rb-emit` names one: `emit` refuses an artifact
+  run, as the entry above says. `rb-orchestrate` names that one and two more.
   `reconcile-seal`, `propose-batches` and `score-seal` refuse a run whose
   target pack is not usable ("The drivable rule narrowed to tools listed in
-  `services`" below). Until the skill texts name these, the skills report them
-  as a harness problem. The flow is still right: `rb-emit` halts and does not
-  retry, `rb-orchestrate` halts with no repair attempt spent, and each
-  command's stderr line names the real cause. The skill texts change when the
-  stages learn to write an artifact run.
+  `services`" below), and `calibrate` refuses a pack that is not usable, a
+  pack whose code does not load, and a missing PyYAML. Each skill halts with no
+  repair spent, and each command's stderr line names the cause. What is left is
+  the halt itself: an artifact run that reaches `emit` stops there until the
+  artifact emitter exists, and no skill text changes that.
 - **A system binding is recorded, and nothing drives it.** It holds the name of
   an endpoint or a function, as the claims name it, and nothing else. Its cells
   are in no denominator and no worklist, `score-seal` gives each one an

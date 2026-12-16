@@ -327,3 +327,34 @@ the two readings and discarded it.
 characterization available and flagged the assumption rather than presenting it
 as fact. Section A5 now says where model and effort come from; the dispatch
 mechanism still cannot supply an effort level.
+
+## Calibrate, its repair loop and the known refusals: not yet measured
+
+These rules were added after the run recorded above, and no live run has
+exercised them, so they are not yet measured: B9a (calibrate on a run with an
+artifact scenario, and the repair of an instance that fails it), the paragraph
+in A3 on the known refusals of exit 2, the sentence in B11 on `emit`'s refusal
+of an artifact run, and the rows for these in the branch table.
+
+A live run of the stages cannot reach B9a yet. `rb-instantiate` writes tool
+instances only, so no run that the stages write has an artifact scenario, and
+on every other run B9a says to skip itself. `tests/unit/test_skills_orchestrate.py`
+shows that the rules are in the prompt, not that an orchestrator follows them.
+
+When a run with an artifact scenario can be driven, read these from the
+dispatch prompts and `decisions.md`, and record each, whatever the outcome:
+
+1. `rubrica calibrate --run` ran after the `rb-challenge` members and before
+   their `check-refs`, after each re-dispatch for an artifact instance, and once
+   more before gate 3.
+2. An accepted instance that failed got one re-dispatch of `rb-instantiate`,
+   with calibrate's lines for it appended verbatim and nothing else, then one
+   of `rb-challenge`, and then calibrate ran again.
+3. An instance that failed again, or whose one re-dispatch a re-seed had spent,
+   was rejected through `rb-score` with a notice that names
+   `failed_calibration` and quotes calibrate's lines, and both seals ran after
+   it. No instance got a second re-dispatch.
+4. Each re-dispatch spent has a `decide` line naming its instance.
+5. A `check-refs` finding that said to re-run calibrate cost no repair.
+6. An exit 2 from calibrate, a seal or `emit` halted the run with no repair
+   spent, and the report named it as a known refusal.

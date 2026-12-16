@@ -256,6 +256,10 @@ def test_it_invokes_every_subcommand_the_loop_needs():
         "propose-seal",
         "score-seal",
         "dedupe-candidates",
+        # The pack's gate on an artifact run (B9a). It is code, so no skill
+        # runs it, and an orchestrator that does not invoke it carries an
+        # artifact instance to gate 3 that nothing has run.
+        "calibrate",
         "emit",
         "smoke",
     }
@@ -747,3 +751,194 @@ def test_the_record_stage_rules_name_every_code_stage():
     for stage in sorted(CODE_ONLY_STAGES):
         assert f"`{stage}`" in a5, f"A5 does not name the code stage {stage!r}"
         assert f"`{stage}`" in invariant_4, f"invariant 4 does not name the code stage {stage!r}"
+
+
+# ---------------------------------------------------------------------------
+# calibrate, on a run with an artifact scenario
+# ---------------------------------------------------------------------------
+
+
+def _b9a() -> str:
+    """B9a, the calibration step, whitespace-normalised and lower-cased."""
+    return _norm(step_body(method_body(), "B9a"))
+
+
+def _branch_rows() -> list[str]:
+    """The rows of the branch table, one string each."""
+    method = method_body()
+    start = method.find("### The branch table")
+    assert start >= 0, "the Method section has no branch table"
+    return [line for line in method[start:].splitlines() if line.startswith("| ")]
+
+
+def test_the_whole_run_block_runs_calibrate_before_gate_3_on_an_artifact_run():
+    """After challenge and its B9 follow-up, and before gate 3: calibrate, its
+    layer-1 gate, then check-refs.
+
+    The row must carry its condition. The block is framed as "every `rubrica`
+    command shown is one you actually run", so a calibrate row with no condition
+    is an instruction to run it on every run, whatever B9a says.
+    """
+    rows = whole_run_block().splitlines()
+    challenge = [i for i, row in enumerate(rows) if "fan out rb-challenge" in row]
+    gate_3 = [i for i, row in enumerate(rows) if "HUMAN GATE 3" in row]
+    assert challenge and gate_3, "the block no longer shows challenge and gate 3"
+    gated = [
+        i
+        for i, row in enumerate(rows)
+        if re.search(r"rubrica calibrate --run.*validate --stage calibrate.*check-refs", row)
+    ]
+    assert gated, "no row runs calibrate, then validate --stage calibrate, then check-refs"
+    assert challenge[0] < gated[0] < gate_3[0], "the calibrate row is not after challenge"
+    assert "artifact scenario" in rows[gated[0]], "the calibrate row does not say when it runs"
+
+
+def test_b9_runs_calibrate_before_the_check_refs_that_follows_the_members():
+    """On an artifact run, check-refs after the challenge members comes after
+    calibrate, so it never reads a verdict older than the instance files.
+
+    Prose only, and B9's own: the block above states the same order, and
+    without the scoping that row alone would satisfy this test.
+    """
+    b9 = step_body(method_body(), "B9")
+    assert any(
+        "rubrica calibrate --run" in s and "check-refs" in s and "before" in s and "artifact" in s
+        for s in (_norm(s) for s in prose_sentences(b9))
+    ), "B9 must run calibrate before the check-refs that follows the members"
+
+
+def test_b9a_says_which_runs_have_an_artifact_scenario():
+    """No decorative condition. The orchestrator branches on whether the run has
+    an artifact scenario, so the step must say how its reads show that: a
+    scenario's `capability_refs` and each capability's `binding`.
+    """
+    b9a = _b9a()
+    assert "capability_refs" in b9a and "`binding.kind`" in b9a, (
+        "B9a must say how the scenario list and the world model show an artifact scenario"
+    )
+
+
+def test_b9a_repairs_a_failing_instance_in_the_order_its_rejection_needs():
+    """re-dispatch rb-instantiate, re-dispatch rb-challenge, act on its verdict
+    as B9 says, run calibrate again, and only then a rejection through rb-score.
+
+    The order is the code's, not a style. calibrate must run after the
+    instantiate re-dispatch and before a rejection of an accepted instance:
+    the rejection cites the verdict of the instance as it is now, and
+    dispatch-stage.sh refuses one whose verdict is out of date.
+    """
+    assert re.search(
+        r"re-dispatch `rb-instantiate`.*?re-dispatch `rb-challenge`.*?as b9 says"
+        r".*?`rubrica calibrate --run.*?again.*?re-dispatch `rb-score`"
+        r".*?`rubrica propose-seal.*?`rubrica score-seal",
+        _b9a(),
+        re.S,
+    ), "B9a must give the repair loop in order, ending in the rejection and both seals"
+
+
+def test_b9a_names_what_each_re_dispatch_carries():
+    """The calibrate lines for the instance go to rb-instantiate, verbatim, and the
+    rejection names `failed_calibration`. The two carriers dispatch-stage.sh
+    uses for the same payloads are named, so the two drivers cannot drift.
+    """
+    b9a = _b9a()
+    assert re.search(r"`rb-instantiate`.{0,300}calibrate.{0,120}lines.{0,200}verbatim", b9a, re.S)
+    assert "`rubrica_findings_file`" in b9a, "B9a must name RUBRICA_FINDINGS_FILE"
+    assert "`rubrica_reject=" in b9a, "B9a must name RUBRICA_REJECT"
+    assert "`failed_calibration`" in b9a, "B9a must name the rejection's reason"
+
+
+def test_b9a_shares_the_one_re_dispatch_with_re_seed_and_records_it():
+    """One re-dispatch per instance, for a re-seed or a calibration repair, not
+    one of each. It is the orchestrator's to count, and decisions.md holds it.
+    """
+    assert any(
+        "re-seed" in s and "one re-dispatch" in s and ("decide" in s or "decisions.md" in s)
+        for s in _sentences(_b9a())
+    ), "B9a must say the re-dispatch is shared with re-seed and recorded with decide"
+
+
+def test_b9a_spends_no_repair_on_a_verdict_calibrate_writes_again():
+    """A check-refs finding on a verdict under 05-calibration/ that says to re-run
+    calibrate is fixed by running the code stage, not by a re-dispatch. Any other
+    finding there names a file no stage the orchestrator dispatches writes, and
+    calibrate never removes a verdict, so it is a harness problem to report.
+    """
+    b9a = _b9a()
+    rerun = r"05-calibration/.{0,300}run `rubrica calibrate --run.{0,200}no repair"
+    assert re.search(rerun, b9a, re.S), (
+        "B9a must map a stale or missing verdict to a calibrate run, with no repair spent"
+    )
+    assert re.search(r"any other finding.{0,200}05-calibration/.{0,300}halt", b9a, re.S), (
+        "B9a must halt on any other finding under 05-calibration/"
+    )
+
+
+def test_b9a_does_not_repair_the_same_failure_twice():
+    """check-refs after calibrate names the files a failing verdict blames: the
+    same failures calibrate printed. Spending A4's repair on them as well would
+    give the instance two re-dispatches.
+    """
+    assert any("check-refs" in s and "same" in s and "a4" in s for s in _sentences(_b9a())), (
+        "B9a must say check-refs' findings on a failing verdict are not a second repair"
+    )
+
+
+def test_a3_names_the_known_exit_2_refusals_of_an_artifact_run():
+    """Exit 2 is not always a misconfigured harness. calibrate, three of the seals
+    and emit refuse an artifact run they cannot carry, each with one stderr line.
+    The step names them, so the report says what happened, and they halt like any
+    other 2, with no repair spent.
+    """
+    a3 = _norm(step_body(method_body(), "A3"))
+    assert "known refusal" in a3, "A3 must call these exit 2s known refusals"
+    assert "`rubrica calibrate" in a3 and "`packerror`" in a3 and "`packs`" in a3
+    for seal in ("`reconcile-seal`", "`propose-batches`", "`score-seal`"):
+        assert seal in a3, f"A3 must name {seal}'s refusal of an unusable pack"
+    assert re.search(r"`emit`.{0,200}artifact scenario", a3, re.S), "A3 must name emit's refusal"
+    assert re.search(r"known refusal.{0,600}halt.{0,200}no repair", a3, re.S), (
+        "A3 must say a known refusal halts with no repair spent"
+    )
+
+
+def test_the_exit_2_refusal_names_the_known_refusals():
+    """The refusal condition for exit 2 says the same as A3, in its own words."""
+    refusals = _norm(section_body(load(SKILL), "5. Refusal conditions"))
+    assert re.search(r"exits 2.{0,900}known refusal", refusals, re.S), (
+        "the exit-2 refusal condition must name the known refusals"
+    )
+
+
+def test_b11_says_emit_refuses_an_artifact_run():
+    """On a run with an active artifact scenario, emit exits 2: it writes tool
+    tests only. B11 is where the orchestrator meets that, and smoke has nothing
+    to run after it.
+    """
+    b11 = _norm(step_body(method_body(), "B11"))
+    refusal = r"artifact scenario.{0,300}exits 2|exits 2.{0,300}artifact scenario"
+    assert re.search(refusal, b11, re.S), "B11 must say emit exits 2 on an artifact run"
+
+
+def test_gate_3_presents_the_calibration_verdicts():
+    """On an artifact run, gate 3 is where a person sees each instance's
+    calibration verdict, beside the challenge verdicts."""
+    assert "05-calibration/" in gate_step(method_body(), "3"), (
+        "gate 3 must present the calibration verdicts on an artifact run"
+    )
+
+
+def test_the_branch_table_has_the_calibrate_rows():
+    """One row per branch B9a adds, each pointing at it."""
+    rows = [row for row in _branch_rows() if "B9a" in row]
+    assert any("`rb-instantiate`" in row and "`rb-challenge`" in row for row in rows), (
+        "no branch row for the calibration repair"
+    )
+    assert any("`failed_calibration`" in row and "`rb-score`" in row for row in rows), (
+        "no branch row for the calibration rejection"
+    )
+    assert any("05-calibration/" in row and "rubrica calibrate --run" in row for row in rows), (
+        "no branch row for a verdict calibrate writes again"
+    )
+    assert any("05-calibration/" in row and "Halt" in row for row in rows), (
+        "no branch row for any other finding under 05-calibration/"
+    )
