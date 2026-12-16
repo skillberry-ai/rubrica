@@ -1086,7 +1086,10 @@ at all, so "job13" never satisfies `13` and "3.٥" never satisfies `3`. A "," is
 thousands separator only before exactly three digits, so "3,4,5" is a list and
 satisfies `3`; a version such as "1.2.3" is not one readable number, so none of
 its parts counts; a sign is part of the number unless a letter or digit sits
-before it, so "job-42" and the range "10-40" satisfy `42` and `40`. Any other
+before it, so "job-42" and the range "10-40" satisfy `42` and `40`. A number
+with leading zeros, such as the id "0042" or the zip code "02134", is not read as
+a number on either side, just as a tool argument "007" is not 7: as a value it
+must appear exactly as written, and in an answer it never satisfies `42`. Any other
 value counts when it occurs with no letter or digit beside it.
 
 ## `verdict`

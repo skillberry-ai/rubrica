@@ -284,9 +284,13 @@ def _inside_longer_number(haystack, index, end, needle):
 # no token ever starts inside another: "1,300" and "13" offer no "300" or "3".
 _NUMBER_TOKEN = re.compile(r"[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
 
-# A number _number_value can read: an optional sign, digits, thousands groups,
-# and at most one decimal part.
-_PROSE_NUMBER = re.compile(r"[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?")
+# A number _number_value can read: an optional sign, an integer part, thousands
+# groups, and at most one decimal part. The integer part follows _JSON_NUMBER's
+# rule -- "0" alone, or starting 1-9 -- so a zero-padded id, zip code or PIN
+# ("0042", "02134", "0000") is never a number: T-259 read "0042" as 42 and so
+# credited "Your order 42 shipped" for 0042, which a tool argument never does
+# (values_equal("007", 7) is False). "0.5" and "0" stay numbers.
+_PROSE_NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*(?:,[0-9]{3})*)(?:\.[0-9]+)?")
 
 
 def _number_value(text):
@@ -363,7 +367,8 @@ def _delimited(answer, value):
     written another way.
 
     Any other value -- an id, a name, or a number-shaped value that is not one
-    readable number ("3,4,5", "1.2.3") -- is found as a substring and counts
+    readable number ("3,4,5", "1.2.3", the zero-padded "02134") -- is found as
+    a substring and counts
     when no letter or digit flanks it; the number-shaped ones additionally do
     not count inside a longer number (_inside_longer_number).
     """
