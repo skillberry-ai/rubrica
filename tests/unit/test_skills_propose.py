@@ -351,11 +351,21 @@ def test_method_states_the_cost_of_understating_a_hop_depth():
 # seal, against `02-scenarios.json`, so at this stage the prose is the only
 # instrument.
 
+
+def _negated(words: str, gap: int = 2) -> re.Pattern[str]:
+    """A negation at most `gap` words in front of one of `words`.
+
+    The same helper `test_skills_score.py` defines. A rule is turned around by a
+    negation of its own verb or term ("does not count rules", "never close it"),
+    not by a "not" elsewhere in its sentence, so each check below ties the
+    negation to the word it would flip.
+    """
+    return re.compile(rf"(?:\bnot\b|\bnever\b|n't\b)\s+(?:[\w`]+\s+){{0,{gap}}}(?:{words})", re.I)
+
+
 # A negation of the rule's own words: "not all", "not every", "is not exempt". A
 # "not" elsewhere in the sentence does not turn the rule around.
-_NOT_ALL_EXEMPT = re.compile(
-    r"(?:\bnot\b|\bnever\b|n't\b)\s+(?:\w+\s+){0,2}(?:every|all|each|only|exempt)\b"
-)
+_NOT_ALL_EXEMPT = _negated(r"(?:every|all|each|only|exempt)\b")
 
 
 def method_step(number: int) -> str:
@@ -396,15 +406,23 @@ def test_propose_counts_rules_for_artifact_scenarios():
     is `rules`; check-refs reports a scenario whose unit is not its goal's only
     after the seal.
 
-    The polarity is held. The rule sentence must name artifact-bound
+    The polarity is held in each of the three sentences, and each negation is
+    tied to the word it would flip. The rule sentence must name artifact-bound
     capabilities with no negation in front ("not artifact-bound" fails), and must
-    say the depth counts rules ("counts tool calls, not rules" fails). Measured
-    both ways in a RUBRICA_SKILLS_DIR copy: deleting the paragraph, the range
-    sentence or the `hop_unit` sentence, flipping "all artifact-bound" to "not
-    artifact-bound", flipping "counts rules, not tool calls" to "counts tool
-    calls, not rules", or "`hop_unit` is `rules`" to "`hop_unit` is
-    `tool_calls`", turns this red; rewording each ("When every capability a
-    scenario names is artifact-bound, its `hop_depth` is a number of rules")
+    say the depth counts rules with no negation of the count ("counts tool calls,
+    not rules" and "does not count rules" fail). The range sentence must not
+    negate the range, and the `hop_unit` sentence must put `rules` with
+    `hop_unit` with no negation between them or before its verb.
+
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the paragraph, the
+    range sentence or the `hop_unit` sentence, flipping "all artifact-bound" to
+    "not artifact-bound", "counts rules, not tool calls" to "counts tool calls,
+    not rules" or "does not count rules but tool calls", "The range is the same,
+    1 to 5" to "The range is not 1 to 5", "`hop_unit` is `rules`" to "`hop_unit`
+    is `tool_calls`" or "`hop_unit` is not `rules`", or "Give such a scenario" to
+    "Do not give such a scenario", turns this red; rewording each ("When every
+    capability a scenario names is artifact-bound, its `hop_depth` is a number of
+    rules"), or adding an unrelated "not" to the range or `hop_unit` sentence,
     keeps it green.
     """
     step = method_step(8)
@@ -415,17 +433,34 @@ def test_propose_counts_rules_for_artifact_scenarios():
     artifact_negated = re.compile(
         r"\b(?:not|no|none)\s+(?:all\s+|of\s+them\s+)?(?:\w+\s+)?artifact|n't\s+artifact"
     )
+    not_counts = _negated(r"counts?\b", 1)
     assert any(
-        counts_rules.search(s) and "artifact" in s and not artifact_negated.search(s)
+        counts_rules.search(s)
+        and "artifact" in s
+        and not artifact_negated.search(s)
+        and not not_counts.search(s)
         for s in _sentences(step)
     ), (
         "Method step 8 has no sentence saying that the hop depth of a scenario on "
         "artifact-bound capabilities counts rules"
     )
-    assert re.search(r"\b1(?:\s*-\s*|\s+to\s+|-to-|\s+and\s+|\s+through\s+)5\b", step), (
-        "Method step 8 does not say that a depth in rules has the same range, 1 to 5"
-    )
-    assert any("`hop_unit`" in s and re.search(r"\brules\b", s) for s in _sentences(step)), (
+    one_to_five = r"1(?:\s*-\s*|\s+to\s+|-to-|\s+and\s+|\s+through\s+)5\b"
+    not_range = _negated(one_to_five, 3)
+    assert any(
+        re.search(rf"\b{one_to_five}", s) and not not_range.search(s) for s in _sentences(step)
+    ), "Method step 8 does not say that a depth in rules has the same range, 1 to 5"
+    # `hop_unit` and `rules` at most three words apart ("`hop_unit` is `rules`",
+    # "a `hop_unit` of `rules`"), with no negation between them.
+    unit_rules = re.compile(r"`hop_unit`(?P<between>(?:\s+[\w`]+){0,3}?)\s+`rules`")
+    not_give = _negated(r"give\b|use\b|serve\b|pick\b|choose\b", 1)
+
+    def names_a_rules_goal(sentence: str) -> bool:
+        return not not_give.search(sentence) and any(
+            not re.search(r"\bnot\b|\bnever\b|n't\b", m["between"])
+            for m in unit_rules.finditer(sentence)
+        )
+
+    assert any(names_a_rules_goal(s) for s in _sentences(step)), (
         "Method step 8 does not say that such a scenario serves a goal whose `hop_unit` is "
         "`rules`; a goal counts only the scenarios of its own unit"
     )
@@ -440,19 +475,25 @@ def test_propose_keeps_exempt_cells_alone():
 
     Scoped to step 5. One sentence must name `exempt` and every cell (or all the
     cells, or only exempt cells), with no negation of those words ("not all",
-    "not exempt"). Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the
-    rule sentence, "every cell" flipped to "any cell", "whose every cell is
-    exempt" flipped to "whose cells are not all exempt" or to "whose every cell
-    is not exempt", turns this red; rewording it ("Give it a scenario in which
-    all the cells are exempt", or the rule with ", not with one that mixes
-    kinds" added) keeps it green.
+    "not exempt") and none right before its verb ("never close", "do not
+    close"). Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the rule
+    sentence, "every cell" flipped to "any cell", "whose every cell is exempt"
+    flipped to "whose cells are not all exempt" or to "whose every cell is not
+    exempt", or "Close it" flipped to "Never close it" or "Do not close it",
+    turns this red; rewording it ("Give it a scenario in which all the cells are
+    exempt", or the rule with ", not with one that mixes kinds" added) keeps it
+    green.
     """
     universal = re.compile(
         r"\bevery cell\b|\ball (?:the |its |of its )?cells\b|\beach cell\b"
         r"|\bonly exempt cells\b"
     )
+    not_close = _negated(r"close\b|give\b|use\b|cover\b|take\b", 1)
     assert any(
-        "exempt" in s and universal.search(s) and not _NOT_ALL_EXEMPT.search(s)
+        "exempt" in s
+        and universal.search(s)
+        and not _NOT_ALL_EXEMPT.search(s)
+        and not not_close.search(s)
         for s in _sentences(method_step(5))
     ), (
         "Method step 5 does not say that an exempt cell is closed by a scenario whose every "

@@ -544,10 +544,26 @@ PACK_TARGET = _RUN.pack_target.relative_to(_RUN.root).as_posix()
 # A word that turns a sentence around.
 _NEGATION = re.compile(r"\bnot\b|\bnever\b|n't\b")
 
-# A negation right in front of "drivable" or "row", so "is drivable" flipped to "is
-# not drivable" fails, while a "not" elsewhere in the sentence ("not an input
-# type") does not.
-_NOT_DRIVABLE = re.compile(r"(?:\bnot\b|\bnever\b|n't\b)\s+(?:\w+\s+){0,2}(?:drivable|rows?)\b")
+
+def _negated(words: str, gap: int = 2) -> re.Pattern[str]:
+    """A negation at most `gap` words in front of one of `words`.
+
+    A rule is turned around by a negation of its own verb or term ("do not stop",
+    "is not an output type", "is never drivable"), not by a "not" elsewhere in its
+    sentence ("not an input type"). So each check below ties the negation to the
+    word it would flip, and a rewording that adds an unrelated "not" still passes.
+    """
+    return re.compile(rf"(?:\bnot\b|\bnever\b|n't\b)\s+(?:[\w`]+\s+){{0,{gap}}}(?:{words})", re.I)
+
+
+# "is drivable" flipped to "is not drivable", or "is a row" to "is not a row".
+_NOT_DRIVABLE = _negated(r"drivable\b|rows?\b")
+
+# "is an output type" flipped to "is not an output type".
+_NOT_OUTPUT = _negated(r"output\b")
+
+# A connective that turns a condition around: "drivable unless every type ...".
+_UNLESS = re.compile(r"\bunless\b|\bexcept\s+(?:when|if)\b", re.I)
 
 
 def _sentences(text: str) -> list[str]:
@@ -596,16 +612,22 @@ def test_score_needs_no_pack_target_when_the_manifest_has_no_pack():
     driven through tool calls has no pack, so a pass told that a missing input is a
     reason to stop would stop on every such run.
 
-    The polarity is held in both halves. One sentence must say that with **no**
-    `pack` field the file is absent and that this is normal: flipped to "has a
-    `pack`", it would tell a run with a broken pack to go on. And one sentence must
-    say that with a `pack` field and the file absent or unreadable, the pass stops
-    (a "not" right before the verb does not count as having the field).
+    The polarity is held in both halves, in the condition and in what follows
+    from it. One sentence must say that with **no** `pack` field the file is
+    absent and that this is normal: flipped to "has a `pack`", it would tell a run
+    with a broken pack to go on, and "is not absent" or "is not the normal shape"
+    says the opposite of the rule. And one sentence must say that with a `pack`
+    field and the file absent or unreadable, the pass stops: a "not" right before
+    "has" does not count as having the field, and a "not" right before "stop"
+    ("do not stop", "never stop") does not count as stopping.
 
-    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting either sentence, or
-    flipping either one's condition, turns this red; rewording either one ("When
-    `manifest.json` carries no `pack` field ... that is expected", "If the
-    manifest does have a `pack` field but the file is missing ...") keeps it green.
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting either sentence,
+    flipping either one's condition, "is absent" to "is not absent", "is the
+    normal shape" to "is not the normal shape", or "stop: write no part" to "do
+    not stop: write the part as usual" or "never stop", turns this red; rewording
+    either one ("When `manifest.json` carries no `pack` field ... that is
+    expected", "If the manifest does have a `pack` field but the file is missing
+    ... do not go on: stop"), or adding an unrelated "not" to it, keeps it green.
     """
     owning = _inputs_blocks_naming(PACK_TARGET)
     sentences = [s for block in owning for s in _sentences(block)]
@@ -618,14 +640,31 @@ def test_score_needs_no_pack_target_when_the_manifest_has_no_pack():
         r"\bnormal\b|\bexpected\b|\bgo on\b|\bcarry on\b"
         r"|\bnot a (?:refusal|reason to (?:stop|refuse)|missing input)"
     )
-    assert any(no_pack.search(s) and absent.search(s) and normal.search(s) for s in sentences), (
+    # "is not absent", "is not the normal shape". Not "not a missing input", which
+    # is the rule's own words.
+    not_absent = _negated(r"absent\b|missing\b", 0)
+    not_normal = _negated(r"normal\b|expected\b")
+    assert any(
+        no_pack.search(s)
+        and absent.search(s)
+        and normal.search(s)
+        and not not_absent.search(s)
+        and not not_normal.search(s)
+        for s in sentences
+    ), (
         "§1 has no sentence saying that with no `pack` field in manifest.json the pack's "
         "target.json is absent and that this is normal"
     )
     has_pack = re.compile(r"(?<!not )(?<!n't )\b(?:has|have|carries|carry)\s+an?\s+`pack`")
     stops = re.compile(r"\bstop\b|\brefuse|\bwrite no part\b|\bwrite nothing\b")
+    # "do not stop", "never stop", "do not refuse".
+    not_stops = _negated(r"stop\b|refuse|write no part\b|write nothing\b", 1)
     assert any(
-        has_pack.search(s) and absent.search(s) and stops.search(s) and not no_pack.search(s)
+        has_pack.search(s)
+        and absent.search(s)
+        and stops.search(s)
+        and not not_stops.search(s)
+        and not no_pack.search(s)
         for s in sentences
     ), (
         "§1 has no sentence saying that with a `pack` field and the file absent or "
@@ -645,17 +684,31 @@ def test_score_states_the_artifact_drivable_rule():
     every artifact cell `unreachable`, `score-seal` copies that hole through as
     score's own, and the worklist leaves the cell out.
 
-    Held in each of the three units that define the rule. Method step 4 and
-    Invariant 1 need a sentence that names an artifact binding, every type and an
-    output type, with a word for drivable or a row, and no negation in front of
-    that word: "any type" or "is not drivable" fails, and a "not" elsewhere in the
-    sentence ("not an input type") does not. Step 4 also defines an output type by its `role`,
-    no `role` included. The `unreachable` bullet needs a sentence that names an
-    artifact binding whose type is *not* an output type. Measured both ways in a
-    RUBRICA_SKILLS_DIR copy: deleting the rule from any one unit, "every" flipped
-    to "any", "is drivable" flipped to "is not drivable", the no-`role` clause
-    deleted, or "is not an output type" flipped to "is an output type" turns this
-    red; rewording each rule keeps it green.
+    Held in each of the three units that define the rule, with its condition and
+    its terms held both ways. Method step 4 and Invariant 1 need a sentence that
+    names an artifact binding, every type and an output type, with a word for
+    drivable or a row. No negation may stand in front of that word or of
+    "output", and the condition may not be turned by "unless": "any type", "is not
+    drivable", "is not an output type" or "drivable unless" fails, and a "not"
+    elsewhere in the sentence ("not an input type") does not. Step 4 also defines
+    an output type: `role` `output` side by side, then "or" and no `role`, with no
+    negation between the two. The `unreachable` bullet needs a sentence that names
+    an artifact binding whose type is *not* an output type, the "not" at most
+    three words before "output", and that is not itself negated ("it is not a
+    binding that ...").
+
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the rule from any
+    one unit, "every" flipped to "any", "is drivable" flipped to "is not
+    drivable" or "is undrivable", "when" flipped to "unless" in step 4 or
+    Invariant 1, "is an output type" flipped to "is not an output type" in
+    either, `role` `output` flipped to `role` `input`, "or that has no `role`"
+    flipped to "and never one that has no `role`" or "or not one that has no
+    `role`", the no-`role` clause deleted, "is not an output type" flipped to "is
+    an output type" in the bullet, or "it is a binding" flipped to "it is not a
+    binding" there, turns this red. Rewording each rule ("drivable if ... each of
+    them", "gives it the `role` `output` ..., or no `role` at all", "`role` set
+    to `output`, or without a `role`", "not one of the output types"), or adding
+    an unrelated "not" to it, keeps it green.
     """
     universal = re.compile(r"\bevery\b|\ball\b|\beach\b")
     counts = re.compile(r"\bdrivable\b|\brows?\b")
@@ -666,6 +719,8 @@ def test_score_states_the_artifact_drivable_rule():
             and re.search(r"\boutput\b", s)
             and counts.search(s)
             and not _NOT_DRIVABLE.search(s)
+            and not _NOT_OUTPUT.search(s)
+            and not _UNLESS.search(s)
             for s in _sentences(text)
         ), (
             f"{label} has no sentence saying that an artifact binding is drivable when every "
@@ -673,15 +728,34 @@ def test_score_states_the_artifact_drivable_rule():
         )
     step = method_step(4)
     assert PACK_TARGET in step, f"Method step 4 does not say the types come from {PACK_TARGET}"
-    no_role = re.compile(r"\bno `role`|\bwithout an? `role`|`role` is absent")
-    assert any("`role`" in s and "output" in s and no_role.search(s) for s in _sentences(step)), (
+    # `role` and `output` side by side: "whose `role` is `output`", "the `role`
+    # `output`", "`role` set to `output`". `role` `input` is not an output type.
+    role_output = re.compile(r"`role`\s+(?:is\s+|of\s+|set\s+to\s+)?`output`")
+    # "or" and then no `role`, with no negation between them: "or that has no
+    # `role`", "or no `role` at all". Not "and never one that has no `role`".
+    or_no_role = re.compile(
+        r"\bor\b(?P<between>[^.;]{0,40}?)(?:\bno `role`|\bwithout an? `role`|`role` is absent)"
+    )
+
+    def defines_output_type(sentence: str) -> bool:
+        joined = or_no_role.search(sentence)
+        return bool(
+            role_output.search(sentence)
+            and joined
+            and not _NEGATION.search(joined.group("between"))
+        )
+
+    assert any(defines_output_type(s) for s in _sentences(step)), (
         "Method step 4 does not define an output type: `role` `output`, or no `role`"
     )
-    # A "not" up to a few words before "output": "is not an output type", "is not
+    # A "not" at most three words before "output": "is not an output type", "is not
     # one of the output types", "does not list as output".
-    not_output = re.compile(r"(?:\bnot\b|n't\b)[^.;]{0,40}\boutput\b")
+    not_output = _negated(r"output\b", 3)
+    # The case itself turned around: "it is not a binding that names ...".
+    not_this_case = _negated(r"(?:a|the|one)\s+(?:binding|case)\b", 0)
     assert any(
-        "artifact" in s and not_output.search(s) for s in _sentences(_unreachable_bullet())
+        "artifact" in s and not_output.search(s) and not not_this_case.search(s)
+        for s in _sentences(_unreachable_bullet())
     ), (
         "the `unreachable` reason does not cover an artifact binding that names a type "
         "that is not an output type of the pack"
@@ -695,13 +769,13 @@ def test_score_states_that_a_system_binding_is_never_drivable():
 
     Method step 4 and Invariant 1 need a sentence that names a system binding and
     says it is never drivable, or never a row, with the negation in front of that
-    word. The `unreachable` bullet needs a
-    sentence that names a system binding and says it is always that case.
+    word. The `unreachable` bullet needs a sentence that names a system binding
+    and says it is always that case, with no negation right before "always".
     Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the sentence from
     any one unit, "never" flipped to "always" in step 4 or Invariant 1, "is never
     drivable" flipped to "is drivable" with a "no" after it, or "always" flipped
-    to "never" in the bullet, turns this red; rewording each sentence keeps it
-    green.
+    to "never" or to "not always" in the bullet, turns this red; rewording each
+    sentence, or adding an unrelated "not" to the bullet's, keeps it green.
     """
     # The negation comes before the word it turns: "is never drivable", "can never
     # be driven", "No pair ... is a row". A "no" after it ("is drivable: no agent
@@ -713,8 +787,11 @@ def test_score_states_that_a_system_binding_is_never_drivable():
         assert any("system binding" in s and never.search(s) for s in _sentences(text)), (
             f"{label} does not say that a system binding is never drivable"
         )
+    not_always = _negated(r"always\b|every\b", 1)
     assert any(
-        "system binding" in s and re.search(r"\balways\b|\bevery\b", s, re.I)
+        "system binding" in s
+        and re.search(r"\balways\b|\bevery\b", s, re.I)
+        and not not_always.search(s)
         for s in _sentences(_unreachable_bullet())
     ), "the `unreachable` reason does not say that a system binding is always its case"
 
@@ -757,23 +834,34 @@ def test_score_records_failed_calibration_from_the_notice():
     - §1 names the second notice and says the pass never opens
       `05-calibration/`, as it never opens `05-verdicts/`.
 
+    The ruling is held in its action as well as its reason: the status is the
+    word `rejected` on its own (`rejected_reason` does not count), and no negation
+    stands right before the verb that sets it. The §1 negation is tied to "open".
+
     Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the ruling
-    sentence, flipping "and no other reason" to "or another reason", dropping
-    "challenge" from the no-reason sentence, or dropping the negation from the
-    §1 sentence turns this red; rewording each keeps it green.
+    sentence, flipping "and no other reason" to "or another reason", `status:
+    "rejected"` to `status: "accepted"`, "set" to "do not set", dropping
+    "challenge" from the no-reason sentence, or "You never open `05-calibration/`"
+    to "You may open `05-calibration/`, but not `05-verdicts/`" turns this red;
+    rewording each, or adding an unrelated "not" to the ruling, keeps it green.
     """
     step = method_step(3)
     exclusive = re.compile(
         r"\bno other\b|\bonly\b|\bnever (?:a |an )?(?:other|different|another)\b"
         r"|\bnot (?:a |an )?(?:other|different)\b|\bnothing else\b"
     )
+    rejected = re.compile(r"\brejected\b")
+    not_set = _negated(r"set\b|rule\b|mark\b|record\b|give\b", 1)
     # The paragraph of step 3 that rules on the calibration notice. `blocks` keeps
     # a step's continuation paragraphs apart, where `method_step` merges them, so
     # a sentence of the challenge paragraph cannot satisfy this one.
     paragraphs = [re.sub(r"\s+", " ", block).strip() for block in blocks(METHOD)]
     calibration = [p for p in paragraphs if "calibration notice" in p and p in step]
     assert any(
-        "failed_calibration" in s and "rejected" in s and exclusive.search(s)
+        "failed_calibration" in s
+        and rejected.search(s)
+        and exclusive.search(s)
+        and not not_set.search(s)
         for block in calibration
         for s in _sentences(block)
     ), (
@@ -791,8 +879,9 @@ def test_score_records_failed_calibration_from_the_notice():
         f"notice, which a calibration notice contradicts: {said}"
     )
     notice = _inputs_blocks_naming("failed_calibration")
+    never_opens = _negated(r"open\b|opens\b|read\b|reads\b", 1)
     assert any(
-        "05-calibration/" in s and _NEGATION.search(s)
+        "05-calibration/" in s and never_opens.search(s)
         for block in notice
         for s in _sentences(block)
     ), "§1 does not name the calibration notice and say the pass never opens 05-calibration/"
