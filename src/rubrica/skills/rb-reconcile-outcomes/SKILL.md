@@ -100,8 +100,20 @@ refusal condition this paragraph is the reasoning behind.
 One `outcomes-part-0.1.json`-shaped document, written to `01-outcomes.json`
 (`outcomes_part`). It carries `schema_version: "0.1"` and an `outcomes` array;
 each entry is one `capability_id` and the `outcome_classes` for it, each class
-with an `id`, a `kind` from `success`, `empty`, `not_found`, `error` and
-`underspecified`, a `description`, and its own `claims`.
+with an `id`, a `kind` from `success`, `empty`, `not_found`, `error`,
+`underspecified` and `exempt`, a `description`, and its own `claims`.
+
+**Which kinds fit a capability depends on its `binding` in
+`01-capabilities.json`.** `exempt` is for an artifact-bound capability only,
+one whose `binding.kind` is `artifact`: an exception in the target's rule
+applies, so the rule must not be applied. For example, an input below the
+target's threshold gets one small output instead of a full plan. `empty`,
+`not_found` and `error` are results of a tool call, so an artifact-bound
+capability has none of them; its classes are `success`, `underspecified` and
+`exempt`. A capability with any other binding, or with none, never gets
+`exempt`. Layer 1 accepts every kind on every entry, because a class does not
+sit beside its binding in this file. After the seal, `check-refs` reports each
+class that breaks these rules, against `01-world-model.json` at gate 1.
 
 **An `underspecified` class carries `claims` like every other one, and what it
 cites is the operation, not the outcome.** Layer 1 requires at least one entry
@@ -201,10 +213,13 @@ that exists.
    happens when the result set is legitimately empty, what happens when the
    target of a lookup does not exist, what happens on a bad or missing
    argument, and whether any of those is simply never addressed by anything
-   you read (`underspecified`, not silence). `exempt` is for an artifact-bound
-   capability only: an exception in the rule applies, so the rule must not be
-   applied (for example, an input below the target's threshold gets one small
-   output instead of a full plan). Never use it on a tool-bound capability.
+   you read (`underspecified`, not silence). Ask those five questions of every
+   capability that is not artifact-bound. For a capability whose `binding.kind`
+   is `artifact`, ask instead what it writes on the normal path (`success`),
+   whether an exception in the rule applies, so the rule must not be applied
+   (`exempt`), and whether nothing you read addresses one of those
+   (`underspecified`). §2 says why those three are its only kinds, and why
+   `exempt` is never for any other capability.
 
    The quantification is over the capability list, deliberately, and not over
    claims. Measured: "for every capability" produced every outcome-class cell
