@@ -13,6 +13,7 @@ import pytest
 from rubrica.suite.verify import (
     CONTRACT,
     _delimited,
+    _inside_longer_number,
     call_matches,
     main,
     parse_transcript,
@@ -325,6 +326,18 @@ VALUE_EQUALS_RULE = [
     ("zip 2134", "02134", False),
     ("zip 102134", "02134", False),
     ("Use pin 0000", "0", False),
+    # T-261: a zero-padded value in a comma list with no space is still found.
+    # T-260 sent it down the text path, which read any "," with a digit beyond
+    # it as part of a longer number and failed all three True rows below.
+    ("ids 0042,0043", "0042", True),
+    ("ids 0043,0042", "0042", True),
+    ("zips 02134,02135", "02134", True),
+    ("ids 42,43", "42", True),
+    ("ids 0042, 0043", "0042", True),
+    ("3,4,5", "4", True),
+    ("1,300", "300", False),
+    ("1,300", "1", False),
+    ("-40", "40", False),
     # "0" alone and a "0." decimal are still numbers.
     ("the balance is 0", "0", True),
     ("the balance is 0.00", "0", True),
@@ -339,6 +352,31 @@ EXACT_MATCHES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RUL
 @pytest.mark.parametrize(("answer", "value", "expected"), VALUE_EQUALS_RULE)
 def test_value_equals_rule_table(answer, value, expected):
     assert _delimited(answer, value) is expected
+
+
+# T-261: the text path's own "," rule, which _delimited reaches only for a value
+# that is not one readable number. A "," joins a longer number only as a real
+# thousands separator, the rule _NUMBER_TOKEN uses.
+INSIDE_LONGER_NUMBER = [
+    ("ids 0042,0043", "0042", False),
+    ("ids 0043,0042", "0042", False),
+    ("zips 02134,02135", "02134", False),
+    ("3,4,5", "4", False),
+    ("1,300", "300", True),
+    ("1,300", "1", True),
+    ("1,000,000", "000", True),
+    ("v1.2", "1", True),
+    ("v1.2", "2", True),
+    ("the count is 3.", "3", False),
+    ("-40", "40", True),
+    ("job-42", "42", False),
+]
+
+
+@pytest.mark.parametrize(("haystack", "needle", "expected"), INSIDE_LONGER_NUMBER)
+def test_inside_longer_number_comma_rule(haystack, needle, expected):
+    index = haystack.rindex(needle) if needle == "000" else haystack.index(needle)
+    assert _inside_longer_number(haystack, index, index + len(needle), needle) is expected
 
 
 def _verify_run(tmp_path, answer, value):

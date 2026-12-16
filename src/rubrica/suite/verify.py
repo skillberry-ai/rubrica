@@ -258,9 +258,12 @@ def _inside_longer_number(haystack, index, end, needle):
     """Whether the match haystack[index:end] is part of a longer number.
 
     Used only for a number-shaped value that is not one readable number
-    ("3,4,5", "1.2.3"), which has no value to compare a token against. A "." or
-    "," counts as part of the number only with a digit on its far side, which
-    keeps a sentence-ending "the count is 3." and a list "3, 4 and 5" delimited.
+    ("3,4,5", "1.2.3") or is zero-padded ("0042"), which has no value to compare
+    a token against. A "." counts as part of the number only with a digit on its
+    far side, which keeps a sentence-ending "the count is 3." delimited. A ","
+    counts only when it is a real thousands separator (_thousands_comma), the
+    rule _NUMBER_TOKEN uses: T-260 sent zero-padded values down this path, and
+    counting any "," with a digit beyond it made "02134" fail in "02134,02135".
     A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a letter or
     digit sits before it, as in the id "job-42" or the range "10-40".
     """
@@ -268,11 +271,37 @@ def _inside_longer_number(haystack, index, end, needle):
     before2 = haystack[index - 2] if index > 1 else ""
     after = haystack[end] if end < len(haystack) else ""
     after2 = haystack[end + 1] if end + 1 < len(haystack) else ""
-    if before in ".," and before and before2.isdigit():
+    if before == "." and before2.isdigit():
+        return True
+    if before == "," and _thousands_comma(haystack, index - 1):
         return True
     if before in "-+" and before and needle[0].isdigit() and not before2.isalnum():
         return True
-    return bool(after in ".," and after and after2.isdigit())
+    if after == "," and _thousands_comma(haystack, end):
+        return True
+    return bool(after == "." and after2.isdigit())
+
+
+def _digit_run(haystack, start, step):
+    """How many ASCII digits run from haystack[start] in direction `step`."""
+    count, i = 0, start
+    while 0 <= i < len(haystack) and haystack[i] in "0123456789":
+        count += 1
+        i += step
+    return count
+
+
+def _thousands_comma(haystack, comma):
+    """Whether the "," at haystack[comma] joins two groups of one number.
+
+    It does when exactly three digits follow it (then a non-digit or the end)
+    and one to three digits precede it, so "1,300" is one number while "3,4,5"
+    and "0042,0043" are lists. A preceding run longer than three cannot open a
+    thousands number, which is what keeps a zero-padded id in a list findable.
+    """
+    return 1 <= _digit_run(haystack, comma - 1, -1) <= 3 and (
+        _digit_run(haystack, comma + 1, 1) == 3
+    )
 
 
 # One number as prose writes it: ASCII digits, "," thousands groups and "."

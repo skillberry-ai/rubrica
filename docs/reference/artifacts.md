@@ -1089,7 +1089,8 @@ its parts counts; a sign is part of the number unless a letter or digit sits
 before it, so "job-42" and the range "10-40" satisfy `42` and `40`. A number
 with leading zeros, such as the id "0042" or the zip code "02134", is not read as
 a number on either side, just as a tool argument "007" is not 7: as a value it
-must appear exactly as written, and in an answer it never satisfies `42`. Any other
+must appear exactly as written, and in an answer it never satisfies `42`; the same
+"," rule applies, so the list "02134,02135" satisfies `02134`. Any other
 value counts when it occurs with no letter or digit beside it.
 
 ## `verdict`
