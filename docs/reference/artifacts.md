@@ -1297,6 +1297,12 @@ own finding says why. A `task.json` that parses but nests too deep for these
 checks to walk, such as a `reached_by` 1,200 deep, is one finding on it
 (`task.json nests deeper than the checks can read`), not an exception.
 
+`check-refs` also holds `task_id` to the scenario's id. A `task.json` whose
+`task_id` is any other value, or that has none, is one finding on it at
+`/task_id`. This rule needs no pack, so it holds with or without a usable one.
+A `task_id` that is not a non-empty string also fails the verifier's own rule,
+so with a usable pack that task gets that finding too.
+
 ## `reference`
 
 - **Schema:** `src/rubrica/schema/record-graph-0.1.json`
@@ -1709,7 +1715,7 @@ and the run stops with exit 2 when `calibrate` first calls the function.
 - **Written by:** `rubrica calibrate` (code). `--run` mode writes one per
   active artifact instance of a run. `--task-dir` mode writes one for the task
   directory it names. `calibrate` is not in `paths.STAGES` yet.
-- **Read by:** no stage and no command yet.
+- **Read by:** `check-refs`, in a run (see below).
 - **Path:** in a run, `05-calibration/<scenario-id>.json`
   (`RunPaths.calibration`). In `--task-dir` mode, `<task-dir>/calibration.json`
   by default, or the file `--out` names.
@@ -1773,6 +1779,54 @@ not scored on their own either. The task fails in each case.
 entry,** because `calibrate` is not a stage in `paths.STAGES` yet. So
 `validate_artifact(path, "calibration")` can check a verdict, and no
 `validate --stage X` looks for one.
+
+**What `check-refs` checks in `05-calibration/`** (`refs.check_calibration`).
+While `05-calibration/` does not exist, `calibrate --run` has not run, and no
+verdict is asked for. Once it exists, each active artifact instance must have
+a verdict that is current and passing. An active artifact instance is the
+instance directory of a scenario with status `active` whose capabilities are
+all artifact-bound: the instances `calibrate --run` writes a verdict for. Each
+finding names the file whose writer can fix it.
+
+- A verdict that is missing, malformed or out of date is a finding on its own
+  path, `05-calibration/<scenario-id>.json`. Re-running `rubrica calibrate
+  --run` fixes it.
+  - Malformed: the file does not parse or is not an object; `scenario_id` is
+    not the file's name; the keys of `inputs` are not the files below, or a
+    value is not a sha256; `ok` is not a boolean; `findings` is not an array
+    of entries that each have a `file` from the four instance files and a
+    non-empty `message`; `ok` is true with findings, or false without any; or
+    `outcome_class` is not one of the three. A missing `scenario_id`, `inputs`
+    or `findings` is malformed too, since `--run` mode always writes them.
+  - Out of date: a file in `inputs` has another sha256 on disk now, or is
+    gone; or the scenario's cells now give another outcome class than the
+    verdict's. The files `inputs` must name are the four instance files and
+    each file that the manifest's `pack.files` lists. `check-refs` hashes only
+    those paths. It never opens a path that a verdict names. When the
+    manifest has no well-formed `pack` record, the pack files are not
+    compared, and the finding on the manifest says why.
+- A current verdict with `ok: false` is one finding per entry in its
+  `findings`, on `04-instances/<scenario-id>/<file>`: the file the gate
+  blamed, which `rb-instantiate` repairs. The out-of-date check comes first,
+  so a verdict that is both out of date and failing gives only the finding on
+  the verdict. So a re-dispatched instance is never told to repair what its
+  old verdict said: its own `check-refs` reads only the findings under its
+  instance directory.
+- A verdict whose file name is the id of no scenario, or of a tool or system
+  scenario, is a finding on it.
+- The verdict of a rejected scenario is not checked. The stage never removes
+  a verdict, and a rejected scenario's last one is the evidence for its
+  rejection.
+
+One rule holds whether or not `05-calibration/` exists. A scenario rejected
+with `failed_calibration` must be an artifact scenario whose verdict has
+`ok: false`. Otherwise it is a finding on `02-scenarios.json`, at
+`/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
+the evidence the rejection cites.
+
+A verdict that does not parse is named before every other finding, as any
+artifact of the run is (`check_readable`). A verdict or a `05-calibration/`
+that cannot be read (`chmod 000`) is exit 2.
 
 The probes and their thresholds:
 

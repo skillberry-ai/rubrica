@@ -298,6 +298,16 @@ too deep for the checks to walk is one finding on that file (`<name> nests
 deeper than the checks can read`), never an exception. `gate-brief` and
 `run-summary` read that `target.json` too, and still exit 0 on such a run.
 
+Once `05-calibration/` exists, each active artifact instance must have a
+calibration verdict that is current and passing. A verdict that is missing,
+malformed or out of date is a finding on the verdict, which
+[`rubrica calibrate --run`](#rubrica-calibrate) writes again. A current verdict
+that fails is one finding per recorded finding, on the instance file the gate
+blamed. A scenario rejected as `failed_calibration` without a failing verdict
+is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
+The rules are under [`calibration`](artifacts.md#calibration) in the artifact
+reference.
+
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
 only remaining findings are waived exits 0 with those lines still on stdout. A
@@ -422,7 +432,8 @@ it reads or runs a later instance writes no verdict. Each verdict is written to
 a temporary file beside it and then moved into place, so a reader finds a whole
 verdict or none. The run mode never removes a verdict: a rejected scenario
 keeps its last one, and so does an instance whose files could not be read this
-time. Read the exit code, not the files, to learn whether this run passed. The
+time. Read the exit code, not the files, to learn whether this run passed.
+`rubrica check-refs` tells whether each verdict on disk is still current. The
 findings are sorted and printed one per line, as in the task directory mode.
 
 ```bash
