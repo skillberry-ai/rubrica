@@ -2151,16 +2151,19 @@ def _calibration_lines(run: RunPaths) -> list[str]:
     its state, in the order of refs.calibration_states. Under each instance come
     the findings check-refs gives for it: for "fail", the findings the verdict
     records, on the instance file to repair; for "out_of_date", "missing" and
-    "malformed", the finding on the verdict's own path. So the reader sees what
-    check-refs will say, in its own words. The `failed_calibration` rejections
-    come last. They are not active, so calibration_states does not list them;
-    they are read from 02-scenarios.json.
+    "malformed", the findings on the verdict's own path (a malformed verdict has
+    one per problem). So the reader sees what check-refs will say, in its own
+    words. The `failed_calibration` rejections come last. They are not active,
+    so calibration_states does not list them; they are read from
+    02-scenarios.json.
 
-    With no 05-calibration/, calibrate has not run, and check-refs reports no
-    verdict as missing then, so the block says that in place of the instance
-    lines. calibration_states raises on a file that exists and cannot be read,
-    as every check-refs checker does. This is a report, so one line takes the
-    place of the instance lines then (see `_quietly` for why the catch is broad).
+    While 05-calibration/ is not a directory, calibrate has not run, and
+    check-refs holds no verdict then (refs.check_calibration makes the same
+    test), so the block says that in place of the count and instance lines.
+    calibration_states raises on a file that exists and cannot be read, as
+    every check-refs checker does. This is a report, so one line takes the
+    place of the count and instance lines then (see `_quietly` for why the
+    catch is broad).
     """
     world = _quietly(run.world_model)
     listed = _quietly(run.scenarios)
@@ -2171,7 +2174,7 @@ def _calibration_lines(run: RunPaths) -> list[str]:
         return []
 
     lines = ["", CALIBRATION_HEADER]
-    if _presence(run.calibration_dir) == "absent":
+    if not run.calibration_dir.is_dir():
         lines.append(f"  ({CALIBRATION_NOT_RUN})")
     else:
         try:

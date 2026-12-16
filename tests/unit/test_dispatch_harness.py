@@ -816,7 +816,9 @@ def test_a_calibration_verdict_check_refs_holds_to_nothing_is_exit_2(tmp_path):
     """A verdict file for a scenario that is not an active artifact instance.
 
     calibration_states has no entry for it, so nothing says whether it is
-    current. It is no evidence for a rejection, and the line says so.
+    current. It is no evidence for a rejection, and the line says so. The line
+    does not tell the caller to run calibrate: calibrate never removes a
+    verdict, and it writes none for a tool scenario, so running it cannot help.
     """
     from tests.toy import SIDS, build_toy_run
 
@@ -827,9 +829,10 @@ def test_a_calibration_verdict_check_refs_holds_to_nothing_is_exit_2(tmp_path):
     stray.write_text('{"ok": false, "findings": [{"file": "task.json", "message": "m"}]}')
     proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=sid)
     assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
-    line = _the_calibrate_line(proc)
-    assert str(stray) in line
-    assert "not about an active artifact instance" in line
+    assert proc.stderr == (
+        f"cannot build a rejection notice for {sid}: its calibration verdict {stray} is not "
+        "about an active artifact instance\n"
+    )
 
 
 # --- the repair append --------------------------------------------------------

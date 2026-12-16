@@ -696,3 +696,26 @@ def edit_pack_copy(run: RunPaths, name: str, old: str, new: str) -> None:
     manifest = read_json(run.manifest)
     manifest["pack"]["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
     write_json(run.manifest, manifest)
+
+
+# What calibrate records when the pack copy of render_raises_over_two_lines
+# raises, with its newline folded into one space: the form check-refs prints.
+RAISED_OVER_TWO_LINES = "the pack's render raised ValueError: i1 has no area and no tags"
+
+
+def render_raises_over_two_lines(run: RunPaths) -> None:
+    """Make the run's pack copy raise on an item with no area, in a message over two lines.
+
+    A pack's exception text can hold a newline, as a PyYAML error does, and
+    calibrate records it in the verdict as it was. The toy's mute and echo
+    probes strip the area of item i1, so after calibrate each instance's verdict
+    fails with such a message. RAISED_OVER_TWO_LINES is that message on one line.
+    """
+    edit_pack_copy(
+        run,
+        "render_output.py",
+        "    lines = []\n",
+        '    if "area" not in record["fields"]:\n'
+        '        raise ValueError(record["id"] + " has no area\\n  and no tags")\n'
+        "    lines = []\n",
+    )

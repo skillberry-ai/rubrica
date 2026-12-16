@@ -7290,7 +7290,10 @@ def _calibration_state(
     if verdict["ok"]:
         return state(CALIBRATION_PASS, [])
     # Each `file` is one of TASK_FILES (_verdict_problems), so this joins no
-    # name a hand-edit chose.
+    # name a hand-edit chose. A recorded message can hold a newline: calibrate
+    # keeps a pack's exception text as it was, and a hand edit can add one. The
+    # exit-code contract is one finding per line, so each run of white space in
+    # it becomes one space here, as cli._one_line does for `calibrate --run`.
     where = _run_relative(run, path)
     return state(
         CALIBRATION_FAIL,
@@ -7299,7 +7302,7 @@ def _calibration_state(
                 run.instance_dir(sid) / entry["file"],
                 "refs",
                 "",
-                f"calibration failed on this file ({where}): {entry['message']}",
+                f"calibration failed on this file ({where}): {' '.join(entry['message'].split())}",
             )
             for entry in verdict["findings"]
         ],

@@ -1855,7 +1855,9 @@ finding names the file whose writer can fix it.
     compared, and the finding on the manifest says why.
 - A current verdict with `ok: false` is one finding per entry in its
   `findings`, on `04-instances/<scenario-id>/<file>`: the file the gate
-  blamed, which `rb-instantiate` repairs. The out-of-date check comes first,
+  blamed, which `rb-instantiate` repairs. Each finding is one line: every run
+  of whitespace in the recorded message, newlines included, becomes one space.
+  The verdict keeps the message as it was. The out-of-date check comes first,
   so a verdict that is both out of date and failing gives only the finding on
   the verdict. So a re-dispatched instance is never told to repair what its
   old verdict said: its own `check-refs` reads only the findings under its

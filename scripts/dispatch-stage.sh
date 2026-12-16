@@ -838,8 +838,12 @@ $(jq '.findings' "$CAL")
             exit 2
             ;;
           none)
+            # A verdict for a scenario that is no active artifact instance: a
+            # stray file, an artifact scenario no longer active, or one with no
+            # instance directory. calibrate never removes a verdict, so the line
+            # does not tell the caller to run it.
             if [ -e "$CAL" ]; then
-              echo "cannot build a rejection notice for $sid: its calibration verdict $CAL is not about an active artifact instance; run \`rubrica calibrate --run $RUN\` first" >&2
+              echo "cannot build a rejection notice for $sid: its calibration verdict $CAL is not about an active artifact instance" >&2
               exit 2
             fi
             ;;

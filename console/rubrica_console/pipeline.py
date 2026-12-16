@@ -371,19 +371,18 @@ def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str
     B9's follow-up acts on. Only the "fail" state counts: a verdict that is out
     of date, missing or malformed, and a stray one, stay findings.
 
-    One line per line check-refs prints, so a message that holds a newline still
-    matches. Empty on a run with no artifact instance, and when the states cannot
-    be read.
+    One line per finding, as check-refs prints it: refs folds a recorded message
+    that holds a newline onto one line. Empty on a run with no artifact instance,
+    and when the states cannot be read.
     """
     states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
     verdicts = _verdicts(run, [state.scenario_id for state in states])
     return frozenset(
-        line
+        str(finding)
         for state in states
         if state.state == refs.CALIBRATION_FAIL
         and (verdicts.get(state.scenario_id) == "accept") == accepted
         for finding in state.findings
-        for line in str(finding).splitlines()
     )
 
 

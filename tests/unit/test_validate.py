@@ -1662,7 +1662,7 @@ def test_validate_instantiate_with_no_instance_still_names_both_kinds(tmp_path, 
     ]
 
 
-@pytest.mark.parametrize("how", ["absent", "not-json", "unreadable"])
+@pytest.mark.parametrize("how", ["absent", "not-json"])
 @pytest.mark.parametrize("which", ["world_model", "scenarios"])
 def test_validate_instantiate_owes_as_before_when_the_scenarios_are_not_known(tmp_path, which, how):
     """Without both documents, which scenarios are artifact ones is not known. The
@@ -1670,19 +1670,35 @@ def test_validate_instantiate_owes_as_before_when_the_scenarios_are_not_known(tm
     document's own gate reports its defect."""
     from tests.toy_artifact import build_toy_artifact_run
 
-    if how == "unreadable" and _running_as_root:
-        pytest.skip(_ROOT_SKIP)
     run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
     path = getattr(run, which)
     if how == "absent":
         path.unlink()
-    elif how == "not-json":
-        path.write_text("{", encoding="utf-8")
     else:
-        path.chmod(0)
-    try:
-        findings = validate_stage(run, "instantiate")
-    finally:
-        if path.exists():
-            path.chmod(0o644)
+        path.write_text("{", encoding="utf-8")
+    findings = validate_stage(run, "instantiate")
     assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_validate_instantiate_on_an_unreadable_input_is_2(tmp_path, capsys, which):
+    """An all-artifact run owes no expected.json, and the world model and the
+    scenario list say so. When one of them exists and cannot be read, the run is
+    unreadable input, exit 2, as `validate --stage calibrate` says of the same
+    run. Measured before: exit 1, with "stage 'instantiate' produced no expected
+    artifact", which blamed the stage."""
+    from rubrica.cli import main
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    path = getattr(run, which)
+    path.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "instantiate"])
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert str(path) in captured.err

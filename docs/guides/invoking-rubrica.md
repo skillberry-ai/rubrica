@@ -465,10 +465,13 @@ holds: the calibration verdict is not moved aside on a re-dispatch, so a failing
 one there may be about an instance that no longer exists. An `accept` gives the
 calibration notice only when check-refs would call the calibration verdict
 current and failing (`refs.calibration_states`). When that verdict is out of
-date, missing or malformed, or check-refs holds it to nothing, the script exits
-`2` with one line that names the verdict and says to run
-`rubrica calibrate --run <run>` first. With no calibration verdict at all, as
-for a tool scenario, an `accept` is refused as it always was. Code found the
+date, missing or malformed, the script exits `2` with one line that names the
+verdict and says to run `rubrica calibrate --run <run>` first. When a verdict
+file is there but check-refs holds it to nothing, because it is not about an
+active artifact instance, the script exits `2` with one line that names the
+verdict and says that. Running calibrate cannot help then, since calibrate
+never removes a verdict. With no calibration verdict at all, as for a tool
+scenario, an `accept` is refused as it always was. Code found the
 failure, not a judging stage, and `failed_calibration` is the only reason that
 describes it. check-refs holds that reason to a failing verdict too. The script
 does not count the re-dispatch: the caller keeps that budget, so the script says

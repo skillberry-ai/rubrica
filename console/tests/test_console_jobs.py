@@ -40,7 +40,12 @@ from rubrica_console.jobs import (
 from rubrica import skills
 from rubrica.calibrate_stage import calibrate_run
 from tests.toy import build_toy_run
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    build_toy_artifact_run,
+    reference_b_below_1,
+    render_raises_over_two_lines,
+)
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
 
@@ -3377,6 +3382,25 @@ def test_a_finding_on_a_calibration_verdict_names_no_member():
     )
     assert jobs_mod._finding_owners(stale, Path(root), ["scn-plan"]) == []
     assert jobs_mod._finding_owners(failing, Path(root), ["scn-plan"]) == ["scn-plan"]
+
+
+def test_each_check_refs_line_of_a_message_over_two_lines_reaches_its_member(tmp_path, capsys):
+    """A pack's exception text can hold a newline, and the verdict keeps it. Each
+    line check-refs prints for it still names the instance file, so a repair
+    routes every line to its member, and the follow-up's lines are check-refs'
+    lines. Measured before: the second half of each message was a line of its
+    own, which named no member and stopped the repair."""
+    from rubrica.cli import main
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    render_raises_over_two_lines(run)
+    calibrate_run(run)
+    assert main(["check-refs", "--run", str(run.root)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines, "fixture-cannot-reach: check-refs printed nothing"
+    split = _split(tmp_path, str(run.root), list(ARTIFACT_SIDS), lines)
+    assert sorted(line for routed in split.values() for line in routed) == sorted(lines)
+    assert pipeline.failing_calibration_lines(run, accepted=True) == frozenset(lines)
 
 
 def test_findings_naming_no_member_still_stop_the_repair(tmp_path):

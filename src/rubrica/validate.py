@@ -681,10 +681,11 @@ def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
     task.json and two references, never an expected.json. The world model and
     the scenario list are read as _owed_verdicts reads them. False when there is
     no instance directory, when one belongs to a tool scenario or to no listed
-    scenario, and when either document is absent, does not parse, is not an
-    object or cannot be read: the stage then owes its expected.json files as
-    before. It never raises on those two documents; each one's own gate reports
-    its defect.
+    scenario, and when either document is absent, does not parse or is not an
+    object: the stage then owes its expected.json files as before, and each
+    document's own gate reports its defect. A document that exists and cannot
+    be read raises, for cli.py's exit 2, as in _owed_verdicts: a finding that
+    the stage produced nothing would blame the stage for an unreadable input.
     """
     # refs imports this module: see _owed_verdicts.
     from rubrica import refs
@@ -692,11 +693,8 @@ def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
     instantiated = run.scenario_ids_with_instances()
     if not instantiated:
         return False
-    try:
-        world = read_json_or_none(run.world_model)
-        scenarios = read_json_or_none(run.scenarios)
-    except OSError:
-        return False
+    world = read_json_or_none(run.world_model)
+    scenarios = read_json_or_none(run.scenarios)
     if not isinstance(world, dict) or not isinstance(scenarios, dict):
         return False
     listed = scenarios.get("scenarios")

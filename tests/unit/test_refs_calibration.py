@@ -40,7 +40,13 @@ from rubrica.refs import (
     check_readable,
 )
 from tests.toy import SIDS, build_toy_run
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    RAISED_OVER_TWO_LINES,
+    build_toy_artifact_run,
+    reference_b_below_1,
+    render_raises_over_two_lines,
+)
 
 PLAN, QUIET = ARTIFACT_SIDS
 
@@ -583,3 +589,28 @@ def test_check_refs_prints_the_calibration_findings(tmp_path, capsys):
     assert str(run.calibration(PLAN)) in line
     assert "no calibration verdict" in line
     assert "Traceback" not in captured.err
+
+
+def test_check_refs_prints_a_recorded_message_over_two_lines_on_one_line(tmp_path, capsys):
+    """The exit-code contract is one finding per line, each naming its artifact.
+
+    The pack's renderer raises with a newline in its message, and the verdict
+    keeps the text as calibrate wrote it. check-refs folds each run of white
+    space in the recorded message into one space, as `calibrate --run` prints
+    it. Measured before: each finding took two stdout lines, and the second
+    named no artifact.
+    """
+    run = _challenged(tmp_path)
+    render_raises_over_two_lines(run)
+    calibrate_run(run)
+    recorded = [e for sid in ARTIFACT_SIDS for e in read_json(run.calibration(sid))["findings"]]
+    assert recorded, "fixture-cannot-reach: no verdict records a finding"
+    assert all("\n" in e["message"] for e in recorded), "fixture-cannot-reach: no newline"
+
+    code, captured = _check_refs(run, capsys)
+    assert code == 1, captured
+    lines = captured.out.splitlines()
+    assert len(lines) == len(recorded), lines
+    for line in lines:
+        assert line.startswith(f"[refs] {run.root / '04-instances'}/"), line
+        assert line.endswith(f": {RAISED_OVER_TWO_LINES}"), line

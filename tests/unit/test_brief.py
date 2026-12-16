@@ -22,7 +22,13 @@ from rubrica.paths import RunPaths, list_json
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import validate_artifact
 from tests.toy import build_toy_catalogue_and_triage, build_toy_run
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    RAISED_OVER_TWO_LINES,
+    build_toy_artifact_run,
+    reference_b_below_1,
+    render_raises_over_two_lines,
+)
 from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
 
 CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
@@ -786,6 +792,39 @@ def test_gate_3_says_calibration_not_run_without_05_calibration(tmp_path):
     lines = _calibration_lines(run)
     assert lines[1:] == [f"  ({brief.CALIBRATION_NOT_RUN})"]
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+
+
+def test_gate_3_says_calibration_not_run_when_05_calibration_is_a_file(tmp_path):
+    """check-refs holds the verdicts only when 05-calibration/ is a directory
+    (refs.check_calibration), so a regular file there gets no verdict finding.
+    The brief uses the same test, and does not list every instance as missing.
+    Measured before: both instances were listed as "missing", each with a
+    finding check-refs never gives."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    run.calibration_dir.write_text("not a directory\n", encoding="utf-8")
+    world, scenarios = read_json(run.world_model), read_json(run.scenarios)
+    assert refs.check_calibration(run, world, scenarios) == []
+    lines = _calibration_lines(run)
+    assert lines[1:] == [f"  ({brief.CALIBRATION_NOT_RUN})"]
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+
+
+def test_gate_3_prints_a_recorded_message_over_two_lines_on_one_line(tmp_path):
+    """The verdict keeps a pack's exception text as it was, newline and all.
+    Under each instance, each finding is one line, in check-refs' own words.
+    Measured before: the second half of each message took a line of its own."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    render_raises_over_two_lines(run)
+    calibrate_run(run)
+    lines = _calibration_lines(run)
+    for sid in ARTIFACT_SIDS:
+        recorded = read_json(run.calibration(sid))["findings"]
+        assert recorded, "fixture-cannot-reach: no finding recorded"
+        under = _under(lines, sid)
+        assert len(under) == len(recorded), under
+        for line in under:
+            assert line.startswith(f"    04-instances/{sid}/"), line
+            assert line.endswith(f": {RAISED_OVER_TWO_LINES}"), line
 
 
 @pytest.mark.parametrize("target", ["verdict", "seed"])

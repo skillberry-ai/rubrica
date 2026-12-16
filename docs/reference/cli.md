@@ -276,8 +276,9 @@ verdicts are owed. When either is missing or is not a JSON object, that is one
 finding against the run folder; when either cannot be read, exit 2.
 `instantiate` reads the same two documents for one question: when every instance
 belongs to an artifact scenario, it asks for no `expected.json`, so the gate is
-clean there. When either document is missing, is not a JSON object, or cannot be
-read, it asks as before.
+clean there. It reads them only when it finds no `expected.json`. When either
+document is missing or is not a JSON object, it asks as before; when either
+cannot be read, exit 2.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
