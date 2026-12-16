@@ -423,6 +423,28 @@ _GAP = r"\S*[^\s.;:]\s+"
 # A connective that turns a condition around: "unless it is an artifact scenario".
 _UNLESS = re.compile(r"\bunless\b|\bexcept\s+(?:when|if)\b", re.I)
 
+# A weight above zero, in the words a rule would use for one.
+_POSITIVE_WEIGHT = re.compile(
+    r"\bweight\s+(?:of\s+)?(?:above|over|greater\s+than|more\s+than|higher\s+than|larger\s+than)"
+    r"\s+(?:0|zero)\b|\b(?:positive|non-?zero)\s+weight\b|\bweight\s+(?:that\s+is\s+)?(?:positive|non-?zero)\b",
+    re.I,
+)
+
+# More weight, or less: a comparative at most one word before "weight", after
+# "weigh", or a verb of raising or lowering a little before "weight".
+_MORE = r"more|heavier|larger|greater|higher|bigger"
+_LESS = r"less|lighter|smaller|lower|reduced"
+_MORE_WEIGHT = re.compile(
+    rf"\b(?:{_MORE})\s+(?:\S+\s+)?weights?\b|\bweighs?\s+(?:{_MORE})\b"
+    r"|\b(?:raise|increase)\s+(?:\S+\s+){0,3}weights?\b",
+    re.I,
+)
+_LESS_WEIGHT = re.compile(
+    rf"\b(?:{_LESS})\s+(?:\S+\s+)?weights?\b|\bweighs?\s+(?:{_LESS})\b"
+    r"|\b(?:lower|reduce|decrease|cut)\s+(?:\S+\s+){0,3}weights?\b",
+    re.I,
+)
+
 
 def _negated(words: str, gap: int = 1) -> re.Pattern[str]:
     """A negation at most `gap` words in front of one of `words`.
@@ -748,9 +770,11 @@ def test_the_two_references_differ_in_structure():
     Method needs a sentence that the two differ in structure, a sentence that names
     the record count and the grouping, and a sentence that two which differ only in
     wording do not count. "differ in structure" swapped with "differ only in
-    wording", "differ" flipped to "need not differ", or "do not count" flipped to
-    "count", turns this red. Rewording ("must be different in structure", "don't
-    count", "never count") keeps it green.
+    wording", "differ" flipped to "need not differ", "do not count" flipped to
+    "count", or "a different number of records, or a different grouping" turned
+    to "the same number of records, and the same grouping", turns this red.
+    Rewording ("must be different in structure", "don't count", "never count",
+    "differ in their number of records or in their grouping") keeps it green.
     """
     sentences = _sentences(method_body())
     differ = re.compile(r"\bdiffer(?:s|ent)?\b|\bdistinct\b", re.I)
@@ -764,10 +788,23 @@ def test_the_two_references_differ_in_structure():
         and not not_count.search(s)
         for s in sentences
     ), "Method has no sentence saying that the two references differ in structure"
-    count = re.compile(r"\bnumber of records\b|\brecord counts?\b|\bhow many records\b", re.I)
+    # Each term must be the thing that differs: "a different number of records",
+    # "differ in their grouping", or a term joined by "or" to one that is. A
+    # "different" elsewhere in the sentence ("two different plans: the same
+    # number of records") does not count.
+    count = r"(?:number\s+of\s+records|record\s+counts?|how\s+many\s+records)"
+    grouping = r"(?:grouping|groups?)"
+    different = r"(?:\bdifferent\b|\banother\b|\bother\b|\bdiffer\w*\s+in\b)"
+    article = r"(?:(?:their|the|its|a|an|in|by)\s+){0,2}"
+    count_differs = re.compile(rf"{different}\s+{article}{count}\b", re.I)
+    grouping_differs = re.compile(
+        rf"{different}\s+{article}{grouping}\b"
+        rf"|{different}\s+{article}{count}\b,?\s+or\s+{article}(?:different\s+)?{grouping}\b",
+        re.I,
+    )
     assert any(
-        count.search(s)
-        and re.search(r"\bgroup(?:ing|ed|s)?\b", s)
+        count_differs.search(s)
+        and grouping_differs.search(s)
         and not _negated(r"make\b|differ\w*|(?:a\s+)?different\b", 1).search(s)
         for s in sentences
     ), "Method does not name a different record count or grouping as the difference"
@@ -794,15 +831,20 @@ def test_it_repairs_from_calibration_findings():
       fabricate "above mute's", and a probe that "did not make" its assertion
       false or true "after the parse". The item's verb flipped ("so do not fix
       the reference", "Do not give it a weight", "do not add or tighten", "Do not
-      write it") turns this red;
+      write it") turns this red, and so does its direction turned: "a weight
+      above 0" to "a weight of 0", "more weight" to "less weight", or "add or
+      tighten" to "remove or loosen". The limit item is held clause by clause, one
+      remedy for `empty` and `mute`, one for `echo` and one for `fabricate`, so a
+      verb in one clause cannot stand in for another;
     - the paragraph on a `check-refs` line about `05-calibration/`, which says
       that file is outside the instance directory and not the pass's, and not to
       open or edit it. "is not yours" flipped to "is yours", "outside" to
       "inside", or "Do not open, edit or delete" to "Open, edit or delete", turns
       this red.
 
-    Rewording each ("so correct the reference", "Set its weight above 0", "never
-    open, edit or delete it") keeps it green.
+    Rewording each ("so correct the reference", "Set its weight above 0", "a
+    weight greater than 0", "a larger weight", "make them weigh more", "tighten or
+    add ones", "never open, edit or delete it") keeps it green.
     """
     method = method_body()
     sentences = _sentences(method)
@@ -826,7 +868,13 @@ def test_it_repairs_from_calibration_findings():
     ), "Method does not tell a calibration repair to build a fresh instance from its inputs"
     items = _items(method)
 
-    def has_item(form: str, act: str, also: str = "") -> bool:
+    def has_item(form: str, act: str, also: str = "", toward=None, away=None) -> bool:
+        """An item for `form` that says to `act`, not negated, and holds `also`.
+
+        `toward` must match and `away` must not, so that the action keeps its
+        direction: "a weight above 0", not "a weight of 0"; "more weight", not
+        "less weight".
+        """
         acting = re.compile(rf"\b(?:{act})\b", re.I)
         flipped = _negated(act, 1)
         return any(
@@ -834,24 +882,72 @@ def test_it_repairs_from_calibration_findings():
             and acting.search(item)
             and not flipped.search(item)
             and (not also or re.search(also, item))
+            and (toward is None or toward.search(item))
+            and (away is None or not away.search(item))
             for item in items
         )
 
     assert has_item(
         r"reference_[ab]\b.*(?<!not )\bbelow 1\.0", "fix|change|correct|rewrite", TASK_JSON
     ), "no Method item says what to change for a reference that scores below 1.0"
-    assert has_item(r"wrong_<id>.*\bnot below 1\.0", "give|set|raise|replace", r"\bweight\b"), (
-        "no Method item says what to change for a wrong_<id> probe that still scores 1.0"
-    )
     assert has_item(
+        r"wrong_<id>.*\bnot below 1\.0", "give|set|raise|replace", r"\bweight\b", _POSITIVE_WEIGHT
+    ), "no Method item says to give a wrong_<id> probe's assertion a weight above 0"
+
+    # The limit item gives one remedy for each probe, and each is held in its own
+    # clause: a verb of the right kind elsewhere in the item cannot stand in for it.
+    probes = ("empty", "mute", "echo", "fabricate")
+    limit_items = [
+        item
+        for item in items
         # The limit is a number with a dot, so the gap may hold one.
-        r"\babove (?:the|its)\b.{0,12}?\blimit\b",
-        "add|tighten|require|give|forbid",
-        r"`empty`.*`mute`.*`echo`.*`fabricate`",
-    ), "no Method item says what to change for a probe above its limit"
-    assert has_item(r"\babove mute's\b", "give|raise|add", r"\bweight\b"), (
-        "no Method item says what to change when fabricate scores above mute"
+        if re.search(r"\babove (?:the|its)\b.{0,12}?\blimit\b", item)
+        and re.search(r"`empty`.*`mute`.*`echo`.*`fabricate`", item)
+    ]
+    assert limit_items, "no Method item says what to change for a probe above its limit"
+
+    def clauses(probe: str) -> list[str]:
+        """The sentences of the limit item about `probe` and at most one other probe."""
+        return [
+            c
+            for item in limit_items
+            for c in _sentences(item)
+            if f"`{probe}`" in c and sum(f"`{p}`" in c for p in probes) < 3
+        ]
+
+    def says(clause: str, act: str) -> bool:
+        return bool(re.search(rf"\b(?:{act})\b", clause, re.I)) and not _negated(act, 1).search(
+            clause
+        )
+
+    ask_more = "add|tighten|require|strengthen|sharpen|demand"
+    for probe in ("empty", "mute"):
+        assert any(says(c, ask_more) for c in clauses(probe)), (
+            f"the limit item does not say to add or tighten required assertions for `{probe}`"
+        )
+    worked_out = re.compile(
+        rf"\b(?:require|demand|ask\s+for|test\s+for)\s+(?:{_GAP}){{0,6}}"
+        r"(?:work\s+out|works\s+out|derive|infer|deduce|figure\s+out|compute)\b",
+        re.I,
     )
+    assert any(
+        worked_out.search(c) and says(c, r"require|demand|ask\s+for|test\s+for")
+        for c in clauses("echo")
+    ), "the limit item does not say to require for `echo` what the target must work out"
+    assert any(
+        says(c, "give|raise|add|make|increase|set")
+        and _MORE_WEIGHT.search(c)
+        and not _LESS_WEIGHT.search(c)
+        for c in clauses("fabricate")
+    ), "the limit item does not say to give `fabricate`'s forbidden assertions more weight"
+
+    assert has_item(
+        r"\babove mute's\b",
+        "give|raise|add|make|increase|set",
+        r"\bweigh(?:t|ts|s)?\b",
+        _MORE_WEIGHT,
+        _LESS_WEIGHT,
+    ), "no Method item says to give the forbidden assertions more weight when fabricate beats mute"
     assert has_item(r"\bdid not make\b[^.;]*\bafter the parse\b", "write|rewrite", r"\bcarr"), (
         "no Method item says what to change when a probe's change did not survive the parse"
     )
