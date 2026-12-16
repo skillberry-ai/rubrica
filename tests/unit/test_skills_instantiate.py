@@ -843,9 +843,12 @@ def test_it_repairs_from_calibration_findings():
       negates the verb for something else ("Do not add ones about wording.")
       keeps it green, and a clause whose only remedy is negated turns it red.
       The fabricate remedy may also be split over its clause ("They need more
-      weight. Give it to them, or forbid ..."), but only in a clause with no
-      negation and no word of lowering. So "Do not give them more weight, or
-      forbid .... That would make it worse." turns it red;
+      weight. Give it to them, or forbid ..."). Then the verb must have an
+      object that points back ("it", "them"), and neither part may be negated
+      or hold a word of lowering or of nothing. So "Do not give them more
+      weight, or forbid .... That would make it worse." turns it red, and so do
+      the remedy swapped for an unrelated verb ("Make sure the scenario names
+      one.") and "Give them none";
     - the paragraph on a `check-refs` line about `05-calibration/`, which says
       that file is outside the instance directory and not the pass's, and not to
       open or edit it. "is not yours" flipped to "is yours", "outside" to
@@ -933,8 +936,7 @@ def test_it_repairs_from_calibration_findings():
         negates the verb for something else ("Do not add ones about wording.")
         cannot turn the remedy red, while a clause whose only remedy is negated
         ("Do not add or tighten ...") is still red. The fabricate check below also
-        takes a remedy split over sentences, in a clause with no negation and no
-        word of lowering.
+        takes a remedy split over two sentences of the clause.
         """
         found: list[list[str]] = []
         for item in limit_items:
@@ -969,23 +971,38 @@ def test_it_repairs_from_calibration_findings():
     ), "the limit item does not say to require for `echo` what the target must work out"
     # The fabricate remedy may sit in one sentence ("give them more weight"), with
     # its verb not negated and more weight, not less. Or it may be split over its
-    # clause ("They need more weight. Give it to them."). Then the test cannot tell
-    # which part a negation or a word of lowering is about, so a split remedy
-    # counts only in a clause that has neither. The words of lowering are the ones
-    # _LESS_WEIGHT is built from, on their own, so "Give them less" is one.
+    # clause ("They need more weight. Give it to them."). Then one sentence asks
+    # for more weight, and one gives, raises or increases it. That verb must be
+    # followed by an object that points back ("it", "them", "that weight"), so an
+    # unrelated verb ("Make sure ...") does not count. Neither part may be turned
+    # around: no negation before it in its own sentence, up to a colon, and no
+    # word of lowering or of nothing in that sentence. The words of lowering are
+    # the ones _LESS_WEIGHT is built from, on their own, so "Give them less" is
+    # one; the words of nothing are "zero", "0", "none" and "no weight".
     give = "give|raise|add|make|increase|set"
-    lowering = re.compile(rf"\b(?:{_LESS}|reduce|decrease|cut)\b", re.I)
+    raise_it = re.compile(
+        r"\b(?:give|raise|increase)\s+(?:it|them|those|(?:that|their|this|the|its)\s+weights?)\b",
+        re.I,
+    )
+    lowering = re.compile(
+        rf"\b(?:{_LESS}|reduce|decrease|cut|zero|none)\b|\bno\s+weights?\b|(?<![\d.])0(?!\.?\d)",
+        re.I,
+    )
 
     def in_one_sentence(clause: list[str]) -> bool:
         return any(
             says(s, give) and _MORE_WEIGHT.search(s) and not _LESS_WEIGHT.search(s) for s in clause
         )
 
+    def unturned(part: re.Pattern[str], s: str) -> bool:
+        """`part` is in `s` with no negation before it, up to a colon, and `s` has no lowering."""
+        return not lowering.search(s) and any(
+            not re.search(_NOT, s[: m.start()].rsplit(":", 1)[-1], re.I) for m in part.finditer(s)
+        )
+
     def split_over_the_clause(clause: list[str]) -> bool:
-        return (
-            not any(re.search(_NOT, s, re.I) or lowering.search(s) for s in clause)
-            and any(_MORE_WEIGHT.search(s) for s in clause)
-            and any(re.search(rf"\b(?:{give})\b", s, re.I) for s in clause)
+        return any(unturned(_MORE_WEIGHT, s) for s in clause) and any(
+            unturned(raise_it, s) for s in clause
         )
 
     assert any(in_one_sentence(c) or split_over_the_clause(c) for c in clauses("fabricate")), (
