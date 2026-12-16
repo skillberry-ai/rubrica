@@ -2923,31 +2923,18 @@ that an element *references* a resolvable claim, never that the claim
 *supports* it" gives. A literal does ground when the seed holds the value as a
 scalar of its own, in a field that an input type declares.
 
-### `validate --stage instantiate` fails a run whose every instance is an artifact instance
+### Layer 1 does not check an artifact instance's task or references
 
 `validate.STAGE_ARTIFACTS` gives the `instantiate` stage two kinds, `seed` and
-`expected`. Layer 1 looks for an `expected.json` only in an instance with no
-`task.json`, since an artifact instance holds a task and two references
-instead. So on a run where every instance is an artifact instance, the list of
-`expected` files is empty, and `validate --stage instantiate` exits 1 with one
-finding: `stage 'instantiate' produced no expected artifact`. Measured on the
-toy artifact run (`tests/toy_artifact.py`, built up to `challenge`): that one
-finding, while `check-refs` exits 0 on the same run. The stage does not check
-`task.json` or the references at layer 1 either: their kinds, `artifact-task`
-and `reference`, are in no `STAGE_ARTIFACTS` row. `check-refs` holds both to
-the verifier's own rules, so their content is checked, but only there.
+`expected`. An artifact instance holds a `task.json` and two references in place
+of an `expected.json`, and a run whose every instance belongs to an artifact
+scenario owes no `expected.json`. But the kinds of those three files,
+`artifact-task` and `reference`, are in no `STAGE_ARTIFACTS` row, so
+`validate --stage instantiate` does not check them. `check-refs` holds all three
+to the verifier's own rules, so their content is checked, but only there.
 
-This matters because the finding is false. The stage did not fail to write
-anything, since an artifact instance has no `expected.json` by design.
-`rb-orchestrate` runs this command after the instantiate fan-out, and it reads
-an exit 1 as a stage defect worth one repair. No re-dispatch can clear this
-finding, so an orchestrated artifact run would stop at this gate. Reasoned, not
-measured: no orchestrated run has held an artifact instance.
-
-It is parked because no stage writes an artifact instance yet, so the pipeline
-cannot reach it: it comes from a run built by hand or by a script. The fix
-belongs with the change that makes `rb-instantiate` write artifact instances.
-That change decides what the stage declares, and so what
+It is parked until the change that makes `rb-instantiate` write artifact
+instances settles what the stage declares, and so what
 `validate --stage instantiate` must find. A row that asked for a `task.json`
 today would make every tool run's `validate` ask for a file it should not have.
 

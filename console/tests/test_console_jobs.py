@@ -2717,22 +2717,6 @@ def test_a_repair_with_no_line_from_calibrate_dispatches_nothing(
 # -- a re-dispatch of instantiate or challenge, once calibrate has run (B9a) ----------
 
 
-def _accept_no_expected_json(console, name, run) -> None:
-    """Accept the line layer 1 prints for the instances of the toy artifact run.
-
-    `validate --stage instantiate` asks for an expected.json in each instance with
-    no task.json. Every instance of this run has a task.json, so it finds none and
-    reports that the stage produced no expected artifact. A human accepts that one
-    line here, so the instantiate step reaches its calibrate and check-refs.
-    """
-    state = console._state(name)
-    with console._lock:
-        state.data["accepted_findings"] = [
-            f"[schema] {run.root}: stage 'instantiate' produced no expected artifact"
-        ]
-        state.save()
-
-
 def test_a_repaired_instantiate_step_calibrates_before_check_refs(
     tmp_path, fake, monkeypatch, artifact_reference
 ):
@@ -2744,7 +2728,6 @@ def test_a_repaired_instantiate_step_calibrates_before_check_refs(
     run, console, name = _artifact_console(
         tmp_path, fake, monkeypatch, artifact_reference, fail=False
     )
-    _accept_no_expected_json(console, name, run)
     # A finding on scn-plan's own slice. calibrate can still read the instance, so
     # the verdict it writes for it is current.
     task = json.loads(run.artifact_task("scn-plan").read_text())
@@ -2806,7 +2789,6 @@ def test_with_no_calibration_the_step_runs_no_calibrate(
         run, console, name = _artifact_console(
             tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
         )
-        _accept_no_expected_json(console, name, run)
     sid = run.scenario_ids_with_instances()[0]
     if stage == "instantiate":
         shutil.rmtree(run.instance_dir(sid))

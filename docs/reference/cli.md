@@ -274,6 +274,10 @@ belongs. A run with no artifact scenario owes no verdict, so the gate is clean
 there. The gate reads the world model and the scenario list to know which
 verdicts are owed. When either is missing or is not a JSON object, that is one
 finding against the run folder; when either cannot be read, exit 2.
+`instantiate` reads the same two documents for one question: when every instance
+belongs to an artifact scenario, it asks for no `expected.json`, so the gate is
+clean there. When either document is missing, is not a JSON object, or cannot be
+read, it asks as before.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal

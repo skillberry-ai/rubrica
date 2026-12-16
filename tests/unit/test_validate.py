@@ -1580,3 +1580,109 @@ def test_validate_calibrate_with_a_bad_schema_dir_is_2(tmp_path, capsys, monkeyp
     captured = capsys.readouterr()
     assert code == 2, captured.out
     assert captured.out == ""
+
+
+# --- the instantiate stage on a run with artifact scenarios -------------------------
+# An artifact instance holds task.json and two references, never an expected.json.
+# So a run whose every instance directory belongs to an artifact scenario owes no
+# expected.json, and finding none there is clean. Which scenarios are artifact ones
+# is read from the world model and the scenario list, never from an instance's files.
+
+_NO_EXPECTED = "stage 'instantiate' produced no expected artifact"
+
+
+def test_validate_instantiate_is_clean_on_an_artifact_run(tmp_path, capsys):
+    from rubrica.cli import main
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    assert validate_stage(run, "instantiate") == []
+    assert main(["validate", "--run", str(run.root), "--stage", "instantiate"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def _with_a_tool_scenario(run: RunPaths, sid: str) -> None:
+    """Add `sid`, a scenario on a tool-bound capability, with an instance that has
+    a seed and no expected.json."""
+    world = json.loads(run.world_model.read_text(encoding="utf-8"))
+    tool = {**world["capabilities"][0], "id": "cap-tool", "binding": {"kind": "tool"}}
+    world["capabilities"].append(tool)
+    write_json(run.world_model, world)
+    doc = json.loads(run.scenarios.read_text(encoding="utf-8"))
+    first = doc["scenarios"][0]
+    ref = {**first["capability_refs"][0], "capability_id": "cap-tool"}
+    doc["scenarios"].append({**first, "id": sid, "capability_refs": [ref]})
+    write_json(run.scenarios, doc)
+    write_json(run.seed(sid), minimal_seed())
+
+
+@pytest.mark.parametrize("stray_task", [False, True], ids=["no-task", "stray-task"])
+def test_a_tool_instance_beside_artifact_ones_still_owes_its_expected_json(tmp_path, stray_task):
+    """A mixed run. Without a task.json, the tool instance's expected.json is listed
+    and reported missing by its own path. With a stray task.json no expected.json is
+    listed, and the stage still owes one: the scenario is a tool scenario, whatever
+    files its instance holds."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    _with_a_tool_scenario(run, "scn-tool")
+    if stray_task:
+        write_json(run.artifact_task("scn-tool"), minimal_artifact_task())
+    findings = validate_stage(run, "instantiate")
+    if stray_task:
+        assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]
+    else:
+        assert [f.artifact for f in findings] == [run.expected("scn-tool")]
+        assert "missing artifact" in findings[0].message
+
+
+def test_a_tool_run_whose_instances_hold_task_files_still_owes_expected_json(tmp_path):
+    """On the tool toy run, a task.json in place of each expected.json leaves no
+    expected.json listed, and the stage still owes them."""
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs")
+    for sid in run.scenario_ids_with_instances():
+        run.expected(sid).unlink()
+        write_json(run.artifact_task(sid), minimal_artifact_task())
+    findings = validate_stage(run, "instantiate")
+    assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]
+
+
+@pytest.mark.parametrize("upto", [None, "score-seal"], ids=["bare", "artifact-no-instance"])
+def test_validate_instantiate_with_no_instance_still_names_both_kinds(tmp_path, upto):
+    """With no instance directory the stage produced nothing, on a bare run and on
+    an artifact run before instantiate: both kinds are findings, as before."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = RunPaths(tmp_path) if upto is None else build_toy_artifact_run(tmp_path, upto=upto)
+    assert [(f.artifact, f.message) for f in validate_stage(run, "instantiate")] == [
+        (run.root, "stage 'instantiate' produced no seed artifact"),
+        (run.root, _NO_EXPECTED),
+    ]
+
+
+@pytest.mark.parametrize("how", ["absent", "not-json", "unreadable"])
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_validate_instantiate_owes_as_before_when_the_scenarios_are_not_known(tmp_path, which, how):
+    """Without both documents, which scenarios are artifact ones is not known. The
+    stage owes as before, so the finding stays, and nothing raises: each
+    document's own gate reports its defect."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    if how == "unreadable" and _running_as_root:
+        pytest.skip(_ROOT_SKIP)
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    path = getattr(run, which)
+    if how == "absent":
+        path.unlink()
+    elif how == "not-json":
+        path.write_text("{", encoding="utf-8")
+    else:
+        path.chmod(0)
+    try:
+        findings = validate_stage(run, "instantiate")
+    finally:
+        if path.exists():
+            path.chmod(0o644)
+    assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]

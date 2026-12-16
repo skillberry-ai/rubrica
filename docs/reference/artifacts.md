@@ -1254,7 +1254,9 @@ value counts when it occurs with no letter or digit beside it.
 Only a scenario that is not artifact-bound has an `expected.json`. `check-refs`
 reports an `expected.json` in an artifact scenario's instance, and `validate
 --stage instantiate` looks for an `expected.json` only in an instance without a
-`task.json`.
+`task.json`. On a run whose every instance belongs to an artifact scenario, it
+asks for no `expected.json` at all. It reads the world model and the scenario
+list to know that.
 
 ## `artifact-task`
 
