@@ -191,6 +191,36 @@ def test_unparseable_task_json_is_1_naming_it(tmp_path, capsys):
     assert not (d / "calibration.json").exists()
 
 
+# An integer literal over 4300 digits: json.loads raises a plain ValueError for it,
+# "Exceeds the limit (4300 digits) for integer string conversion", not a
+# JSONDecodeError. read_json calls that malformed JSON (artifacts.NOT_JSON_ERRORS).
+TOO_MANY_DIGITS = '{"x": ' + "1" * 5000 + "}"
+DIGITS_SAID = "a number has too many digits to decode"
+
+
+def _too_many_digits(name):
+    """-> a case whose task file `name` holds an integer too long for json.loads."""
+
+    def build(tmp_path):
+        d = _task_dir(tmp_path)
+        (d / name).write_text(TOO_MANY_DIGITS, encoding="utf-8")
+        return TOY_PACK, d
+
+    return build
+
+
+@pytest.mark.parametrize("name", TASK_FILES)
+def test_an_integer_too_long_to_decode_is_1_naming_the_file(tmp_path, capsys, name):
+    """Measured before: an [internal] line naming the task directory, "raised ValueError"."""
+    pack, d = _too_many_digits(name)(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    path = d / name
+    assert _lines(captured.out) == [_finding(d, name, f"malformed JSON in {path}: {DIGITS_SAID}")]
+    assert not (d / "calibration.json").exists()
+
+
 def _deep_text(name, doc, depth):
     """-> `doc`, the task file `name`, as JSON text with a list nested `depth` deep in it.
 
@@ -898,6 +928,7 @@ _EXIT_1_CASES = {
     "a missing reference": _missing_reference,
     "an unparseable task.json": _unparseable_task,
     **{f"{name} too deep to parse": _too_deep_to_parse(name) for name in TASK_FILES},
+    **{f"{name} with too many digits": _too_many_digits(name) for name in TASK_FILES},
     **{
         f"{name} too deep to check": _too_deep_to_check(name)
         for name in ("task.json", "reference_a.json", "reference_b.json")
@@ -2135,6 +2166,23 @@ def test_run_mode_exit_codes(tmp_path, capsys):
     assert _lines(captured.out) == [
         f"[calibrate] {failing.reference_b('scn-plan')}: {f['message']}" for f in recorded
     ]
+
+
+def test_run_mode_an_integer_too_long_to_decode_is_1_naming_the_file(tmp_path, capsys):
+    """One finding on that instance's task.json, and the other instance still gets its verdict.
+
+    Measured before: exit 1 with one [internal] line naming the run root,
+    "calibrate raised ValueError: Exceeds the limit (4300 digits)", and no verdict.
+    """
+    run = _artifact_run(tmp_path)
+    path = run.artifact_task("scn-plan")
+    path.write_text(TOO_MANY_DIGITS, encoding="utf-8")
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    assert _lines(captured.out) == [f"[calibrate] {path}: malformed JSON in {path}: {DIGITS_SAID}"]
+    assert not run.calibration("scn-plan").exists()
+    assert read_json(run.calibration("scn-quiet"))["ok"] is True
 
 
 def test_run_mode_prints_a_message_with_a_newline_on_one_line(tmp_path, capsys):

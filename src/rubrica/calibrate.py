@@ -61,7 +61,7 @@ from pathlib import Path
 from referencing.exceptions import Unresolvable
 
 from rubrica import probes
-from rubrica.artifacts import ArtifactError
+from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError
 from rubrica.errors import UsageError
 from rubrica.findings import Finding as FileFinding
 from rubrica.pack import FUNCTIONS, Pack, PackError, packs_extra_advice
@@ -829,7 +829,8 @@ def _read_task_file(path: Path) -> tuple[object, bytes]:
 
     The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
     malformed file reads the same here as anywhere else. A file nested too
-    deeply for json.loads is malformed JSON here too. The one difference is
+    deeply for json.loads is malformed JSON here too, and so is a file with an
+    integer too long for it (artifacts.NOT_JSON_ERRORS). The one difference is
     where a JSON error is placed in a file that holds a CR. read_json decodes
     with newline translation, and this decodes the bytes as they are.
     Measured: for CRLF line ends the line and column agree, and the character
@@ -860,6 +861,17 @@ def _read_task_file(path: Path) -> tuple[object, bytes]:
         # past its limit. Measured before this catch: a task file nested 100,000
         # deep reached the catch-all, an [internal] line naming the task directory.
         raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
+    except NOT_JSON_ERRORS as exc:
+        # After the branch above, which NOT_JSON_ERRORS also covers, as in
+        # read_json. What is left is the plain ValueError json.loads raises for
+        # an integer over 4300 digits, with read_json's message for it. Measured
+        # before this catch: '{"x": ' + '1' * 5000 + '}' as an instance's
+        # task.json gave `calibrate --run` one [internal] line naming the run
+        # root, and no instance got a verdict; in --task-dir mode the line named
+        # the task directory.
+        raise ArtifactError(
+            f"malformed JSON in {path}: a number has too many digits to decode"
+        ) from exc
 
 
 def _seed_problems(path: Path, seed: dict) -> list[FileFinding]:
