@@ -1564,15 +1564,22 @@ pack errors:
   depth, such as a dict subclass whose `__deepcopy__` raises. It gives
   `<pack>/parse_output.py: parse() returned a value that could not be copied:
   TypeError: ...`.
+- A pack function that raises `ModuleNotFoundError`: a library the pack needs
+  is not installed where `calibrate` runs. A `parse` that runs `import yaml`
+  there gives `<pack>/parse_output.py: parse() raised ModuleNotFoundError: No
+  module named 'yaml'; install the packs extra: pip install 'rubrica[packs]'`.
+  The advice is for `yaml` alone, as at import.
 
 No task file is read into one of these values, so only the pack's code can
-make one. Every other defect is a finding:
+make one, and no repair of a task file installs a library. Every other defect
+is a finding:
 
-- A pack function that raises. A correct `render` can raise on a value that a
-  probe wrote, as one that writes a number field with `int()` did on a string.
-  A raise is any exception, `SystemExit` and `asyncio.CancelledError`
-  included. Only `KeyboardInterrupt` is let through, so Ctrl-C still stops
-  the run.
+- A pack function that raises anything else. A correct `render` can raise on
+  a value that a probe wrote, as one that writes a number field with `int()`
+  did on a string. A raise is any exception, `SystemExit` and
+  `asyncio.CancelledError` included, and an `ImportError` that is not a
+  `ModuleNotFoundError`, such as a name a module lacks. Only
+  `KeyboardInterrupt` is let through, so Ctrl-C still stops the run.
 - A graph of the right type that the verifier refuses, an empty `{}`
   included. A correct `echo` that copies a `NaN` from `seed.json` into a field
   returns one.
@@ -1665,7 +1672,7 @@ that raises when it is imported or is nested too deeply to compile, or a module
 that lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
 import counts the same exceptions as a raise in a pack function: every one but
 `KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
-a pack function is a finding. A pack file that is not a regular file is
+a pack function is a finding, unless it is a `ModuleNotFoundError`. A pack file that is not a regular file is
 refused before it is read or imported, and it is never opened for a blocking
 read, so a FIFO that no process writes to cannot hang the command.
 `pack.read_pack_target` makes the same checks on the directory and on
@@ -1692,7 +1699,9 @@ and a pack's modules cannot import each other. A module's own imports come
 from the environment that runs `calibrate`: a parser that imports a YAML
 library needs it installed there. PyYAML is rubrica's `packs` extra
 (`pip install 'rubrica[packs]'`). A module that imports `yaml` where it is not
-installed is a `PackError`, and the message says to install that extra.
+installed is a `PackError`, and the message says to install that extra. So is
+a pack function that imports `yaml` only when it is called: the pack loads,
+and the run stops with exit 2 when `calibrate` first calls the function.
 
 ## `calibration`
 

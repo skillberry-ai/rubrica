@@ -387,7 +387,9 @@ A pack module may import a YAML library. PyYAML is not a dependency of
 rubrica, since rubrica's own code never imports it. It is the `packs` extra:
 `pip install 'rubrica[packs]'`. A pack module that imports `yaml` where PyYAML
 is not installed is a pack that does not load, exit 2, in both modes, and the
-message says to install the `packs` extra.
+message says to install the `packs` extra. A pack function that imports `yaml`
+only when it is called gives the same exit 2 and the same advice, when the gate
+first calls it, and no verdict is written.
 
 **The run mode: `--run RUN`.** It reads the run's world model and scenario
 list. When a capability is artifact-bound, it checks that the run's pack copy,
@@ -410,7 +412,7 @@ pipeline stage: no skill runs it, and it is not in `validate --stage`'s list.
 | `--run` that is blank, is not a directory, or is not a run | 2. |
 | A world model or a scenario list that is missing, cannot be read, does not parse, or has the wrong shape (not an object, or a `capabilities` or `scenarios` that is not an array of objects with a string `id`), or a scenario id that is not a safe path segment | 2, naming the file. Both are code output, so no re-dispatch repairs them. |
 | A run pack that is not usable, while a capability is artifact-bound: its record in the manifest is malformed, or `00-pack/` is not what the manifest records (a file changed after intake, for example) | 2, naming `00-pack/`. `rubrica check-refs` names the cause. |
-| A pack that does not load, or a pack function that returns what no correct pack returns | 2, as in the task directory mode below. |
+| A pack that does not load, a pack function that returns what no correct pack returns, or a pack function that raises `ModuleNotFoundError` | 2, as in the task directory mode below. No verdict is written. |
 | An instance file that exists but cannot be read (`chmod 000`), or is not a regular file, or an instance directory that cannot be read | 2. |
 | The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
 | A `05-calibration/` that cannot be written | 2. |
@@ -452,7 +454,8 @@ value is a usage error. `--out FILE` names the file the verdict is written to
 | `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load (a module that cannot import `yaml` included, which names the `packs` extra) | 2. |
 | A pack file (`target.json` or one of the `.py` modules) that is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is refused before it is read or imported, and it is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | A pack function that returns what no correct pack returns, for any task: the pack errors under [The target pack](artifacts.md#the-target-pack) | 2, naming the module that defines the function, and the place of a value inside the result, such as `records[0].fields.x`. No verdict is written. |
-| A defect that a correct pack can show for some task, such as a pack function that raises or a graph of the right type that the verifier refuses (an empty `{}` included) | 1, a finding (see [The target pack](artifacts.md#the-target-pack)). |
+| A pack function that raises `ModuleNotFoundError`, such as an `import yaml` inside `parse` where PyYAML is not installed | 2, naming the module that defines the function and the module it could not import, and the `packs` extra when that module is `yaml`. No verdict is written. No repair of a task file installs a library. |
+| A defect that a correct pack can show for some task, such as a pack function that raises (anything but `ModuleNotFoundError`) or a graph of the right type that the verifier refuses (an empty `{}` included) | 1, a finding (see [The target pack](artifacts.md#the-target-pack)). |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
 | An `--out` that is the `--pack` directory or a path in it, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the pack directory. Nothing is written or removed, so the pack stays as it was. This holds when `--pack` does not exist, and for the default `--out` when the task directory is in the pack: then name an `--out` outside the pack. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |

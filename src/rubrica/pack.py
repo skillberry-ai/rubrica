@@ -26,7 +26,8 @@ module and a pack's modules cannot import each other.
 Every refusal is a PackError naming the file at fault. It is a UsageError, so
 the CLI exits 2: a pack that does not load is not a defect of the task being
 calibrated, and re-running the task cannot repair it. A module that cannot
-import yaml also names the `packs` extra, which installs PyYAML.
+import yaml also names the `packs` extra, which installs PyYAML, and so does a
+pack function that cannot import it when calibrate calls the function.
 
 load_pack records the sha256 of each file it read (Pack.digests). The bytes it
 hashes are the bytes it parsed or ran, so a verdict can record which pack ran.
@@ -82,9 +83,22 @@ class PackError(UsageError):
     """A target pack that cannot be loaded or used. The message names the file at fault.
 
     calibrate raises it too, for a result of a kind that no correct pack
-    function returns for any task (docs/reference/artifacts.md, under "The
-    target pack", lists the kinds).
+    function returns for any task, and for a module a pack function cannot
+    import as it runs (docs/reference/artifacts.md, under "The target pack",
+    lists the kinds).
     """
+
+
+def packs_extra_advice(exc: BaseException) -> str:
+    """-> "; " and PACKS_EXTRA when `exc` is a failed import of yaml, or "" for any other.
+
+    The end of a PackError's message, for a module a pack cannot import. Both
+    places that can meet one use it, so they give the same advice: _import, as
+    a module runs at load, and calibrate's guard, as a pack function runs.
+    """
+    if isinstance(exc, ModuleNotFoundError) and exc.name == PACKS_EXTRA_MODULE:
+        return f"; {PACKS_EXTRA}"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -456,11 +470,13 @@ def _import(path: Path, source: bytes) -> ModuleType:
     imported put the line on stdout, before the verdict path.
 
     A module that cannot import yaml is refused with the same PackError, and
-    the message adds PACKS_EXTRA, so the reader learns what to install. That
-    is a ModuleNotFoundError whose name is "yaml", met while the module runs.
-    It is exit 2 and not a finding, since no task file is at fault and no
-    re-dispatch installs a library. Any other missing module gets no advice:
-    the extra does not hold it.
+    the message adds PACKS_EXTRA (packs_extra_advice), so the reader learns
+    what to install. That is a ModuleNotFoundError whose name is "yaml", met
+    while the module runs. It is exit 2 and not a finding, since no task file
+    is at fault and no re-dispatch installs a library. Any other missing
+    module gets no advice: the extra does not hold it. A pack function that
+    imports yaml only when it is called loads fine here, and calibrate's
+    guard refuses it the same way when the gate calls it.
 
     The code run is compiled from the bytes _read_regular returned, not
     loaded by spec.loader, which would open the file again with a blocking
@@ -489,9 +505,7 @@ def _import(path: Path, source: bytes) -> ModuleType:
     except BaseException as exc:
         sys.modules.pop(name, None)
         message = f"{path}: importing it raised {type(exc).__name__}: {exc}"
-        if isinstance(exc, ModuleNotFoundError) and exc.name == PACKS_EXTRA_MODULE:
-            message += f"; {PACKS_EXTRA}"
-        raise PackError(message) from exc
+        raise PackError(message + packs_extra_advice(exc)) from exc
     return module
 
 

@@ -27,6 +27,10 @@ that shows only on some graphs is still reported. In the echo probe it goes
 against seed.json, as every finding from building echo does: echo(seed) has
 only one input, the seed. A seed that cannot be copied to pass to a pack
 function is a finding against seed.json that says so, since no pack code ran.
+One exception does stop the run: a ModuleNotFoundError, a library the pack
+needs that is not installed here. It is a PackError, exit 2, that names the
+module, and the `packs` extra when the module is yaml. As findings, it would
+send every task to a repair that cannot install a library.
 
 A defect is a finding or a PackError by its kind, not by its value: a kind
 that a correct pack can show for some task is a finding, and a kind that no
@@ -60,7 +64,7 @@ from rubrica import probes
 from rubrica.artifacts import ArtifactError
 from rubrica.errors import UsageError
 from rubrica.findings import Finding as FileFinding
-from rubrica.pack import FUNCTIONS, Pack, PackError
+from rubrica.pack import FUNCTIONS, Pack, PackError, packs_extra_advice
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import _pointer, _validator_for, schema_dir
 
@@ -262,8 +266,8 @@ class _Gate:
         input, the seed. Measured before: a NaN in the seed, which the echo
         copies into its graph, and a seed nested just deep enough for a copy
         of echo's graph to fail, were findings against task.json. A PackError
-        from the guard, for a defect only the pack can cause, is not caught
-        here: it stops the run.
+        from the guard, for a defect only the pack can cause or a library the
+        pack cannot import, is not caught here: it stops the run.
         """
         name = entry["name"]
         built_from = SEED if entry["role"] == "echo" else TASK
@@ -498,6 +502,16 @@ def _guarded(pack: Pack) -> Pack:
     raises ProbeError itself is a pack bug too, and it is reported as one, not
     as a probe that cannot be built.
 
+    A ModuleNotFoundError from the function is no _PackRaised but a PackError
+    that names the function's module and the missing module, with the `packs`
+    extra for yaml (pack.packs_extra_advice, the same text load_pack gives for
+    a module that imports yaml at its top). A pack that imports a library only
+    inside a function loads fine, and the import fails only here. Measured
+    before: a parse that ran `import yaml` where yaml could not be imported
+    gave exit 1 and one finding per probe, against task.json and seed.json.
+    An ImportError that is not a ModuleNotFoundError, such as a name the
+    module lacks, stays a _PackRaised, as every other raise does.
+
     Each call runs with stdout sent to stderr, so what the pack's code prints
     does not mix with the findings or the verdict path on stdout. Measured
     before: a render that printed a line gave exit 0 with 22 such lines on
@@ -538,6 +552,13 @@ def _guarded(pack: Pack) -> Pack:
                 result = function(*own)
             except KeyboardInterrupt:
                 raise
+            except ModuleNotFoundError as exc:
+                # A library the pack needs is missing here: a PackError, not a
+                # finding, since no repair of a task file installs it.
+                raise PackError(
+                    f"{pack.root / MODULES[name]}: {name}() raised ModuleNotFoundError: {exc}"
+                    + packs_extra_advice(exc)
+                ) from exc
             except BaseException as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
             wrong = _not_json(result) or _wrong_type(name, result)

@@ -557,6 +557,84 @@ def test_a_missing_yaml_is_2_naming_the_extra_in_both_cli_modes(
         assert not out.exists()
 
 
+# --- a pack function that imports a module as it runs ---------------------------
+# A pack may import yaml inside a function, so load_pack runs fine and the import
+# fails only when the gate calls the function. That is a PackError too, exit 2,
+# with the same advice. As findings, a missing library would send every instance
+# to its one repair, and then to rejection with failed_calibration.
+
+_PARSE = "def parse(files, seed):\n"
+
+
+def _parse_body(line):
+    """(old, new) for an edit that makes the toy parse() run `line` first."""
+    return _PARSE, f"{_PARSE}    {line}\n"
+
+
+def _calibrate_argv(tmp_path, run, mode, old, new):
+    """-> (argv, out) for `rubrica calibrate` in `mode`, with parse_output.py edited."""
+    if mode == "task-dir":
+        root = copy_toy_pack(tmp_path / "pack")
+        path = root / "parse_output.py"
+        text = path.read_text(encoding="utf-8")
+        assert text.count(old) == 1, "fixture-cannot-reach: the edit is not once in parse_output.py"
+        path.write_text(text.replace(old, new), encoding="utf-8")
+        out = tmp_path / "verdict.json"
+        task_dir = run.instance_dir("scn-plan")
+        return ["--pack", str(root), "--task-dir", str(task_dir), "--out", str(out)], out
+    edit_pack_copy(run, "parse_output.py", old, new)
+    return ["--run", str(run.root)], None
+
+
+@pytest.mark.parametrize("mode", ["task-dir", "run"])
+@pytest.mark.parametrize("module", ["yaml", "rubrica_no_such_module"])
+def test_a_lazy_yaml_import_names_the_packs_extra(tmp_path, capsys, monkeypatch, mode, module):
+    """Exit 2 naming the module, and the extra for yaml alone; no verdict, empty stdout."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    argv, out = _calibrate_argv(tmp_path, run, mode, *_parse_body(f"import {module}"))
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    code = main(["calibrate", *argv])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert "parse() raised ModuleNotFoundError" in captured.err
+    assert module in captured.err
+    assert (PACKS_EXTRA in captured.err) == (module == "yaml")
+    assert not run.calibration_dir.exists()
+    if out is not None:
+        assert not out.exists()
+
+
+@pytest.mark.parametrize("mode", ["task-dir", "run"])
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        ("raise ValueError('a pack bug')", "ValueError: a pack bug"),
+        # ImportError but not ModuleNotFoundError: the module is there, a name in it is not.
+        ("from os import rubrica_no_such_name  # noqa: F401", "ImportError: cannot import name"),
+    ],
+)
+def test_another_raise_in_a_pack_function_is_still_a_finding(
+    tmp_path, capsys, monkeypatch, mode, line, said
+):
+    """The control: only a ModuleNotFoundError stops the run. Other raises keep their findings."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    argv, out = _calibrate_argv(tmp_path, run, mode, *_parse_body(line))
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    code = main(["calibrate", *argv])
+    captured = capsys.readouterr()
+    assert code == 1, captured.err
+    lines = captured.out.splitlines()
+    assert lines
+    for printed in lines:
+        assert f"the pack's parse raised {said}" in printed, printed
+        assert printed.split(": ")[0].endswith(("task.json", "seed.json")), printed
+    verdicts = [out] if out is not None else sorted(run.calibration_dir.iterdir())
+    assert len(verdicts) == (1 if out is not None else 2)
+    for path in verdicts:
+        assert json.loads(path.read_text(encoding="utf-8"))["ok"] is False
+
+
 def test_load_pack_records_the_sha256_of_each_file_it_read(tmp_path):
     """The bytes hashed are the bytes parsed or run, so a verdict can say which pack ran."""
     root = copy_toy_pack(tmp_path / "pack")
