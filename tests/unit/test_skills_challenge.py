@@ -26,6 +26,7 @@ _SID = "scn-probe"
 PACK_TARGET = _RUN.pack_target.relative_to(_RUN.root).as_posix()
 TASK_JSON = _RUN.artifact_task(_SID).name
 REFERENCE_A = _RUN.reference_a(_SID).name
+REFERENCE_B = _RUN.reference_b(_SID).name
 
 
 def paragraphs(text: str) -> list[str]:
@@ -68,6 +69,11 @@ _GAP = r"\S*[^\s.;:]\s+"
 
 # A connective that turns a condition around: "unless it holds task.json".
 _UNLESS = re.compile(r"\bunless\b|\bexcept\s+(?:when|if)\b", re.I)
+
+# Words in front of a rule's verb that take the rule back: a negation, or "no
+# need". "do not have to", "need not" and "it is not true that" hold a
+# negation, so they count wherever they stand in front of the verb.
+_WAIVED = re.compile(rf"{_NOT}|\bno\s+need\b", re.I)
 
 
 def _negated(words: str, gap: int = 1) -> re.Pattern[str]:
@@ -616,18 +622,27 @@ def test_a_tool_instance_needs_no_pack_target():
 # The words each question is asked in, loose enough for a synonym, and the word
 # a "not" would turn the question around at. Keyed in refs.ARTIFACT_QUESTIONS'
 # order, which the test below holds this table to. Question 1 asks it with no
-# reference plan read, and that is held too: "reference plan" with a word of
-# absence in front of it ("without", "no", "not ... any", "before ... read"). It
-# is why the references stay closed until questions 1 and 2 are answered.
+# reference plan read, and that is held too (_NO_PLAN). It is why the references
+# stay closed until questions 1 and 2 are answered.
+_PLAN = r"(?:(?:a|any|the|either|both|one)\s+)?reference\s+plans?\b"
+# A word of absence that governs "reference plan" itself: "without", "no",
+# "not ... any" or "before ... read", with only these words between them. So
+# "without guessing, using a reference plan" and "with no other help than a
+# reference plan" do not count, and "not without" turns it around.
+_NO_PLAN = (
+    rf"(?<!\bnot\s)(?<!\bnever\s)(?<!n't\s)\b(?:without|no)\s+(?:any\s+)?"
+    r"(?:(?:knowledge\s+of|knowing|help\s+from|sight\s+of|having\s+(?:read|seen|opened|consulted)"
+    rf"|reading|seeing|opening|looking\s+at|consulting)\s+)?{_PLAN}"
+    rf"|{_NOT}\s+(?:knowing|reading|seeing|opening|consulting|using|having\s+(?:read|seen|opened))"
+    r"\s+any\s+reference\s+plans?\b"
+    r"|\b(?:before|prior\s+to)\s+(?:you\s+(?:have\s+)?|you've\s+)?"
+    rf"(?:read|reading|seen|see|seeing|open|opened|opening|consult|consulting)\s+{_PLAN}"
+    r"|\bbefore\s+(?:a|any|the|either)\s+reference\s+plans?\s+(?:is|are|has\s+been)\s+"
+    r"(?:read|opened|seen)\b"
+)
 _QUESTION_WORDS: dict[str, tuple[tuple[str, ...], str]] = {
     "seed_implies": (
-        (
-            r"\bseed alone\b",
-            r"\bimpl(?:y|ies)\b",
-            rf"(?:\bwithout\b|\bno\b|{_NOT}[^?.;]{{0,30}}\bany\b"
-            r"|\bbefore\b[^?.;]{0,30}\b(?:read|reading|see|seeing|seen|open|opening)\b)"
-            r"[^?.;]{0,40}\breference\s+plans?\b",
-        ),
+        (r"\bseed alone\b", r"\bimpl(?:y|ies)\b", _NO_PLAN),
         r"impl(?:y|ies)\b",
     ),
     "another_correct_output_fails": (
@@ -655,11 +670,12 @@ _QUESTION_WORDS: dict[str, tuple[tuple[str, ...], str]] = {
 def _turned(words: str, gap: int = 1) -> re.Pattern[str]:
     """`_negated`, or a reversal that has no negation word, in front of `words`.
 
-    "does the seed alone fail to imply" and "does the assertion no longer hold"
-    turn a question around as surely as "not" does. Kept here, not in a shared
+    "does the seed alone fail to imply", "does the assertion no longer hold"
+    and "does the assertion cease to hold" turn a question around as surely as
+    "not" does. Kept here, not in a shared
     helper, so the tests of the other skills do not change with it.
     """
-    lead = rf"(?:{_NOT}|\bfail(?:s|ed|ing)?\s+to\b|\bno\s+longer\b)"
+    lead = rf"(?:{_NOT}|\b(?:fail|cease)(?:s|d|ed|ing)?\s+to\b|\bno\s+longer\b)"
     return re.compile(rf"{lead}\s+(?:{_GAP}){{0,{gap}}}(?:{words})", re.I)
 
 
@@ -673,12 +689,15 @@ def test_it_asks_the_four_questions_per_assertion():
     - one numbered item per key, naming that key and no other, in the question's
       own words, with "The good answer is" and the value refs gives it. The item
       deleted, a "not" put before the question's verb ("does not imply"), a
-      reversal with no "not" ("fail to imply", "no longer hold"), question 1's
-      "without knowledge of a reference plan" turned to "with knowledge", the
-      good answer swapped (question 2's given as `true`), or two items swapped
-      turns this red. "without knowledge of" reworded to "with no knowledge
-      of", "without having read", "without consulting" or "without knowledge
-      of either reference plan" keeps it green;
+      reversal with no "not" ("fail to imply", "no longer hold", "cease to
+      hold"), question 1's "without knowledge of a reference plan" turned to
+      "with knowledge", the good answer swapped (question 2's given as
+      `true`), or two items swapped turns this red. So does an absence word
+      that governs another word ("without ignoring a reference plan",
+      "without guessing, using a reference plan", "with no other help than a
+      reference plan") or "not without". "without knowledge of" reworded to
+      "with no knowledge of", "without having read", "without consulting" or
+      "without knowledge of either reference plan" keeps it green;
     - the fourth item, and only it, says it is for a forbidden assertion only.
       "forbidden" swapped for "required", "only" dropped, or the clause moved to
       question 3 turns this red;
@@ -868,50 +887,74 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     """Question 1 asks whether the seed alone implies an assertion "without
     knowledge of a reference plan", and an adversary that has read a reference
     plan has that knowledge. So the artifact branch keeps the tool branch's
-    ordering, with the two references in the oracle's place. Each check takes
-    its polarity from the verb: a word that keeps the references shut
-    ("closed", "shut", "unopened", "wait") says they wait, and so does an
-    "open" or "read" with a "not" in front of it.
+    ordering, with the two references in the oracle's place. Each check is
+    narrow: the verb, its time word and what it waits for stand together, and
+    nothing in front of the verb takes the rule back (_WAIVED).
 
     - the first paragraph of the artifact Method that names `reference_a.json`
-      says when it is read. Its "until" replaced by "from the start", "stay
-      closed" turned to "need not stay closed", "closed" swapped for "open", or
-      "stay closed until" turned to "are opened before" turns this red. "stay
-      closed" reworded to "stay shut", "stay unopened", "remain closed", "wait"
-      or "are not opened" keeps it green;
+      says, in the clause that names the references, that they wait: "stay
+      closed until", "remain unopened until", "wait until", "are not opened
+      until", "are opened only after" or "are read last". "need not stay
+      closed", "do not have to stay closed", "stay open until", "are opened
+      before", "are read, not opened, before", or "are open from the start,
+      and the verdict waits until" turns this red. A clarifying sentence
+      added, or a "not" in another sentence, keeps it green;
     - the paragraph that tells the adversary to open the references comes after
       the one that tells it to answer questions 1 and 2. The two paragraphs
       swapped, the opening paragraph deleted, or "read" flipped to "never read"
       turns this red;
-    - §1's paragraph on the references opens them only after questions 1 and 2.
-      The paragraph deleted, "only after" turned to "before", "Open" flipped to
-      "Never open", or "questions 1 and 2" cut to "question 1" turns this red.
-      "Open them only after" reworded to "Open them after", "Read them only
-      once", "Do not open them until", "Keep them closed until", "Leave them
-      closed until questions 1 and 2 are answered" or "Wait until ... before
-      you open them" keeps it green. So does "never before" or "never read
-      them one moment earlier" added at the end.
+    - §1's paragraph on the references has a sentence that opens them only
+      after questions 1 and 2 are answered: "Open them (only) after", "once"
+      or "when you have answered questions 1 and 2", "Keep them closed until
+      you have answered", "Wait until you have answered", or "Do not open them
+      until" or "before you have answered". The paragraph deleted, "only
+      after" turned to "before", "Open" flipped to "Never open", "questions 1
+      and 2" cut to "question 1", "once" used as an adverb ("Read them once
+      before you answer"), another event in between ("after you read the
+      seed, before you answer", "right after you start"), or a waiver in
+      front ("You do not have to keep them closed until", "There is no need
+      to wait until", "It is not true that") turns this red.
 
-    "Now read" reworded to "Now open", or a clarifying sentence added, keeps it
-    green.
+    "Now read" reworded to "Now open", "never before" or "never read them one
+    moment earlier" added, or a clarifying sentence added, keeps it green.
     """
     paras = [_flat(p) for p in paragraphs(_artifact_method())]
     ref = re.escape(f"`{REFERENCE_A}`")
+    named = rf"{ref}|{re.escape(f'`{REFERENCE_B}`')}"
     first = next((p for p in paras if re.search(ref, p)), None)
     assert first is not None, f"the artifact Method never names {REFERENCE_A}"
     # A word that keeps the references shut, and a word that opens them.
     shut = r"(?:closed|shut|unopened|unread|sealed|wait|waits)\b"
     opened = r"(?:open|opens|opened|read|reads)\b"
-    # "stay closed until", "wait until", "are not opened until", "only after",
-    # "only then", "not before", "last". "until" alone is not one of them, since
-    # "stay open until" says the opposite.
-    waits = re.compile(
-        rf"\b{shut}[^.;:]{{0,40}}\buntil\b"
-        rf"|{_NOT}\s+(?:{_GAP}){{0,2}}{opened}[^.;:]{{0,40}}\b(?:until|before)\b"
-        r"|\bonly\s+(?:then|after|once)\b|\bnot\s+before\b|\blast\b",
-        re.I,
-    )
-    assert waits.search(first) and not _negated(shut, 2).search(first), (
+
+    def waits(clause: str) -> bool:
+        """A wait form, with nothing in front of it that takes it back.
+
+        "until" alone is not one, since "stay open until" says the opposite.
+        A shut word may not follow an opening word either: "are open from the
+        start and the verdict waits until" is about the verdict.
+        """
+        for m in re.finditer(rf"\b{shut}\s+until\b", clause, re.I):
+            before = clause[: m.start()]
+            if not _WAIVED.search(before) and not re.search(rf"\b{opened}", before, re.I):
+                return True
+        for form in (
+            rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}\s+(?:until|before)\b",
+            rf"\b{opened}\s+(?:{_GAP}){{0,1}}(?:only\s+(?:then|after|once)|last)\b",
+        ):
+            if any(
+                not _WAIVED.search(clause[: m.start()]) for m in re.finditer(form, clause, re.I)
+            ):
+                return True
+        return False
+
+    clauses = [
+        clause
+        for sentence in _sentences(first)
+        for clause in sentence.split(",")
+        if re.search(named, clause)
+    ]
+    assert any(waits(clause) for clause in clauses), (
         f"the first artifact Method paragraph to name {REFERENCE_A} does not say that it "
         f"stays closed until later:\n{first}"
     )
@@ -933,28 +976,32 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
         "the artifact Method opens the references before it answers questions 1 and 2"
     )
 
-    # §1 says it first, where the reads are listed. A sentence ties a time word
-    # to "questions 1 and 2" and to the verb it governs: "open" or "read" after
-    # or once they are answered, "closed" or "wait" until then, or "not open"
-    # until or before then. A "not" in front of the first two turns it around
-    # ("Never open them only after"), and nothing may stand between the verb
-    # and its time word that turns it around too.
+    # §1 says it first, where the reads are listed. The time word comes right
+    # after its verb, and "you have answered questions 1 and 2" comes right after
+    # the time word, so no other event fits between them. "once" counts only in
+    # "once you have answered", not as an adverb.
     q12 = r"questions?\s+1(?:,|\s+and)\s+2\b"
-    span = rf"(?:(?!{_NOT})[^.;]){{0,40}}"
-    then = rf"[^.;]{{0,60}}\b{q12}"
-    turned = rf"(?P<turned>{_NOT}\s+(?:{_GAP}){{0,2}})?"
-    open_after = re.compile(rf"{turned}\b{opened}{span}\b(?:after|once|only\s+when)\b{then}", re.I)
-    shut_until = re.compile(rf"{turned}\b{shut}{span}\buntil\b{then}", re.I)
-    not_open_until = re.compile(
-        rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}{span}\b(?:until|before)\b{then}", re.I
+    answered = (
+        rf"(?:(?:you\s+have|you've)\s+answered|you\s+answer)\s+{q12}"
+        rf"|{q12}\s+(?:are|have\s+been)\s+answered\b"
+    )
+    them = r"(?:them|both|the\s+references)\s+"
+    open_after = rf"\b{opened}\s+{them}(?:only\s+)?(?:after|once|when)\s+(?:{answered})"
+    shut_until = rf"\b{shut}\s+until\s+(?:{answered})"
+    not_open_until = (
+        rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}\s+(?:{them})?(?:until|before)\s+(?:{answered})"
     )
 
     def says_wait(sentence: str) -> bool:
-        return any(
-            m.group("turned") is None
-            for pattern in (open_after, shut_until)
-            for m in pattern.finditer(sentence)
-        ) or bool(not_open_until.search(sentence))
+        for form in (open_after, shut_until, not_open_until):
+            for m in re.finditer(form, sentence, re.I):
+                before = sentence[: m.start()]
+                if _WAIVED.search(before):
+                    continue
+                if form == shut_until and re.search(rf"\b{opened}", before, re.I):
+                    continue
+                return True
+        return False
 
     sentences = [s for p in paragraphs(_section(0)) if re.search(ref, p) for s in _sentences(p)]
     assert any(says_wait(s) for s in sentences), (
