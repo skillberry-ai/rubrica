@@ -1867,27 +1867,32 @@ rule and the consumers. What is still open:
   the agent. That choice waits for an emitter that can drive an endpoint. Until
   then, a system binding records why a capability is not drivable, and it does
   nothing more.
-- **No skill writes an artifact run yet.** `rb-reconcile-capabilities` writes
-  tool bindings only. `rb-propose` counts hop depth in tool calls, and
-  `rb-instantiate` writes `seed.json` and `expected.json` only. One skill
-  mentions an artifact-bound capability, and only to limit one value to it:
-  `rb-reconcile-outcomes` says that `exempt` is for such a capability.
-  `rb-challenge` does not name `minimum_rules_found`: it reads the scenarios,
-  the seed and the expected file, and none of them says that a scenario is
-  artifact-bound, so it cannot tell when to write that field. So every artifact
-  binding, artifact scenario and artifact instance that the checks read today
-  was written by hand or by a script, as the toy artifact run in
-  `tests/toy_artifact.py` is. The code
-  stages count such a run, and `check-refs` checks it. The skill changes are
-  parked because each one needs a real dispatch of the changed skill, and the
-  record of that dispatch belongs in the skill's `exercise.md`.
-- **`rb-score`'s prose states the tool rule only.** Its Method and Invariant 1
-  describe `binding.tool` and `services`, and say nothing of artifact or system
-  bindings. No skill changes with this rule. On an artifact run `score-seal`
-  computes the matrix and the `unreachable` holes in code, so the counts do not
-  rest on that prose. But a score dispatch that follows it may give an uncovered
-  artifact cell an `unreachable` hole of its own, which `score-seal` copies
-  through as score's ruling, and the worklist then leaves that cell out.
+- **No skill writes an artifact instance yet, so the stages cannot write a
+  whole artifact run.** On a run with a target pack, `rb-reconcile-capabilities`
+  writes artifact bindings, `rb-reconcile-outcomes` can give an artifact-bound
+  capability an `exempt` class, and `rb-reconcile-goals` gives a goal that
+  such capabilities serve `hop_unit: "rules"`. `rb-propose` counts the hop
+  depth of an artifact scenario in rules and closes an `exempt` cell with a
+  scenario whose every cell is exempt. But `rb-instantiate` writes `seed.json`
+  and `expected.json` only. `rb-challenge` does not name `minimum_rules_found`:
+  it reads the scenarios, the seed and the expected file, and none of them says
+  that a scenario is artifact-bound, so it cannot tell when to write that field.
+  So every artifact instance that the checks read today was written by hand or
+  by a script, as the toy artifact run in `tests/toy_artifact.py` is. The code
+  stages count such a run, and `check-refs` checks it. No real dispatch of a
+  changed skill has been made yet, and the record of one belongs in the skill's
+  `exercise.md`.
+- **`rb-score`'s drivable rule for the two other kinds is not yet measured.**
+  Its Method step 4, its `unreachable` reason and its Invariant 1 now state all
+  three kinds: the tool rule as before, an artifact binding drivable when every
+  type it names is an output type of the run's target pack, and a system
+  binding never drivable. The pass reads the run's copy of `target.json` for
+  those types. No dispatch has followed this text yet. On an artifact run
+  `score-seal` computes the matrix and the `unreachable` holes in code, so the
+  counts do not rest on the prose. But a score dispatch that misreads it may
+  still give an uncovered artifact cell an `unreachable` hole of its own, which
+  `score-seal` copies through as score's ruling, and the worklist then leaves
+  that cell out.
 - **The conversational turn is not one of the three kinds.** The agent-level
   behaviour this entry is about — what the agent says after a tool returns —
   stays undrivable and parked for the reason above.

@@ -1553,7 +1553,10 @@ NaN equals nothing, itself included, and would be scored wrongly.
 
 - **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`;
   `rubrica calibrate --run`, which loads the run's copy the same way;
-  `intake --pack DIR`, through `pack.read_pack_target`
+  `intake --pack DIR`, through `pack.read_pack_target`;
+  `rb-reconcile-capabilities` and `rb-score`, which read only the run's copy of
+  `target.json` (`00-pack/target.json`), for the names and roles of its
+  artifact types
 - **Written by:** a person. No stage writes it.
 - **Path:** anywhere outside a run; a run's copy is `00-pack/`
 

@@ -185,3 +185,36 @@ consistently on the page.
    confirmed by grep that nothing outside `refs.py` reads `capability_matrix` --
    but it is a shape worth knowing about before anything downstream starts
    counting those ids.
+
+## Artifact cells and the calibration notice: not yet measured
+
+These rules were added after the run recorded above, and no live run has
+exercised them, so they are not yet measured: the drivable rule for an artifact
+binding and for a system binding (Method step 4, the `unreachable` reason in
+step 7, and Invariant 1), the run's copy of `00-pack/target.json` in `reads`
+with what a run with no pack does about it (section 1), and the ruling on a
+calibration notice (Method step 3), with `failed_calibration` in the list of
+reasons (section 2).
+
+A live run can reach the no-pack case and the artifact rule, but not yet the
+system rule or the calibration notice. Any run with no pack reaches the first.
+On a run with a target pack, `rb-reconcile-capabilities` writes artifact
+bindings and `rb-propose` writes scenarios on them, so a score dispatch meets
+artifact cells. No skill writes a system binding, and `rb-instantiate` writes
+tool instances only, so no instance that the stages write can fail
+calibration. `tests/unit/test_skills_score.py` shows that the rules are in the
+prompt, not that a score dispatch follows them.
+
+When such a run is driven, read these from the score part and the dispatch
+prompt, and record each, whatever the outcome:
+
+1. Each artifact cell whose binding names only output types of the pack was
+   treated as a row: covered by a live scenario, or given a hole of its own
+   that is not `unreachable`.
+2. No cell whose binding names an input type, a type the pack does not list,
+   or a system binding got a hole with `not_yet_attempted`.
+3. On a run with no pack, the dispatch did not stop or report the absent
+   `00-pack/target.json`.
+4. Each scenario a calibration notice named was ruled `rejected` with
+   `rejected_reason: "failed_calibration"`, no scenario that a challenge notice
+   named got that reason, and the part restated every ruling still in force.

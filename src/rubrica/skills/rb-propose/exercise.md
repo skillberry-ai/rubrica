@@ -214,3 +214,28 @@ and says not to resurrect the groundedness half.
 before raising a finding against a skill's output, check what the stage's `reads`
 actually gives it. A finding that requires knowledge outside the contract is a
 finding against the *contract or the fixture*, never against the prompt.
+
+## Artifact scenarios: not yet measured
+
+These rules were added after the run recorded above, and no live run has
+exercised them, so they are not yet measured: the paragraph in Method step 5 on
+an `exempt` cell, and the paragraph in Method step 8 on the hop depth of a
+scenario whose capabilities are all artifact-bound, which counts rules, and on
+the `hop_unit` of its goal.
+
+A live run with a target pack can reach them. On such a run
+`rb-reconcile-capabilities` writes artifact bindings, `rb-reconcile-outcomes`
+can give an artifact-bound capability an `exempt` class, and
+`rb-reconcile-goals` gives a goal that such capabilities serve
+`hop_unit: "rules"`. On a run with no pack neither paragraph applies.
+`tests/unit/test_skills_propose.py` shows that the rules are in the prompt, not
+that a member follows them.
+
+When such a run is driven, read these from the parts, and record each, whatever
+the outcome:
+
+1. Each scenario on artifact-bound capabilities has a `hop_depth` from 1 to 5
+   that counts the rules it combines, and its goal's `hop_unit` is `rules`.
+2. Each scenario that closes an `exempt` cell names only exempt cells.
+3. Where a challenge verdict records `minimum_rules_found`, it flags no
+   `difficulty_understated` against the depth the member wrote.

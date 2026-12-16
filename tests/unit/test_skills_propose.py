@@ -341,3 +341,120 @@ def test_method_states_the_cost_of_understating_a_hop_depth():
         "understated depth costs; this stage is the only one that may write the field, so "
         "prose that names only the inflated direction leaves the harmful one unaddressed"
     )
+
+
+# The artifact run. A scenario on artifact-bound capabilities is driven by the
+# files the target writes, so its hop depth counts rules, and an `exempt` cell is
+# closed by a scenario whose every cell is exempt. Both conditions are ones a member
+# can see in its own `reads`: each capability's `binding.kind` and each outcome
+# class's `kind` in the world model. check-refs holds both rules only after the
+# seal, against `02-scenarios.json`, so at this stage the prose is the only
+# instrument.
+
+# A negation of the rule's own words: "not all", "not every", "is not exempt". A
+# "not" elsewhere in the sentence does not turn the rule around.
+_NOT_ALL_EXEMPT = re.compile(
+    r"(?:\bnot\b|\bnever\b|n't\b)\s+(?:\w+\s+){0,2}(?:every|all|each|only|exempt)\b"
+)
+
+
+def method_step(number: int) -> str:
+    """One numbered Method step, whitespace-normalised, paragraphs included.
+
+    The same helper `test_skills_score.py` defines: a step's rule can live in a
+    continuation paragraph, which `blocks(METHOD)` would hand back on its own.
+    """
+    section = section_body(load(SKILL), METHOD)
+    start = section.index(f"\n{number}. **")
+    try:
+        end = section.index(f"\n{number + 1}. **", start)
+    except ValueError:
+        end = len(section)
+    return re.sub(r"\s+", " ", section[start:end])
+
+
+def _sentences(text: str) -> list[str]:
+    """`text` cut after each `.` or `;` that a space follows.
+
+    A file name such as `02-scenarios.json` has no space after its dot, so it is
+    not cut, and neither is a field quoted with a colon, such as `kind: "exempt"`.
+    """
+    return re.split(r"(?<=[.;])\s+", text)
+
+
+def test_propose_counts_rules_for_artifact_scenarios():
+    """A scenario whose capabilities are all artifact-bound is driven by the files
+    the target writes, not by tool calls, so its `hop_depth` counts the rules its
+    output must meet together (`refs.scenario_hop_unit`). The range stays 1 to 5,
+    the schema's.
+
+    Step 8 counted tool calls only. A member that follows it on an artifact
+    scenario writes a depth of 1 for a scenario that combines two rules, and
+    coverage then credits a depth nothing tests: the understatement the step
+    already calls the worse error. A goal counts only the scenarios of its own
+    unit, so the step also says to give such a scenario a goal whose `hop_unit`
+    is `rules`; check-refs reports a scenario whose unit is not its goal's only
+    after the seal.
+
+    The polarity is held. The rule sentence must name artifact-bound
+    capabilities with no negation in front ("not artifact-bound" fails), and must
+    say the depth counts rules ("counts tool calls, not rules" fails). Measured
+    both ways in a RUBRICA_SKILLS_DIR copy: deleting the paragraph, the range
+    sentence or the `hop_unit` sentence, flipping "all artifact-bound" to "not
+    artifact-bound", flipping "counts rules, not tool calls" to "counts tool
+    calls, not rules", or "`hop_unit` is `rules`" to "`hop_unit` is
+    `tool_calls`", turns this red; rewording each ("When every capability a
+    scenario names is artifact-bound, its `hop_depth` is a number of rules")
+    keeps it green.
+    """
+    step = method_step(8)
+    counts_rules = re.compile(
+        r"\bcounts?\s+(?:the\s+)?rules\b|\bnumber of (?:the\s+)?(?:target's\s+)?rules\b"
+        r"|\bin rules\b"
+    )
+    artifact_negated = re.compile(
+        r"\b(?:not|no|none)\s+(?:all\s+|of\s+them\s+)?(?:\w+\s+)?artifact|n't\s+artifact"
+    )
+    assert any(
+        counts_rules.search(s) and "artifact" in s and not artifact_negated.search(s)
+        for s in _sentences(step)
+    ), (
+        "Method step 8 has no sentence saying that the hop depth of a scenario on "
+        "artifact-bound capabilities counts rules"
+    )
+    assert re.search(r"\b1(?:\s*-\s*|\s+to\s+|-to-|\s+and\s+|\s+through\s+)5\b", step), (
+        "Method step 8 does not say that a depth in rules has the same range, 1 to 5"
+    )
+    assert any("`hop_unit`" in s and re.search(r"\brules\b", s) for s in _sentences(step)), (
+        "Method step 8 does not say that such a scenario serves a goal whose `hop_unit` is "
+        "`rules`; a goal counts only the scenarios of its own unit"
+    )
+
+
+def test_propose_keeps_exempt_cells_alone():
+    """A scenario is exempt only when every cell it names is exempt, and check-refs
+    reports one that mixes an exempt cell with one that is not, against the sealed
+    `02-scenarios.json` (`refs._check_scenario_kinds`, rule 2). Step 5 is where a
+    member decides which holes to take, so it is where an exempt cell is told how
+    it is closed: by a scenario whose every cell is exempt.
+
+    Scoped to step 5. One sentence must name `exempt` and every cell (or all the
+    cells, or only exempt cells), with no negation of those words ("not all",
+    "not exempt"). Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the
+    rule sentence, "every cell" flipped to "any cell", "whose every cell is
+    exempt" flipped to "whose cells are not all exempt" or to "whose every cell
+    is not exempt", turns this red; rewording it ("Give it a scenario in which
+    all the cells are exempt", or the rule with ", not with one that mixes
+    kinds" added) keeps it green.
+    """
+    universal = re.compile(
+        r"\bevery cell\b|\ball (?:the |its |of its )?cells\b|\beach cell\b"
+        r"|\bonly exempt cells\b"
+    )
+    assert any(
+        "exempt" in s and universal.search(s) and not _NOT_ALL_EXEMPT.search(s)
+        for s in _sentences(method_step(5))
+    ), (
+        "Method step 5 does not say that an exempt cell is closed by a scenario whose every "
+        "cell is exempt"
+    )

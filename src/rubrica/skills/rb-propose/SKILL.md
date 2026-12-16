@@ -232,6 +232,14 @@ about the three header fields you *do* write.
    repeatedly instead. Take every closable hole in your batch, not only the
    ones that happen to be easiest to reach for first.
 
+   An `exempt` cell is a cell of the denominator too, and it is closed on its
+   own. Its outcome class has `kind: "exempt"`, which only an artifact-bound
+   capability has: an exception in the target's rule applies, so the rule must
+   not be applied. Close it with a scenario whose every cell is exempt.
+   `check-refs` reports a scenario that mixes exempt cells with cells that are
+   not exempt, after the seal and against the sealed `02-scenarios.json`, which
+   no re-dispatch of a member can repair.
+
 6. **For each targeted hole, design a scenario a real actor would actually
    want.** Pick a `goal_id` and an `actor_id` from the world model's frozen
    lists -- never invent either -- and phrase `user_intent` the way that
@@ -349,6 +357,22 @@ about the three header fields you *do* write.
    judgments is one you are entitled to make at proposal time, no matter how
    confident you are that a scenario will turn out to be good, redundant, or
    bad.
+
+   **For a scenario whose capabilities are all artifact-bound, `hop_depth`
+   counts rules, not tool calls.** An artifact-bound capability is one whose
+   `binding.kind` in the world model is `artifact`: the agent drives it by
+   writing files of the target's output types, so there is no tool call to
+   count. The depth is the number of the target's rules that the scenario's
+   output must meet together: 1 for a scenario that checks one rule, 2 or more
+   where the output must meet several rules at once. The range is the same, 1
+   to 5. Give such a scenario a goal whose `hop_unit` is `rules`: a goal counts
+   only the scenarios of its own unit, and a goal with no `hop_unit` counts tool
+   calls, so after the seal `check-refs` reports a scenario whose unit is not
+   its goal's. The rest of this step holds with rules in place of calls. A
+   depth above the rules the scenario needs is flagged `difficulty_overstated`,
+   a depth below them is flagged `difficulty_understated` and ships, and the
+   challenge verdict records the fewest rules the adversary needed as
+   `minimum_rules_found`.
 
 9. **Fill `provenance` completely.** `hole_refs` names every cell or goal
    this scenario targets, in the `cell:<capability_id>/<outcome_class_id>` or
