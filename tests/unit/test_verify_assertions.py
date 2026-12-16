@@ -263,6 +263,13 @@ NEAR_MISSES = [
     ("version 1.2.3 released", "3"),
     # A number followed by a letter is not delimited.
     ("3.0x", "3"),
+    # T-259: a digit from another script is still a digit, so "3.٥" and
+    # "3.５" are one number written oddly, never a 3 and a full stop. T-255's
+    # ASCII-only token read the "." as punctuation and credited 3.
+    ("rate 3.٥ per hour", "3"),
+    ("rate 3.５ per hour", "3"),
+    ("rate ٣3 per hour", "3"),
+    ("job13 failed", "13"),
 ]
 
 EXACT_MATCHES = [
@@ -286,6 +293,13 @@ EXACT_MATCHES = [
     ("jobs 3,4,5", "3"),
     ("count: 3.", "3"),
     ("12,1,300", "1,300"),
+    # T-259: every number token is compared by value, so a match that a
+    # substring search would cut short at a digit still counts. T-255 found
+    # "3.5" inside "3.50", saw the "0" and never compared the whole number.
+    ("price $3.50", "3.5"),
+    ("total 12.50 EUR", "12.5"),
+    ("total 1.00", "1.0"),
+    ("price 2.0", "2.00"),
     # Ids and names keep the plain alphanumeric boundary.
     ("job-42 failed", "42"),
     ("the host is prod0.", "prod0"),
