@@ -27,6 +27,7 @@ services part: the seal reads it only when it exists.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -631,3 +632,33 @@ def nest_reached_by(path: Path, *, depth: int = DEEP_REACHED_BY) -> None:
     assert '"select": {}' in text, "fixture-cannot-reach: the task has no empty selector"
     by = '{"reached_by": {"from": ' * depth + "{}" + ', "via": ["needs"]}}' * depth
     path.write_text(text.replace('"select": {}', f'"select": {by}', 1), encoding="utf-8")
+
+
+def reference_b_below_1(run: RunPaths, sid: str = "scn-plan") -> None:
+    """Move scn-plan's one south build in reference_b to north, so r-south fails there.
+
+    reference_b then scores below 1.0. Every finding of the gate blames
+    reference_b.json, since each probe is built from reference_a or from no
+    reference.
+    """
+    path = run.reference_b(sid)
+    graph = read_json(path)
+    [south] = [r for r in graph["records"] if r["fields"].get("area") == "south"]
+    south["fields"]["area"] = "north"
+    write_json(path, graph)
+
+
+def edit_pack_copy(run: RunPaths, name: str, old: str, new: str) -> None:
+    """Replace `old` with `new` in the run's pack copy of `name`, and record its new sha256.
+
+    The manifest then records the edited file, so the pack stays usable. A test
+    that wants a pack with other code uses this. A test that wants a pack
+    changed after intake edits 00-pack/ alone.
+    """
+    path = run.pack_dir / name
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, f"fixture-cannot-reach: {old!r} is not once in {name}"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    manifest = read_json(run.manifest)
+    manifest["pack"]["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    write_json(run.manifest, manifest)

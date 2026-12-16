@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import inspect
 import json
 import math
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
 
+from rubrica.cli import main
 from rubrica.errors import UsageError
 from rubrica.pack import (
     PACK_FILES,
@@ -28,7 +31,7 @@ from rubrica.pack import (
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_artifact
 from tests.artifact_graphs import TARGET, TOY_PACK, copy_toy_pack, graph, item, rec
-from tests.toy_artifact import nest_deeply
+from tests.toy_artifact import build_toy_artifact_run, edit_pack_copy, nest_deeply
 
 SEED = {
     "schema_version": "0.1",
@@ -474,3 +477,93 @@ def test_two_packs_load_side_by_side(tmp_path):
     for pack, root in ((pack_a, a), (pack_b, b)):
         module = inspect.getmodule(pack.render)
         assert Path(module.__file__).resolve() == (root / "render_output.py").resolve()
+
+
+# --- a pack that imports yaml ---------------------------------------------------
+# PyYAML is the `packs` extra, not a dependency. A pack module that imports yaml
+# where it is not installed is a PackError that names the extra, so the reader
+# learns what to install. Blocking the module in sys.modules makes `import yaml`
+# raise ModuleNotFoundError, as it does where PyYAML is not installed.
+
+PACKS_EXTRA = "install the packs extra: pip install 'rubrica[packs]'"
+_FUTURE = "from __future__ import annotations\n"
+
+
+def _imports(module):
+    """(old, new) for an edit that makes the toy parse_output.py import `module` at its top."""
+    return _FUTURE, f"{_FUTURE}\nimport {module}  # noqa: F401\n"
+
+
+def _yaml_pack(root):
+    """-> a copy of the toy pack at `root` whose parse_output.py imports yaml."""
+    root = copy_toy_pack(root)
+    path = root / "parse_output.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count(_FUTURE) == 1, "fixture-cannot-reach: no __future__ import to follow"
+    path.write_text(text.replace(*_imports("yaml")), encoding="utf-8")
+    return root
+
+
+def test_a_missing_yaml_names_the_packs_extra(tmp_path, monkeypatch):
+    root = _yaml_pack(tmp_path / "pack")
+    # The other direction first: with yaml importable, the same pack loads.
+    assert callable(load_pack(root).parse)
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    with pytest.raises(PackError) as raised:
+        load_pack(root)
+    message = str(raised.value)
+    assert message.startswith(
+        f"{root / 'parse_output.py'}: importing it raised ModuleNotFoundError"
+    )
+    assert message.endswith(PACKS_EXTRA)
+    assert "rubrica[packs]" in message
+
+
+def test_another_missing_module_does_not_name_the_packs_extra(tmp_path):
+    """The extra holds yaml alone, so it is named for yaml alone."""
+    root = copy_toy_pack(tmp_path / "pack")
+    path = root / "parse_output.py"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(*_imports("rubrica_no_such_module")),
+        encoding="utf-8",
+    )
+    with pytest.raises(PackError, match="ModuleNotFoundError") as raised:
+        load_pack(root)
+    assert "rubrica[packs]" not in str(raised.value)
+
+
+@pytest.mark.parametrize("mode", ["task-dir", "run"])
+def test_a_missing_yaml_is_2_naming_the_extra_in_both_cli_modes(
+    tmp_path, capsys, monkeypatch, mode
+):
+    """Exit 2, not a finding: no run artifact is at fault, and no re-dispatch installs a library."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    if mode == "task-dir":
+        root = _yaml_pack(tmp_path / "pack")
+        out = tmp_path / "verdict.json"
+        task_dir = run.instance_dir("scn-plan")
+        argv = ["--pack", str(root), "--task-dir", str(task_dir), "--out", str(out)]
+    else:
+        edit_pack_copy(run, "parse_output.py", *_imports("yaml"))
+        argv = ["--run", str(run.root)]
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    code = main(["calibrate", *argv])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert PACKS_EXTRA in captured.err
+    assert not run.calibration_dir.exists()
+    if mode == "task-dir":
+        assert not out.exists()
+
+
+def test_load_pack_records_the_sha256_of_each_file_it_read(tmp_path):
+    """The bytes hashed are the bytes parsed or run, so a verdict can say which pack ran."""
+    root = copy_toy_pack(tmp_path / "pack")
+    files = sorted(p for p in root.iterdir() if p.is_file())
+    assert [p.name for p in files] == sorted([*PACK_FILES, "render_echo.py", "render_input.py"])
+    assert load_pack(root).digests == {
+        p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files
+    }
+    (root / "render_echo.py").unlink()
+    assert "render_echo.py" not in load_pack(root).digests

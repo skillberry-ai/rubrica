@@ -2951,11 +2951,13 @@ today would make every tool run's `validate` ask for a file it should not have.
 
 ### `calibrate` is not yet a stage, so gate 3 does not show it and `check-refs` does not require it
 
-`rubrica calibrate` works on a task directory that its caller names. It is not
-in `paths.STAGES`, and its `calibration` verdict is in no
-`validate.STAGE_ARTIFACTS` row. So `gate-brief --gate 3` shows no calibration
-result, and `check-refs` does not check that each instance has a verdict. No
-skill invokes the command, and `rb-orchestrate` does not run it.
+`rubrica calibrate` works on a task directory that its caller names, and with
+`--run` on every active artifact instance of a run, where it writes
+`05-calibration/<scenario-id>.json`. It is not in `paths.STAGES`, and its
+`calibration` verdict is in no `validate.STAGE_ARTIFACTS` row. So
+`gate-brief --gate 3` shows no calibration result, and `check-refs` does not
+check that each instance has a verdict. No skill invokes the command, and
+`rb-orchestrate` does not run it.
 
 A run can hold artifact tasks now. `intake --pack` copies a pack into the run
 as `00-pack/`, and an artifact instance holds the files `calibrate` reads,
@@ -2964,11 +2966,13 @@ artifact instance: its files, its seed, its task and every literal in it. But
 it neither runs `calibrate` nor asks for a verdict, so an instance can pass
 `check-refs` and fail the gate. The entry "A literal that the seed holds only
 inside a longer text cannot be grounded" gives a measured case. A person can
-run the gate on an instance by hand, with the run's `00-pack/` as `--pack` and
-the instance directory as `--task-dir`. Measured on the toy artifact run: both
-instances passed, each verdict was written into its instance directory as
+run the gate on every instance with `rubrica calibrate --run`, or on one by
+hand, with the run's `00-pack/` as `--pack` and the instance directory as
+`--task-dir`. Measured on the toy artifact run, by hand: both instances
+passed, each verdict was written into its instance directory as
 `calibration.json`, and `check-refs` still exited 0, since it does not read the
-file.
+file. With `--run`, both verdicts went to `05-calibration/`, and `check-refs`
+still exited 0 (measured).
 
 This matters because nothing makes the gate run. An artifact task passes the
 gate only if a person ran `calibrate` on it and read the exit code. A verdict
@@ -2978,7 +2982,9 @@ directories and before it reads the pack or a task file, so a run that stops
 at any of those leaves none. A run refused for the flags themselves (a blank
 flag, any argparse error, or a refused `--out`) stops before the removal and
 keeps an older verdict. And the files can change after a run writes its
-verdict: nothing ties a verdict to the files it read.
+verdict. A `--task-dir` verdict records nothing about the files it read. A
+`--run` verdict records the sha256 of each in `inputs`, but nothing compares
+them with the files on disk yet.
 
 It is parked because no stage writes an artifact task yet. `rb-instantiate`
 writes tool instances only, so every artifact instance in a run today was
@@ -3487,11 +3493,12 @@ against `args.run`, falling back to `args.task_dir` and then to `args.a`.
 run **b** surfaces as a malformed artifact in run **a** — which an orchestrator
 would attempt to repair.
 
-**Its advice does not fit `calibrate`.** `calibrate` has no run, so its finding
-names the task directory. The message still says that an artifact in this run
-is malformed, and it still says to run `rubrica validate --stage <stage>`. No
-run holds the task files, so there is nothing for that command to check. For
-`calibrate`, the traceback on stderr is the only useful lead.
+**Its advice does not fit `calibrate --task-dir`.** That mode has no run, so
+its finding names the task directory. The message still says that an artifact
+in this run is malformed, and it still says to run `rubrica validate --stage
+<stage>`. No run holds the task files, so there is nothing for that command to
+check. For `calibrate --task-dir`, the traceback on stderr is the only useful
+lead. `calibrate --run` names its run, as every run command does.
 
 Parked because the finding line is present and parseable in every case, which
 is strictly better than the empty exit 1 it replaced, and because nothing

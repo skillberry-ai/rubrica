@@ -22,9 +22,10 @@ task, and two record graphs as its references. Those are the kinds
 `artifact-task` and `reference`, whose entries follow `expected`.
 
 Two entries follow theirs. The target pack is the code that writes and reads
-those documents for one target. `calibration` is the verdict `rubrica
-calibrate` writes for one artifact task. No stage writes either of them yet,
-though `intake` copies a pack into a run.
+those documents for one target. No stage writes it, though `intake` copies a
+pack into a run. `calibration` is the verdict `rubrica calibrate` writes for
+one artifact task. In a run, `rubrica calibrate --run` writes one per artifact
+instance, under `05-calibration/`.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -1105,8 +1106,9 @@ an `outcome_class_id` — the coverage cell this scenario is meant to close);
 last is for an artifact scenario whose instance still fails
 [calibration](#calibration) after its one repair). `id` must be unique across
 the document, compared ignoring
-case: each id becomes an `04-instances/` folder, a `05-verdicts/` file and a suite
-task folder, and on a case-insensitive filesystem `sc-001` and `SC-001` are the
+case: each id becomes an `04-instances/` folder, a `05-verdicts/` file, a
+`05-calibration/` file for an artifact scenario, and a suite task folder, and on a
+case-insensitive filesystem `sc-001` and `SC-001` are the
 same one. `propose-seal` refuses such a pair across parts, and `check-refs` reports
 it against this document, worded to say the ids differ only in case.
 
@@ -1180,7 +1182,8 @@ percentages this round reports are meaningless).
 - **Written by:** `instantiate`, run as `rb-instantiate` (fan-out, one per
   active scenario)
 - **Read by:** `rb-challenge`, `emit` (code); `check-refs` (seed conformance,
-  invariant evaluation, the reachability gate)
+  invariant evaluation, the reachability gate); `rubrica calibrate --run` (an
+  artifact scenario's seed)
 - **Path:** `04-instances/<scenario_id>/seed.json`
 
 The concrete world one scenario's test runs against, distractors included.
@@ -1258,7 +1261,7 @@ reports an `expected.json` in an artifact scenario's instance, and `validate
 - **Schema:** `src/rubrica/schema/artifact-task-0.1.json`
 - **Written by:** no stage yet. It is in `validate.ARTIFACT_SCHEMAS` and in no
   `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
-- **Read by:** `check-refs`
+- **Read by:** `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/task.json`
 
 An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
@@ -1299,7 +1302,7 @@ checks to walk, such as a `reached_by` 1,200 deep, is one finding on it
 - **Schema:** `src/rubrica/schema/record-graph-0.1.json`
 - **Written by:** no stage yet. Like `artifact-task`, it is in no
   `validate.STAGE_ARTIFACTS` entry.
-- **Read by:** `check-refs`
+- **Read by:** `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
 A reference plan for an artifact scenario's task: a
@@ -1508,6 +1511,7 @@ NaN equals nothing, itself included, and would be scored wrongly.
 ## The target pack
 
 - **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`;
+  `rubrica calibrate --run`, which loads the run's copy the same way;
   `intake --pack DIR`, through `pack.read_pack_target`
 - **Written by:** a person. No stage writes it.
 - **Path:** anywhere outside a run; a run's copy is `00-pack/`
@@ -1686,15 +1690,20 @@ caller's rights. Each module is imported under a name unique to its file's
 path, and nothing is added to `sys.path`. So two packs never share a module,
 and a pack's modules cannot import each other. A module's own imports come
 from the environment that runs `calibrate`: a parser that imports a YAML
-library needs it installed there.
+library needs it installed there. PyYAML is rubrica's `packs` extra
+(`pip install 'rubrica[packs]'`). A module that imports `yaml` where it is not
+installed is a `PackError`, and the message says to install that extra.
 
 ## `calibration`
 
 - **Schema:** `src/rubrica/schema/calibration-0.1.json`
-- **Written by:** `rubrica calibrate` (code). No stage writes it yet.
+- **Written by:** `rubrica calibrate` (code). `--run` mode writes one per
+  active artifact instance of a run. `--task-dir` mode writes one for the task
+  directory it names. `calibrate` is not in `paths.STAGES` yet.
 - **Read by:** no stage and no command yet.
-- **Path:** `<task-dir>/calibration.json` by default, or the file `--out`
-  names. A task directory is not part of a run yet.
+- **Path:** in a run, `05-calibration/<scenario-id>.json`
+  (`RunPaths.calibration`). In `--task-dir` mode, `<task-dir>/calibration.json`
+  by default, or the file `--out` names.
 
 The verdict of the mechanical gate on one artifact task. The gate scores the
 task's two reference plans and a set of probes with the artifact verifier,
@@ -1703,7 +1712,8 @@ and it holds each score to a fixed threshold. Its keys:
 - `schema_version`: `"0.1"`.
 - `task_id`: the task's `task_id`. It is null only when the task has no
   non-empty string id, which the verifier refuses.
-- `outcome_class`: `success`, `underspecified` or `exempt`, from
+- `outcome_class`: `success`, `underspecified` or `exempt`. In a run it comes
+  from the scenario's cells (see below). In `--task-dir` mode it comes from
   `--outcome-class`.
 - `thresholds`: the limits below, as numbers.
 - `probes`: one entry per probe, in a fixed order: `reference_a`,
@@ -1719,8 +1729,8 @@ and it holds each score to a fixed threshold. Its keys:
 - `ok`: true exactly when the gate has no findings.
 
 Three more keys are optional. A verdict in a run, at
-`05-calibration/<scenario-id>.json`, has all three. A verdict that
-`--task-dir` mode writes has none of them.
+`05-calibration/<scenario-id>.json`, has all three: `--run` mode always writes
+them. A verdict that `--task-dir` mode writes has none of them.
 
 - `scenario_id`: the scenario whose instance the verdict checks. The verdict's
   file name is this id.
@@ -1730,8 +1740,9 @@ Three more keys are optional. A verdict in a run, at
   `04-instances/<scenario-id>/` (`task.json`, `seed.json`, `reference_a.json`
   and `reference_b.json`), and every file that the manifest's `pack.files`
   lists, in `00-pack/`. Each file is read once, and the bytes that are hashed
-  are the bytes that were parsed. So the hashes show whether the files on disk
-  are still the ones the verdict is about.
+  are the bytes that were parsed. A pack file's hash is of the bytes that
+  `load_pack` parsed or ran (`Pack.digests`). So the hashes show whether the
+  files on disk are still the ones the verdict is about.
 - `findings`: the gate's findings, in its order. Each has `file`, the instance
   file that a repair would change (one of the four above), and `message`, what
   is wrong. It is empty exactly when `ok` is true.
@@ -1750,8 +1761,9 @@ refuses. `mute`, `fabricate` and each `wrong_<id>` are built from
 not scored on their own either. The task fails in each case.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and in no `validate.STAGE_ARTIFACTS`
-entry,** because no stage writes it yet. So `validate_artifact(path,
-"calibration")` can check a verdict, and no `validate --stage X` looks for one.
+entry,** because `calibrate` is not a stage in `paths.STAGES` yet. So
+`validate_artifact(path, "calibration")` can check a verdict, and no
+`validate --stage X` looks for one.
 
 The probes and their thresholds:
 

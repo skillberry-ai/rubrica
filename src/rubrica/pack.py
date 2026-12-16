@@ -25,7 +25,11 @@ module and a pack's modules cannot import each other.
 
 Every refusal is a PackError naming the file at fault. It is a UsageError, so
 the CLI exits 2: a pack that does not load is not a defect of the task being
-calibrated, and re-running the task cannot repair it.
+calibrated, and re-running the task cannot repair it. A module that cannot
+import yaml also names the `packs` extra, which installs PyYAML.
+
+load_pack records the sha256 of each file it read (Pack.digests). The bytes it
+hashes are the bytes it parsed or ran, so a verdict can record which pack ran.
 """
 
 from __future__ import annotations
@@ -67,6 +71,12 @@ ROLES = ("output", "input")
 OUTPUT_KEYS = ("required_fields", "enums", "vocabulary_fields", "list_fields", "values")
 RECORD_KEYS = ("required", "optional")
 
+# The module that the `packs` extra installs, and what a PackError says when a
+# pack module cannot import it. PyYAML is an extra and not a dependency, because
+# rubrica's own code never imports it (pyproject.toml says why).
+PACKS_EXTRA_MODULE = "yaml"
+PACKS_EXTRA = "install the packs extra: pip install 'rubrica[packs]'"
+
 
 class PackError(UsageError):
     """A target pack that cannot be loaded or used. The message names the file at fault.
@@ -87,6 +97,10 @@ class Pack:
     echo: Callable[[dict], dict] | None
     render_input: Callable[[dict], dict[str, str]] | None
     single_valued_edges: frozenset[str]
+    # The sha256 hex of each file load_pack read, by its name: target.json and
+    # each module it imported. The bytes hashed are the bytes that were parsed or
+    # run, so the pack that ran is the pack these name.
+    digests: dict[str, str]
 
 
 def read_pack_target(root: Path) -> dict:
@@ -97,22 +111,31 @@ def read_pack_target(root: Path) -> dict:
     the verifier's target_problems, the single_valued_edges check and
     target_extension_problems. It imports no module of the pack.
     """
-    root = Path(root)
+    return _target_and_bytes(Path(root))[0]
+
+
+def _target_and_bytes(root: Path) -> tuple[dict, bytes]:
+    """-> read_pack_target's target, and the bytes of target.json that it was parsed from."""
     _list_pack(root)
-    return _read_target(root / "target.json")
+    path = root / "target.json"
+    data = _read_regular(path)
+    return _parse_target(path, data), data
 
 
 def load_pack(root: Path) -> Pack:
     """-> the pack at `root`, or a PackError naming the file that stopped it."""
     root = Path(root)
-    target = read_pack_target(root)
+    target, data = _target_and_bytes(root)
+    digests = {"target.json": _sha256(data)}
     # Listed again, for the optional modules: read_pack_target returns only the
     # target, since that is all a caller that imports nothing needs.
     present = _list_pack(root)
     found = {}
     for name, functions in FUNCTIONS.items():
         if name in present:
-            module = _import(root / name)
+            source = _read_regular(root / name)
+            module = _import(root / name, source)
+            digests[name] = _sha256(source)
             found.update({fn: _function(module, root / name, fn) for fn in functions})
     return Pack(
         root=root,
@@ -123,7 +146,12 @@ def load_pack(root: Path) -> Pack:
         echo=found.get("echo"),
         render_input=found.get("render_input"),
         single_valued_edges=frozenset(target.get("single_valued_edges", [])),
+        digests=digests,
     )
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _list_pack(root: Path) -> set[str]:
@@ -144,7 +172,7 @@ def _list_pack(root: Path) -> set[str]:
 def _read_regular(path: Path) -> bytes:
     """-> the bytes of the pack file `path`, read without ever blocking on the open or the read.
 
-    The approach of cli._read_task_file: open with O_NONBLOCK, then fstat what
+    The approach of calibrate._read_task_file: open with O_NONBLOCK, then fstat what
     was opened, so a FIFO swapped in after the directory was listed still
     cannot block. A file that is not a regular file (a FIFO, a directory, a
     device) is a PackError, before any of it is read. Measured before this
@@ -179,8 +207,11 @@ def read_pack_file(path: Path) -> bytes:
     return _read_regular(Path(path))
 
 
-def _read_target(path: Path) -> dict:
-    """-> target.json, held to target_problems, single_valued_edges and the pack's own keys.
+def _parse_target(path: Path, data: bytes) -> dict:
+    """-> the target in `data`, the bytes of target.json at `path`, held to target_problems.
+
+    target_problems holds it to the verifier, single_valued_edges and the
+    pack's own keys.
 
     A target.json nested too deeply is a PackError too, whether json.loads
     cannot read it or the checks cannot walk it. Measured on Python 3.13
@@ -192,7 +223,6 @@ def _read_target(path: Path) -> dict:
     here, around json.loads. The second is the one too_deep problem that
     target_problems gives, since it never raises.
     """
-    data = _read_regular(path)
     try:
         target = json.loads(data.decode("utf-8"))
     except UnicodeDecodeError as exc:
@@ -400,8 +430,10 @@ def allowed_values(target: dict, rtype: str, field: str) -> list:
     return [*spec.get("enums", {}).get(field, []), *spec.get("values", {}).get(field, [])]
 
 
-def _import(path: Path) -> ModuleType:
-    """-> the module at `path`, imported under a name no other file's module can take.
+def _import(path: Path, source: bytes) -> ModuleType:
+    """-> the module at `path`, run from `source`, imported under a name no other module can take.
+
+    `source` is the file's bytes, as load_pack read them with _read_regular.
 
     The name is registered in sys.modules, as importlib's own recipe for a
     source file does, so tools that look a function's module up by name
@@ -423,6 +455,13 @@ def _import(path: Path) -> ModuleType:
     calibrate does. Measured before: a module that printed a line as it was
     imported put the line on stdout, before the verdict path.
 
+    A module that cannot import yaml is refused with the same PackError, and
+    the message adds PACKS_EXTRA, so the reader learns what to install. That
+    is a ModuleNotFoundError whose name is "yaml", met while the module runs.
+    It is exit 2 and not a finding, since no task file is at fault and no
+    re-dispatch installs a library. Any other missing module gets no advice:
+    the extra does not hold it.
+
     The code run is compiled from the bytes _read_regular returned, not
     loaded by spec.loader, which would open the file again with a blocking
     read. So no bytecode cache is read or written either: the module is
@@ -432,7 +471,6 @@ def _import(path: Path) -> ModuleType:
     Measured on Python 3.13: an attribute chain 100,000 long made compile
     raise RecursionError, and `rubrica calibrate` exited 2 naming the module.
     """
-    source = _read_regular(path)
     digest = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
     name = f"rubrica_pack_{digest}_{path.stem}"
     spec = importlib.util.spec_from_file_location(name, path)
@@ -450,7 +488,10 @@ def _import(path: Path) -> ModuleType:
         raise
     except BaseException as exc:
         sys.modules.pop(name, None)
-        raise PackError(f"{path}: importing it raised {type(exc).__name__}: {exc}") from exc
+        message = f"{path}: importing it raised {type(exc).__name__}: {exc}"
+        if isinstance(exc, ModuleNotFoundError) and exc.name == PACKS_EXTRA_MODULE:
+            message += f"; {PACKS_EXTRA}"
+        raise PackError(message) from exc
     return module
 
 

@@ -33,6 +33,10 @@ that a correct pack can show for some task is a finding, and a kind that no
 correct pack shows for any task is a PackError, exit 2, as a pack that does
 not load is. docs/reference/artifacts.md, under "The target pack", lists the
 kinds.
+
+read_task reads the four task files of one directory, for both modes of
+`rubrica calibrate`: a task directory a caller names (--task-dir), and each
+artifact instance of a run (--run, calibrate_stage.py).
 """
 
 from __future__ import annotations
@@ -40,14 +44,25 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import hashlib
+import json
+import os
+import stat
 import sys
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
+
+from referencing.exceptions import Unresolvable
 
 from rubrica import probes
+from rubrica.artifacts import ArtifactError
+from rubrica.errors import UsageError
+from rubrica.findings import Finding as FileFinding
 from rubrica.pack import FUNCTIONS, Pack, PackError
 from rubrica.suite import verify_artifacts as va
+from rubrica.validate import _pointer, _validator_for, schema_dir
 
 THRESHOLDS = {"reference": 1.0, "empty": 0.25, "mute": 0.50, "echo": 0.35, "fabricate": 0.35}
 TOLERANCE = 1e-9
@@ -714,3 +729,154 @@ def _task_id(task: object) -> str | None:
     """-> the task's id, or None when it has no non-empty string id (the verifier refuses it)."""
     tid = task.get("task_id") if isinstance(task, dict) else None
     return tid if isinstance(tid, str) and tid else None
+
+
+# -- reading a task directory -------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class TaskFiles:
+    """What read_task read from one task directory.
+
+    `docs` holds each of TASK_FILES that is a JSON object, by name. `digests`
+    holds the lowercase sha256 hex of each file that parsed as JSON, by name,
+    so the bytes hashed are the bytes that were parsed. `problems` holds a
+    finding for each file that cannot be used. The gate runs only when it is
+    empty.
+    """
+
+    docs: dict[str, dict]
+    digests: dict[str, str]
+    problems: list[FileFinding]
+
+
+def read_task(task_dir: Path) -> TaskFiles:
+    """-> each of TASK_FILES read once from `task_dir`, and a finding for each one unusable.
+
+    A file that is missing, does not parse as JSON, or is not an object is a
+    finding against that file, and so is a seed.json that fails the seed
+    schema. A model writes these files in a run, so a re-dispatch can repair
+    each of them: a 1. Every file is read before any finding is returned, so
+    one repair can fix them all.
+
+    A file that exists and cannot be read raises its OSError out of
+    _read_task_file, which cli.main() maps to 2: no prompt fixes a file
+    permission. So is a path that exists and is not a regular file, for the
+    reason _read_task_file gives.
+
+    The seed is checked against its schema as the document already read, not
+    by validate_artifact, which would open the file a second time with a
+    blocking read: if the path were swapped for a FIFO in between, that read
+    would never return, and the schema would pass a document the gate never saw.
+    """
+    docs: dict[str, dict] = {}
+    digests: dict[str, str] = {}
+    problems: list[FileFinding] = []
+    for name in TASK_FILES:
+        path = task_dir / name
+        try:
+            doc, data = _read_task_file(path)
+        except ArtifactError as exc:
+            problems.append(FileFinding(path, "calibrate", "", str(exc)))
+            continue
+        digests[name] = hashlib.sha256(data).hexdigest()
+        if not isinstance(doc, dict):
+            kind = _JSON_TYPES.get(type(doc), type(doc).__name__)
+            problems.append(
+                FileFinding(path, "calibrate", "", f"{name} is a JSON {kind}, not an object")
+            )
+            continue
+        docs[name] = doc
+    if SEED in docs:
+        problems += _seed_problems(task_dir / SEED, docs[SEED])
+    return TaskFiles(docs=docs, digests=digests, problems=problems)
+
+
+def _read_task_file(path: Path) -> tuple[object, bytes]:
+    """-> the JSON document in `path`, and the bytes it was parsed from.
+
+    It never blocks on the open or the read. The pattern of survey.py's
+    .gitignore read: open with O_NONBLOCK, then fstat what was opened, so a
+    FIFO swapped in after any earlier look still cannot block. A blocking open
+    of a FIFO that no process writes to never returns, and a link to /dev/null
+    reads as an empty file, which was a malformed-JSON finding, exit 1, for a
+    file no re-dispatch can repair. A path that exists and is not a regular
+    file (a FIFO, a directory, a device) is therefore a UsageError, exit 2.
+    fstat runs on the bare descriptor, before os.fdopen, because os.fdopen
+    refuses a directory with its own IsADirectoryError, which does not say
+    what was wrong.
+
+    The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
+    malformed file reads the same here as anywhere else. A file nested too
+    deeply for json.loads is malformed JSON here too. The one difference is
+    where a JSON error is placed in a file that holds a CR. read_json decodes
+    with newline translation, and this decodes the bytes as they are.
+    Measured: for CRLF line ends the line and column agree, and the character
+    offset here counts each CR, so it is the true offset in the file, while
+    read_json's is lower. For lone CR line ends the offset agrees, and the line
+    and column here count only LF as a line end.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError as exc:
+        raise ArtifactError(f"missing artifact: {path}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UsageError(f"{path} is not a regular file, so it is not read")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read()
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArtifactError(f"not UTF-8 text: {path}: {exc}") from exc
+    try:
+        return json.loads(text), data
+    except (json.JSONDecodeError, RecursionError) as exc:
+        # RecursionError alongside JSONDecodeError, as in intake._json_or_none:
+        # CPython's json decoder raises it, not JSONDecodeError, for a file nested
+        # past its limit. Measured before this catch: a task file nested 100,000
+        # deep reached the catch-all, an [internal] line naming the task directory.
+        raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
+
+
+def _seed_problems(path: Path, seed: dict) -> list[FileFinding]:
+    """-> a schema finding against `path` for each way `seed` fails the seed schema.
+
+    validate_artifact's checks, run on the document in hand. A `$ref` the
+    schemas cannot resolve is an ArtifactError naming the schema directory, as
+    there, so a broken schema set is a 2 and not a finding against the seed.
+    So is a schema nested too deeply to read.
+    """
+    root = schema_dir()
+    try:
+        validator = _validator_for("seed", root)
+    except RecursionError as exc:
+        # The validator reads every schema in `root` with read_json, which catches
+        # only JSONDecodeError, and CPython's json decoder raises RecursionError for
+        # a file nested past its limit. Measured before this catch: a seed schema
+        # nested 100,000 deep was an [internal] line, exit 1, where a broken schema
+        # set is a 2.
+        raise ArtifactError(f"a schema in {root} is nested too deeply to read: {exc}") from exc
+    try:
+        return [
+            FileFinding(path, "schema", _pointer(error.absolute_path), error.message)
+            for error in validator.iter_errors(seed)
+        ]
+    except Unresolvable as exc:
+        raise ArtifactError(
+            f"unresolvable schema reference while validating 'seed' against the schemas "
+            f"in {root}: {exc}"
+        ) from exc
+
+
+# The JSON name of each type json.loads returns, for the finding on a file that is not an object.
+_JSON_TYPES = {
+    list: "array",
+    str: "string",
+    int: "number",
+    float: "number",
+    bool: "boolean",
+    type(None): "null",
+}
