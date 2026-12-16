@@ -892,13 +892,15 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     nothing in front of the verb takes the rule back (_WAIVED).
 
     - the first paragraph of the artifact Method that names `reference_a.json`
-      says, in the clause that names the references, that they wait: "stay
-      closed until", "remain unopened until", "wait until", "are not opened
-      until", "are opened only after" or "are read last". "need not stay
-      closed", "do not have to stay closed", "stay open until", "are opened
-      before", "are read, not opened, before", or "are open from the start,
-      and the verdict waits until" turns this red. A clarifying sentence
-      added, or a "not" in another sentence, keeps it green;
+      says, in the clause that names the references, that they wait for the
+      third step: "stay closed until", "remain unopened until", "wait until"
+      or "are not opened until" the third step, "are opened only after the
+      second step", or "are read last". "need not stay closed", "do not have
+      to stay closed", "stay open until", "stay closed until the first
+      step", "are opened before", "are read, not opened, before", "are open
+      from the start, and the verdict waits until", or ", or are read at
+      once" added turns this red. A clarifying sentence added, or a "not" in
+      another sentence, keeps it green;
     - the paragraph that tells the adversary to open the references comes after
       the one that tells it to answer questions 1 and 2. The two paragraphs
       swapped, the opening paragraph deleted, or "read" flipped to "never read"
@@ -911,9 +913,10 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
       after" turned to "before", "Open" flipped to "Never open", "questions 1
       and 2" cut to "question 1", "once" used as an adverb ("Read them once
       before you answer"), another event in between ("after you read the
-      seed, before you answer", "right after you start"), or a waiver in
-      front ("You do not have to keep them closed until", "There is no need
-      to wait until", "It is not true that") turns this red.
+      seed, before you answer", "right after you start"), a waiver in front
+      ("You do not have to keep them closed until", "There is no need to wait
+      until", "It is not true that"), or ", or open them at once" added turns
+      this red.
 
     "Now read" reworded to "Now open", "never before" or "never read them one
     moment earlier" added, or a clarifying sentence added, keeps it green.
@@ -923,9 +926,28 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     named = rf"{ref}|{re.escape(f'`{REFERENCE_B}`')}"
     first = next((p for p in paras if re.search(ref, p)), None)
     assert first is not None, f"the artifact Method never names {REFERENCE_A}"
-    # A word that keeps the references shut, and a word that opens them.
+    # A word that keeps the references shut, a word that opens them, and what
+    # the verb is done to.
     shut = r"(?:closed|shut|unopened|unread|sealed|wait|waits)\b"
     opened = r"(?:open|opens|opened|read|reads)\b"
+    them = r"(?:them|both|the\s+references)\s+"
+    # Opening them early, said in the same sentence as the rule, takes it back:
+    # "..., or open them at once". A "not" in front of the verb keeps the rule.
+    early = re.compile(
+        rf"\b{opened}\s+(?:{them})?(?:at\s+once|now|first|right\s+away|straight\s+away"
+        r"|immediately|from\s+the\s+start|early|earlier)\b",
+        re.I,
+    )
+
+    def opens_early(sentence: str) -> bool:
+        return any(
+            not re.search(rf"{_NOT}\s+(?:{_GAP}){{0,2}}$", sentence[: m.start()], re.I)
+            for m in early.finditer(sentence)
+        )
+
+    # The Method waits for its third step, where question 3 is asked.
+    third = r"(?:the\s+third\s+step|step\s+3|question\s+3)\b"
+    second = r"(?:the\s+second\s+step|step\s+2|questions\s+1\s+and\s+2)\b"
 
     def waits(clause: str) -> bool:
         """A wait form, with nothing in front of it that takes it back.
@@ -934,13 +956,14 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
         A shut word may not follow an opening word either: "are open from the
         start and the verdict waits until" is about the verdict.
         """
-        for m in re.finditer(rf"\b{shut}\s+until\b", clause, re.I):
+        for m in re.finditer(rf"\b{shut}\s+until\s+{third}", clause, re.I):
             before = clause[: m.start()]
             if not _WAIVED.search(before) and not re.search(rf"\b{opened}", before, re.I):
                 return True
         for form in (
-            rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}\s+(?:until|before)\b",
-            rf"\b{opened}\s+(?:{_GAP}){{0,1}}(?:only\s+(?:then|after|once)|last)\b",
+            rf"{_NOT}\s+(?:{_GAP}){{0,2}}{opened}\s+(?:until|before)\s+{third}",
+            rf"\b{opened}\s+(?:{_GAP}){{0,1}}"
+            rf"(?:only\s+(?:after|once)\s+{second}|only\s+then\b|last\b)",
         ):
             if any(
                 not _WAIVED.search(clause[: m.start()]) for m in re.finditer(form, clause, re.I)
@@ -951,6 +974,7 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     clauses = [
         clause
         for sentence in _sentences(first)
+        if not opens_early(sentence)
         for clause in sentence.split(",")
         if re.search(named, clause)
     ]
@@ -985,7 +1009,6 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
         rf"(?:(?:you\s+have|you've)\s+answered|you\s+answer)\s+{q12}"
         rf"|{q12}\s+(?:are|have\s+been)\s+answered\b"
     )
-    them = r"(?:them|both|the\s+references)\s+"
     open_after = rf"\b{opened}\s+{them}(?:only\s+)?(?:after|once|when)\s+(?:{answered})"
     shut_until = rf"\b{shut}\s+until\s+(?:{answered})"
     not_open_until = (
@@ -993,6 +1016,8 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     )
 
     def says_wait(sentence: str) -> bool:
+        if opens_early(sentence):
+            return False
         for form in (open_after, shut_until, not_open_until):
             for m in re.finditer(form, sentence, re.I):
                 before = sentence[: m.start()]
