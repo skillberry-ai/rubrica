@@ -1793,7 +1793,9 @@ class Console:
         lines on a verdict calibrate could not write (its instance could not be
         read, pipeline.unwritten_calibrations) do not fail this gate. check-refs
         reports that verdict too, beside the lines on the instance's own files, so
-        a repair gets both.
+        a repair gets both. That holds only once 05-calibration/ exists, so with
+        none (calibrate could read no instance) no line is left: validate's are
+        then the only report, and they fail the step.
         """
         rid = ["--run", str(run.root)]
         out = self._gate(job, ["calibrate", *rid], "calibrate", go_on=True)

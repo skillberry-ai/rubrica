@@ -416,6 +416,18 @@ def test_only_an_active_artifact_instance_has_an_unwritten_verdict(tmp_path, ver
     assert pipeline.unwritten_calibrations(failing) == frozenset()
 
 
+def test_no_verdict_is_unwritten_while_there_is_no_calibration_directory(tmp_path):
+    """check-refs reports a verdict only once 05-calibration/ exists. A calibrate
+    that could read no instance writes no verdict and no directory, so no verdict
+    counts as unwritten then: validate's lines on them are the only report."""
+    run = build_toy_artifact_run(tmp_path, upto="challenge")
+    for sid in ("scn-plan", "scn-quiet"):
+        run.reference_b(sid).unlink()
+    assert calibrate_run(run), "fixture-cannot-reach: calibrate must fail to read both"
+    assert not run.calibration_dir.exists()
+    assert pipeline.unwritten_calibrations(run) == frozenset()
+
+
 def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     """app.js shows each op as the commands it runs (OP_TEXT), before anything runs.
 

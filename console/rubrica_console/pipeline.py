@@ -397,7 +397,16 @@ def unwritten_calibrations(run: RunPaths) -> frozenset[str]:
     artifact instance has a state (refs.calibration_states), so a stray verdict,
     for an unknown or a tool scenario's id, is never one of these. Empty when the
     states cannot be read.
+
+    Empty, too, while 05-calibration/ does not exist. check-refs reports a verdict
+    only from then on (refs.check_calibration), and both callers lean on that
+    report: _VerdictLines leaves validate's line on such a verdict to check-refs,
+    and an instantiate repair takes check-refs' line. A calibrate that could read
+    no instance writes no verdict and so no directory, and then validate's lines
+    are the only report of the verdicts it owes.
     """
+    if not calibration_ran(run):
+        return frozenset()
     states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
     unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING)
     return frozenset(state.scenario_id for state in states if state.state in unwritten)

@@ -40,7 +40,7 @@ from rubrica_console.jobs import (
 from rubrica import skills
 from rubrica.calibrate_stage import calibrate_run
 from tests.toy import build_toy_run
-from tests.toy_artifact import build_toy_artifact_run, reference_b_below_1
+from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
 
@@ -2876,6 +2876,35 @@ def test_only_the_instantiate_step_takes_an_unread_instances_verdict_line(tmp_pa
     before = build_toy_artifact_run(tmp_path / "before", upto="challenge")
     step = pipeline.find(pipeline.steps(before, ledger), "instantiate")
     assert jobs_mod._unread_instances(before, step) == frozenset()
+
+
+@pytest.mark.parametrize("unreadable", ["seed-schema", "reference_b-gone"])
+def test_a_calibrate_step_that_can_read_no_instance_fails_on_each_verdict(
+    tmp_path, fake, monkeypatch, artifact_reference, unreadable
+):
+    """calibrate writes no verdict, and so no 05-calibration/, when it can read no
+    instance. check-refs then reports no verdict at all, so validate's lines are
+    the only report of the verdicts calibrate owes: they fail the step and are in
+    its findings. Were they left, a seed that fails its schema would pass every
+    gate, the step would read as succeeded and still be ready, and "Run to next
+    gate" would run it again with no end."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
+    )
+    for sid in ARTIFACT_SIDS:
+        if unreadable == "seed-schema":
+            seed = json.loads(run.seed(sid).read_text(encoding="utf-8"))
+            seed["extra"] = True
+            run.seed(sid).write_text(json.dumps(seed), encoding="utf-8")
+        else:
+            run.reference_b(sid).unlink()
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert not run.calibration_dir.exists()
+    assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    for sid in ARTIFACT_SIDS:
+        assert str(run.calibration(sid)) in findings
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.FAILED
 
 
 # -- the console's own credentials ---------------------------------------------------
