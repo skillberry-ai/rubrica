@@ -657,14 +657,13 @@ against, which is the confabulation section 1 forbids, arriving through a door
 that looks official.
 
 **Write your files at the same paths a first pass writes.** For a tool
-scenario, `seed.json`, `expected.json` and `rationale.md` under
-`04-instances/<scenario_id>/` are what `rb-emit` compiles and what the next
-`rb-challenge` reads; for an artifact scenario, the next `rb-challenge` and
-`calibrate` each read `seed.json`, `task.json`, `reference_a.json` and
-`reference_b.json` there, and neither reads `rationale.md`, which is for a
-reviewer. A world written anywhere else is a
-world nothing sees: no variant filename and no second directory. Keeping the
-earlier attempt is the dispatcher's job, not yours.
+scenario, `rb-emit` compiles `seed.json` and `expected.json` under
+`04-instances/<scenario_id>/`, and the next `rb-challenge` reads those two;
+for an artifact scenario, the next `rb-challenge` and `calibrate` each read
+`seed.json`, `task.json`, `reference_a.json` and `reference_b.json` there; and
+none of them reads `rationale.md`, which is for a reviewer. A world written
+anywhere else is a world nothing sees: no variant filename and no second
+directory. Keeping the earlier attempt is the dispatcher's job, not yours.
 
 `rationale.md` explains the world that now exists, and what it owes follows the
 shape of the notice, because a rationale can only be held to what the notice

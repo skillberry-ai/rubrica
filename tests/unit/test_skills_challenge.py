@@ -499,11 +499,13 @@ def test_an_artifact_instance_is_known_by_its_task_json():
     `task.json` in a tool instance. So §1 needs two sentences:
 
     - one that makes an instance holding `task.json` an artifact instance.
-      "holds" flipped to "does not hold", "When" to "Unless", or "artifact
-      instance" swapped for "tool instance" turns this red;
+      "holds" flipped to "does not hold", "When" to "Unless", "artifact
+      instance" swapped for "tool instance", or "is an artifact instance"
+      flipped to "is not an artifact instance" turns this red;
     - one that makes an instance with no `task.json` a tool instance. "no"
-      dropped, "When" to "Unless", or "tool instance" swapped for "artifact
-      instance" turns this red.
+      dropped, "When" to "Unless", "tool instance" swapped for "artifact
+      instance", or "is a tool instance" flipped to "is not a tool instance"
+      turns this red.
 
     Rewording ("If your directory has `task.json`", "When it doesn't hold
     `task.json`", "When `task.json` is missing") keeps it green.
@@ -515,6 +517,8 @@ def test_an_artifact_instance_is_known_by_its_task_json():
         rf"|{task}\s+is\s+(?:absent|missing|not there)\b",
         re.I,
     )
+    # The conclusion turned around: "yours is not an artifact instance".
+    not_the_kind = _negated(r"(?:an?\s+)?(?:artifact|tool) instance\b", 2)
     sentences = _sentences(_section(0))
     assert any(
         re.search(task, s)
@@ -522,6 +526,7 @@ def test_an_artifact_instance_is_known_by_its_task_json():
         and _has(s, "artifact instance")
         and not _has(s, "tool instance")
         and not absent.search(s)
+        and not not_the_kind.search(s)
         and not _UNLESS.search(s)
         for s in sentences
     ), f"§1 has no sentence saying that an instance holding {TASK_JSON} is an artifact instance"
@@ -531,6 +536,7 @@ def test_an_artifact_instance_is_known_by_its_task_json():
         and _has(s, "tool instance")
         and not _has(s, "artifact instance")
         and absent.search(s)
+        and not not_the_kind.search(s)
         and not _UNLESS.search(s)
         for s in sentences
     ), f"§1 has no sentence saying that an instance with no {TASK_JSON} is a tool instance"
@@ -609,9 +615,19 @@ def test_a_tool_instance_needs_no_pack_target():
 
 # The words each question is asked in, loose enough for a synonym, and the word
 # a "not" would turn the question around at. Keyed in refs.ARTIFACT_QUESTIONS'
-# order, which the test below holds this table to.
+# order, which the test below holds this table to. Question 1's "without
+# knowledge of a reference plan" is held too: it is why the references stay
+# closed until questions 1 and 2 are answered.
 _QUESTION_WORDS: dict[str, tuple[tuple[str, ...], str]] = {
-    "seed_implies": ((r"\bseed alone\b", r"\bimpl(?:y|ies)\b"), r"impl(?:y|ies)\b"),
+    "seed_implies": (
+        (
+            r"\bseed alone\b",
+            r"\bimpl(?:y|ies)\b",
+            r"\bwithout\s+(?:any\s+)?(?:knowledge\s+of|knowing|seeing|reading)\s+"
+            r"(?:a|any|the)\s+reference\s+plans?\b",
+        ),
+        r"impl(?:y|ies)\b",
+    ),
     "another_correct_output_fails": (
         (
             r"\b(?:different|another|other|second) correct output\b",
@@ -634,6 +650,17 @@ _QUESTION_WORDS: dict[str, tuple[tuple[str, ...], str]] = {
 }
 
 
+def _turned(words: str, gap: int = 1) -> re.Pattern[str]:
+    """`_negated`, or a reversal that has no negation word, in front of `words`.
+
+    "does the seed alone fail to imply" and "does the assertion no longer hold"
+    turn a question around as surely as "not" does. Kept here, not in a shared
+    helper, so the tests of the other skills do not change with it.
+    """
+    lead = rf"(?:{_NOT}|\bfail(?:s|ed|ing)?\s+to\b|\bno\s+longer\b)"
+    return re.compile(rf"{lead}\s+(?:{_GAP}){{0,{gap}}}(?:{words})", re.I)
+
+
 def test_it_asks_the_four_questions_per_assertion():
     """check-refs holds an artifact verdict to one `artifact_answers` entry per
     assertion, with the fourth key on the forbidden assertions only, and an
@@ -643,7 +670,9 @@ def test_it_asks_the_four_questions_per_assertion():
 
     - one numbered item per key, naming that key and no other, in the question's
       own words, with "The good answer is" and the value refs gives it. The item
-      deleted, a "not" put before the question's verb ("does not imply"), the
+      deleted, a "not" put before the question's verb ("does not imply"), a
+      reversal with no "not" ("fail to imply", "no longer hold"), question 1's
+      "without knowledge of a reference plan" turned to "with knowledge", the
       good answer swapped (question 2's given as `true`), or two items swapped
       turns this red;
     - the fourth item, and only it, says it is for a forbidden assertion only.
@@ -679,7 +708,7 @@ def test_it_asks_the_four_questions_per_assertion():
             if f"`{key}`" in item
             and sum(f"`{other}`" in item for other in keys) == 1
             and all(re.search(word, item, re.I) for word in words)
-            and not _negated(verb, 1).search(item)
+            and not _turned(verb, 1).search(item)
             and [value.lower() for value in good_answer.findall(item)] == [str(good).lower()]
             and bool(forbidden_only.search(item)) == (key == FORBIDDEN_ONLY_QUESTION)
         ]
@@ -838,23 +867,37 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     ordering, with the two references in the oracle's place:
 
     - the first paragraph of the artifact Method that names `reference_a.json`
-      says when it is read. Its "until" replaced by "from the start" turns this
-      red;
+      says when it is read. Its "until" replaced by "from the start", "stay
+      closed" turned to "need not stay closed", or "closed" swapped for "open"
+      turns this red;
     - the paragraph that tells the adversary to open the references comes after
       the one that tells it to answer questions 1 and 2. The two paragraphs
       swapped, the opening paragraph deleted, or "read" flipped to "never read"
-      turns this red.
+      turns this red;
+    - §1's paragraph on the references opens them only after questions 1 and 2.
+      The paragraph deleted, "only after" turned to "before", or "Open" flipped
+      to "Never open" turns this red.
 
-    "Now read" reworded to "Now open", or "until" to "only after", keeps it green.
+    "Now read" reworded to "Now open", "stay closed until" to "are not opened
+    until", "only after" to "only once", "Open them only after" to "Do not open
+    them until", or a clarifying sentence added, keeps it green.
     """
     paras = [_flat(p) for p in paragraphs(_artifact_method())]
     ref = re.escape(f"`{REFERENCE_A}`")
     first = next((p for p in paras if re.search(ref, p)), None)
     assert first is not None, f"the artifact Method never names {REFERENCE_A}"
-    ordering = re.compile(r"\buntil\b|\bonly then\b|\bonly after\b|\bnot before\b|\blast\b", re.I)
-    assert ordering.search(first), (
-        f"the first artifact Method paragraph to name {REFERENCE_A} does not say when it is "
-        f"read:\n{first}"
+    # Each form says that the references wait: "stay closed until", "not opened
+    # until", "only after", "only then", "not before", "last". "until" alone is
+    # not one of them, since "stay open until" says the opposite.
+    ordering = re.compile(
+        rf"\bclosed\s+until\b|{_NOT}\s+(?:{_GAP}){{0,2}}until\b"
+        r"|\bonly\s+(?:then|after|once)\b|\bnot\s+before\b|\blast\b",
+        re.I,
+    )
+    not_closed = _negated(r"closed\b", 2)
+    assert ordering.search(first) and not not_closed.search(first), (
+        f"the first artifact Method paragraph to name {REFERENCE_A} does not say that it "
+        f"stays closed until later:\n{first}"
     )
     answers = re.compile(r"\banswer\s+questions?\s+1(?:,| and)\s+2\b", re.I)
     opens = re.compile(rf"\b(?:open|read)\b[^.;]{{0,80}}{ref}", re.I)
@@ -873,3 +916,22 @@ def test_the_references_stay_closed_until_questions_one_and_two_are_answered():
     assert answered_at < opened_at, (
         "the artifact Method opens the references before it answers questions 1 and 2"
     )
+
+    # §1 says it first, where the reads are listed: open the references only
+    # after questions 1 and 2, or do not open them until then.
+    q12 = r"questions?\s+1(?:,|\s+and)\s+2\b"
+    open_verb = r"open\b|opens\b|read\b|reads\b"
+    only_after = re.compile(rf"\bonly\s+(?:after|once|when)\b[^.;]{{0,60}}\b{q12}", re.I)
+    not_until = re.compile(
+        rf"{_NOT}\s+(?:{_GAP}){{0,3}}(?:until|before)\b[^.;]{{0,60}}\b{q12}", re.I
+    )
+    sentences = [s for p in paragraphs(_section(0)) if re.search(ref, p) for s in _sentences(p)]
+    assert any(
+        (
+            only_after.search(s)
+            and not _negated(open_verb, 1).search(s)
+            and not _negated(r"only\b", 0).search(s)
+        )
+        or (not_until.search(s) and _negated(open_verb, 2).search(s))
+        for s in sentences
+    ), f"§1 does not say to open {REFERENCE_A} only after questions 1 and 2 are answered"
