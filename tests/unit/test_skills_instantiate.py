@@ -838,7 +838,10 @@ def test_it_repairs_from_calibration_findings():
       verb in one clause cannot stand in for another. A clause runs from the
       sentence that names its probe to the next sentence that names one, so a
       colon before a remedy turned into a full stop or a semicolon keeps it
-      green, and the echo remedy moved under `fabricate` turns it red;
+      green, and the echo remedy moved under `fabricate` turns it red. Each check
+      reads one sentence of the clause at a time, so an added sentence that
+      negates the verb for something else ("Do not add ones about wording.")
+      keeps it green, and a clause whose only remedy is negated turns it red;
     - the paragraph on a `check-refs` line about `05-calibration/`, which says
       that file is outside the instance directory and not the pass's, and not to
       open or edit it. "is not yours" flipped to "is yours", "outside" to
@@ -912,7 +915,7 @@ def test_it_repairs_from_calibration_findings():
     def named(text: str) -> int:
         return sum(f"`{p}`" in text for p in probes)
 
-    def clauses(probe: str) -> list[str]:
+    def clauses(probe: str) -> list[list[str]]:
         """The clauses of the limit item about `probe` and at most one other probe.
 
         A clause starts at a sentence that names a probe and runs on over every
@@ -920,8 +923,14 @@ def test_it_repairs_from_calibration_findings():
         So a remedy cut off by a full stop or a semicolon ("too little of a plan.
         Add or tighten ones ...") stays with the probe it is for, and a remedy
         moved under another probe's name leaves its own probe's clause.
+
+        Each clause is a list of its sentences, and each check reads one sentence
+        at a time: one sentence must hold the remedy. So a second sentence that
+        negates the verb for something else ("Do not add ones about wording.")
+        cannot turn the remedy red, while a clause whose only remedy is negated
+        ("Do not add or tighten ...") is still red.
         """
-        found: list[str] = []
+        found: list[list[str]] = []
         for item in limit_items:
             groups: list[list[str]] = []
             for sentence in _sentences(item):
@@ -929,7 +938,7 @@ def test_it_repairs_from_calibration_findings():
                     groups.append([sentence])
                 else:
                     groups[-1].append(sentence)
-            found += [" ".join(g) for g in groups if f"`{probe}`" in g[0] and named(g[0]) < 3]
+            found += [g for g in groups if f"`{probe}`" in g[0] and named(g[0]) < 3]
         return found
 
     def says(clause: str, act: str) -> bool:
@@ -939,7 +948,7 @@ def test_it_repairs_from_calibration_findings():
 
     ask_more = "add|tighten|require|strengthen|sharpen|demand"
     for probe in ("empty", "mute"):
-        assert any(says(c, ask_more) for c in clauses(probe)), (
+        assert any(says(s, ask_more) for c in clauses(probe) for s in c), (
             f"the limit item does not say to add or tighten required assertions for `{probe}`"
         )
     worked_out = re.compile(
@@ -948,14 +957,16 @@ def test_it_repairs_from_calibration_findings():
         re.I,
     )
     assert any(
-        worked_out.search(c) and says(c, r"require|demand|ask\s+for|test\s+for")
+        worked_out.search(s) and says(s, r"require|demand|ask\s+for|test\s+for")
         for c in clauses("echo")
+        for s in c
     ), "the limit item does not say to require for `echo` what the target must work out"
     assert any(
-        says(c, "give|raise|add|make|increase|set")
-        and _MORE_WEIGHT.search(c)
-        and not _LESS_WEIGHT.search(c)
+        says(s, "give|raise|add|make|increase|set")
+        and _MORE_WEIGHT.search(s)
+        and not _LESS_WEIGHT.search(s)
         for c in clauses("fabricate")
+        for s in c
     ), "the limit item does not say to give `fabricate`'s forbidden assertions more weight"
 
     assert has_item(
