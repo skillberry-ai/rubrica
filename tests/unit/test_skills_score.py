@@ -684,34 +684,76 @@ def test_score_states_the_artifact_drivable_rule():
     every artifact cell `unreachable`, `score-seal` copies that hole through as
     score's own, and the worklist leaves the cell out.
 
-    Held in each of the three units that define the rule, with its condition and
-    its terms held both ways. Method step 4 and Invariant 1 need a sentence that
-    names an artifact binding, every type and an output type, with a word for
-    drivable or a row. No negation may stand in front of that word or of
-    "output", and the condition may not be turned by "unless": "any type", "is not
-    drivable", "is not an output type" or "drivable unless" fails, and a "not"
-    elsewhere in the sentence ("not an input type") does not. Step 4 also defines
-    an output type: `role` `output` side by side, then "or" and no `role`, with no
-    negation between the two. The `unreachable` bullet needs a sentence that names
-    an artifact binding whose type is *not* an output type, the "not" at most
-    three words before "output", and that is not itself negated ("it is not a
-    binding that ...").
+    Held in each of the three units that define the rule. Method step 4 and
+    Invariant 1 need a sentence that names an artifact binding, every type and an
+    output type, with a word for drivable or a row. No negation may stand in
+    front of that word, of "output", or of one of the rule's terms (the kind
+    `artifact`, the quantifier, "names", "in its `artifact_types`", "of the run's
+    target pack"), the subject may not be "No artifact binding" or "No pair", and
+    the condition may not be turned by "unless". So "any type", "not every type",
+    "is not drivable", "is not an output type", "is not `artifact`", "has no
+    artifact binding", "every type it does not name", "every type not in its
+    `artifact_types`" or "drivable unless" fails, and a "not" in front of
+    anything else ("not a tool binding") does not. Step 4 also defines an output
+    type: a type, not negated and not "No output type", that the pack lists,
+    then `role` `output` side by side, then "or" and no `role`, with no negation
+    between the two. The `unreachable` bullet needs a sentence that names an
+    artifact binding whose type is *not* an output type, the "not" at most three
+    words before "output", with no negation of the case or of its examples ("it
+    is not a binding that ...", "does not name a type", "not an input type").
 
-    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the rule from any
-    one unit, "every" flipped to "any", "is drivable" flipped to "is not
-    drivable" or "is undrivable", "when" flipped to "unless" in step 4 or
-    Invariant 1, "is an output type" flipped to "is not an output type" in
-    either, `role` `output` flipped to `role` `input`, "or that has no `role`"
-    flipped to "and never one that has no `role`" or "or not one that has no
-    `role`", the no-`role` clause deleted, "is not an output type" flipped to "is
-    an output type" in the bullet, or "it is a binding" flipped to "it is not a
-    binding" there, turns this red. Rewording each rule ("drivable if ... each of
-    them", "gives it the `role` `output` ..., or no `role` at all", "`role` set
-    to `output`, or without a `role`", "not one of the output types"), or adding
-    an unrelated "not" to it, keeps it green.
+    Not held here, each for a reason:
+    - That the binding names at least one type. A check for that clause would
+      have to know its wordings ("at least one", "one or more", "unless it names
+      none"), and `refs.binding_is_drivable` holds it in code.
+    - The `unreachable` sentence's closing clause, "so no file the agent writes
+      can reach the cell". It explains the case and does not define it, and the
+      wordings of "nothing can reach" are many.
+    - A double negative ("is not not an output type").
+
+    Measured both ways in a RUBRICA_SKILLS_DIR copy. Each of these turns this
+    red: deleting the rule from any one unit; "every" flipped to "any", "no" or
+    "not every"; "is drivable" flipped to "is not drivable" or "is undrivable";
+    "when" flipped to "unless" in step 4 or Invariant 1; "is an output type"
+    flipped to "is not an output type" in either; "is `artifact`" flipped to "is
+    not `artifact`"; "An artifact binding" flipped to "No artifact binding"; "A
+    pair" flipped to "No pair"; "has an artifact binding" flipped to "has not an
+    artifact binding", "has no artifact binding" or "does not have an artifact
+    binding"; "every type it names" flipped to "every type it does not name";
+    "every type in its" flipped to "every type not in its"; "of the run's target
+    pack" flipped to "not of the run's target pack", and the same for
+    `00-pack/target.json`. In the definition: "is a type" flipped to "is not a
+    type", "lists under" flipped to "does not list under", "An output type"
+    flipped to "No output type", `role` `output` flipped to `role` `input`, "or
+    that has no `role`" flipped to "and never one that has no `role`" or "or not
+    one that has no `role`", or the no-`role` clause deleted. In the bullet: "is
+    not an output type" flipped to "is an output type", "it is a binding"
+    flipped to "it is not a binding", "names a type" flipped to "does not name a
+    type", "an input type" flipped to "not an input type", or "or a type the
+    pack" flipped to "or not a type the pack". Rewording each rule ("drivable if
+    ... each of them", "all the types it names", "gives it the `role` `output`
+    ..., or no `role` at all", "`role` set to `output`, or without a `role`",
+    "not one of the output types"), or adding an unrelated "not" to it ("not a
+    tool binding", "not of another pack", "(not `input`)"), keeps it green.
     """
     universal = re.compile(r"\bevery\b|\ball\b|\beach\b")
     counts = re.compile(r"\bdrivable\b|\brows?\b")
+    # A "not" right in front of one of the rule's terms turns the rule around:
+    # "not every type", "is not `artifact`", "has not an artifact binding", "does
+    # not have an artifact binding", "every type it does not name", "every type not
+    # in its `artifact_types`", "an output type not of the run's target pack". A
+    # "not" in front of anything else ("not a tool binding") is not one.
+    not_a_term = _negated(
+        r"every\b|all\b|each\b|(?:ha(?:s|ve)\s+)?(?:an?\s+)?`?artifact\b|names?\b|in\s+its\b"
+        r"|of\s+(?:the\s+run's|`00-pack/)",
+        0,
+    )
+    # "has no artifact binding", or the subject itself negated: "No artifact
+    # binding ... is drivable", "No pair ... is a row", "Not a pair ...".
+    no_subject = re.compile(
+        r"\bno\s+`?artifact\b|^\W*(?:no|not|never)\s+(?:an?\s+)?(?:artifact\s+binding|pair)\b",
+        re.I,
+    )
     for label, text in (("Method step 4", method_step(4)), ("Invariant 1", invariant(1))):
         assert any(
             "artifact" in s
@@ -720,6 +762,8 @@ def test_score_states_the_artifact_drivable_rule():
             and counts.search(s)
             and not _NOT_DRIVABLE.search(s)
             and not _NOT_OUTPUT.search(s)
+            and not not_a_term.search(s)
+            and not no_subject.search(s)
             and not _UNLESS.search(s)
             for s in _sentences(text)
         ), (
@@ -737,12 +781,19 @@ def test_score_states_the_artifact_drivable_rule():
         r"\bor\b(?P<between>[^.;]{0,40}?)(?:\bno `role`|\bwithout an? `role`|`role` is absent)"
     )
 
+    # The definition itself turned around: "An output type is not a type that ...",
+    # "a type that `00-pack/target.json` does not list", "No output type is ...".
+    not_a_type = _negated(r"(?:an?|the)\s+type\b|lists?\b|under\b", 0)
+    no_output_type = re.compile(r"^\W*(?:no|not|never)\s+(?:an?\s+)?output\s+type\b", re.I)
+
     def defines_output_type(sentence: str) -> bool:
         joined = or_no_role.search(sentence)
         return bool(
             role_output.search(sentence)
             and joined
             and not _NEGATION.search(joined.group("between"))
+            and not not_a_type.search(sentence)
+            and not no_output_type.search(sentence)
         )
 
     assert any(defines_output_type(s) for s in _sentences(step)), (
@@ -751,8 +802,12 @@ def test_score_states_the_artifact_drivable_rule():
     # A "not" at most three words before "output": "is not an output type", "is not
     # one of the output types", "does not list as output".
     not_output = _negated(r"output\b", 3)
-    # The case itself turned around: "it is not a binding that names ...".
-    not_this_case = _negated(r"(?:a|the|one)\s+(?:binding|case)\b", 0)
+    # The case itself turned around: "it is not a binding that names ...", "a
+    # binding that does not name a type ...", or one of its examples: "-- not an
+    # input type", "or not a type the pack does not list".
+    not_this_case = _negated(
+        r"(?:a|the|one)\s+(?:binding|case)\b|names?\b|(?:an?|the|one)\s+type\b|an?\s+input\b", 0
+    )
     assert any(
         "artifact" in s and not_output.search(s) and not not_this_case.search(s)
         for s in _sentences(_unreachable_bullet())
