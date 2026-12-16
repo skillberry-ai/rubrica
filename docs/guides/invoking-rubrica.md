@@ -260,7 +260,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim |
+| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the calibration verdict when it has `ok: false`, and from the challenge verdict otherwise (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
 | `RUBRICA_PRINT_TRANSCRIPT` | unset | as above, then print the transcript path this dispatch would write, dispatch nothing |
@@ -440,7 +440,7 @@ by whoever dispatches:
 |---|---|---|
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
-| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | each verdict's `uniquely_determined`, `derivable_without_guessing` and `notes` |
+| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a scenario whose `05-calibration/<sid>.json` has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for any other, its challenge verdict's `uniquely_determined`, `derivable_without_guessing` and `notes` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
@@ -449,20 +449,33 @@ dispatch rather than an edge case" — because `score`'s `reads` excludes
 `05-verdicts/`, so quoted text is the only way a rejection reaches it. All three
 are **verbatim machine text**: each is a file, or a `jq` projection of an
 artifact, so a paraphrase is not something the harness declines to write, it is
-something it cannot express. What is deliberately *not* in the rejection payload
-is `rejected_reason` — that enum is `score`'s to choose from the quoted evidence,
-and a notice that had already picked from it would be the conclusion-passing the
-orchestrator's own rules forbid. An empty or missing `RUBRICA_FINDINGS_FILE` is
-exit `2` rather than a silent no-append, because a repair dispatch carrying
-nothing is indistinguishable from a first dispatch.
+something it cannot express. What is deliberately *not* in a challenge
+rejection's payload is `rejected_reason` — that enum is `score`'s to choose from
+the quoted evidence, and a notice that had already picked from it would be the
+conclusion-passing the orchestrator's own rules forbid. An empty or missing
+`RUBRICA_FINDINGS_FILE` is exit `2` rather than a silent no-append, because a
+repair dispatch carrying nothing is indistinguishable from a first dispatch.
+
+A calibration rejection is the one notice that names its reason. It is for an
+artifact instance that still fails calibration after its one re-dispatch. The
+script reads the calibration verdict before the challenge verdict, so this
+notice is built even when challenge accepted the instance. Code found the
+failure, not a judging stage, and `failed_calibration` is the only reason that
+describes it. check-refs holds that reason to a failing verdict too. The script
+does not count the re-dispatch: the caller keeps that budget, so the script says
+on stderr that it carries the caller's ruling. A calibration verdict it cannot
+use — not one JSON document, no boolean `ok`, or `ok: false` with no finding —
+is exit `2`.
 
 One thing a re-dispatch *loses* rather than gains: before it dispatches a
 `challenge` or `instantiate` member, the script moves that member's own earlier
-output (`05-verdicts/<sid>.json`, or the three files under `04-instances/<sid>/`)
-into `superseded/<stage>/<sid>/<n>/`, prints a `moved aside:` line for each file,
-and denies that folder to the stage, so the member never reads its earlier
-judgment. A move that fails is exit `2` before anything is dispatched; see
-[`superseded/`](../reference/artifacts.md#superseded) for the folder itself.
+output (`05-verdicts/<sid>.json`, or the instance's files under
+`04-instances/<sid>/`) into `superseded/<stage>/<sid>/<n>/`, prints a
+`moved aside:` line for each file, and denies that folder to the stage, so the
+member never reads its earlier judgment. An artifact instance's calibration
+verdict stays where it is. A move that fails is exit `2` before anything is
+dispatched; see [`superseded/`](../reference/artifacts.md#superseded) for the
+folder itself and the list of files.
 
 ## 6. Isolation, and what only looks enforced
 

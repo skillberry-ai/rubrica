@@ -2015,13 +2015,21 @@ evidence rather than a key.
 
 Before a `challenge` or `instantiate` member is re-dispatched, the dispatcher
 moves that member's own earlier output here — `05-verdicts/<scenario_id>.json`,
-or `seed.json`, `expected.json` and `rationale.md` from
-`04-instances/<scenario_id>/` — so the member meets an empty slot, as on its first
-dispatch, and its new judgment cannot anchor on the old one. Moved, not copied.
+or each of `seed.json`, `expected.json`, `task.json`, `reference_a.json`,
+`reference_b.json` and `rationale.md` that `04-instances/<scenario_id>/` holds —
+so the member meets an empty slot, as on its first dispatch, and its new judgment
+cannot anchor on the old one. A tool instance has `expected.json`; an artifact
+instance has `task.json` and its two references in its place. Moved, not copied.
 `<n>` counts up from `1`, one folder per re-dispatch, so two re-dispatches of the
 same member never overwrite each other. Each move is printed in the dispatch
 output; a move that fails is exit 2 before anything is dispatched. A first
 dispatch moves nothing, and nothing is moved in the print-only modes.
+
+An artifact instance's calibration verdict, `05-calibration/<scenario_id>.json`,
+is not moved. It is the `calibrate` stage's output, not the member's, and it stays
+as evidence. After the member rewrites the instance, and until `calibrate` runs
+again, check-refs reports the verdict out of date, against the verdict's own path.
+A rejected scenario's last verdict is what a `failed_calibration` rejection cites.
 
 It is kept as a record for a human — what the earlier dispatch wrote, beside the
 one that replaced it — and nothing else. Unnumbered for the reason `measurement/`

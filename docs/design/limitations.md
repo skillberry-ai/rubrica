@@ -4195,7 +4195,7 @@ two situations apart from what is on disk.
 
 **The hand move is now the dispatcher's.** Before it dispatches a `challenge` or
 `instantiate` member, `scripts/dispatch-stage.sh` moves that member's own earlier
-output — `05-verdicts/<scenario_id>.json`, or the three files under
+output — `05-verdicts/<scenario_id>.json`, or the instance's files under
 `04-instances/<scenario_id>/` — into `superseded/<stage>/<scenario_id>/<n>/`,
 one numbered folder per re-dispatch, prints each move, and denies the folder to
 the stage. A move that fails is exit 2 before anything is dispatched. So a
@@ -4253,14 +4253,19 @@ subject to key a waiver on.
 
 ### The rejection notice cannot express an escalated re-seed
 
-The notice a score re-dispatch carries quotes three fields from the verdict —
-`uniquely_determined`, `derivable_without_guessing` and `notes`. All three are
-the adversary's own judgment fields, and none of them encodes a *rejection
-reason*. So `rb-score` cannot choose a value from `rejected_reason`'s enum
-(`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`,
+The notice a score re-dispatch carries for a challenge verdict quotes three
+fields from it — `uniquely_determined`, `derivable_without_guessing` and `notes`.
+All three are the adversary's own judgment fields, and none of them encodes a
+*rejection reason*. So `rb-score` cannot choose a value from `rejected_reason`'s
+enum (`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`,
 `blocked_by_gap`, `failed_calibration`) for a re-seed that has been escalated
 to a rejection. On the one occasion this arose, `rb-score` reported that back
 rather than guessing, which is the correct behaviour and also a stall.
+
+The notice for a failed calibration does name its reason, `failed_calibration`,
+because code found that failure and no other reason describes it. That does not
+help here: an escalated re-seed is a challenge verdict, not a calibration
+failure.
 
 Parked with the entry above it, because both are the same missing concept: the
 verdict vocabulary can express what the adversary concluded and not what the
