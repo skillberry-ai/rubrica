@@ -1,6 +1,6 @@
 ---
 name: rb-reconcile-outcomes
-description: For every capability already declared, enumerate its outcome classes -- success, empty, not_found, error, underspecified -- harvested from claims of every kind, not only the ones labelled outcome_class.
+description: For every capability already declared, enumerate the outcome classes its binding allows -- success, empty, not_found, error and underspecified, or for an artifact-bound one success, exempt and underspecified -- harvested from claims of every kind, not only the ones labelled outcome_class.
 ---
 
 # rb-reconcile-outcomes

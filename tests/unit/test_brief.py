@@ -832,7 +832,7 @@ def test_gate_3_names_unreadable_calibration_input_instead_of_raising(tmp_path, 
     """calibration_states raises on a file that exists and cannot be read, as every
     check-refs checker does: a PermissionError for a verdict, and a UsageError for an
     instance file a verdict records. Gate 3 is a report, so it prints one line in
-    place of the instance lines and still exits 0."""
+    place of the count and instance lines and still exits 0."""
     if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
     run = _calibrated_artifact_run(tmp_path)
