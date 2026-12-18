@@ -215,27 +215,74 @@ before raising a finding against a skill's output, check what the stage's `reads
 actually gives it. A finding that requires knowledge outside the contract is a
 finding against the *contract or the fixture*, never against the prompt.
 
-## Artifact scenarios: not yet measured
+## Run record: the epic-creator artifact run
 
-These rules were added after the run recorded above, and no live run has
-exercised them, so they are not yet measured: the paragraph in Method step 5 on
-an `exempt` cell, and the paragraph in Method step 8 on the hop depth of a
-scenario whose capabilities are all artifact-bound, which counts rules, and on
-the `hop_unit` of its goal.
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes
+those files. The run copied an earlier run of the same target and added the
+pack the way intake adds one; it kept that run's `extract`,
+`reconcile-subjects`, `reconcile-contradict` and `reconcile-services`, and ran
+every stage from `rb-reconcile-capabilities` on again. One headless `claude -p`
+session followed `rb-orchestrate` and ran each stage as a subagent, at model
+`rits/zai-org/glm-5-3`, effort medium. Every count below was measured from the
+run's files and the session's transcripts after the run ended, not taken from
+the orchestrator's reports.
 
-A live run with a target pack can reach them. On such a run
-`rb-reconcile-capabilities` writes artifact bindings, `rb-reconcile-outcomes`
-can give an artifact-bound capability an `exempt` class, and
-`rb-reconcile-goals` gives a goal that such capabilities serve
-`hop_unit: "rules"`. On a run with no pack neither paragraph applies.
-`tests/unit/test_skills_propose.py` shows that the rules are in the prompt, not
-that a member follows them.
+This is the first record of the batch member, the shape `SUPERSEDED.md` beside
+this file describes. Five dispatches, all against a world model with 6
+artifact-bound capabilities (18 cells) and 19 goals, 11 of them with
+`hop_unit: "rules"`:
 
-When such a run is driven, read these from the parts, and record each, whatever
-the outcome:
+- **Round 1.** `rubrica propose-batches` cut the 37 holes into three batches:
+  `r1-b01` (17 holes), `r1-b02` (17) and `r1-b03` (3). Three members, one per
+  batch, wrote `02-scenarios/round-1/<batch_id>.json` with 16, 17 and 3
+  scenarios. Every scenario is `proposed`, every id is `sc-<batch_id>-NN`, and
+  every `provenance.hole_refs` names one hole of the member's own batch; no
+  member named a hole the plan gave a sibling. `r1-b01` left one of its 17 holes
+  unclosed.
+- **The round's repair.** After the seals, `check-refs` reported that
+  `sc-r1-b03-02` named a tool-bound capability
+  (`cap-verify-decomposition-consistency`) beside an artifact-bound one
+  (`cap-revise-decomposition`). The orchestrator re-dispatched `r1-b03` once
+  with that line appended; the member edited its part twice, and the gates were
+  clean after it.
+- **Round 2.** One batch, `r2-b01`, of 17 holes. One member wrote 17
+  scenarios, one of its own holes each.
 
-1. Each scenario on artifact-bound capabilities has a `hop_depth` from 1 to 5
-   that counts the rules it combines, and its goal's `hop_unit` is `rules`.
-2. Each scenario that closes an `exempt` cell names only exempt cells.
-3. Where a challenge verdict records `minimum_rules_found`, it flags no
-   `difficulty_understated` against the depth the member wrote.
+Each member wrote only its own part (4 `Write` and 22 `Edit` calls, all under
+`02-scenarios/`) and ran `rubrica validate --stage propose` before it reported.
+
+What the three rules above came to, read from the parts and the verdicts:
+
+1. **Met.** 38 scenarios name only artifact-bound capabilities, counted over
+   every status. Each has a `hop_depth` from 1 to 5, and the goal of each has
+   `hop_unit: "rules"`. The 24 still active at the end have depths 1 (7
+   scenarios), 2 (11), 3 (2), 4 (2) and 5 (2). The other direction holds too:
+   the 14 active tool scenarios name goals with no `hop_unit`, and no scenario's
+   goal unit disagrees with the binding kind of its capabilities. No scenario on
+   the final list mixes binding kinds; the one that did is the repair above.
+2. **Met.** 7 scenarios name an `exempt` cell, and none of them names a cell
+   that is not exempt.
+3. **Not met for nearly half of the artifact scenarios.** Of the 32 artifact
+   instances' first challenge verdicts, 17 record `minimum_rules_found` equal to
+   the scenario's `hop_depth` and 15 record more; all 15 flag
+   `difficulty_understated`. The widest gap is `sc-r1-b01-01`, 8 rules against
+   a depth of 1. None records fewer. The 30 re-challenges split the same way, 15
+   equal and 15 more, all 15 flagged. On the tool side one verdict flags
+   `difficulty_understated` (`sc-r1-b02-03`, 4 calls against 2) and one
+   `difficulty_overstated` (`sc-r2-b01-05`, 2 against 3).
+
+**Findings that bear on this skill.**
+
+- A member wrote a scenario that mixed binding kinds once, in round 1, and the
+  check that rejects it caught it; one repair fixed it. So the rule is in the
+  prompt and a member can still miss it, and the gate is what holds it.
+- The understated depths are the cost item 3 measures: for 15 of 32 artifact
+  scenarios, a correct output for the seed has to meet more of the target's
+  rules than the depth the member wrote. Nothing repairs a depth once it is
+  written; `docs/design/limitations.md` has that in "An understated
+  `hop_depth` is flagged and cannot be repaired".
+- Round 2 closed 14 more goals and the round's verdict was
+  `halted_no_progress`, because no cell was added. That is the stopping rule
+  "The loop's stopping rule is blind to goal-coverage progress" describes, on a
+  second real run.

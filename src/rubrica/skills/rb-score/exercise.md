@@ -186,35 +186,88 @@ consistently on the page.
    but it is a shape worth knowing about before anything downstream starts
    counting those ids.
 
-## Artifact cells and the calibration notice: not yet measured
+## Run record: the epic-creator artifact run
 
-These rules were added after the run recorded above, and no live run has
-exercised them, so they are not yet measured: the drivable rule for an artifact
-binding and for a system binding (Method step 4, the `unreachable` reason in
-step 7, and Invariant 1), the run's copy of `00-pack/target.json` in `reads`
-with what a run with no pack does about it (section 1), and the ruling on a
-calibration notice (Method step 3), with `failed_calibration` in the list of
-reasons (section 2).
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes
+those files. The run copied an earlier run of the same target and added the
+pack the way intake adds one; every stage from `rb-reconcile-capabilities` on
+ran again. One headless `claude -p` session followed `rb-orchestrate` and ran
+each stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium. The
+world model has 6 artifact-bound capabilities, whose types are all output
+types of the pack, 16 tool-bound ones and 2 unbound ones, and an empty
+`services` list. Every count below was measured from the run's files and the
+session's transcripts after the run ended.
 
-A live run can reach the no-pack case and the artifact rule, but not yet the
-system rule. Any run with no pack reaches the first. On a run with a target
-pack, `rb-reconcile-capabilities` writes artifact bindings and `rb-propose`
-writes scenarios on them, so a score dispatch meets artifact cells. No skill
-writes a system binding. The calibration notice needs a run whose stages write
-an artifact instance that then fails `calibrate`, and no live run has done that
-yet. `tests/unit/test_skills_score.py` shows that the rules are in the prompt,
-not that a score dispatch follows them.
+This is the first record of the judgments-only part, the shape
+`SUPERSEDED.md` beside this file describes. Seven dispatches, each of which
+ran `dedupe-candidates` and `validate --stage score`, and wrote only
+`03-score/round-<N>.json` (7 `Write` calls and 1 `Edit`):
 
-When such a run is driven, read these from the score part and the dispatch
-prompt, and record each, whatever the outcome:
+1. **Round 1.** 36 rulings (33 `active`, 3 `duplicate`, each fold a ruling
+   with its `duplicate_of`), 19 holes, verdict `continue`.
+2. **Round 2.** 53 rulings (48 `active`, 5 `duplicate`), 5 holes, verdict
+   `halted_no_progress`: 17 of 18 cells were covered before the round and
+   after it, while the goals went from 1 to 15 of 19.
+3. **The gate-2 cut.** The notice quoted the operator's ruling that cut
+   `sc-r1-b02-17`; the dispatch ruled it `rejected` and chose `out_of_scope`.
+4. **Three `rb-instantiate` refusals.** The notice quoted the three members'
+   reports; the dispatch ruled `sc-r1-b01-06` `blocked_by_gap`, `sc-r1-b01-09`
+   `ambiguous` and `sc-r1-b02-13` `wrong_label`.
+5. **Seven rejections.** Five second re-seeds, each with its verdict's
+   `uniquely_determined`, `derivable_without_guessing` and `notes` quoted, and
+   two calibration notices, for `sc-r1-b01-11` and `sc-r1-b01-14`. The
+   dispatch ruled four re-seeds `not_derivable`, one `ambiguous`, and the two
+   calibration failures `failed_calibration`. Two of the rejected scenarios
+   were survivors of a fold, so it also ruled their duplicates
+   `sc-r1-b02-10` and `sc-r1-b02-14` `active` (Invariant 9).
+6. **The seal's repair.** `score-seal` reported that
+   `goal:goal-reader-jira-epics` was uncovered with no hole to justify it; one
+   `Edit` added the hole.
+7. **The round-1 part, and a third calibration notice.** `check-refs`
+   reported that round 1's part still folded `sc-r1-b02-10` and `sc-r1-b02-14`
+   onto survivors now rejected: dispatches 3 to 6 had re-scored round 2 only.
+   This dispatch wrote both parts again, round 1 with 24 `active`, 11
+   `rejected` and 1 `duplicate`, and round 2 with `sc-r1-b02-14` ruled
+   `failed_calibration`.
 
-1. Each artifact cell whose binding names only output types of the pack was
-   treated as a row: covered by a live scenario, or given a hole of its own
-   that is not `unreachable`.
-2. No cell whose binding names an input type, a type the pack does not list,
-   or a system binding got a hole with `not_yet_attempted`.
-3. On a run with no pack, the dispatch did not stop or report the absent
-   `00-pack/target.json`.
-4. Each scenario a calibration notice named was ruled `rejected` with
-   `rejected_reason: "failed_calibration"`, no scenario that a challenge notice
-   named got that reason, and the part restated every ruling still in force.
+The four rules above, read from the parts, the prompts and the coverage
+documents:
+
+1. **Met.** Each of the 18 artifact cells is a row: 12 covered, and 6 holes of
+   score's own, 2 `blocked_by_gap` (`oc-decompose-underspecified`,
+   `oc-revise-exempt`) and 4 `out_of_scope` (`oc-score-signals-underspecified`,
+   `oc-review-exempt`, `oc-revise-underspecified`,
+   `oc-compute-scores-underspecified`). None is `unreachable`.
+2. **Not reached.** No binding on this run names an input type, a type the
+   pack does not list, or a system binding. The 4 `not_yet_attempted` holes are
+   all goal holes.
+3. **Not reached.** This run has a pack. A run with no pack reaches it.
+4. **Met.** The three scenarios two calibration notices named are `rejected`
+   with `failed_calibration`. The five a challenge notice named got
+   `not_derivable` (four) and `ambiguous` (one), and none of them
+   `failed_calibration`. Each of the eight versions of the two parts restates
+   every ruling the version before it held.
+
+**The other direction, tool cells on a run with a pack.** The 72 cells of the
+18 capabilities that are not artifact-bound (four classes each) are undrivable
+under the tool rule, because `services` lists no tool, so `score-seal` wrote a
+computed `unreachable` hole for each. No dispatch gave one of them a hole or a
+row of its own. The 14 tool scenarios stay `active` and claim no row.
+
+**The system-binding rule is not reached.** No skill writes a system binding
+yet, so no run can reach it.
+
+**Findings that bear on this skill.**
+
+- Invariant 9 made the dispatch choose a fate for each duplicate of a rejected
+  survivor, and no rule says which. It promoted both, after gate 2, and that
+  bought two instances, two challenges, two repairs, one re-challenge and the
+  round-1 repair above; `sc-r1-b02-14` ended `rejected` and the operator kept
+  `sc-r1-b02-10` at gate 3.
+- A rejection re-scored only the round the orchestrator re-dispatched, and a
+  fold in an earlier round's part went stale. `check-refs` caught it.
+- Neither the gate-2 cut nor an `rb-instantiate` refusal is one of the notices
+  this skill names. Both times the dispatch chose a reason from its own enum,
+  and the notice for the refusals quoted members' reports, which
+  `rb-orchestrate` forbids; its record says so.

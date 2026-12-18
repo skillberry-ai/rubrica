@@ -147,6 +147,18 @@ proves the rules are present in the settings file a dispatch is handed, which is
 not the same as proving they bind. By this entry's own standard that makes the
 containment claim an assumption until a dispatch is made against it.
 
+**A stage dispatched as the orchestrator's subagent has none of that
+narrowing.** When `rb-orchestrate` dispatches through the subagent tool rather
+than `scripts/dispatch-stage.sh`, as it did throughout the epic-creator
+artifact run because the script could not reach the model gateway from the
+session's sandbox, the stage runs under the session's settings, whatever they
+allow, and not under settings built from its own contract. Measured on that
+run: 49 of its 84 `rb-instantiate` members read files under `src/rubrica/` or
+in the target pack's code, and that stage's `reads` names neither
+(`rb-instantiate/exercise.md`). Those reads were counted from the session's
+own transcripts; whether `scripts/audit-reads.sh` reads a subagent's
+transcript has not been measured.
+
 The only instrument that exists is a **transcript audit at dispatch time**:
 `scripts/audit-reads.sh` extracts every path a dispatched stage actually
 touched from the stream-JSON transcript `scripts/dispatch-stage.sh` writes, so
@@ -774,6 +786,30 @@ through the existing `Bash(rubrica *)` grant — buys a guarantee against a
 behaviour change nobody has observed, at the cost of new surface, and is not worth
 it until one is.
 
+### A capability that writes the target's output through a tool call can be bound either way
+
+`rb-reconcile-capabilities` §3 step 3 gives a run with a pack two binding
+rules: a capability that writes the target's output is bound to artifact
+types, and a capability the agent reaches through a tool call keeps a tool
+binding. A script the agent runs through `Bash` and that writes into the
+output files meets both, and the step does not say which one wins. Measured
+on the epic-creator artifact run: two such scripts got one binding of each
+kind, and gate 1 let both stand (`rb-reconcile-capabilities/exercise.md` names
+the pair).
+
+This matters because the binding decides what a capability counts for. An
+artifact binding puts its cells in the denominator and makes its scenarios
+artifact scenarios, graded on the files the target writes. A tool binding on a
+run whose `services` lists no tool makes every one of its cells `unreachable`.
+So two dispatches over the same claims can give one run two denominators, and
+no gate compares one capability's binding with another's.
+
+Parked because which rule should win is a design ruling, not a wording fix.
+Reasoned: the artifact rule tests what the script writes, which the pack can
+grade, and the tool rule tests that the agent called it, which the pack cannot
+see. Until somebody rules, gate 1 is where a human decides, as the operator
+did on that run.
+
 ---
 
 ## Before you trust a number a run reports
@@ -782,9 +818,11 @@ it until one is.
 
 Most of the pipeline's skills carry an `exercise.md` beside their `SKILL.md`,
 each recording what **one** measured dispatch actually did. The prompt passes of
-the `triage-*` and `reconcile-*` families are the exception, and so are
-`rb-propose` and `rb-score`, whose records describe a shape those stages no
-longer have; the entries below say what each costs. An exercise record is the
+the `triage-*` family are the exception, and so are those of the `reconcile-*`
+family except `rb-reconcile-capabilities`, `rb-reconcile-outcomes` and
+`rb-reconcile-goals`. `rb-propose` and `rb-score` carry the record of a shape
+those stages no longer have, and after it one run of the shape they have now;
+the entries below say what each costs. An exercise record is the
 only behavioural evidence this project has, and one sample is one sample: a
 prompt that refused correctly once, or built a sound world model once, has not
 thereby been shown to do so reliably.
@@ -1456,7 +1494,7 @@ where a model alias belongs, and pinning one there would bake one account's
 grant list into the harness. Recorded so that a future "the harness is broken"
 hunt finds it already known.
 
-#### Neither pass of the loop has behavioural evidence for its new shape
+#### Each pass of the loop has one run of evidence for its new shape
 
 `rb-propose` and `rb-score` each still carry the `exercise.md` of a dispatch of
 the shape this change replaced, each now beside a `SUPERSEDED.md` naming which
@@ -1464,17 +1502,18 @@ shape it recorded. That is the `rb-reconcile/` precedent and it is kept for the
 same reason: relocating or rewriting such a record would assert that a dispatch
 of the *new* shape did what the old one actually did.
 
-So the propose/score loop now sits where the `triage-*` and `reconcile-*`
-families already sit — no behavioural evidence for the prompt that actually
-ships. Those two families keep their own entries in this file; this one
-cross-references them rather than absorbing them, so a reader after the whole
-list still has three entries to read and not one.
+The new shapes now have one record each, appended to the same files under a
+heading of their own: the epic-creator artifact run, five propose members and
+seven score dispatches. One run is one sample, and it is not the case this
+change was made for. Its largest round had 37 holes, which `propose-batches`
+cut into three batches, so it does not show the batch shape where a round's
+scenarios would not fit in one response. The `triage-*` and `reconcile-*`
+families keep their own entries in this file.
 
-Re-recording is deferred on cost, and it cannot be done against the toy world:
-the fixture cannot reach this defect class, because re-emitting its scenario
-set was always cheap. It needs a corpus whose denominator produces more
-closable holes than one response can hold, which is what `run-20260825-094033`
-was.
+Re-recording that case cannot be done against the toy world: the fixture
+cannot reach this defect class, because re-emitting its scenario set was always
+cheap. It needs a corpus whose denominator produces more closable holes than
+one response can hold, which is what `run-20260825-094033` was.
 
 #### The double write had already drifted, and no gate could see it
 
@@ -1650,6 +1689,26 @@ through. Recording the field anyway is deliberate, and the harness is the argume
 for it rather than against — the value already exists for by-hand dispatches, so
 dropping the field would lose a slot that is sometimes real and always the place
 an orchestrator-set value would go.
+
+### A background member of a headless session does not outlive the turn
+
+`rb-orchestrate` says how many members of a fan-out may run at once, not
+whether they run in the foreground, and in a headless `claude -p` session that
+matters. Measured on the epic-creator artifact run: a turn sent three
+`rb-instantiate` members to the background and ended, and all three were
+stopped ten minutes later, one with part of its instance written. Why they
+were stopped, and why after ten minutes, is not established.
+
+This matters because those members' cost is spent and their output is
+partial: a stopped member leaves whatever it had written for the next wave to
+meet. That run recovered because the operator's next message told the session
+to run every wave in the foreground, and nothing in the walk would have.
+
+Parked with the entry above, because the channel is the harness's and not this
+codebase's: nothing in `rubrica` decides how a subagent is run. The walk could
+still say to run each fan-out in the foreground, the one lever on this side,
+and that is owed; a record of the run is not the place to change the walk it
+records.
 
 ### Input digests are re-verified within a run, never across two
 
@@ -1867,7 +1926,7 @@ rule and the consumers. What is still open:
   the agent. That choice waits for an emitter that can drive an endpoint. Until
   then, a system binding records why a capability is not drivable, and it does
   nothing more.
-- **No dispatch has yet run the skills that write an artifact run.** On a run
+- **One run has dispatched the skills that write an artifact run.** On a run
   with a target pack, `rb-reconcile-capabilities` writes artifact bindings,
   `rb-reconcile-outcomes` can give an artifact-bound capability an `exempt`
   class, and `rb-reconcile-goals` gives a goal that such capabilities serve
@@ -1877,19 +1936,20 @@ rule and the consumers. What is still open:
   its task and its two references. `rb-challenge` knows an artifact instance by
   its `task.json`. It asks four questions of each assertion, records the
   answers in `artifact_answers`, and records the fewest rules a correct output
-  needs in `minimum_rules_found`. But no real dispatch of a changed skill has
-  been made yet. So every artifact run that the checks read today was finished
-  by hand or by a script, as the toy artifact run in `tests/toy_artifact.py`
-  is. The code stages count such a run, and `check-refs` checks it. The
-  record of a dispatch belongs in the skill's `exercise.md`, and the
-  `exercise.md` of each changed skill that has one lists the rules that no
-  dispatch has exercised yet.
-- **`rb-score`'s drivable rule for the two other kinds is not yet measured.**
+  needs in `minimum_rules_found`. One real run has dispatched each of them,
+  the epic-creator artifact run, and its record is in the `exercise.md` of
+  each changed skill, with the rules that run could not reach kept open. Every
+  other artifact run that the checks read today was finished by hand or by a
+  script, as the toy artifact run in `tests/toy_artifact.py` is. The code
+  stages count such a run, and `check-refs` checks it.
+- **`rb-score`'s drivable rule for a system binding is not yet measured.**
   Its Method step 4, its `unreachable` reason and its Invariant 1 now state all
   three kinds: the tool rule as before, an artifact binding drivable when every
   type it names is an output type of the run's target pack, and a system
   binding never drivable. The pass reads the run's copy of `target.json` for
-  those types. No dispatch has followed this text yet. On an artifact run
+  those types. The artifact rule has been followed on one run, where every
+  artifact cell was a row; no skill writes a system binding, so no dispatch has
+  met that rule. On an artifact run
   `score-seal` computes the matrix and the `unreachable` holes in code, so the
   counts do not rest on the prose. But a score dispatch that misreads it may
   still give an uncovered artifact cell an `unreachable` hole of its own, which
@@ -1986,7 +2046,7 @@ a timing even if something took one, and no script here records, extracts or
 reports one. The premise is therefore exactly as strong as the reasoning behind
 it, which is: a smaller job is a shorter think. It has to be measured per pass on
 the first real dispatch of the family, and the number belongs in that pass's own
-`exercise.md` — none of the passes carries one yet.
+`exercise.md` — three passes now carry one, and none of the three records it.
 
 Know what a negative result would mean, because it is easy to overstate: if a
 pass still stalls, the split has **narrowed** the problem to one pass rather than
@@ -2195,6 +2255,50 @@ assertion turns the first two red — measured — and re-deriving all three
 belongs with a deliberate re-record rather than an edit made in passing.
 `tests/toy.py` carries the same admission in a comment above the oracles; this
 entry exists so the finding does not depend on somebody reading that comment.
+
+### The counts in the orchestrator's reports are its own arithmetic
+
+`gate-brief` computes what each gate shows, and `score-seal` computes the
+coverage. But the report `rb-orchestrate` gives at a gate, and the notes it
+records with `decide`, are prose it writes, and every count in them that it did
+not copy (scenarios by status, repairs spent, scenarios left) is counted by the
+model. Nothing compares those counts with the files. Measured on the
+epic-creator artifact run: five of them were wrong, at gates 2 and 3, at a
+budget stop and at the end of the run, while each coverage figure it copied
+from a coverage document was right (`rb-orchestrate/exercise.md` lists the
+five).
+
+This matters because a human approves a gate on that report, and
+`decisions.md` is the record a later reader trusts for what was ruled and what
+was spent. A wrong count there is a wrong record with nothing to flag it.
+
+Recorded rather than parked with a fix, because the fix is to stop taking the
+counts from prose, not to check the prose: a report could quote `gate-brief`
+and the files for every number it gives, which is a change to
+`rb-orchestrate`'s walk. Until then, take each count from the brief or the
+files.
+
+### A challenge verdict does not show whether it was written before the references were read
+
+`rb-challenge` has a member write its pre-registered lines from the seed alone,
+and finish them before it opens `expected.json` or, for an artifact instance,
+either reference. Those lines open the `notes` it files. The skill says that is
+what makes its central property readable in the committed artifact; it makes
+the answers readable, not their order. A member that read a reference first
+files the same lines in the same place. Measured on the epic-creator artifact
+run: in 20 of 62 artifact verdicts the member had read a reference before its
+lines were complete, and those verdicts have the same shape as the other 42
+(`rb-challenge/exercise.md`).
+
+This matters because a verdict's `minimum_rules_found`, its uniqueness
+judgment and its `accept` are trusted as a reading of the seed that the answer
+did not steer, and one the answer steered cannot be told apart from it. Only
+the member's transcript tells them apart.
+
+Parked because no field can prove an order the member controls: it would write
+a timestamp or a hash as readily as the lines. Reasoned: the guarantee needs a
+dispatch that withholds the references until the lines are filed, which is a
+two-step challenge rather than a change to this one.
 
 ---
 
@@ -2801,6 +2905,54 @@ rather than repeating it, and none is suppressed; and `gate-brief --gate 2` adds
 one line saying the run predates the rule. Exit codes are unchanged. The fix is
 not free: `score` is a prompt stage, so re-scoring is a paid dispatch.
 
+### `rb-orchestrate` has no rule for resuming a stopped run, or for a cut made at gate 2
+
+A7 says what a stop at a gate is: present the artifact and wait. The walk does
+not say what to do when the human answers. It has no rule for a run that
+resumes after a gate, a halt or a budget stop, beyond reading `manifest.stages`
+for the stages already recorded, and none for how a human's ruling at gate 2
+that cuts a scenario reaches the scenario list. `rb-score` names no notice for
+such a cut, so the reason it records is one it chose.
+
+Measured on the epic-creator artifact run: every resume, and the cut, went the
+right way because the operator's message said how: which stages not to
+dispatch again and, for the cut, to re-dispatch `rb-score` with the ruling
+quoted, run both seals and leave `02-scenarios.json` alone
+(`rb-orchestrate/exercise.md`).
+
+This matters because without those words the nearest moves are the costly ones
+or the unchecked ones. Reasoned: an orchestrator that starts the walk again
+from B0 dispatches stages the run has paid for, and one that edits
+`02-scenarios.json` by hand rules on a scenario's status, which only
+`rb-score` may do.
+
+Parked as owed. The cut is the same move as a rejection, a ruling by
+`rb-score` and both seals, so it needs a sentence in B7 and a notice kind in
+`rb-score`. The resume rule is wider, because it has to say, for each place a
+run can stop, where the walk picks up.
+
+### The gate-3 brief names only the rejections `calibrate` caused
+
+On a run with an artifact scenario, `gate-brief --gate 3` lists each
+`failed_calibration` rejection by id (`brief._calibration_lines`). A scenario
+rejected for any other reason is not named. One rejected after its second
+`re-seed` shows only as a `re-seed` in the verdict tally, which reads as a
+repair still to come, and one rejected before it had a verdict, after an
+`rb-instantiate` refusal or a cut at gate 2, does not show at all. Measured on
+the epic-creator artifact run: the brief named 3 of the 12 rejected scenarios,
+and the 5 `re-seed` verdicts in its tally were all on scenarios already
+rejected.
+
+This matters because gate 3 is the last human look before `emit`, and the
+brief is the page that human reads first. The other rejections are in
+`02-scenarios.json`, with their reasons, for a reader who knows to look.
+
+Parked for the reason the flag tally in "An understated `hop_depth` is flagged
+and cannot be repaired" is owed: a list of every rejection is a new section of
+the gate-3 brief, which means updating `docs/reference/cli.md` and the
+accuracy test that guards it. The calibration block names what calibration
+did, which is all it was built to name.
+
 ---
 
 ## Before you file a bug against the check layers or the CLI
@@ -3035,6 +3187,81 @@ target-specific code in the scoring path, so a pack that cannot be trusted
 gives scores that cannot be trusted, with a sandbox or without one. A sandbox
 would also put a process boundary and a wire format in front of every render
 and every parse, and one gate run makes many of each. Reasoned, not measured.
+
+### Nothing checks that an artifact instance's references differ in structure, or that its `rationale.md` exists
+
+`rb-instantiate` tells a member to make the two references two different
+plans, unless the scenario allows one structure only, which the member then
+says in `rationale.md`. `calibrate` scores each reference, and `check-refs`
+checks each file it reads, but nothing compares the two references with each
+other, and no gate asks for `rationale.md`. Measured on the epic-creator
+artifact run: one instance's references were one plan with its file ids
+swapped, and another instance had no `rationale.md` until its calibration
+repair wrote one; both passed every gate (`rb-instantiate/exercise.md`).
+
+This matters because the two references are how the gate shows that a task
+accepts more than one correct output. Two that are one plan show that it
+accepts one, and the gate passes on that. A missing `rationale.md` is a missing
+account, for a human, of why the world is what it is.
+
+Parked because the structure rule is a judgment the verifier has no terms for:
+what makes two plans different, and when a scenario allows only one, is the
+member's call, and a check could only restate it. A presence check for
+`rationale.md` is cheap and has not been written; it is recorded here so that
+it is not taken for one that exists.
+
+### `rb-instantiate` is not told that a reference is scored after the pack's round trip
+
+`calibrate` renders each reference to files with the pack's code, parses the
+files back, and scores what the parse returns; a reference that the round trip
+changes is a finding against that reference (`docs/reference/artifacts.md`,
+under the target pack). `rb-instantiate`'s account of what `calibrate` checks
+says each reference must score 1.0, and not in which form. Nothing a member
+reads says what a pack's round trip keeps and what it loses, so it learns that
+from `calibrate`'s lines, after `rb-challenge` and with one re-dispatch left,
+or by reading the pack's code, which no `reads` names. Measured on the
+epic-creator artifact run: most of the first `calibrate`'s failures were
+round-trip changes, and that run's pack leaves out of a parsed record every
+field whose value is false, zero or empty, so a reference that needs such a
+value cannot pass at all (`rb-instantiate/exercise.md` names the scenario it
+cost).
+
+This matters because a correct reference fails the gate for a reason its
+writer could not see, and the repair spent finding out is the only one the
+instance gets. Under a parser like that one, the finding names a reference that
+no edit can make pass.
+
+Parked in two halves. The parser is the target's code, in its pack, and its fix
+belongs there, not here. The sentence `rb-instantiate` lacks is cheap, but what
+a given pack's round trip loses is a property of that pack, so the sentence
+could warn a member that a change is coming without saying which; a pack format
+with a place to say it is the fuller fix, and nobody has designed one.
+
+### `calibrate --task-dir` lets a stage write outside its `writes`
+
+`rubrica calibrate --task-dir <dir> --pack <pack>` grades one task and writes
+its verdict to `--out`, or to `calibration.json` in the task directory. It
+refuses an `--out` that is a task file, that lies inside the pack or that is
+not a regular file, and writes to any other path the caller can write.
+`rb-instantiate` does not invoke it, but a dispatched stage may run any
+`rubrica` command, and this one says whether an instance will pass. Measured on
+the epic-creator artifact run: members ran it on their own instances hundreds
+of times, with `--out` at scratch files in the run root, in instance
+directories, in a scratch directory, and once at the instance's own verdict
+under `05-calibration/`. Their attempts to delete the scratch files were
+denied, and the operator moved the files out of the run by hand. One member
+also wrote its instance's files through shell redirects rather than `Write`.
+
+This matters because a stage's `writes` bounds its `Write` tool and not the
+commands it may run, so a write made through one of them is outside the bound,
+and an audit that reads a transcript's `Write` and `Edit` calls does not see
+it. The files then stay: no stage removes a stray verdict, and a member cannot.
+
+Parked because the narrow fix does not close it. Refusing an `--out` outside
+the task directory would stop the scratch files but not the redirects, and
+naming the command in `rb-instantiate`'s `invokes` would make a member's
+self-check part of the stage, a ruling about the walk (whether a member should
+grade its own instance before the challenge does) that nobody has made.
 
 ### A probe can carry a validity penalty from the sentinel value; it is recorded, not refused
 
@@ -4354,6 +4581,56 @@ scenario whose declared depth is wrong, and the per-hop-depth coverage credit
 computed from that depth is still wrong with it. Parked deliberately, and
 recorded rather than deferred — making the flag actionable is the disposition
 work, not a further change to this comparison.
+
+### An `rb-instantiate` refusal has no route through the walk
+
+`rb-instantiate`'s refusal conditions end a dispatch with a report and no
+instance: the discriminating fact cannot be made unique, an invariant makes the
+seed impossible, or an assertion needs a kind the verifier lacks. Each says the
+scenario needs re-proposing or a human change. B8 gates and repairs the
+instances members wrote, and says nothing of a member that wrote none. The
+propose loop is closed by then ("A rejection does not loop back to
+`rb-propose`"), and `rb-score` names no notice for a refusal, so A1 leaves the
+orchestrator no way to tell it why.
+
+Measured on the epic-creator artifact run: three members refused. The
+orchestrator sent all three to `rb-score` as rejections, and its notice quoted
+the members' reports, which A1 says is never done; `rb-score` chose a reason
+for each from its own enum (`rb-orchestrate/exercise.md`).
+
+This matters because the route that worked is one the walk does not sanction,
+and the only way it had to pass the reason on breaks the rule that keeps one
+stage's reasoning out of another's dispatch. Reasoned: an orchestrator that
+does not improvise leaves an active scenario with no instance, which
+`check-refs` reports and a second dispatch of the same member would refuse
+again.
+
+Parked with "The rejection notice cannot express an escalated re-seed",
+because it is the same missing concept: a rejection that the pipeline, not the
+adversary, has to explain. The route the run took is likely the right one, a
+refused scenario rejected with the refusal's reason, and it needs a notice kind
+in `rb-score` that carries the reason without the report.
+
+### A rejected survivor's duplicates are ruled on again, and nothing says how
+
+`rb-score`'s Invariant 9 forbids a fold onto a rejected scenario. So when a
+survivor is rejected after gate 2, each scenario folded onto it needs a new
+ruling, and nothing says which: fold it onto another survivor, reject it, or
+make it active. A rejection is also re-scored in the round the orchestrator
+re-dispatches `rb-score` for, and the fold can sit in an earlier round's part,
+which then goes stale. Measured on the epic-creator artifact run: two
+survivors were rejected, and `rb-score` made both of their duplicates active,
+so two scenarios entered B8 after the gate that had approved the list, and one
+of them was rejected in the end. `check-refs` caught the stale fold, and a
+later `rb-score` dispatch repaired it (`rb-score/exercise.md`).
+
+This matters because making a duplicate active spends, with no human seeing
+it, the per-scenario budget gate 2 exists to approve, and rejecting it gives up
+the credit the duplicate could still earn.
+
+Parked because each answer has a cost the other avoids, and the choice turns on
+whether gate 2's approval covered the duplicates folded under a survivor. That
+is a ruling to make, not a sentence to add.
 
 ---
 

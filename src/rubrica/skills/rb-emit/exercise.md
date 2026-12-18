@@ -198,19 +198,39 @@ a line item. It also noted that `scn-open-dup` never had an instance directory
 and so is not part of the accounting. Method step 4 landed without being asked
 for.
 
-## The refusal of an artifact run: not yet measured
+## Run record: the epic-creator artifact run
 
-Method step 2's exit-2 bullet and the exit-2 refusal condition now name one
-known refusal: on a run with an active artifact scenario, `rubrica emit` exits
-2, because it writes tool tests only, and its one stderr line names
-`02-scenarios.json` and each such scenario. The text says to report that line
-as this refusal, not as a broken harness, and not to retry.
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes
+those files. One headless `claude -p` session followed `rb-orchestrate` and ran
+each stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium, with
+Bash limited to `rubrica` commands and the commands Claude Code treats as
+read-only. At B11 the run had 38 active scenarios, 24 of them artifact
+scenarios, and the operator's gate-3 ruling said to continue to `rb-emit` with
+no smoke. Counts were measured from the run's files and the session's
+transcripts after the run ended.
 
-No dispatch has exercised that text, so it is not yet measured. The round above
-ran on a tool run, where emit does not refuse. `tests/unit/test_skills_emit.py`
-shows that the text is in the prompt; the refusal itself is code, and
-`tests/unit/test_emit_contract.py` tests it. What a dispatch would show, and
-what to record: on an artifact run, the report names the refusal and the
-scenarios from the stderr line, calls it a known refusal rather than a
-misconfigured harness, does not run emit a second time, and writes nothing
-under `06-suite/`.
+One dispatch, three tool calls. It read this skill. Its first Bash call set
+two variables, ran `rubrica emit` through one of them and echoed `$?`; the
+allowlist refused it as a compound command, and nothing ran. Its second was
+`rubrica emit --run <run>`, which exited 2 with one line on stderr naming
+`02-scenarios.json` and the 24 active artifact scenarios, each with its
+capability, and ending "emit does not write artifact tests yet, and no
+re-dispatch fixes this".
+
+The rule this section is about, in its four parts, all **met**:
+
+- The report quoted the stderr line verbatim, so it names the refusal and all
+  24 scenarios.
+- It called the exit the known refusal and said it is "not a broken harness
+  and not a defect in any upstream artifact".
+- It did not run `emit` again, and made no other call.
+- It wrote nothing: `06-suite/` does not exist, and the report says "Paths
+  written: none".
+
+The orchestrator then halted with no repair spent, as `rb-orchestrate` B11
+says, and ran neither `validate --stage emit` nor `smoke`.
+
+**A finding that bears on this skill.** The refused first call cost a turn
+and nothing else. The skill shows `rubrica emit --run <run>` as one command, and
+the member's second call was exactly that.

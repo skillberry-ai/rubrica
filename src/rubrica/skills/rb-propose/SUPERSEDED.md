@@ -19,23 +19,24 @@ belong):
   and **wrote nothing at all**, for $3.57 over 31 minutes.
 
 `exercise.md` records two real dispatches of the single-document shape, against
-the toy fixture. It is **not** an exercise record for the skill that now sits
-beside it, and it was neither relocated nor rewritten: editing it to read as if
-it described a batch member would assert that a dispatch of the *new* shape did
-what the superseded one actually did, which is the misattribution this project
-has already retracted once. Two things in it are still worth reading on their
+the toy fixture, and after them, under a heading of its own, one run of the
+batch member. The first part is **not** an exercise record for the skill that
+now sits beside it, and it was neither relocated nor rewritten: editing it to
+read as if it described a batch member would assert that a dispatch of the
+*new* shape did what the superseded one actually did, which is the
+misattribution this project has already retracted once. Two things in it are still worth reading on their
 own terms, and neither is behavioural evidence about the current stage: the
 `discriminating_fact` uniqueness failure, which is a requirement this skill
 carried before and after the split, and the controller error at the end of the
 file, whose generalizable rule ("check what the stage's `reads` actually gives
 it") is binding on anyone raising a finding against the current prompt.
 
-**So the batch member has no behavioural evidence beside it yet.** No dispatch
-of a member has been recorded -- not one that read a batch plan, not one that
-minted `sc-<batch_id>-` ids, and not one that stopped at its own batch's holes
-when a sibling's were visible in the same plan. `refs.check_scenario_parts` is
-the only thing that would catch the last of those, and a checker firing is not
-the same evidence as a member choosing correctly. `docs/design/limitations.md`
+**So the batch member's behavioural evidence is that one run.** Its members
+read a batch plan, minted `sc-<batch_id>-` ids, and stopped at their own
+batch's holes when a sibling's were visible in the same plan. One run is one
+sample. `refs.check_scenario_parts` is the only thing that would catch a member
+that did not stop there, and a checker firing is not the same evidence as a
+member choosing correctly. `docs/design/limitations.md`
 carries what is unmeasured; `docs/concepts/pipeline.md` carries the shape.
 
 This directory still has a `SKILL.md`, so nothing here is dormant the way

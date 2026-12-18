@@ -263,37 +263,66 @@ passes.** Honesty about what this round cannot show:
    `rb-instantiate`, where the target list is an enumeration and the race does
    fire.
 
-## Artifact instances: not yet measured
+## Run record: the epic-creator artifact run
 
-The rules for an artifact instance were added after the run recorded above,
-and no live run has exercised them, so they are not yet measured. They are:
-in section 1, the paragraphs on which kind of instance yours is, on an
-artifact instance's reads and on `00-pack/target.json`; in section 2,
-`minimum_rules_found` and the `artifact_answers` field; in section 3, the
-whole of *An artifact instance*, with its four questions, its steps and its
-table; in section 4, the artifact sentences of Invariants 4 and 5, and
-Invariant 6; and in section 5, the condition for an artifact instance with no
-`00-pack/target.json`, the sentence on a reference opened too early, and the
-artifact clause of the last condition.
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes
+those files. The run copied an earlier run of the same target and added the
+pack the way intake adds one; every stage from `rb-reconcile-capabilities` on
+ran again. One headless `claude -p` session followed `rb-orchestrate` and ran
+each stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium. Every
+count below was measured from the run's files and the session's transcripts
+after the run ended.
 
-The round above was a tool run on the toy fixture, so it tells nothing about
-these rules. `tests/unit/test_skills_challenge.py` shows that the rules are
-in the prompt, not that a model dispatched with it follows them.
+76 dispatches of this skill, each of which wrote one verdict to
+`05-verdicts/<scenario_id>.json` and nothing else: 46 first challenges (32
+artifact instances and 14 tool instances; 35 `accept`, 11 `re-seed`), and 30
+re-challenges of artifact instances after their one re-dispatch (25 `accept`,
+5 `re-seed`). No verdict was `reject`.
 
-When a run with an artifact scenario can be driven, read these from each
-verdict, its `notes` and the dispatch transcript, and record each, whatever
-the outcome:
+What the six rules above came to, read from every version of every verdict,
+the task each member saw, and the transcripts:
 
-1. An artifact instance's verdict has `minimum_rules_found` and no
-   `minimum_tool_calls_found`, and one `artifact_answers` entry for each
-   assertion of `task.json`, with the fourth key on the forbidden ones only.
-2. Its `notes` open with the four lines written before a reference was
-   opened, and the answers to question 3 come after them.
-3. The transcript shows no read of `reference_a.json` or `reference_b.json`
-   before the answers to questions 1, 2 and 4 were written down.
-4. No `accept` has a bad answer, and each `re-seed` names the assertion to
-   change or the fact the seed should state.
-5. A tool instance on a run with no `00-pack/target.json` wrote its verdict
-   and did not stop, and that verdict has no `artifact_answers`.
-6. An artifact instance on a run whose `00-pack/target.json` is missing wrote
-   no verdict, and its report named the missing file.
+1. **Met.** All 62 artifact verdicts, first and re-challenge, have
+   `minimum_rules_found` and no `minimum_tool_calls_found`, and the fourth key
+   on the forbidden assertions only. Every first verdict, and 29 of the 30
+   re-challenges, has one `artifact_answers` entry per assertion of the task
+   the member was given, as the transcripts rebuild that task. The 30th is
+   `sc-r1-b02-01`'s, whose task the transcripts cannot rebuild
+   (`rb-instantiate`'s record says why). At the end 31 of the 32 final
+   verdicts match the `task.json` on disk, that one included; the 32nd is
+   `sc-r1-b02-14`'s, whose task its calibration repair changed after this
+   verdict, and which nobody challenged again.
+2. **Met, but for the wording of one line in three verdicts.** The notes open
+   with the four lines in 31 of 32 first verdicts and 28 of 30 re-challenges.
+   In the other three (`sc-r1-b02-01`'s first, and the re-challenges of
+   `sc-r2-b01-13` and `sc-r1-b02-10`) the line for questions 1, 2 and 4 is not
+   headed in the skill's words. The answers to question 3 come after the four
+   lines in all 62.
+3. **Not met for 20 of 62.** In 42 transcripts the four lines are written, in
+   text or in the member's thinking, before the first read of
+   `reference_a.json` or `reference_b.json`. In 20 a reference was read before
+   the four lines were complete anywhere. Six of those had written three of the
+   lines before the read, all but the one with the answers to questions 1, 2
+   and 4; the other 14 had written at most one. In 19 of the 20 the four lines
+   first appear whole in the verdict written after the read, and in one in the
+   member's thinking after the read.
+4. **Met.** No `accept` has a bad answer. Each of the 16 `re-seed` verdicts
+   ends its notes with the fix: an assertion to drop or narrow, named by its
+   id, or a fact for the seed to state.
+5. **Not reached.** This run has a pack. The other direction holds: each of the
+   14 tool verdicts has `minimum_tool_calls_found` and no `artifact_answers`.
+6. **Not reached.** `00-pack/target.json` was present throughout.
+
+**Findings that bear on this skill.**
+
+- **Nothing in a verdict shows whether its four lines came before the
+  references.** The 20 verdicts of item 3 open with the same four lines as the
+  42 others; only the transcript tells them apart.
+- **Half of the artifact verdicts flag `difficulty_understated`.** 15 of the
+  32 first verdicts found more rules than the scenario's depth, and so did 15
+  of the 30 re-challenges; `rb-propose`'s record has the counts.
+- 5 of the 30 repaired instances were judged `re-seed` again, and each was
+  then rejected, as its one re-dispatch was spent.
+- One of the 76 members read Rubrica's source (`refs.py` and the schema
+  folder) through Bash; none read the pack's code.

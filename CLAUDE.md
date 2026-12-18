@@ -447,10 +447,12 @@ that runs them.
 
 The single-pass skills carry an `exercise.md` beside the `SKILL.md`, recording what **one**
 real dispatch measurably did — the only behavioural evidence this project has,
-and one sample is one sample. No pass of either staged family carries one, which
-leaves both the earliest and the widest fan-out in the pipeline with no
-behavioural evidence beside their skills at all: the `reconcile-*` passes because
-they are new, and the `triage-*` passes for a different reason, which is **not**
+and one sample is one sample. Of the passes of the two staged families, only
+`rb-reconcile-capabilities`, `rb-reconcile-outcomes` and `rb-reconcile-goals`
+carry one, each the record of one dispatch on an artifact run. That leaves the
+earliest fan-out in the pipeline, and most of the widest, with no behavioural
+evidence beside their skills at all: the other `reconcile-*` passes because they
+are new, and the `triage-*` passes for a different reason, which is **not**
 that the monolithic stage they replaced was never dispatched; see
 [`docs/design/limitations.md`](docs/design/limitations.md) for what those runs
 produced and why the record is not in the repository.

@@ -323,10 +323,12 @@ they will fail loudly if a fixture stops carrying the defect it was built to
 exercise, or if a re-recorded dispatch stops declining where the earlier one
 did. Most of the pipeline's skills also carry an `exercise.md` beside their
 `SKILL.md`, recording what one measured dispatch actually did — not a
-reasoned estimate of what it should do. The prompt passes of the `triage-*` and
-`reconcile-*` families are the exception and have none, which
-[`docs/design/limitations.md`](limitations.md) records as a gap in the
-evidence rather than something this document should explain away.
+reasoned estimate of what it should do. The prompt passes of the `triage-*`
+family are the exception and have none, and so are those of the `reconcile-*`
+family except `rb-reconcile-capabilities`, `rb-reconcile-outcomes` and
+`rb-reconcile-goals`, which [`docs/design/limitations.md`](limitations.md)
+records as a gap in the evidence rather than something this document should
+explain away.
 
 ## What is not yet known
 
