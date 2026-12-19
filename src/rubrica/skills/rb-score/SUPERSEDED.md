@@ -30,20 +30,21 @@ document the dispatch wrote. That part is **not** an exercise record for the
 skill that now sits beside it, and it was neither relocated nor rewritten:
 editing it to read as if it described a judgments-only part would assert that
 a dispatch of the *new* shape did what the superseded one actually did, which is
-the misattribution this project has already retracted once. What survives on its own
-terms is the dedupe judgment -- the fold of `scn-open-dup` onto `scn-open`, made
-after actually running `dedupe-candidates` -- because that judgment is the same
-one this stage still makes, even though it now records it as a ruling rather than
-as an edit.
+the misattribution this project has already retracted once. What survives on
+its own terms is the dedupe judgment -- the fold of `scn-open-dup` onto
+`scn-open`, made after actually running `dedupe-candidates` -- because that
+judgment is the same one this stage still makes, even though it now records it
+as a ruling rather than as an edit.
 
 **So the judgments-only shape's behavioural evidence is that one run.** Its
 dispatches wrote score parts: they recorded each fold as a ruling rather than as
-a status edit, justified a hole for each row they derived but never
-transcribed, and reached the Method step 8 reading of "covered before this
-round" that the round-tag derivation spells out. One run is one sample, and the
-verdict is still the least protected of the three -- `score-seal` refuses a hole
-that disagrees with the computed matrices, but nothing recomputes the verdict
-score writes. `docs/design/limitations.md` carries what is unmeasured;
+a status edit, justified a hole for each row they derived but never transcribed,
+except once, when `score-seal` caught one uncovered goal and a repair added its
+hole, and reached the Method step 8 reading of "covered before this round" that
+the round-tag derivation spells out. One run is one sample, and the verdict is
+still the least protected of the three -- `score-seal` refuses a hole that
+disagrees with the computed matrices, but nothing recomputes the verdict score
+writes. `docs/design/limitations.md` carries what is unmeasured;
 `docs/concepts/pipeline.md` carries the shape.
 
 This directory still has a `SKILL.md`, so nothing here is dormant the way

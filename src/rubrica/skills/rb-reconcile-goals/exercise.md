@@ -46,9 +46,11 @@ status.
   goal's.
 
 **What the gates said.** Its first `validate --stage reconcile-goals`
-reported a hop depth of 6, above the schema's maximum of 5; its last `Edit`
-fixed that, and its second `validate` and `check-refs` were clean. So were
-the orchestrator's after it. `reconcile-seal` counted the 19 goals into the
+reported three hop depths above the schema's maximum of 5, on two goals: 6 and
+12 on one, 6 on the other. Two `Edit` calls in the same second then set both
+goals' `expected_hop_depths` to `[3, 5]`, one from `[6, 12]` and one from
+`[3, 6]`, and its second `validate` and `check-refs` were clean. So were the
+orchestrator's after it. `reconcile-seal` counted the 19 goals into the
 denominator, and gate 1 accepted the world model.
 
 **Its report misstated its own accounting.** It said 20 claims cited and 5

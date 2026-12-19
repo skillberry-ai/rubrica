@@ -153,9 +153,14 @@ than `scripts/dispatch-stage.sh`, as it did throughout the epic-creator
 artifact run because the script could not reach the model gateway from the
 session's sandbox, the stage runs under the session's settings, whatever they
 allow, and not under settings built from its own contract. Measured on that
-run: 49 of its 84 `rb-instantiate` members read files under `src/rubrica/` or
+run: 52 of its 84 `rb-instantiate` members read files under `src/rubrica/` or
 in the target pack's code, and that stage's `reads` names neither
-(`rb-instantiate/exercise.md`). Those reads were counted from the session's
+(`rb-instantiate/exercise.md`). Members also wrote outside the run: `calibrate`
+verdicts in the compute node's temporary directories, and two in a cache
+folder in the operator's home directory, which the session's sandbox let them
+write and where both files remain. The other targets they named outside the
+run, on shared storage, do not exist, so those writes failed. Those reads were
+counted from the session's
 own transcripts; whether `scripts/audit-reads.sh` reads a subagent's
 transcript has not been measured.
 
@@ -1494,7 +1499,7 @@ where a model alias belongs, and pinning one there would bake one account's
 grant list into the harness. Recorded so that a future "the harness is broken"
 hunt finds it already known.
 
-#### Each pass of the loop has one run of evidence for its new shape
+#### The loop's new shape has run-record evidence, but not for the case it was made for
 
 `rb-propose` and `rb-score` each still carry the `exercise.md` of a dispatch of
 the shape this change replaced, each now beside a `SUPERSEDED.md` naming which
@@ -1504,11 +1509,14 @@ of the *new* shape did what the old one actually did.
 
 The new shapes now have one record each, appended to the same files under a
 heading of their own: the epic-creator artifact run, five propose members and
-seven score dispatches. One run is one sample, and it is not the case this
-change was made for. Its largest round had 37 holes, which `propose-batches`
-cut into three batches, so it does not show the batch shape where a round's
-scenarios would not fit in one response. The `triage-*` and `reconcile-*`
-families keep their own entries in this file.
+seven score dispatches. One run is one sample. Its largest round had 37 holes,
+and by the plan's own budget they did not fit one response: at 28,000 bytes a
+member and 1,600 a scenario a batch holds 17, so `propose-batches` cut the
+round into batches of 17, 17 and 3, and each member wrote its part. What the
+run does not show is the failure this change was made for, a response that
+ran out of room: none did, and the single-document shape was not run on that
+round, so nothing measured what the batches kept from happening. The
+`triage-*` and `reconcile-*` families keep their own entries in this file.
 
 Re-recording that case cannot be done against the toy world: the fixture
 cannot reach this defect class, because re-emitting its scenario set was always
@@ -2286,9 +2294,9 @@ either reference. Those lines open the `notes` it files. The skill says that is
 what makes its central property readable in the committed artifact; it makes
 the answers readable, not their order. A member that read a reference first
 files the same lines in the same place. Measured on the epic-creator artifact
-run: in 20 of 62 artifact verdicts the member had read a reference before its
-lines were complete, and those verdicts have the same shape as the other 42
-(`rb-challenge/exercise.md`).
+run: in 24 of 62 artifact verdicts the member read a reference before its
+reply held the lines complete, in 20 of them before even its thinking did, and
+those verdicts have the same shape as the other 38 (`rb-challenge/exercise.md`).
 
 This matters because a verdict's `minimum_rules_found`, its uniqueness
 judgment and its `accept` are trusted as a reading of the seed that the answer
@@ -2908,17 +2916,19 @@ not free: `score` is a prompt stage, so re-scoring is a paid dispatch.
 ### `rb-orchestrate` has no rule for resuming a stopped run, or for a cut made at gate 2
 
 A7 says what a stop at a gate is: present the artifact and wait. The walk does
-not say what to do when the human answers. It has no rule for a run that
-resumes after a gate, a halt or a budget stop, beyond reading `manifest.stages`
-for the stages already recorded, and none for how a human's ruling at gate 2
+not say what to do when the human answers. B4 says what lifts a blocking-gap
+halt, and not where the walk picks up after it. For a run that resumes after a
+gate or a budget stop it has no rule beyond reading `manifest.stages` for the
+stages already recorded, and it has none for how a human's ruling at gate 2
 that cuts a scenario reaches the scenario list. `rb-score` names no notice for
 such a cut, so the reason it records is one it chose.
 
-Measured on the epic-creator artifact run: every resume, and the cut, went the
-right way because the operator's message said how: which stages not to
-dispatch again and, for the cut, to re-dispatch `rb-score` with the ruling
-quoted, run both seals and leave `02-scenarios.json` alone
-(`rb-orchestrate/exercise.md`).
+Measured on the epic-creator artifact run: the operator's words filled both
+places. The first prompt named the stages not to dispatch again; each later
+resume named where to continue, to a session that kept its history; and the
+gate-2 message said to re-dispatch `rb-score` with the ruling quoted, run both
+seals and leave `02-scenarios.json` alone (`rb-orchestrate/exercise.md`). What
+the session would have done without those words was not measured.
 
 This matters because without those words the nearest moves are the costly ones
 or the unchecked ones. Reasoned: an orchestrator that starts the walk again
@@ -2935,8 +2945,9 @@ run can stop, where the walk picks up.
 
 On a run with an artifact scenario, `gate-brief --gate 3` lists each
 `failed_calibration` rejection by id (`brief._calibration_lines`). A scenario
-rejected for any other reason is not named. One rejected after its second
-`re-seed` shows only as a `re-seed` in the verdict tally, which reads as a
+rejected for any other reason is not named. One rejected after a re-challenge
+`re-seed`, with its one re-dispatch spent, shows only as a `re-seed` in the
+verdict tally, which reads as a
 repair still to come, and one rejected before it had a verdict, after an
 `rb-instantiate` refusal or a cut at gate 2, does not show at all. Measured on
 the epic-creator artifact run: the brief named 3 of the 12 rejected scenarios,
@@ -3248,7 +3259,9 @@ not a regular file, and writes to any other path the caller can write.
 the epic-creator artifact run: members ran it on their own instances hundreds
 of times, with `--out` at scratch files in the run root, in instance
 directories, in a scratch directory, and once at the instance's own verdict
-under `05-calibration/`. Their attempts to delete the scratch files were
+under `05-calibration/`; outside the run, in the compute node's temporary
+directories and, twice, in a cache folder in the operator's home directory,
+where both files remain. Their attempts to delete the scratch files were
 denied, and the operator moved the files out of the run by hand. One member
 also wrote its instance's files through shell redirects rather than `Write`.
 
@@ -4584,19 +4597,21 @@ work, not a further change to this comparison.
 
 ### An `rb-instantiate` refusal has no route through the walk
 
-`rb-instantiate`'s refusal conditions end a dispatch with a report and no
-instance: the discriminating fact cannot be made unique, an invariant makes the
-seed impossible, or an assertion needs a kind the verifier lacks. Each says the
-scenario needs re-proposing or a human change. B8 gates and repairs the
-instances members wrote, and says nothing of a member that wrote none. The
-propose loop is closed by then ("A rejection does not loop back to
-`rb-propose`"), and `rb-score` names no notice for a refusal, so A1 leaves the
-orchestrator no way to tell it why.
+Several of `rb-instantiate`'s refusal conditions end a dispatch with a report
+and no instance, among them a discriminating fact that cannot be made unique, an
+invariant that makes the seed impossible, an assertion that needs a kind the
+verifier lacks, and an entity or field the world model does not declare. Each
+sends the remedy upstream, to the scenario, the world model or the verifier. B8
+gates and repairs the instances members wrote, and says nothing of a member that
+wrote none. The propose loop is closed by then ("A rejection does not loop back
+to `rb-propose`"), and `rb-score` names no notice for a refusal, so A1 leaves
+the orchestrator no way to tell it why.
 
-Measured on the epic-creator artifact run: three members refused. The
-orchestrator sent all three to `rb-score` as rejections, and its notice quoted
-the members' reports, which A1 says is never done; `rb-score` chose a reason
-for each from its own enum (`rb-orchestrate/exercise.md`).
+Measured on the epic-creator artifact run: five members refused at B8. The
+orchestrator sent the three whose scenario could not be instantiated at all to
+`rb-score` as rejections, and its notice quoted the members' reports, which A1
+says is never done; `rb-score` chose a reason for each from its own enum
+(`rb-orchestrate/exercise.md`).
 
 This matters because the route that worked is one the walk does not sanction,
 and the only way it had to pass the reason on breaks the rule that keeps one

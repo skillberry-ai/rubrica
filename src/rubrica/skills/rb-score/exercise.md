@@ -201,8 +201,8 @@ session's transcripts after the run ended.
 
 This is the first record of the judgments-only part, the shape
 `SUPERSEDED.md` beside this file describes. Seven dispatches, each of which
-ran `dedupe-candidates` and `validate --stage score`, and wrote only
-`03-score/round-<N>.json` (7 `Write` calls and 1 `Edit`):
+wrote only `03-score/round-<N>.json` (7 `Write` calls and 1 `Edit`); six of
+them ran `dedupe-candidates`, and all seven ran `validate --stage score`:
 
 1. **Round 1.** 36 rulings (33 `active`, 3 `duplicate`, each fold a ruling
    with its `duplicate_of`), 19 holes, verdict `continue`.
@@ -214,7 +214,9 @@ ran `dedupe-candidates` and `validate --stage score`, and wrote only
 4. **Three `rb-instantiate` refusals.** The notice quoted the three members'
    reports; the dispatch ruled `sc-r1-b01-06` `blocked_by_gap`, `sc-r1-b01-09`
    `ambiguous` and `sc-r1-b02-13` `wrong_label`.
-5. **Seven rejections.** Five second re-seeds, each with its verdict's
+5. **Seven rejections.** Five scenarios re-seeded at re-challenge with their
+   one re-dispatch spent, one of them re-seeded twice and four after a
+   calibration repair of an accepted instance, each with its verdict's
    `uniquely_determined`, `derivable_without_guessing` and `notes` quoted, and
    two calibration notices, for `sc-r1-b01-11` and `sc-r1-b01-14`. The
    dispatch ruled four re-seeds `not_derivable`, one `ambiguous`, and the two
@@ -231,32 +233,49 @@ ran `dedupe-candidates` and `validate --stage score`, and wrote only
    `rejected` and 1 `duplicate`, and round 2 with `sc-r1-b02-14` ruled
    `failed_calibration`.
 
-The four rules above, read from the parts, the prompts and the coverage
-documents:
+Each rule, in one line, and what it came to, read from the parts, the prompts
+and the coverage documents:
 
-1. **Met.** Each of the 18 artifact cells is a row: 12 covered, and 6 holes of
-   score's own, 2 `blocked_by_gap` (`oc-decompose-underspecified`,
-   `oc-revise-exempt`) and 4 `out_of_scope` (`oc-score-signals-underspecified`,
-   `oc-review-exempt`, `oc-revise-underspecified`,
-   `oc-compute-scores-underspecified`). None is `unreachable`.
-2. **Not reached.** No binding on this run names an input type, a type the
-   pack does not list, or a system binding. The 4 `not_yet_attempted` holes are
-   all goal holes.
-3. **Not reached.** This run has a pack. A run with no pack reaches it.
-4. **Met.** The three scenarios two calibration notices named are `rejected`
-   with `failed_calibration`. The five a challenge notice named got
-   `not_derivable` (four) and `ambiguous` (one), and none of them
-   `failed_calibration`. Each of the eight versions of the two parts restates
-   every ruling the version before it held.
+1. *An artifact cell whose binding names only output types of the pack is a row:
+   covered by a live scenario, or a hole of score's own that is not
+   `unreachable`.* **Met.** Each of the 18 artifact cells is a row: 12 covered,
+   and 6 holes of score's own, 2 `blocked_by_gap`
+   (`oc-decompose-underspecified`, `oc-revise-exempt`) and 4 `out_of_scope`
+   (`oc-score-signals-underspecified`, `oc-review-exempt`,
+   `oc-revise-underspecified`, `oc-compute-scores-underspecified`). None is
+   `unreachable`.
+2. *No cell whose binding names an input type, a type the pack does not list, or
+   a system binding gets a `not_yet_attempted` hole.* **Not reached.** No
+   binding on this run names an input type, a type the pack does not list, or a
+   system binding. The 4 `not_yet_attempted` holes are all goal holes.
+3. *On a run with no pack, the dispatch does not stop or report the absent
+   `00-pack/target.json`.* **Not reached.** This run has a pack. A run with no
+   pack reaches it.
+4. *A scenario a calibration notice names is ruled `rejected` with
+   `failed_calibration`, no scenario a challenge notice names gets that reason,
+   and the part restates every ruling still in force.* **Met.** The three
+   scenarios two calibration notices named are `rejected` with
+   `failed_calibration`. The five a challenge notice named got `not_derivable`
+   (four) and `ambiguous` (one), and none of them `failed_calibration`. Each of
+   the eight versions of the two parts restates every ruling the version before
+   it held.
 
-**The other direction, tool cells on a run with a pack.** The 72 cells of the
-18 capabilities that are not artifact-bound (four classes each) are undrivable
-under the tool rule, because `services` lists no tool, so `score-seal` wrote a
-computed `unreachable` hole for each. No dispatch gave one of them a hole or a
-row of its own. The 14 tool scenarios stay `active` and claim no row.
+**The other direction, tool cells on a run with a pack.** The 72 cells of the 18
+capabilities that are not artifact-bound (four classes each) are undrivable: the
+64 of the 16 tool-bound ones under the tool rule, because `services` lists no
+tool, and the 8 of the 2 unbound ones because they have no binding. So
+`score-seal` wrote a computed `unreachable` hole for each. No dispatch gave one
+of them a hole or a row of its own. The 14 tool scenarios stay `active` and
+claim no row.
 
 **The system-binding rule is not reached.** No skill writes a system binding
 yet, so no run can reach it.
+
+**Still waiting.** Item 3 waits for a run with no pack. Item 2 waits for a
+world model that holds such a binding: `check-refs` reports an input type or a
+type the pack does not list at gate 1 (`rb-reconcile-capabilities` Invariant
+6), so a run reaches it only past that finding, and no skill writes a system
+binding yet.
 
 **Findings that bear on this skill.**
 

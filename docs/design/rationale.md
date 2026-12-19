@@ -337,11 +337,15 @@ a sound world model once, has not thereby been shown to do so reliably —
 `diff-runs` exists specifically to measure whether two runs over the same
 inputs land on the same judgment, and that measurement has not been taken at
 scale. The prompt stages this document's reasoning is built around —
-extract through emit — have not yet been run, end to end, against a real
-target system; the only run of that chain this document can point to is
-against the toy world built to exercise the contract. What changes when the
-inputs are large, messy, and genuinely contradictory in ways nobody
-constructed on purpose is open. [`docs/design/limitations.md`](limitations.md)
+extract through emit — have been run against a real target system, the
+epic-creator skill, in two parts: an earlier run took it from extract through
+`rb-reconcile-services`, and the epic-creator artifact run kept those stages
+and ran every stage from `rb-reconcile-capabilities` on, up to `emit`'s refusal
+to compile an artifact test. No suite was emitted, so `smoke` has never run
+against it. That run is recorded in the `exercise.md` of `rb-orchestrate` and
+of each stage whose skill the artifact bindings changed, and `rb-orchestrate`'s
+says which stages it kept. What changes when the inputs are large, messy, and
+genuinely contradictory in ways nobody constructed on purpose is open. [`docs/design/limitations.md`](limitations.md)
 is the record of what is known not to work yet, including the design
 questions that were raised and deliberately parked rather than resolved —
 read it before treating an absence of a finding as evidence that a corner of

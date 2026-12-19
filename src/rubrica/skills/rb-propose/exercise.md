@@ -252,18 +252,24 @@ artifact-bound capabilities (18 cells) and 19 goals, 11 of them with
 Each member wrote only its own part (4 `Write` and 22 `Edit` calls, all under
 `02-scenarios/`) and ran `rubrica validate --stage propose` before it reported.
 
-What the three rules above came to, read from the parts and the verdicts:
+Each rule, in one line, and what it came to, read from the parts and the
+verdicts:
 
-1. **Met.** 38 scenarios name only artifact-bound capabilities, counted over
+1. *A scenario on artifact-bound capabilities has a `hop_depth` from 1 to 5
+   that counts the rules it combines, and its goal's `hop_unit` is `rules`.*
+   **Met.** 38 scenarios name only artifact-bound capabilities, counted over
    every status. Each has a `hop_depth` from 1 to 5, and the goal of each has
    `hop_unit: "rules"`. The 24 still active at the end have depths 1 (7
    scenarios), 2 (11), 3 (2), 4 (2) and 5 (2). The other direction holds too:
    the 14 active tool scenarios name goals with no `hop_unit`, and no scenario's
    goal unit disagrees with the binding kind of its capabilities. No scenario on
    the final list mixes binding kinds; the one that did is the repair above.
-2. **Met.** 7 scenarios name an `exempt` cell, and none of them names a cell
+2. *A scenario that closes an `exempt` cell names only exempt cells.*
+   **Met.** 7 scenarios name an `exempt` cell, and none of them names a cell
    that is not exempt.
-3. **Not met for nearly half of the artifact scenarios.** Of the 32 artifact
+3. *A challenge verdict that records `minimum_rules_found` flags no
+   `difficulty_understated` against the depth the member wrote.* **Not met for
+   nearly half of the artifact scenarios.** Of the 32 artifact
    instances' first challenge verdicts, 17 record `minimum_rules_found` equal to
    the scenario's `hop_depth` and 15 record more; all 15 flag
    `difficulty_understated`. The widest gap is `sc-r1-b01-01`, 8 rules against
@@ -271,6 +277,8 @@ What the three rules above came to, read from the parts and the verdicts:
    equal and 15 more, all 15 flagged. On the tool side one verdict flags
    `difficulty_understated` (`sc-r1-b02-03`, 4 calls against 2) and one
    `difficulty_overstated` (`sc-r2-b01-05`, 2 against 3).
+
+All three rules were reached, so none is left waiting for another run.
 
 **Findings that bear on this skill.**
 

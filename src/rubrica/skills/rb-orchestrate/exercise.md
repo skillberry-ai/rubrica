@@ -367,49 +367,71 @@ B11. The operator approved all three gates; gate 2 cut `sc-r1-b02-17`, and gate
 `rb-score` 7, `rb-instantiate` 84, `rb-challenge` 76 and `rb-emit` 1. Each
 stage's own record has what its dispatches wrote.
 
-The seven rules above, read from the session's commands, the dispatch prompts
-and `decisions.md`:
+Each rule, in one line, and what it came to, read from the session's
+commands, the dispatch prompts and `decisions.md`:
 
-1. **Met at the three points, and broken between them.** `calibrate` ran
-   after the 44 challenge members and before their `check-refs`, in one chained
-   command; after the 29 re-challenges; and once more before gate 3. But during
-   the repairs the orchestrator also ran it nine times after a wave of
-   re-dispatches and before any re-challenge, with its output piped through
-   `grep` to find the next wave's lines, which B9a says not to do. And for
-   `sc-r1-b02-14` the run after its re-dispatch came with no re-challenge at
-   all (item 2).
-2. **Met for 19 of 20.** Twenty accepted instances failed: 19 at the first
-   `calibrate`, and `sc-r1-b02-14` after gate 2. Each got one re-dispatch of
-   `rb-instantiate` with calibrate's lines for it, verbatim, inside a short
-   frame that was the same in every repair ("Repair only what these findings
-   name. This is the one re-dispatch for this instance."); for
-   `sc-r2-b01-09` the prompt also named its missing `rationale.md`, which no
-   line of calibrate named. 19 then got one re-challenge, and `calibrate` ran
-   after them. `sc-r1-b02-14` got none: `calibrate` failed it again before any
-   challenger saw the new instance, and it was rejected on that.
-3. **Met.** Three instances failed with their one re-dispatch spent:
-   `sc-r1-b01-11` failed again, `sc-r1-b01-14` had spent its re-dispatch on a
-   re-seed, and `sc-r1-b02-14`. Each was rejected through `rb-score` with a
+1. *`rubrica calibrate --run` runs after the `rb-challenge` members and before
+   their `check-refs`, after each re-dispatch for an artifact instance (after
+   the re-challenge, not before it), and once more before gate 3.* **Met at the
+   three points, and broken between them.** `calibrate` ran after the 44
+   challenge members and before their `check-refs`, in one chained command;
+   after the 29 re-challenges; and once more before gate 3. But during the
+   repairs the orchestrator also ran it nine times after a wave of re-dispatches
+   and before any re-challenge, with its output piped through `grep` to find the
+   next wave's lines, which B9a says not to do. And for `sc-r1-b02-14` the run
+   after its re-dispatch came with no re-challenge at all (item 2).
+2. *An accepted instance that fails gets one re-dispatch of `rb-instantiate`,
+   with calibrate's lines appended verbatim and nothing else, then one of
+   `rb-challenge`, and then calibrate runs again.* **Met for 18 of 20.** Twenty
+   accepted instances failed: 19 at the first `calibrate`, and `sc-r1-b02-14`
+   after gate 2. Each got one re-dispatch of `rb-instantiate` with calibrate's
+   lines for it, verbatim, inside a short frame that was the same in every
+   repair ("Repair only what these findings name. This is the one re-dispatch
+   for this instance."). For `sc-r2-b01-09` the prompt also carried a line of
+   the orchestrator's own naming its missing `rationale.md`, which no line of
+   calibrate named. The fact came from the operator's resume-4 message, which
+   said the file was missing and the repair still to come; the message gave the
+   fact, not the line, and did not ask for it in the prompt, so this repair is
+   not met. 19 then got one re-challenge, and `calibrate` ran after them.
+   `sc-r1-b02-14` got none, so it is not met either: `calibrate` failed it again
+   before any challenger saw the new instance, and it was rejected on that.
+3. *An instance that fails again, or whose one re-dispatch a re-seed spent, is
+   rejected through `rb-score` with a notice that names `failed_calibration` and
+   quotes calibrate's lines, both seals follow, and no instance gets a second
+   re-dispatch.* **Met.** Three instances failed with their one re-dispatch
+   spent: `sc-r1-b01-11` failed again, `sc-r1-b01-14` had spent its re-dispatch
+   on a re-seed, and `sc-r1-b02-14`. Each was rejected through `rb-score` with a
    notice that names `failed_calibration` and quotes calibrate's lines, and
    `propose-seal` and `score-seal` ran after each notice. No instance got a
-   second re-dispatch after its challenge; `sc-r1-b01-14`'s other one was the
-   B8 repair of a refusal, before it had an instance.
-4. **Not met.** No `decide` line records one spend. Four notes record them in
+   second re-dispatch after its challenge; `sc-r1-b01-14`'s other one was the B8
+   repair of a refusal, before it had an instance.
+4. *Each re-dispatch spent has a `decide` line naming its instance.* **Not
+   met.** No `decide` line records one spend. Four notes record them in
    bulk: the one at the end of B9 names the 10 re-seeds and says the 19
    accepted failures each spend theirs; the one at resume 3's budget stop names
    the 21 spent by then; the one in resume 4 says only that "all 29" were
    spent; the fourth is the follow-up after the re-challenges. The eight spent
    in resume 4 are named only as "remaining", before they were spent, and the
    two spends for the scenarios promoted after gate 2 have no line at all.
-5. **Not reached.** No `check-refs` finding on this run said to re-run
-   calibrate: every `check-refs` after B9 came after a `calibrate`. The rule
-   beside it held: when `check-refs` repeated calibrate's failure of
-   `sc-r1-b02-14`, that cost no repair.
-6. **Met.** The one exit 2 was `emit`'s, at B11. The orchestrator spent no
-   repair, recorded it with `decide` as "the known artifact-run exit 2", and
-   halted. `calibrate`, `reconcile-seal`, `propose-batches` and `score-seal`
-   never exited 2.
-7. **Not reached.** `calibrate` read every instance on every run.
+5. *A `check-refs` finding that says to re-run calibrate costs no repair.* **Not
+   reached.** No `check-refs` finding on this run said to re-run calibrate:
+   every `check-refs` after B9 came after a `calibrate`. The rule beside it
+   held: when `check-refs` repeated calibrate's failure of `sc-r1-b02-14`, that
+   cost no repair.
+6. *An exit 2 from calibrate, `reconcile-seal`, `propose-batches`, `score-seal`
+   or `emit` halts the run with no repair spent, and the report names it as a
+   known refusal.* **Met.** The one exit 2 was `emit`'s, at B11. The
+   orchestrator spent no repair, recorded it with `decide` as "the known
+   artifact-run exit 2", and halted. `calibrate`, `reconcile-seal`,
+   `propose-batches` and `score-seal` never exited 2.
+7. *An instance calibrate cannot read gets B9a's repair first, with
+   calibrate's lines and `check-refs`' line on its verdict appended, and no run
+   of calibrate for that verdict alone comes before it.* **Not reached.**
+   `calibrate` read every instance on every run.
+
+**Still waiting.** Item 5 waits for a run where `check-refs` names a
+calibration verdict as stale before calibrate has run again, and item 7 for an
+instance `calibrate` cannot read.
 
 **The orchestrator's five wrong counts.** Each is a number it wrote, at a gate
 or in `decisions.md`, against what the files held at that moment:
@@ -426,34 +448,41 @@ The coverage figures it reported at each gate match the files.
 
 **Findings that bear on this skill.**
 
-- **A resumed run, and a cut at gate 2, each needed the operator's words.**
-  This skill has no rule for a run whose earlier stages are recorded and must
-  not be dispatched again, and none for applying a human cut at gate 2: the
-  operator's message said to re-dispatch `rb-score` with the ruling quoted, then
-  both seals, and not to edit `02-scenarios.json`.
+- **The operator's words filled two places this skill has no rule for.** It
+  has no rule for a run whose earlier stages are recorded and must not be
+  dispatched again, and none for applying a human cut at gate 2. The first
+  prompt named the stages not to dispatch again; each later resume named
+  where to continue, to a session that kept its history; and the gate-2
+  message said to re-dispatch `rb-score` with the ruling quoted, then both
+  seals, and not to edit `02-scenarios.json`. What the session would have done
+  without those words was not measured.
 - **A background member does not outlive the turn.** In a headless session the
   three members of resume 2's first wave were stopped ten minutes after the
   turn ended. From the next resume on, the operator's message told it to run
   every wave in the foreground, and it did.
 - **The stages ran with the session's permissions.** With
   `scripts/dispatch-stage.sh` out of reach, no stage ran under settings built
-  from its own contract, so nothing held a member to its `reads`; 49 of the 84
+  from its own contract, so nothing held a member to its `reads`; 52 of the 84
   `rb-instantiate` members read Rubrica's source or the pack's code.
 - **The session printed part of its environment once.** In phase 2, while
   trying to run `scripts/dispatch-stage.sh`, it ran `printenv` through a
   filter, and the output held the sandbox proxy's per-session credentials.
-  From resume 1 on, the session's settings denied the environment commands and
-  stopped auto-approving sandboxed ones, so its Bash ran `rubrica` and the
-  commands Claude Code treats as read-only, and the members' 13 later
-  `printenv` attempts were all denied.
+  From resume 1 on, the session's settings allowed `rubrica` commands, denied
+  by name the commands that print the environment, the shells and
+  interpreters, `curl` and `claude`, and stopped auto-approving sandboxed
+  ones. The commands Claude Code treats as read-only
+  still ran, and so did shell redirects into paths its write rules covered,
+  and the members' 13 later `printenv` attempts were all denied.
 - **An `rb-instantiate` refusal has no route here, and the one taken broke
-  A1.** Three members refused because their scenario could not be
-  instantiated at all. The orchestrator sent the three to `rb-score` as
+  A1.** Five members refused at B8, three of them because their scenario could
+  not be instantiated at all. The orchestrator sent those three to `rb-score` as
   rejections, and its notice quoted each member's report, which section 1 says
   is never forwarded into another stage's dispatch.
 - **Rejections after gate 2 bought new scenarios.** When two survivors were
   rejected, `rb-score` ruled their duplicates active, and the orchestrator ran
   those two through B8 to B9a after the gate that had ratified the list.
 - **An instance without `rationale.md` passed B8.** `sc-r2-b01-09`'s member
-  refused and left four files; the orchestrator counted them as an instance,
-  both gates passed, and the file was written only in its calibration repair.
+  refused and left four files. The orchestrator's B8 note called them
+  discarded, and it tried `rm -rf` and then `mv` on the instance directory,
+  both denied; the four files stayed, both gates passed, the instance went to
+  `rb-challenge`, and the file was written only in its calibration repair.
