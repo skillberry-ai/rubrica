@@ -14,9 +14,10 @@ part, and the real rounds.seal_scenarios and rounds.seal_score again. So the
 manifest, the pack copy, the world model, the scenario list and the coverage
 document come from the code that writes them in a real run. Then one
 hand-written instance per scenario: a seed of the pack's input records, a task,
-and two references. Last, one hand-written verdict per instance, which counts
+and two references. Then one hand-written verdict per instance, which counts
 rules (`minimum_rules_found`), because every scenario here is an artifact
-scenario.
+scenario. Last, the real calibrate stage (calibrate_stage.calibrate_run), which
+writes one calibration verdict per instance.
 tests/fixtures/toy/ is not touched.
 
 The world model holds only what the seal and check-refs need: the capability
@@ -27,6 +28,7 @@ services part: the seal reads it only when it exists.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ from typing import Any
 from rubrica import rounds
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
+from rubrica.calibrate_stage import calibrate_run
 from rubrica.intake import intake
 from rubrica.paths import RunPaths
 from rubrica.reconcile import seal
@@ -55,7 +58,8 @@ ARTIFACT_SIDS: tuple[str, ...] = ("scn-plan", "scn-quiet")
 # propose part, "propose-seal" seals the scenario list (every scenario still
 # `proposed`), "score" writes the score part, and "score-seal" folds the rulings
 # and seals the coverage document. "instantiate" writes one instance for each
-# scenario, and "challenge" one verdict for each instance.
+# scenario, "challenge" one verdict for each instance, and "calibrate" runs the
+# calibrate stage, which writes one calibration verdict for each instance.
 _UPTO_STAGES: tuple[str, ...] = (
     "intake",
     "reconcile-seal",
@@ -65,6 +69,7 @@ _UPTO_STAGES: tuple[str, ...] = (
     "score-seal",
     "instantiate",
     "challenge",
+    "calibrate",
 )
 _UPTO_INDEX: dict[str, int] = {name: i for i, name in enumerate(_UPTO_STAGES)}
 
@@ -422,6 +427,26 @@ def _instance(sid: str) -> dict[str, dict[str, Any]]:
     return dict(zip(TASK_FILES, (task, seed, reference_a, reference_b), strict=True))
 
 
+def toy_artifact_answers(scenario_id: str) -> list[dict[str, Any]]:
+    """Challenge's good answers to the four questions, for each assertion of the task.
+
+    One entry per assertion, the required ones first, in the task's order. Each
+    answers questions 1 to 3 with the good answer (true, false, true), and the
+    answer for a forbidden assertion answers question 4 too (true). So an accept
+    follows the answers (refs.ARTIFACT_QUESTIONS).
+    """
+    task = _TASKS[scenario_id]
+    good = {
+        "seed_implies": True,
+        "another_correct_output_fails": False,
+        "holds_with_other_traceability": True,
+    }
+    return [{"assertion_id": a["id"], **good} for a in task["required"]] + [
+        {"assertion_id": a["id"], **good, "forbidden_wrong_in_every_reading": True}
+        for a in task["forbidden"]
+    ]
+
+
 def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
     """An accepting adversary whose rule count matches the claimed hop depth.
 
@@ -430,7 +455,8 @@ def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
     of an artifact scenario counts rules (refs.scenario_hop_unit). The count
     equals the hop depth for toy_verdict's reason: it is the only count that
     needs neither difficulty flag, so the clean run is clean. A test that wants a
-    flag edits one verdict on a built run.
+    flag edits one verdict on a built run. It carries good answers for every
+    assertion of its task (toy_artifact_answers), which an accept needs.
     """
     scenario = next(s for s in _SCENARIOS if s["id"] == scenario_id)
     payload: dict[str, Any] = {
@@ -439,6 +465,7 @@ def toy_artifact_verdict(scenario_id: str, **over: Any) -> dict[str, Any]:
         "uniquely_determined": True,
         "derivable_without_guessing": True,
         "minimum_rules_found": scenario["hop_depth"],
+        "artifact_answers": toy_artifact_answers(scenario_id),
         "verdict": "accept",
         "notes": (
             "wrote the plan from the seed alone and it met the task; no second plan meets "
@@ -594,6 +621,14 @@ def build_toy_artifact_run(runs_dir: Path, *, upto: str | None = None) -> RunPat
 
     for sid in ARTIFACT_SIDS:
         write_json(run.verdict(sid), toy_artifact_verdict(sid))
+    if stop < _UPTO_INDEX["calibrate"]:
+        return run
+
+    # The real stage, for the seal's reason: each verdict is the code's output, so
+    # its inputs record the sha256 of the files on disk. Both instances pass.
+    findings = calibrate_run(run)
+    assert not findings, f"the toy artifact instances must pass calibrate: {findings}"
+    assert all(run.calibration(sid).is_file() for sid in ARTIFACT_SIDS)
     return run
 
 
@@ -631,3 +666,56 @@ def nest_reached_by(path: Path, *, depth: int = DEEP_REACHED_BY) -> None:
     assert '"select": {}' in text, "fixture-cannot-reach: the task has no empty selector"
     by = '{"reached_by": {"from": ' * depth + "{}" + ', "via": ["needs"]}}' * depth
     path.write_text(text.replace('"select": {}', f'"select": {by}', 1), encoding="utf-8")
+
+
+def reference_b_below_1(run: RunPaths, sid: str = "scn-plan") -> None:
+    """Move scn-plan's one south build in reference_b to north, so r-south fails there.
+
+    reference_b then scores below 1.0. Every finding of the gate blames
+    reference_b.json, since each probe is built from reference_a or from no
+    reference.
+    """
+    path = run.reference_b(sid)
+    graph = read_json(path)
+    [south] = [r for r in graph["records"] if r["fields"].get("area") == "south"]
+    south["fields"]["area"] = "north"
+    write_json(path, graph)
+
+
+def edit_pack_copy(run: RunPaths, name: str, old: str, new: str) -> None:
+    """Replace `old` with `new` in the run's pack copy of `name`, and record its new sha256.
+
+    The manifest then records the edited file, so the pack stays usable. A test
+    that wants a pack with other code uses this. A test that wants a pack
+    changed after intake edits 00-pack/ alone.
+    """
+    path = run.pack_dir / name
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, f"fixture-cannot-reach: {old!r} is not once in {name}"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    manifest = read_json(run.manifest)
+    manifest["pack"]["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    write_json(run.manifest, manifest)
+
+
+# What calibrate records when the pack copy of render_raises_over_two_lines
+# raises, with its newline folded into one space: the form check-refs prints.
+RAISED_OVER_TWO_LINES = "the pack's render raised ValueError: i1 has no area and no tags"
+
+
+def render_raises_over_two_lines(run: RunPaths) -> None:
+    """Make the run's pack copy raise on an item with no area, in a message over two lines.
+
+    A pack's exception text can hold a newline, as a PyYAML error does, and
+    calibrate records it in the verdict as it was. The toy's mute and echo
+    probes strip the area of item i1, so after calibrate each instance's verdict
+    fails with such a message. RAISED_OVER_TWO_LINES is that message on one line.
+    """
+    edit_pack_copy(
+        run,
+        "render_output.py",
+        "    lines = []\n",
+        '    if "area" not in record["fields"]:\n'
+        '        raise ValueError(record["id"] + " has no area\\n  and no tags")\n'
+        "    lines = []\n",
+    )

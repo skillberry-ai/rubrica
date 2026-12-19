@@ -17,7 +17,7 @@ list against a target it cannot read.
 
 ```toml
 stage = "reconcile-capabilities"
-reads = ["manifest", "claims_dir", "contradictions_dir"]
+reads = ["manifest", "claims_dir", "contradictions_dir", "pack_target"]
 writes = ["capabilities_part"]
 schemas = ["capabilities-part"]
 invokes = ["validate", "check-refs"]
@@ -25,12 +25,20 @@ invokes = ["validate", "check-refs"]
 
 ## 1. Inputs
 
-You read the three things this skill's contract names under `reads`:
+You read the four things this skill's contract names under `reads`:
 `manifest.json`, every file under `01-claims/` (`claims_dir`) -- not one of
-them, all of them -- and every file under `01-contradictions/`
-(`contradictions_dir`). Every pass in this family reads all of the claims; the
-family is split on *output*, not on claims, which is what keeps the barrier
-property the single-dispatch stage had.
+them, all of them -- every file under `01-contradictions/`
+(`contradictions_dir`), and `00-pack/target.json` (`pack_target`). Every pass
+in this family reads all of the claims; the family is split on *output*, not
+on claims, which is what keeps the barrier property the single-dispatch stage
+had.
+
+**`00-pack/target.json` is there only when `manifest.json` has a `pack`
+field.** Then the run was made with a target pack, and this file is the run's
+copy of the pack's target document. Its `artifact_types` are the only names an
+artifact binding may use (§3 step 3). A manifest with no `pack` field means the
+run has no pack: there is no file to read, and §5 says why its absence is then
+not a refusal. No other file under `00-pack/` is yours to read.
 
 **The contradictions are a constraint on you, not background reading.** Each
 one names two claims and carries a `resolution` that
@@ -65,7 +73,7 @@ findings about the artifact you wrote, not permission to reread it instead of
 the claims. You are dispatched with no memory of any conversation that came
 before you, and nothing you write here carries forward as memory either:
 whatever you need to do this job has to be in the manifest, in the claims, in
-the contradictions, or in this document.
+the contradictions, in the pack's target document, or in this document.
 
 Seeing every claim at once means you legitimately see more than any single
 `rb-extract` subagent did, and that is not a leak -- it is the design. Merging
@@ -216,6 +224,22 @@ that exists.
    function written into `binding.tool` matches no agent tool call, so every
    test built on it would call something the agent cannot call.
 
+   **When `manifest.json` has a `pack` field, a capability that writes the
+   target's output is bound to artifact types instead.** Such a target is
+   tested on the files it writes, not on tool calls. Each entry in
+   `00-pack/target.json`'s `artifact_types` is an output type when its `role` is
+   `output` or it has no `role`: records the target writes. It is an input type
+   when its `role` is `input`: records a seed holds, which the target reads.
+   When the claims say a capability writes the target's output, write its
+   binding as `{"kind": "artifact", "artifact_types": [...]}`, with the output
+   types it writes: at least one, none twice, each named exactly as
+   `target.json` names it, and no `tool` or `fixed_args`. Never name an input
+   type, because a capability is bound to what the target writes. A capability
+   that the agent reaches through a tool call keeps a tool binding, as above.
+   With no `pack` field the run has no pack: write no artifact binding at all,
+   and bind every capability as the paragraphs above say. Nothing checks the
+   types at this pass; §4 says what checks them after the seal.
+
 4. **Set `confidence` from the claims, not from how sure you feel.** A
    capability resting on one `reverse_engineered` claim from a single trace
    span is not `high` because you find it plausible.
@@ -254,6 +278,15 @@ that exists.
    does not match is a finding naming this file, and a missing row is a
    finding too. Nothing here judges *how much* you dropped -- that is a
    human's reading at gate 1 -- only that the arithmetic is true.
+
+6. An artifact binding is written only when `manifest.json` has a `pack`
+   field, and it names at least one type and no type twice, each one an output
+   type of `00-pack/target.json`. Layer 1 enforces the count and the repeats
+   (`artifact_types` carries `minItems: 1` and `uniqueItems`). `check-refs`
+   enforces the rest, but only after the seal: a type the pack does not have,
+   an input type, and an artifact binding in a run with no pack are each a
+   finding against `01-world-model.json` at gate 1, long after this pass
+   finished.
 
 Before you report done, run
 `rubrica validate --stage reconcile-capabilities --run <run>` and then
@@ -298,8 +331,11 @@ difference.
   `rb-reconcile-gaps`' to record.
 
 - **A claim describes an operation but nothing tells you the tool a
-  transcript would show.** Declare the capability, cite the claim, and leave
-  `binding` off rather than guessing a tool name. A guessed `binding` is
+  transcript would show.** When `manifest.json` has a `pack` field and the
+  claims say the operation writes the target's output, this condition does not
+  apply: give the capability the artifact binding §3 step 3 describes, which
+  needs no tool name. Otherwise declare the capability, cite the claim, and
+  leave `binding` off rather than guessing a tool name. A guessed `binding` is
   worse than a missing one: a missing binding is a finding `emit` reports by
   name, while a wrong one silently matches nothing in any transcript and
   makes every scenario built on that capability unverifiable.
@@ -327,20 +363,34 @@ difference.
   count is not, because nothing downstream can tell it from a real one.
 
 - **`01-contradictions/` is absent, and `manifest.json` carries a `phase`
-  block.** That is not the condition below, and it is the only absence in this
-  family that is not. Under a declared phase the orchestrator dispatches neither
-  `rb-reconcile-subjects` nor `rb-reconcile-contradict`, so no sweep ran and
-  none is coming: there is nothing to wait for, and a refusal here is one no
-  re-dispatch could ever repair -- measured on one real phased run, three
-  dispatches of a pass in this family refused on exactly this and the run could
-  not reach gate 1. Write your partial. Read the absence as "no disagreement has
+  block.** That is not the last condition below. In this pass it is one of two
+  absences that are not; the next condition names the other. Under a declared
+  phase the orchestrator dispatches neither `rb-reconcile-subjects` nor
+  `rb-reconcile-contradict`, so no sweep ran and none is coming: there is
+  nothing to wait for, and a refusal here is one no re-dispatch could ever
+  repair -- measured on one real phased run, three dispatches of a pass in
+  this family refused on exactly this and the run could not reach gate 1.
+  Write your partial. Read the absence as "no disagreement has
   been ruled on", never as "the claims agree" -- §1 says what that obliges. Do
   not record the absence in your artifact: the seal copies the `phase` block
   onto the world model, and that is where a human reads that the sweep did not
   run. The exception is that narrow and no wider: with no `phase` block the
-  absence is the condition below, under one every other input this contract
-  names still is, and a `01-contradictions/` that is present under a phase is
-  read exactly as it would be without one.
+  absence is the last condition below, under one every other input this
+  contract names still is (except as the next condition says), and a
+  `01-contradictions/` that is present under a phase is read exactly as it
+  would be without one.
+
+- **`00-pack/target.json` is absent, and `manifest.json` has no `pack`
+  field.** That is not the last condition below either. A manifest with no
+  `pack` field means the run was made without a target pack, so the file was
+  never written and none is coming. A run whose target is driven through tool
+  calls has no pack, so a refusal here would stop every such run. Write your
+  partial, with no artifact binding, as §3 step 3 says. Do not record the
+  absence in your artifact: a run with no pack is a fact about the run, and the
+  manifest already records it. The exception is that narrow: when
+  `manifest.json` has a `pack` field and `00-pack/target.json` is absent or
+  cannot be read, that is the last condition below, because the run says it
+  has a pack and you cannot see its types.
 
 - **An input this pass's contract names is absent from the run directory, or
   is unreadable.** Refuse, say which file and what happened, and stop. Do not

@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rubrica import summary
+from rubrica import refs, summary
 from rubrica.artifacts import read_json_or_none
 from rubrica.paths import RunPaths, is_safe_segment
 
@@ -121,6 +121,14 @@ SUMMARIES = {
     "instantiate": "Turns each approved scenario into a concrete, runnable test.",
     "challenge": "Has a second model look for problems in each test and say keep, redo or reject.",
     "followup": "Redoes the tests marked for another try and drops the rejected ones.",
+    "calibrate": (
+        "Checks each artifact test with the target's own rules, in code with no model, "
+        "and records whether it passes."
+    ),
+    "calibrate-followup": (
+        "Redoes each test that failed that check, once, and drops a test that fails it "
+        "after its one redo."
+    ),
     "gate-3": "You review which tests were redone or rejected before the suite is built.",
     "emit": "Builds the final test suite from the approved tests.",
     "smoke": "Runs the suite against a few agents to make sure it works end to end.",
@@ -179,8 +187,12 @@ class Step:
 class Ledger:
     """What the console itself remembers about a run, beyond what is on disk.
 
-    `reseeded`: scenario ids whose `re-seed` verdict was already acted on once
-    (B9's once-only budget; nothing in the verdict file says which pass it is).
+    `reseeded`: scenario ids whose one re-dispatch of instantiate is spent: a
+    `re-seed` verdict acted on once (B9's once-only budget; nothing in the verdict
+    file says which pass it is), or a failed calibration repaired once (B9a).
+    Calibration repair shares this set with re-seed, because the two spend one
+    budget: an instance re-seeded by challenge that then fails calibration is
+    rejected, not rebuilt again.
     `failed`: step ids whose latest job ended with findings a human has not yet
     accepted -- shown as failed and not counted as done, even though the stage's
     artifact is on disk, because a stage whose gate is red is not finished.
@@ -308,6 +320,97 @@ def blocking_gaps(run: RunPaths) -> list[dict]:
     ]
 
 
+def _has_artifact_scenario(world, listed) -> bool:
+    """True when 02-scenarios.json has an artifact scenario, of any status.
+
+    An artifact scenario is one whose capabilities are all artifact-bound
+    (refs.scenario_binding_kind). Gate 3 shows its calibration block by the same
+    rule (brief._calibration_lines), so the steps and the brief agree on which
+    run calibrates. A tool run has none, so its steps stay the ones it always had.
+    """
+    if not isinstance(world, dict) or not isinstance(listed, dict):
+        return False
+    rows = listed.get("scenarios")
+    return isinstance(rows, list) and any(
+        isinstance(row, dict) and refs.scenario_binding_kind(world, row) == "artifact"
+        for row in rows
+    )
+
+
+def _calibration_states(run: RunPaths, world, listed) -> list[refs.CalibrationState] | None:
+    """refs.calibration_states, or None when a file it reads cannot be read.
+
+    The one reading of which instances owe a verdict and what state each is in,
+    shared with check-refs, `validate --stage calibrate` and dispatch-stage.sh.
+    `world` and `listed` are 01-world-model.json and 02-scenarios.json as
+    `_quietly` reads them. calibration_states raises on a file that exists and
+    cannot be read; here that reads as "not known", and check-refs names the file.
+    """
+    try:
+        return refs.calibration_states(run, world, listed)
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return None
+
+
+def calibration_ran(run: RunPaths) -> bool:
+    """True when 05-calibration/ exists: check-refs holds each verdict from then on."""
+    try:
+        return run.calibration_dir.is_dir()
+    except OSError:
+        return False
+
+
+def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str]:
+    """check-refs' lines for each current, failing calibration verdict, by challenge verdict.
+
+    B9a: a failing verdict's lines name the instance files calibrate blamed. They
+    are a follow-up's to act on, not a defect of whichever step's check-refs
+    prints them. The challenge verdict decides which follow-up: `accepted=True`
+    gives the lines of the instances whose challenge verdict is `accept`, which
+    the calibration follow-up repairs; `accepted=False` gives the others, which
+    B9's follow-up acts on. Only the "fail" state counts: a verdict that is out
+    of date, missing or malformed, and a stray one, stay findings.
+
+    One line per finding, as check-refs prints it: refs folds a recorded message
+    that holds a newline onto one line. Empty on a run with no artifact instance,
+    and when the states cannot be read.
+    """
+    states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
+    verdicts = _verdicts(run, [state.scenario_id for state in states])
+    return frozenset(
+        str(finding)
+        for state in states
+        if state.state == refs.CALIBRATION_FAIL
+        and (verdicts.get(state.scenario_id) == "accept") == accepted
+        for finding in state.findings
+    )
+
+
+def unwritten_calibrations(run: RunPaths) -> frozenset[str]:
+    """The active artifact instances whose calibration verdict is out of date or missing.
+
+    Read after calibrate has run, each one is an instance calibrate could not
+    read. It writes a verdict for every instance whose files it can read, and its
+    own lines name the file it could not. So the instance is what needs repair,
+    and a re-dispatch of instantiate for it is the fix (B9a). Only an active
+    artifact instance has a state (refs.calibration_states), so a stray verdict,
+    for an unknown or a tool scenario's id, is never one of these. Empty when the
+    states cannot be read.
+
+    Empty, too, while 05-calibration/ does not exist. check-refs reports a verdict
+    only from then on (refs.check_calibration), and both callers lean on that
+    report: _VerdictLines leaves validate's line on such a verdict to check-refs,
+    and an instantiate repair takes check-refs' line. A calibrate that could read
+    no instance writes no verdict and so no directory, and then validate's lines
+    are the only report of the verdicts it owes.
+    """
+    if not calibration_ran(run):
+        return frozenset()
+    states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
+    unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING)
+    return frozenset(state.scenario_id for state in states if state.state in unwritten)
+
+
 # -- recipes -----------------------------------------------------------------
 
 
@@ -319,13 +422,23 @@ def _single(stage: str, *, refs: bool = True) -> list[dict]:
     return recipe
 
 
-def _fanout(stage: str, todo: list[str], *, record: bool = True) -> list[dict]:
+def _fanout(
+    stage: str, todo: list[str], *, record: bool = True, calibrate: bool = False
+) -> list[dict]:
+    """A fan-out's recipe. With `calibrate`, the calibrate op takes check-refs' place.
+
+    The calibrate op runs calibrate, `validate --stage calibrate` and then
+    check-refs. instantiate and challenge pass `calibrate` once 05-calibration/
+    exists: from then on check-refs holds each calibration verdict to its
+    instance's files, so a re-dispatch is calibrated before check-refs reads it
+    (B9a). With no 05-calibration/, as on every tool run, the recipe is as before.
+    """
     recipe: list[dict] = [
         {"op": "fanout", "stage": stage, "ids": list(todo)},
         {"op": "validate", "stage": stage},
         # Once, after every member: every fan-out checker reports each missing
         # slice from the moment its directory exists (CLAUDE.md, B2/B3/B8/B9).
-        {"op": "check-refs"},
+        {"op": "calibrate"} if calibrate else {"op": "check-refs"},
     ]
     if record:
         recipe.append({"op": "record", "stage": stage})
@@ -709,6 +822,29 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         if status.get(s) == "active"
         and (v == "reject" or (v == "re-seed" and s in ledger.reseeded))
     )
+    follow = Step(
+        "followup",
+        "Act on re-seed and reject verdicts",
+        FOLLOWUP,
+        phase=phase,
+        members_done=[],
+        members_todo=reseed_todo + reject_todo,
+        done_on_disk=bool(verdicts) and not chal_todo and not reseed_todo and not reject_todo,
+        recipe=[
+            {
+                "op": "followup",
+                "reseed": reseed_todo,
+                "reject": reject_todo,
+                "round": latest_round,
+            },
+        ],
+    )
+    if reseed_todo:
+        follow.notes.append(f"{len(reseed_todo)} re-seed(s) to re-instantiate once")
+    if reject_todo:
+        follow.notes.append(f"{len(reject_todo)} scenario(s) to rule rejected via score")
+    # A re-dispatch of either fan-out is calibrated before its check-refs (B9a).
+    calibrated = calibration_ran(run)
     steps = [
         Step(
             "gate-2",
@@ -727,7 +863,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             members_done=[s for s in active if s in instances],
             members_todo=inst_todo,
             done_on_disk=bool(instances) and not inst_todo,
-            recipe=_fanout("instantiate", inst_todo),
+            recipe=_fanout("instantiate", inst_todo, calibrate=calibrated),
         ),
         Step(
             "challenge",
@@ -738,25 +874,15 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             members_done=[s for s in instances if s in verdicts],
             members_todo=chal_todo,
             done_on_disk=bool(instances) and not chal_todo,
-            recipe=_fanout("challenge", chal_todo),
+            recipe=_fanout("challenge", chal_todo, calibrate=calibrated),
         ),
-        Step(
-            "followup",
-            "Act on re-seed and reject verdicts",
-            FOLLOWUP,
-            phase=phase,
-            members_done=[],
-            members_todo=reseed_todo + reject_todo,
-            done_on_disk=bool(verdicts) and not chal_todo and not reseed_todo and not reject_todo,
-            recipe=[
-                {
-                    "op": "followup",
-                    "reseed": reseed_todo,
-                    "reject": reject_todo,
-                    "round": latest_round,
-                },
-            ],
-        ),
+        follow,
+    ]
+    world, listed = _quietly(run.world_model), _quietly(run.scenarios)
+    if _has_artifact_scenario(world, listed):
+        states = _calibration_states(run, world, listed)
+        steps += _calibrate_steps(states, ledger, instances, verdicts, latest_round)
+    steps += [
         Step(
             "gate-3",
             "Gate 3: review rejects and re-seeds",
@@ -785,11 +911,82 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             recipe=[{"op": "smoke"}],
         ),
     ]
-    if reseed_todo:
-        steps[3].notes.append(f"{len(reseed_todo)} re-seed(s) to re-instantiate once")
-    if reject_todo:
-        steps[3].notes.append(f"{len(reject_todo)} scenario(s) to rule rejected via score")
     return steps
+
+
+def _calibrate_steps(
+    states: list[refs.CalibrationState] | None,
+    ledger: Ledger,
+    instances: list[str],
+    verdicts: dict[str, str],
+    latest_round: int,
+) -> list[Step]:
+    """B9a: calibrate, then its repair, between B9's follow-up and gate 3.
+
+    `states` is `_calibration_states`'s answer. `calibrate` is code. It is done
+    when every active artifact instance has a verdict that is current, passing or
+    failing: a verdict that is out of date or missing is fixed by running it
+    again. A failure is not its finding; the follow-up acts on it.
+
+    The follow-up lists each instance whose verdict is current and failing and
+    whose challenge verdict is `accept`. The challenge verdict decides first, so
+    an instance judged `reject` or `re-seed` is B9's follow-up's. An instance
+    whose one re-dispatch is unspent is under `recalibrate`: instantiate again
+    with calibrate's lines, then challenge and calibrate again. One whose
+    re-dispatch is spent (`Ledger.reseeded`, which a re-seed spends too) is under
+    `reject`: score rules it rejected. A verdict for no active artifact instance
+    (a stray one) is listed nowhere: no re-dispatch or rejection clears it, so
+    check-refs shows it as a finding.
+    """
+    phase = "Suite"
+    current = states is not None and all(
+        state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL) for state in states
+    )
+    failing = sorted(
+        state.scenario_id
+        for state in states or []
+        if state.state == refs.CALIBRATION_FAIL and verdicts.get(state.scenario_id) == "accept"
+    )
+    recalibrate = [sid for sid in failing if sid not in ledger.reseeded]
+    reject = [sid for sid in failing if sid in ledger.reseeded]
+    calibrated = bool(instances) and current
+    follow = Step(
+        "calibrate-followup",
+        "Act on failed calibrations",
+        FOLLOWUP,
+        phase=phase,
+        members_done=[],
+        members_todo=recalibrate + reject,
+        done_on_disk=calibrated and not failing,
+        recipe=[
+            {
+                "op": "calibrate-followup",
+                "recalibrate": recalibrate,
+                "reject": reject,
+                "round": latest_round,
+            },
+        ],
+    )
+    if recalibrate:
+        follow.notes.append(f"{len(recalibrate)} failed instance(s) to re-instantiate once")
+    if reject:
+        follow.notes.append(
+            f"{len(reject)} failed instance(s), re-dispatched once already, to rule "
+            "rejected via score"
+        )
+    return [
+        Step(
+            "calibrate",
+            "Calibrate each artifact instance",
+            CODE,
+            "calibrate",
+            phase=phase,
+            done_on_disk=calibrated,
+            # A special op: calibrate's exit 1 is the follow-up's, not this step's.
+            recipe=[{"op": "calibrate"}],
+        ),
+        follow,
+    ]
 
 
 def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:

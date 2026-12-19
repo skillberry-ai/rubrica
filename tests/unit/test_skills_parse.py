@@ -204,6 +204,8 @@ def test_expected_skill_names_are_derived_from_STAGES(tmp_path):
     assert names[-1] == ORCHESTRATOR
     assert set(names[:-1]) == {f"rb-{s}" for s in STAGES if s not in CODE_ONLY_STAGES}
     assert "rb-intake" not in names and "rb-smoke" not in names
+    # calibrate is code, as score-seal is: it gets no skill.
+    assert "rb-calibrate" not in names
 
 
 def test_the_shipped_skills_are_exactly_the_ones_STAGES_demands():

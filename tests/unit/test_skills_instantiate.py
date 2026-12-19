@@ -7,6 +7,10 @@ layer 2 will report *after* a fan-out has been paid for.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+from rubrica.paths import RunPaths
 from rubrica.skills import SECTIONS, load, section_body, skills_dir
 from rubrica.suite.verify import ASSERTION_KINDS, DATA_KINDS, TRAJECTORY_KINDS
 from rubrica.validate import STAGE_ARTIFACTS
@@ -42,13 +46,30 @@ def test_the_contract_matches_the_stage_gate():
     assert set(skill.contract["schemas"]) == set(STAGE_ARTIFACTS["instantiate"])
 
 
-def test_it_writes_the_rationale_as_well_as_the_two_gated_artifacts():
+def test_reads_and_writes():
     """Section 6 step 6: the rationale is what lets a reviewer judge fairness
     without reverse-engineering the seed. No schema gates it, so nothing but
     this would require it to exist.
+
+    An artifact scenario's instance holds `task.json` and two references instead
+    of `expected.json`, and their names come from the run's copy of the pack's
+    target document. `scripts/stage-write-scope.py` grants a member only the
+    paths its `writes` names, so without the three artifact files there a
+    member's `Write` of `task.json` is denied mid-dispatch. And without
+    `pack_target` in `reads` the pass would read a file its contract does not
+    give it. Measured: deleting `pack_target` from `reads`, or `artifact_task`
+    from `writes`, turns this red.
     """
-    writes = load(SKILL).contract["writes"]
-    assert set(writes) == {"seed", "expected", "rationale"}
+    contract = load(SKILL).contract
+    assert set(contract["reads"]) == {"world_model", "scenarios", "pack_target"}
+    assert set(contract["writes"]) == {
+        "seed",
+        "expected",
+        "rationale",
+        "artifact_task",
+        "reference_a",
+        "reference_b",
+    }
 
 
 def test_it_has_the_five_sections():
@@ -364,3 +385,681 @@ def test_a_reseed_is_not_told_to_edit_a_seed_it_cannot_see():
     assert "superseded" not in skill.body.lower(), (
         "the skill must not reference the dispatcher's superseded/ folder"
     )
+
+
+# --- the artifact branch -----------------------------------------------------
+#
+# A scenario whose every capability is artifact-bound gets another instance: a
+# seed of the pack's input records, a task and two reference plans, and no
+# expected.json. The pass reads the run's copy of the pack's target document for
+# the names those files use, and a calibration repair brings calibrate's lines.
+# Each test below holds one rule in the unit that states it, and holds its
+# polarity: a "not" put before the rule's verb, an "unless" for its "when", or its
+# key value swapped turns it red, and a one-word rewording keeps it green. Each
+# docstring names the probes it was measured with in a RUBRICA_SKILLS_DIR copy.
+
+# Every path by its RunPaths name, so a rename fails here rather than leaving
+# these tests pinning a file nothing writes.
+_RUN = RunPaths(Path("/run"))
+_SID = "scn-probe"
+PACK_TARGET = _RUN.pack_target.relative_to(_RUN.root).as_posix()
+SEED_JSON = _RUN.seed(_SID).name
+EXPECTED_JSON = _RUN.expected(_SID).name
+TASK_JSON = _RUN.artifact_task(_SID).name
+REFERENCE_A = _RUN.reference_a(_SID).name
+REFERENCE_B = _RUN.reference_b(_SID).name
+VERDICTS_DIR = f"{_RUN.verdicts_dir.name}/"
+CALIBRATION_DIR = f"{_RUN.calibration_dir.name}/"
+
+# A word that turns a statement around. "no" is not one of them: the rules
+# below say "no other key" and "no expected.json", and a check that read "no" as
+# a flip would turn red on the rule's own words.
+_NOT = r"(?:\bnot\b|\bnever\b|n't\b)"
+
+# One word between a negation and the word it turns: any run of non-space
+# characters that does not end with a full stop, a semicolon or a colon.
+_GAP = r"\S*[^\s.;:]\s+"
+
+# A connective that turns a condition around: "unless it is an artifact scenario".
+_UNLESS = re.compile(r"\bunless\b|\bexcept\s+(?:when|if)\b", re.I)
+
+# A weight above zero, in the words a rule would use for one.
+_POSITIVE_WEIGHT = re.compile(
+    r"\bweight\s+(?:of\s+)?(?:above|over|greater\s+than|more\s+than|higher\s+than|larger\s+than)"
+    r"\s+(?:0|zero)\b|\b(?:positive|non-?zero)\s+weight\b|\bweight\s+(?:that\s+is\s+)?(?:positive|non-?zero)\b",
+    re.I,
+)
+
+# More weight, or less: a comparative at most one word before "weight", after
+# "weigh", or a verb of raising or lowering a little before "weight".
+_MORE = r"more|heavier|larger|greater|higher|bigger"
+_LESS = r"less|lighter|smaller|lower|reduced"
+_MORE_WEIGHT = re.compile(
+    rf"\b(?:{_MORE})\s+(?:\S+\s+)?weights?\b|\bweighs?\s+(?:{_MORE})\b"
+    r"|\b(?:raise|increase)\s+(?:\S+\s+){0,3}weights?\b",
+    re.I,
+)
+_LESS_WEIGHT = re.compile(
+    rf"\b(?:{_LESS})\s+(?:\S+\s+)?weights?\b|\bweighs?\s+(?:{_LESS})\b"
+    r"|\b(?:lower|reduce|decrease|cut)\s+(?:\S+\s+){0,3}weights?\b",
+    re.I,
+)
+
+
+def _negated(words: str, gap: int = 1) -> re.Pattern[str]:
+    """A negation at most `gap` words in front of one of `words`.
+
+    A rule is turned around by a negation of its own verb or term ("do not
+    write", "is not grounded"), not by a "not" elsewhere in its sentence ("not at
+    the seed's root"). So each check ties the negation to the word it would flip,
+    and a rewording that adds an unrelated "not" still passes. A gap word is any
+    run of non-space characters, so "pack's" and "`seed.json`," count as one,
+    but not one that ends a sentence or a clause: in a list item read as one
+    string, "do not carry. Write it" has no negation of "Write".
+    """
+    return re.compile(rf"{_NOT}\s+(?:{_GAP}){{0,{gap}}}(?:{words})", re.I)
+
+
+def _flat(text: str) -> str:
+    """`text` on one line, with Markdown emphasis removed, so a bold lead joins its sentence."""
+    return re.sub(r"\s+", " ", text.replace("*", "")).strip()
+
+
+def _sentences(text: str) -> list[str]:
+    """`text` cut after each `.` or `;` that a space follows.
+
+    Not after a colon: the rules below lead into a list or an example with one.
+    A number such as `1.0` and a file name such as `task.json` have no space
+    after their dot, so neither is cut.
+    """
+    return re.split(r"(?<=[.;])\s+", _flat(text))
+
+
+def _items(text: str) -> list[str]:
+    """The list items of `text`, each on one line.
+
+    An item runs from a line that starts with "- " to the next such line or the
+    next blank line, so a list written with or without blank lines between its
+    items gives the same items.
+    """
+    items: list[str] = []
+    current: list[str] | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            if current is not None:
+                items.append(" ".join(current))
+            current = [stripped[2:]]
+        elif not stripped:
+            if current is not None:
+                items.append(" ".join(current))
+            current = None
+        elif current is not None:
+            current.append(stripped)
+    if current is not None:
+        items.append(" ".join(current))
+    return [_flat(item) for item in items]
+
+
+def _section(index: int) -> str:
+    return section_body(load(SKILL), SECTIONS[index])
+
+
+def test_the_artifact_branch_is_chosen_by_the_binding_kind():
+    """The branch's condition is a fact the pass reads: the `binding.kind` of each
+    capability its scenario names, in the world model. `refs.scenario_binding_kind`
+    calls a scenario artifact-bound when every one of them is, and
+    `refs.check_instances` holds such a scenario's instance to the artifact file
+    set. So §1 needs three sentences:
+
+    - every capability `"artifact"` makes an artifact scenario. "any" for
+      "every", "not every", "unless" for "when", or `"tool"` for `"artifact"`
+      turns this red;
+    - none artifact-bound makes a tool scenario, which is what every run with no
+      pack has. "any" for "none", or "unless", turns this red;
+    - a mix of the two is neither, and §5 says to write no instance for it.
+      "Do not write" flipped to "Write" turns this red.
+
+    Rewording each ("If all of them have", "When each one has", "When no
+    capability it names is artifact-bound", "Do not build an instance") keeps it
+    green.
+    """
+    sentences = _sentences(_section(0))
+    universal = re.compile(r"\bevery\b|\ball\b|\beach\b", re.I)
+    not_universal = _negated(r"every\b|all\b|each\b", 0)
+    assert any(
+        ("`binding.kind`" in s or "`kind`" in s)
+        and '`"artifact"`' in s
+        and "artifact scenario" in s
+        and universal.search(s)
+        and not not_universal.search(s)
+        and not _UNLESS.search(s)
+        for s in sentences
+    ), (
+        "§1 has no sentence saying that a scenario whose every capability has binding.kind "
+        '"artifact" is an artifact scenario'
+    )
+    none_bound = re.compile(
+        r"\bnone of (?:them|its capabilities)\b|\bno capability\b[^.;]{0,40}\bartifact-bound\b",
+        re.I,
+    )
+    assert any(
+        "tool scenario" in s and none_bound.search(s) and not _UNLESS.search(s) for s in sentences
+    ), "§1 has no sentence saying that a scenario with no artifact-bound capability is a tool one"
+    mixed = re.compile(r"\bbeside\b|\bnext to\b|\btogether with\b|\bmix", re.I)
+    assert any("artifact-bound" in s and mixed.search(s) and "neither" in s for s in sentences), (
+        "§1 does not say that a scenario mixing artifact-bound and other capabilities is neither"
+    )
+    write_none = _negated(r"write\b|build\b", 0)
+    assert any(
+        "artifact-bound" in _sentences(item)[0]
+        and mixed.search(_sentences(item)[0])
+        and write_none.search(item)
+        for item in _items(_section(4))
+    ), "§5 has no condition that writes no instance for a scenario that mixes binding kinds"
+
+
+def test_a_tool_scenario_needs_no_pack_target():
+    """`pack_target` is in `reads` now, and only a run made with a target pack has
+    the file. Every run whose target is driven through tool calls has no pack, so
+    a pass told that a missing input is a reason to stop would stop on every such
+    run. The rule is held both ways, as the reconcile and score passes hold theirs:
+
+    - §1: for a tool scenario the file's absence is normal. "tool scenario" swapped
+      for "artifact scenario", "is the normal shape" flipped to "is not the normal
+      shape", "not a reason to stop" flipped to "a reason to stop", or "for" to
+      "unless", turns this red.
+    - §1: for an artifact scenario, an absent or unreadable file means stop.
+      "artifact scenario" swapped for "tool scenario", "stop" flipped to "do not
+      stop", or "when" to "unless", turns this red.
+    - §5: the artifact case is a condition, and its action writes nothing. Its
+      lead swapped to "a tool scenario", or "Do not write" flipped to "Write",
+      turns this red.
+
+    Rewording each ("its absence is expected", "is not a missing input or a reason
+    to refuse", "if it is missing or unreadable, refuse", "Write nothing") keeps it
+    green.
+    """
+    blocks = [_flat(b) for b in paragraphs(_section(0)) if PACK_TARGET in b]
+    sentences = [s for block in blocks for s in _sentences(block)]
+    absent = re.compile(r"\babsen(?:t|ce)\b|\bmissing\b|\bnot there\b", re.I)
+    normal = re.compile(r"\bnormal\b|\bexpected\b", re.I)
+    not_normal = _negated(r"normal\b|expected\b", 1)
+    # "a reason to stop" with no negation right before it: the rule's "not a
+    # reason to stop" turned around. An "or" or "nor" before it carries the
+    # negation of the list it ends ("not a missing input or a reason to refuse").
+    reason_to_stop = re.compile(
+        r"(?<!not )(?<!never )(?<!\bor )(?<!nor )\ba reason to (?:stop|refuse)\b", re.I
+    )
+    assert any(
+        "tool scenario" in s
+        and "artifact scenario" not in s
+        and absent.search(s)
+        and normal.search(s)
+        and not not_normal.search(s)
+        and not reason_to_stop.search(s)
+        and not _UNLESS.search(s)
+        for s in sentences
+    ), (
+        f"§1 has no sentence saying that for a tool scenario an absent {PACK_TARGET} is normal "
+        "and not a reason to stop"
+    )
+    stops = re.compile(r"\bstop\b|\brefuse\b|\bwrite nothing\b", re.I)
+    not_stops = _negated(r"stop\b|refuse\b|write nothing\b", 1)
+    unreadable = re.compile(r"\babsent\b|\bmissing\b|\bcannot be read\b|\bunreadable\b", re.I)
+    assert any(
+        "artifact scenario" in s
+        and "tool scenario" not in s
+        and unreadable.search(s)
+        and stops.search(s)
+        and not not_stops.search(s)
+        and not _UNLESS.search(s)
+        for s in sentences
+    ), (
+        f"§1 has no sentence saying that for an artifact scenario an absent or unreadable "
+        f"{PACK_TARGET} means stop"
+    )
+    write_none = re.compile(rf"{_negated(r'write', 0).pattern}|\bwrite nothing\b", re.I)
+    assert any(
+        PACK_TARGET in _sentences(item)[0]
+        and "artifact scenario" in _sentences(item)[0]
+        and "tool scenario" not in _sentences(item)[0]
+        and unreadable.search(_sentences(item)[0])
+        and write_none.search(item)
+        for item in _items(_section(4))
+    ), f"§5 has no condition that writes nothing for an artifact scenario with no {PACK_TARGET}"
+
+
+def test_an_artifact_instance_has_no_expected_json():
+    """`check-refs` reports an `expected.json` in an artifact instance, and each of
+    `task.json`, `reference_a.json` and `reference_b.json` that one lacks, and a
+    `task_id` other than the scenario's id. So Method needs:
+
+    - one sentence that, for an artifact scenario, writes the three files beside
+      `seed.json` and no `expected.json`. "artifact scenario" swapped for "tool
+      scenario", "For" flipped to "Unless", "you write" flipped to "you never
+      write", or `task.json` swapped with `expected.json`, turns this red;
+    - one sentence that sets `task_id` to the scenario's id. "your scenario's id"
+      swapped for "your goal's id", or "Set" flipped to "Never set", turns this red.
+
+    Rewording ("you don't write `expected.json`", "you write no `expected.json`",
+    "you put `task.json` ... beside `seed.json`", "`task_id` is the id of your
+    scenario") keeps it green.
+    """
+    sentences = _sentences(method_body())
+    others = "|".join(re.escape(f"`{name}`") for name in (SEED_JSON, TASK_JSON, REFERENCE_A))
+    others += "|" + re.escape(f"`{REFERENCE_B}`")
+    no_expected = re.compile(rf"(?:{_NOT}|\bno\b)\s+(?:{_GAP}){{0,3}}`{re.escape(EXPECTED_JSON)}`")
+    # A negation right before one of the four files the instance does hold.
+    no_other = re.compile(rf"(?:{_NOT}|\bno\b)\s+(?:{_GAP}){{0,3}}(?:{others})")
+    assert any(
+        "artifact scenario" in s
+        and "tool scenario" not in s
+        and all(f"`{name}`" in s for name in (SEED_JSON, TASK_JSON, REFERENCE_A, REFERENCE_B))
+        and no_expected.search(s)
+        and not no_other.search(s)
+        and not _UNLESS.search(s)
+        for s in sentences
+    ), (
+        "Method has no sentence saying that an artifact scenario's instance holds task.json, "
+        "reference_a.json and reference_b.json beside seed.json, and no expected.json"
+    )
+    scenario_id = re.compile(r"\bscenario's id\b|`scenario_id`|\bid of (?:your|the) scenario\b")
+    other_id = re.compile(r"`(?:goal|actor|batch)_id`|\b(?:goal|actor|batch)'s id\b")
+    not_set = _negated(r"set\b|is\b|equals?\b|(?:your|the)\s+scenario's\b|`scenario_id`", 1)
+    assert any(
+        "`task_id`" in s
+        and scenario_id.search(s)
+        and not other_id.search(s)
+        and not not_set.search(s)
+        for s in sentences
+    ), "Method has no sentence saying that task.json's task_id is your scenario's id"
+
+
+def test_the_seed_is_records_of_input_types():
+    """An artifact seed is checked against the pack's input types, not the world
+    model's entities (`refs._check_artifact_seed_conformance`): each collection is
+    one an input type declares under its `records`, each record has every
+    `required` field, may have an `optional` one, and has no other field.
+
+    Method needs one sentence with that rule. "input type" swapped for "output
+    type", "is one that an input type declares" flipped to "is not one", or the
+    `required` and `optional` lists swapped, turns this red. Rewording ("Every
+    collection is one an input type lists under `records`", "every record has
+    each field listed as `required`") keeps it green.
+    """
+    every_required = re.compile(r"\b(?:every|each|all)\b[^.;]{0,40}`required`", re.I)
+    flipped = _negated(r"one\b|an?\s+input\b|declares?\b|lists?\b|carr(?:y|ies)\b|has\b", 1)
+    assert any(
+        re.search(r"\bcollections?\b", s)
+        and re.search(r"\binput types?\b", s)
+        and not re.search(r"\boutput types?\b", s)
+        and every_required.search(s)
+        and not flipped.search(s)
+        for s in _sentences(method_body())
+    ), (
+        "Method has no sentence saying that an artifact seed's collections are those the "
+        "pack's input types declare, with every required field"
+    )
+
+
+def test_every_literal_is_grounded():
+    """`check-refs` reports every literal of a task that is not grounded
+    (`refs._grounding_problems`): an object with a `value` and exactly one of
+    `seed` and `schema`. A `seed` pointer starts inside the seed's `collections`,
+    not at its root, and a `schema` literal names the field it sits under. Method
+    needs:
+
+    - a sentence that every literal is grounded. "is grounded" flipped to "is not
+      grounded", or "Every literal" to "No literal", turns this red;
+    - the shape: "exactly one of" swapped for "both of", or "Write each literal"
+      flipped to "Do not write", turns this red;
+    - the seed form with its pointer rule: "starts inside the seed's
+      `collections`" flipped to "does not start inside", or swapped for "starts at
+      the seed's root", turns this red;
+    - the schema form: "names the field" flipped to "does not name the field", or
+      `enums` dropped, turns this red.
+
+    Rewording ("Each literal of the task must be grounded", "begins inside",
+    "`schema` names the field that the literal is under") keeps it green.
+    """
+    sentences = _sentences(method_body())
+    no_literal = re.compile(rf"(?:^|\W)(?:no|{_NOT})\s+(?:{_GAP}){{0,1}}literals?\b", re.I)
+    assert any(
+        re.search(r"\b(?:every|each|all)\s+literals?\b", s, re.I)
+        and re.search(r"\bgrounded\b", s)
+        and not _negated(r"grounded\b", 2).search(s)
+        and not no_literal.search(s)
+        for s in sentences
+    ), "Method has no sentence saying that every literal of an artifact task is grounded"
+    assert any(
+        "literal" in s
+        and "`value`" in s
+        and re.search(r"\bexactly one\b", s)
+        and "`seed`" in s
+        and "`schema`" in s
+        and not _negated(r"write\b|exactly\b|an?\s+object\b", 1).search(s)
+        for s in sentences
+    ), "Method does not say that a literal is a `value` and exactly one of `seed` and `schema`"
+    method = _flat(method_body())
+    assert re.search(r'\{"value": [^}]*"seed": ', method), "Method shows no seed literal"
+    assert re.search(r'\{"value": [^}]*"schema": ', method), "Method shows no schema literal"
+    starts_inside = re.compile(r"\b(?:starts?|begins?)\s+(?:inside|in|within)\b", re.I)
+    assert any(
+        "`seed`" in s
+        and "`collections`" in s
+        and starts_inside.search(s)
+        and not _negated(r"starts?\b|begins?\b|start\b|begin\b", 1).search(s)
+        for s in sentences
+    ), "Method does not say that a seed literal's pointer starts inside the seed's `collections`"
+    assert any(
+        "`schema`" in s
+        and re.search(r"\bnames?\s+the\s+field\b", s)
+        and "`enums`" in s
+        and not _negated(r"names?\b", 0).search(s)
+        for s in sentences
+    ), "Method does not say that a schema literal names its field and is one the pack allows"
+
+
+def test_the_two_references_differ_in_structure():
+    """`calibrate` requires the task to score both references 1.0, which shows that
+    the task accepts more than one correct output only when the two are different
+    plans: a different number of records, or a different grouping of the work. Two
+    that differ only in wording test one plan twice.
+
+    Method needs a sentence that the two differ in structure, a sentence that names
+    the record count and the grouping, and a sentence that two which differ only in
+    wording do not count. "differ in structure" swapped with "differ only in
+    wording", "differ" flipped to "need not differ", "do not count" flipped to
+    "count", or "a different number of records, or a different grouping" turned
+    to "the same number of records, and the same grouping", turns this red.
+    Rewording ("must be different in structure", "don't count", "never count",
+    "differ in their number of records or in their grouping") keeps it green.
+    """
+    sentences = _sentences(method_body())
+    differ = re.compile(r"\bdiffer(?:s|ent)?\b|\bdistinct\b", re.I)
+    not_differ = _negated(r"differ\w*|distinct\b", 1)
+    not_count = _negated(r"counts?\b|qualify\b|suffice\b|enough\b", 0)
+    assert any(
+        re.search(r"\breferences?\b", s)
+        and re.search(r"\bstructure\b", s)
+        and differ.search(s)
+        and not not_differ.search(s)
+        and not not_count.search(s)
+        for s in sentences
+    ), "Method has no sentence saying that the two references differ in structure"
+    # Each term must be the thing that differs: "a different number of records",
+    # "differ in their grouping", or a term joined by "or" to one that is. A
+    # "different" elsewhere in the sentence ("two different plans: the same
+    # number of records") does not count.
+    count = r"(?:number\s+of\s+records|record\s+counts?|how\s+many\s+records)"
+    grouping = r"(?:grouping|groups?)"
+    different = r"(?:\bdifferent\b|\banother\b|\bother\b|\bdiffer\w*\s+in\b)"
+    article = r"(?:(?:their|the|its|a|an|in|by)\s+){0,2}"
+    count_differs = re.compile(rf"{different}\s+{article}{count}\b", re.I)
+    grouping_differs = re.compile(
+        rf"{different}\s+{article}{grouping}\b"
+        rf"|{different}\s+{article}{count}\b,?\s+or\s+{article}(?:different\s+)?{grouping}\b",
+        re.I,
+    )
+    assert any(
+        count_differs.search(s)
+        and grouping_differs.search(s)
+        and not _negated(r"make\b|differ\w*|(?:a\s+)?different\b", 1).search(s)
+        for s in sentences
+    ), "Method does not name a different record count or grouping as the difference"
+    assert any(
+        re.search(r"\bonly in (?:their )?(?:wording|words|names|ids)\b", s) and not_count.search(s)
+        for s in sentences
+    ), "Method does not say that two references differing only in wording do not count"
+
+
+def test_it_repairs_from_calibration_findings():
+    """A calibration repair re-dispatches the member once, with calibrate's lines
+    appended. Each is `[calibrate] <instance file>: <message>` (findings.Finding
+    and calibrate_stage.py), and the message names the probe or check that failed
+    (calibrate.py's _thresholds and _self_check). The pass can act on a line only
+    when it knows what each kind asks it to change. Method needs:
+
+    - a sentence giving the `[calibrate]` form, with the message naming the probe
+      or check. "names" flipped to "does not name", or `[calibrate]` swapped for
+      `calibration:`, turns this red;
+    - a sentence that builds a fresh instance from the run's inputs and the lines.
+      "build" flipped to "do not build" turns this red;
+    - one list item for each message kind, saying what to change: a reference
+      "below 1.0", a `wrong_<id>` "not below 1.0", a probe "above the ... limit",
+      fabricate "above mute's", and a probe that "did not make" its assertion
+      false or true "after the parse". The item's verb flipped ("so do not fix
+      the reference", "Do not give it a weight", "do not add or tighten", "Do not
+      write it") turns this red, and so does its direction turned: "a weight
+      above 0" to "a weight of 0", "more weight" to "less weight", or "add or
+      tighten" to "remove or loosen". The limit item is held clause by clause, one
+      remedy for `empty` and `mute`, one for `echo` and one for `fabricate`, so a
+      verb in one clause cannot stand in for another. A clause runs from the
+      sentence that names its probe to the next sentence that names one, so a
+      colon before a remedy turned into a full stop or a semicolon keeps it
+      green, and the echo remedy moved under `fabricate` turns it red. Each check
+      reads one sentence of the clause at a time, so an added sentence that
+      negates the verb for something else ("Do not add ones about wording.")
+      keeps it green, and a clause whose only remedy is negated turns it red.
+      The fabricate remedy may also be split over its clause ("They need more
+      weight. Give it to them, or forbid ..."). Then the verb must have an
+      object that points back ("it", "them"), and neither part may be negated
+      or hold a word of lowering or of nothing. So "Do not give them more
+      weight, or forbid .... That would make it worse." turns it red, and so do
+      the remedy swapped for an unrelated verb ("Make sure the scenario names
+      one.") and "Give them none";
+    - the paragraph on a `check-refs` line about `05-calibration/`, which says
+      that file is outside the instance directory and not the pass's, and not to
+      open or edit it. "is not yours" flipped to "is yours", "outside" to
+      "inside", or "Do not open, edit or delete" to "Open, edit or delete", turns
+      this red.
+
+    Rewording each ("so correct the reference", "Set its weight above 0", "a
+    weight greater than 0", "a larger weight", "make them weigh more", "tighten or
+    add ones", "never open, edit or delete it") keeps it green.
+    """
+    method = method_body()
+    sentences = _sentences(method)
+    assert any(
+        "[calibrate]" in s
+        and re.search(r"\bprobe\b", s)
+        and re.search(r"\bcheck\b", s)
+        and re.search(r"\bnames?\b", s)
+        and not _negated(r"names?\b", 0).search(s)
+        for s in sentences
+    ), "Method does not give the `[calibrate]` line form and say its message names the probe"
+    fresh = re.compile(r"\bfresh\b|\bnew instance\b|\brebuild\b|\bfrom scratch\b", re.I)
+    assert any(
+        fresh.search(s)
+        and "world model" in s
+        and "scenario" in s
+        and PACK_TARGET in s
+        and not _negated(r"build\b|rebuild\b|make\b", 1).search(s)
+        for s in sentences
+        if re.search(r"\blines?\b", s)
+    ), "Method does not tell a calibration repair to build a fresh instance from its inputs"
+    items = _items(method)
+
+    def has_item(form: str, act: str, also: str = "", toward=None, away=None) -> bool:
+        """An item for `form` that says to `act`, not negated, and holds `also`.
+
+        `toward` must match and `away` must not, so that the action keeps its
+        direction: "a weight above 0", not "a weight of 0"; "more weight", not
+        "less weight".
+        """
+        acting = re.compile(rf"\b(?:{act})\b", re.I)
+        flipped = _negated(act, 1)
+        return any(
+            re.search(form, item)
+            and acting.search(item)
+            and not flipped.search(item)
+            and (not also or re.search(also, item))
+            and (toward is None or toward.search(item))
+            and (away is None or not away.search(item))
+            for item in items
+        )
+
+    assert has_item(
+        r"reference_[ab]\b.*(?<!not )\bbelow 1\.0", "fix|change|correct|rewrite", TASK_JSON
+    ), "no Method item says what to change for a reference that scores below 1.0"
+    assert has_item(
+        r"wrong_<id>.*\bnot below 1\.0", "give|set|raise|replace", r"\bweight\b", _POSITIVE_WEIGHT
+    ), "no Method item says to give a wrong_<id> probe's assertion a weight above 0"
+
+    # The limit item gives one remedy for each probe, and each is held in its own
+    # clause: a verb of the right kind elsewhere in the item cannot stand in for it.
+    probes = ("empty", "mute", "echo", "fabricate")
+    limit_items = [
+        item
+        for item in items
+        # The limit is a number with a dot, so the gap may hold one.
+        if re.search(r"\babove (?:the|its)\b.{0,12}?\blimit\b", item)
+        and re.search(r"`empty`.*`mute`.*`echo`.*`fabricate`", item)
+    ]
+    assert limit_items, "no Method item says what to change for a probe above its limit"
+
+    def named(text: str) -> int:
+        return sum(f"`{p}`" in text for p in probes)
+
+    def clauses(probe: str) -> list[list[str]]:
+        """The clauses of the limit item about `probe` and at most one other probe.
+
+        A clause starts at a sentence that names a probe and runs on over every
+        sentence after it that names none, up to the next sentence that names one.
+        So a remedy cut off by a full stop or a semicolon ("too little of a plan.
+        Add or tighten ones ...") stays with the probe it is for, and a remedy
+        moved under another probe's name leaves its own probe's clause.
+
+        Each clause is a list of its sentences, and each check reads one sentence
+        at a time: one sentence must hold the remedy. So a second sentence that
+        negates the verb for something else ("Do not add ones about wording.")
+        cannot turn the remedy red, while a clause whose only remedy is negated
+        ("Do not add or tighten ...") is still red. The fabricate check below also
+        takes a remedy split over two sentences of the clause.
+        """
+        found: list[list[str]] = []
+        for item in limit_items:
+            groups: list[list[str]] = []
+            for sentence in _sentences(item):
+                if named(sentence) or not groups:
+                    groups.append([sentence])
+                else:
+                    groups[-1].append(sentence)
+            found += [g for g in groups if f"`{probe}`" in g[0] and named(g[0]) < 3]
+        return found
+
+    def says(clause: str, act: str) -> bool:
+        return bool(re.search(rf"\b(?:{act})\b", clause, re.I)) and not _negated(act, 1).search(
+            clause
+        )
+
+    ask_more = "add|tighten|require|strengthen|sharpen|demand"
+    for probe in ("empty", "mute"):
+        assert any(says(s, ask_more) for c in clauses(probe) for s in c), (
+            f"the limit item does not say to add or tighten required assertions for `{probe}`"
+        )
+    worked_out = re.compile(
+        rf"\b(?:require|demand|ask\s+for|test\s+for)\s+(?:{_GAP}){{0,6}}"
+        r"(?:work\s+out|works\s+out|derive|infer|deduce|figure\s+out|compute)\b",
+        re.I,
+    )
+    assert any(
+        worked_out.search(s) and says(s, r"require|demand|ask\s+for|test\s+for")
+        for c in clauses("echo")
+        for s in c
+    ), "the limit item does not say to require for `echo` what the target must work out"
+    # The fabricate remedy may sit in one sentence ("give them more weight"), with
+    # its verb not negated and more weight, not less. Or it may be split over its
+    # clause ("They need more weight. Give it to them."). Then one sentence asks
+    # for more weight, and one gives, raises or increases it. That verb must be
+    # followed by an object that points back ("it", "them", "that weight"), so an
+    # unrelated verb ("Make sure ...") does not count. Neither part may be turned
+    # around: no negation before it in its own sentence, up to a colon, and no
+    # word of lowering or of nothing in that sentence. The words of lowering are
+    # the ones _LESS_WEIGHT is built from, on their own, so "Give them less" is
+    # one; the words of nothing are "zero", "0", "none" and "no weight".
+    give = "give|raise|add|make|increase|set"
+    raise_it = re.compile(
+        r"\b(?:give|raise|increase)\s+(?:it|them|those|(?:that|their|this|the|its)\s+weights?)\b",
+        re.I,
+    )
+    lowering = re.compile(
+        rf"\b(?:{_LESS}|reduce|decrease|cut|zero|none)\b|\bno\s+weights?\b|(?<![\d.])0(?!\.?\d)",
+        re.I,
+    )
+
+    def in_one_sentence(clause: list[str]) -> bool:
+        return any(
+            says(s, give) and _MORE_WEIGHT.search(s) and not _LESS_WEIGHT.search(s) for s in clause
+        )
+
+    def unturned(part: re.Pattern[str], s: str) -> bool:
+        """`part` is in `s` with no negation before it, up to a colon, and `s` has no lowering."""
+        return not lowering.search(s) and any(
+            not re.search(_NOT, s[: m.start()].rsplit(":", 1)[-1], re.I) for m in part.finditer(s)
+        )
+
+    def split_over_the_clause(clause: list[str]) -> bool:
+        return any(unturned(_MORE_WEIGHT, s) for s in clause) and any(
+            unturned(raise_it, s) for s in clause
+        )
+
+    assert any(in_one_sentence(c) or split_over_the_clause(c) for c in clauses("fabricate")), (
+        "the limit item does not say to give `fabricate`'s forbidden assertions more weight"
+    )
+
+    assert has_item(
+        r"\babove mute's\b",
+        "give|raise|add|make|increase|set",
+        r"\bweigh(?:t|ts|s)?\b",
+        _MORE_WEIGHT,
+        _LESS_WEIGHT,
+    ), "no Method item says to give the forbidden assertions more weight when fabricate beats mute"
+    assert has_item(r"\bdid not make\b[^.;]*\bafter the parse\b", "write|rewrite", r"\bcarr"), (
+        "no Method item says what to change when a probe's change did not survive the parse"
+    )
+    owning = [_flat(p) for p in paragraphs(method) if CALIBRATION_DIR in p and "check-refs" in p]
+    assert any(
+        re.search(rf"{_NOT}\s+yours\b", p)
+        and re.search(r"\boutside\b", p)
+        and not _negated(r"outside\b", 0).search(p)
+        and _negated(r"open\b", 0).search(p)
+        for p in owning
+    ), (
+        f"Method does not say that a check-refs line on {CALIBRATION_DIR} is about a file outside "
+        "the instance directory that the pass must not open or edit"
+    )
+
+
+def test_findings_outside_the_instance_directory_are_not_yours():
+    """After a re-dispatch, `check-refs` can name the scenario's old challenge
+    verdict under `05-verdicts/` and its old calibration verdict under
+    `05-calibration/`: rewriting the instance is what makes the second out of
+    date. Both are outside the instance directory, and the stages that write them
+    run again after the pass. The self-check must say so, and say not to touch
+    either.
+
+    "are outside" flipped to "are inside" or "are not outside", "is not yours" to
+    "is yours", `05-calibration/` swapped for `04-instances/`, or "Do not open,
+    edit or delete" flipped to "Open, edit or delete", turns this red. Rewording
+    ("isn't yours", "never open, edit or delete") keeps it green.
+    """
+    sentences = _sentences(_section(3))
+    assert any(
+        VERDICTS_DIR in s
+        and CALIBRATION_DIR in s
+        and re.search(r"\boutside\b", s)
+        and re.search(r"\binstance director", s)
+        and re.search(rf"{_NOT}\s+yours\b", s)
+        and not _negated(r"outside\b", 0).search(s)
+        for s in sentences
+    ), (
+        f"the self-check does not name {VERDICTS_DIR} and {CALIBRATION_DIR} as outside the "
+        "instance directory and not the pass's"
+    )
+    assert any(
+        re.search(r"\beither file\b|\bthose files\b|\bthat file\b", s)
+        and _negated(r"open\b|edit\b", 0).search(s)
+        for s in sentences
+    ), "the self-check does not tell the pass to leave those verdict files alone"

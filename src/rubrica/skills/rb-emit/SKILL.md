@@ -140,7 +140,12 @@ Four steps.
      defect, not a failed stage. Report both halves.
    - **2** -- the run directory or an artifact could not be read at all.
      Nothing was compiled and no finding names anything to edit; report it as
-     a harness problem (refusal condition 3).
+     a harness problem (refusal condition 3). One exit 2 is a known refusal
+     instead: on a run with an active artifact scenario, emit writes nothing,
+     because it writes tool tests only. Its one line on stderr names
+     `02-scenarios.json` and each such scenario. Report that line as what it
+     is: emit cannot compile an artifact test yet, and no repair of an
+     artifact changes that.
 
    Emit's findings are always about an *upstream* artifact -- a capability
    with no `binding` in the world model, one bound to a tool the agent does
@@ -273,7 +278,10 @@ own artifacts again.
   the run directory or an artifact could not be read at all -- a mistyped
   path, an unreadable file -- so no repair prompt fixes it and re-running the
   stage cannot help. Do not retry it hoping for a different answer and do not
-  fall back to writing anything by hand.
+  fall back to writing anything by hand. The one known refusal is the same
+  exit 2 with a different cause: emit refuses a run with an active artifact
+  scenario, because it writes tool tests only. Report it as that refusal, with
+  its stderr line, and not as a broken harness. Do not retry it either.
 
 - **Emit exits 1 with an `[internal]` finding telling you to run
   `validate --stage <stage>`.** That is layer 1 having been skipped, not a

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "calibration-0.1.json",
   "title": "Calibration verdict for one artifact task",
-  "description": "Written by calibrate.calibrate(). It scores the task's two reference plans and its probes with the artifact verifier, and holds each score to a fixed threshold. The probes come in a fixed order: reference_a, reference_b, empty, mute, echo, fabricate, then one wrong_<id> per required assertion, in the task's order. `checks` holds one entry per threshold rule, in probe order; a probe that was skipped or not built has none. `ok` is true exactly when calibrate() returned no findings. A task or a reference that the verifier refuses gives a verdict with no probes and no checks.",
+  "description": "Written by calibrate.calibrate(). It scores the task's two reference plans and its probes with the artifact verifier, and holds each score to a fixed threshold. The probes come in a fixed order: reference_a, reference_b, empty, mute, echo, fabricate, then one wrong_<id> per required assertion, in the task's order. `checks` holds one entry per threshold rule, in probe order; a probe that was skipped or not built has none. `ok` is true exactly when calibrate() returned no findings. A task or a reference that the verifier refuses gives a verdict with no probes and no checks. A verdict in a run, under 05-calibration/, also has `scenario_id`, `inputs` and `findings`. The three are optional, because a verdict that --task-dir mode writes has none of them.",
   "type": "object",
   "required": [
     "schema_version", "task_id", "outcome_class", "thresholds", "probes", "checks", "ok"
@@ -30,10 +30,38 @@
     },
     "probes": { "type": "array", "items": { "$ref": "#/$defs/probe" } },
     "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
-    "ok": { "type": "boolean" }
+    "ok": { "type": "boolean" },
+    "scenario_id": {
+      "$ref": "scenarios-0.1.json#/$defs/id",
+      "description": "The scenario whose instance the verdict checks. The verdict's file name is this id."
+    },
+    "inputs": {
+      "description": "Every file the verdict was computed from: its run-relative POSIX path, mapped to the lowercase sha256 hex of its bytes. These are the four instance files in 04-instances/<scenario_id>/ and every file the manifest's pack.files lists, in 00-pack/. Each file is read once, and the bytes that are hashed are the bytes that were parsed. So a reader can tell whether the files on disk are still the ones the verdict is about.",
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/$defs/sha256" }
+    },
+    "findings": {
+      "description": "The findings calibrate() returned, in its order. Each names the instance file that a repair would change, and says what is wrong. In a verdict that the stage writes, it is empty exactly when `ok` is true.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    }
   },
   "$defs": {
     "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "sha256": { "type": "string", "pattern": "\\A[0-9a-f]{64}\\Z" },
+    "finding": {
+      "type": "object",
+      "required": ["file", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "One of calibrate.TASK_FILES, in its order. tests/unit/test_calibrate.py holds the two lists equal.",
+          "enum": ["task.json", "seed.json", "reference_a.json", "reference_b.json"]
+        },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    },
     "ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "probe": {
       "type": "object",

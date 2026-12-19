@@ -41,6 +41,7 @@ from rubrica.artifacts import (
     sha256_of,
     str_members,
 )
+from rubrica.calibrate import OUTCOME_CLASSES, TASK_FILES
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.interfaces import (
@@ -203,6 +204,9 @@ def _readable_targets(run: RunPaths) -> list[Path]:
     for sid in run.scenario_ids_with_instances():
         targets += [run.seed(sid), run.expected(sid), *_artifact_instance_files(run, sid)]
     targets += list_json(run.verdicts_dir)
+    # The calibration verdicts, beside the challenge verdicts. check_calibration
+    # reads each one, and its failed_calibration rule reads a rejected scenario's.
+    targets += list_json(run.calibration_dir)
     for sid in run.scenario_ids_with_tasks():
         task = run.task_dir(sid)
         targets += [
@@ -547,6 +551,61 @@ def scenario_binding_kind(world: dict, scenario: dict) -> str | None:
         return None
     (kind,) = kinds
     return kind
+
+
+def _named_cells(world: dict, scenario: dict) -> list[tuple[dict, dict] | None]:
+    """-> one entry for each of `scenario`'s capability refs, in order.
+
+    The entry is (capability, outcome class) for the cell the ref names. It is
+    None when the ref names no cell the world model declares: the capability is
+    not declared (_named_capabilities), the ref's `outcome_class_id` is not a
+    string, or the capability has no outcome class with that id. The one reading
+    of a scenario's cells, for check_scenarios' exempt rule and for
+    scenario_outcome_class, so the two cannot disagree. It never raises.
+    """
+    cells: list[tuple[dict, dict] | None] = []
+    refs = _as_list(scenario.get("capability_refs"))
+    for ref, cap in zip(refs, _named_capabilities(world, scenario), strict=True):
+        # A ref whose outcome_class_id is not a string names no cell. Without this
+        # test, a ref with no outcome_class_id matched a class with no id (None ==
+        # None), and the class's absent id raised KeyError in the exempt rule.
+        oc_id = ref.get("outcome_class_id") if cap is not None else None
+        if not isinstance(oc_id, str):
+            cells.append(None)
+            continue
+        outcome_class = next(
+            (
+                oc
+                for oc in _as_list(cap.get("outcome_classes"))
+                if isinstance(oc, dict) and oc.get("id") == oc_id
+            ),
+            None,
+        )
+        cells.append(None if outcome_class is None else (cap, outcome_class))
+    return cells
+
+
+def scenario_outcome_class(world: dict, scenario: dict) -> str:
+    """-> the outcome class that calibrate holds `scenario`'s task to.
+
+    One of calibrate.OUTCOME_CLASSES: "exempt" when every cell the scenario names
+    is exempt, "underspecified" when any cell is underspecified, and "success"
+    otherwise. The cells are read as check_scenarios' exempt rule reads them
+    (_named_cells). A cell that cannot be resolved counts as success, and it
+    already has its own finding in check_scenarios. A scenario that names no cell
+    at all is success, because it has no exempt cell; layer 1 rejects it. A
+    scenario that mixes exempt cells with success cells is success too, and
+    check_scenarios reports the mix. It never raises: a `kind` is only compared
+    with `==`, so an unhashable one does not raise.
+    """
+    kinds = [
+        "success" if cell is None else cell[1].get("kind") for cell in _named_cells(world, scenario)
+    ]
+    if kinds and all(kind == "exempt" for kind in kinds):
+        return "exempt"
+    if "underspecified" in kinds:
+        return "underspecified"
+    return "success"
 
 
 def scenario_hop_unit(world: dict, scenario: dict) -> str:
@@ -5059,7 +5118,6 @@ def _check_scenario_kinds(
     of the three can fire.
     """
     sid = scenario.get("id")
-    refs = _as_list(scenario.get("capability_refs"))
     named = _named_capabilities(world, scenario)
 
     ids_by_kind: dict[str, list[str]] = {}
@@ -5100,23 +5158,10 @@ def _check_scenario_kinds(
 
     exempt: list[str] = []
     not_exempt: list[str] = []
-    for ref, cap in zip(refs, named, strict=True):
-        # A ref whose outcome_class_id is not a string names no cell. Without this
-        # test, a ref with no outcome_class_id matched a class with no id (None ==
-        # None), and the class's absent id raised KeyError below.
-        oc_id = ref.get("outcome_class_id") if cap is not None else None
-        if not isinstance(oc_id, str):
+    for named_cell in _named_cells(world, scenario):
+        if named_cell is None:
             continue
-        outcome_class = next(
-            (
-                oc
-                for oc in _as_list(cap.get("outcome_classes"))
-                if isinstance(oc, dict) and oc.get("id") == oc_id
-            ),
-            None,
-        )
-        if outcome_class is None:
-            continue
+        cap, outcome_class = named_cell
         cell = cell_ref(cap["id"], outcome_class["id"])
         cells = exempt if outcome_class.get("kind") == "exempt" else not_exempt
         if cell not in cells:
@@ -6120,7 +6165,9 @@ def _check_artifact_instance(
     The file set is checked first and always: seed.json, task.json,
     reference_a.json and reference_b.json, and no expected.json. Then the seed's
     shape, also always: as for a tool instance, a missing seed is layer 1's
-    finding, and one that is not a JSON object is a finding on it. The rest
+    finding, and one that is not a JSON object is a finding on it. Then the
+    task's task_id, also always: it must be the scenario's id, and any other
+    value, or none, is one finding at /task_id. The rest
     needs the run's target pack, so it is skipped when `target` is None:
     check_world_model reports a run with no pack, and check_pack (or
     check_readable) a run whose pack is not usable (pack_state). A file that is
@@ -6165,6 +6212,13 @@ def _check_artifact_instance(
     seed = _read_file(seed_path)
     if seed is not UNSET and seed is not None and not isinstance(seed, dict):
         out.append(Finding(seed_path, "refs", "", f"{seed_path.name} is not a JSON object"))
+    # The task's task_id is its scenario's id. The rule needs no pack, so it is
+    # checked with or without a usable one. A task that is not an object is the
+    # verifier's finding, and one that does not parse is check_readable's.
+    task_path = run.artifact_task(sid)
+    task = _read_file(task_path)
+    if isinstance(task, dict) and task.get("task_id") != sid:
+        out.append(Finding(task_path, "refs", "/task_id", _task_id_problem(task, sid)))
     if target is None:
         return
 
@@ -6175,7 +6229,7 @@ def _check_artifact_instance(
 
         _check_artifact_seed_conformance(report, pack.input_records(target), seed)
     for path in present:
-        payload = _read_file(path)
+        payload = task if path == task_path else _read_file(path)
         if payload is UNSET:
             continue
         # The verifier walks a selector's reached_by and a record's fields
@@ -6183,13 +6237,30 @@ def _check_artifact_instance(
         # (a list 3,000 deep, a reached_by 1,200 deep) can raise RecursionError.
         # It is one finding on that file, and the rest of the run is checked.
         try:
-            if path == run.artifact_task(sid):
+            if path == task_path:
                 found = _artifact_task_findings(path, payload, seed, target)
             else:
                 found = _reference_findings(path, payload, target)
         except RecursionError:
             found = [Finding(path, "refs", "", pack.too_deep(path.name))]
         out.extend(found)
+
+
+def _task_id_problem(task: dict, sid: str) -> str:
+    """-> the message for an artifact task whose task_id is not `sid`, its scenario's id."""
+    rule = f"an artifact task's task_id is the id of its scenario, {sid}"
+    if "task_id" not in task:
+        return f"task.json has no task_id; {rule}"
+    return f"task.json's task_id is {_value_words(task['task_id'])}; {rule}"
+
+
+def _value_words(value: Any) -> str:
+    """How a message shows a value read from a file: a string as JSON, else its shape.
+
+    Only a string is shown in full. Any other value is named by its shape
+    (_shape_name), so a value nested too deep to print raises nothing.
+    """
+    return _json(value) if isinstance(value, str) else _shape_name(value)
 
 
 def _artifact_task_findings(path: Path, task: Any, seed: Any, target: dict) -> list[Finding]:
@@ -6623,6 +6694,11 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
     every good verdict in the other one, and the count is compared with the hop
     depth in its own unit. A tool verdict is therefore checked as it was before
     units existed.
+
+    The verdict of an active artifact scenario records challenge's answers to
+    the four questions, one per assertion of its task.json, and an accept needs
+    every answer to be the good one (_check_artifact_answers). A tool verdict
+    that has the answers is one finding.
     """
     if not run.verdicts_dir.is_dir():
         return []
@@ -6669,6 +6745,9 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     "verdict is accept but the answer is reported as not uniquely determined; "
                     "those cannot both be true",
                 )
+        # Before the unit check below, which stops reading a verdict whose count
+        # is in the other unit: the answers are checked on every verdict.
+        _check_artifact_answers(report, run, world, by_id.get(sid), sid, verdict)
         scenario = by_id.get(sid, {})
         has = minimum_found_unit(verdict)
         unit = _known_hop_unit(world, by_id.get(sid))
@@ -6730,6 +6809,793 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     Finding(path, "refs", "", f"verdict for {path.stem}, which has no instance")
                 )
     return out
+
+
+# The four questions challenge answers for each assertion of an artifact task,
+# in their order, as a verdict's `artifact_answers` records them: (the key, the
+# good answer, the question in plain words). A good answer says that the
+# assertion is the only correct reading of the seed, and an accept needs every
+# answer to be the good one. Question 4 is only for a forbidden assertion.
+ARTIFACT_QUESTIONS: tuple[tuple[str, bool, str], ...] = (
+    ("seed_implies", True, "does the seed alone imply the assertion"),
+    ("another_correct_output_fails", False, "does another correct output fail the assertion"),
+    (
+        "holds_with_other_traceability",
+        True,
+        "does the assertion still hold when the output lists traceability more widely or "
+        "more narrowly",
+    ),
+    (
+        "forbidden_wrong_in_every_reading",
+        True,
+        "is the forbidden structure wrong in every reading of the seed",
+    ),
+)
+FORBIDDEN_ONLY_QUESTION = "forbidden_wrong_in_every_reading"
+
+
+def _task_assertions(task: Any) -> dict[str, bool] | None:
+    """-> each assertion id of an artifact task, mapped to whether it is forbidden.
+
+    In the task's order: `required`, then `forbidden`. None when the task has no
+    usable assertion list: it is not an object, `required` or `forbidden` is not
+    a list, a member is not an object or has no non-empty string id, or an id
+    comes twice. The verifier names each of these on task.json
+    (va.task_problems), and with one of them the answers a verdict needs are not
+    known. It never raises.
+    """
+    if not isinstance(task, dict):
+        return None
+    found: dict[str, bool] = {}
+    for side in ("required", "forbidden"):
+        members = task.get(side)
+        if not isinstance(members, list):
+            return None
+        for member in members:
+            aid = member.get("id") if isinstance(member, dict) else None
+            if not isinstance(aid, str) or not aid or aid in found:
+                return None
+            found[aid] = side == "forbidden"
+    return found
+
+
+def _check_artifact_answers(
+    report: Callable[[str, str], None],
+    run: RunPaths,
+    world: dict | None,
+    scenario: Any,
+    sid: str,
+    verdict: dict,
+) -> None:
+    """The verdict of an active artifact scenario follows challenge's answers.
+
+    Its `artifact_answers` has one entry for each assertion of the instance's
+    task.json: no assertion left out, no id that task.json does not have, and no
+    id twice. Each entry answers questions 1 to 3 (ARTIFACT_QUESTIONS) with a
+    boolean, and question 4 too exactly when the assertion is in `forbidden`. A
+    verdict of `accept` needs every answer to be the good one. A re-seed or a
+    reject may have any answers: challenge may re-seed or reject for a reason
+    the four questions do not ask about.
+
+    Each finding is on the verdict, at /artifact_answers or /artifact_answers/<i>,
+    so rb-challenge repairs it. The path is outside the instance directory, so
+    rb-instantiate's own check-refs ignores it during a repair. When an entry
+    has no id that task.json has, the findings for an assertion with no answer
+    are held back: that entry may be the answer, with a wrong id, and the
+    entry's own finding lists the assertions.
+
+    Nothing is checked when the scenario's binding kind cannot be known
+    (_kind_unknown, or no world model or no scenario): check_scenarios names
+    that. Nor for a scenario that is not active: a rejected scenario keeps its
+    last verdict as evidence. Nor when task.json is not a file, does not parse,
+    or has no usable assertion list (_task_assertions): then check_instances or
+    check_readable names task.json, or, while the run's pack is not usable,
+    check_pack or check_world_model names the pack. A finding here would blame a
+    file whose writer cannot fix the cause. A task.json that exists and cannot
+    be read raises, for cli.py's exit 2, as in every checker here.
+
+    A verdict of a scenario that is not artifact-bound has no `artifact_answers`,
+    and one that has the field is one finding at it, whatever the scenario's
+    status. A tool-only run without the field gets no finding. It never raises
+    on the content of a file.
+    """
+    if world is None or not isinstance(scenario, dict) or _kind_unknown(world, scenario):
+        return
+    if scenario_binding_kind(world, scenario) != "artifact":
+        if "artifact_answers" in verdict:
+            report(
+                "/artifact_answers",
+                f"scenario {sid} is not artifact-bound, so its verdict has no artifact_answers; "
+                "the four questions are for the assertions of an artifact task",
+            )
+        return
+    if scenario.get("status") != "active":
+        return
+    assertions = _task_assertions(_read_file(run.artifact_task(sid)))
+    if assertions is None:
+        return
+    listed = ", ".join(_json(aid) for aid in assertions)
+    if "artifact_answers" not in verdict:
+        report(
+            "/artifact_answers",
+            f"scenario {sid} is artifact-bound, so its verdict records artifact_answers: "
+            f"challenge's answers to the four questions for each assertion of task.json "
+            f"({listed})",
+        )
+        return
+    answers = verdict["artifact_answers"]
+    if not isinstance(answers, list):
+        report(
+            "/artifact_answers",
+            f"artifact_answers is {_shape_name(answers)}, not an array; it holds one answer for "
+            "each assertion of task.json",
+        )
+        return
+
+    accept = verdict.get("verdict") == "accept"
+    answered: set[str] = set()
+    unmatched = False
+    for i, entry in enumerate(answers):
+        at = f"/artifact_answers/{i}"
+        if not isinstance(entry, dict):
+            report(at, f"answer {i} is {_shape_name(entry)}, not an object")
+            unmatched = True
+            continue
+        aid = entry.get("assertion_id")
+        if not isinstance(aid, str):
+            report(
+                at,
+                f"answer {i} has no string assertion_id, so it answers no assertion of task.json",
+            )
+            unmatched = True
+            continue
+        if aid not in assertions:
+            report(
+                at,
+                f"answer {i} is for assertion {_json(aid)}, which task.json does not have; its "
+                f"assertions are {listed}",
+            )
+            unmatched = True
+            continue
+        if aid in answered:
+            report(
+                at,
+                f"answer {i} is a second answer for assertion {_json(aid)}; a verdict answers "
+                "each assertion once",
+            )
+            continue
+        answered.add(aid)
+        for problem in _answer_problems(entry, _json(aid), assertions[aid], accept):
+            report(at, problem)
+
+    if unmatched:
+        return
+    for aid in assertions:
+        if aid not in answered:
+            report(
+                "/artifact_answers",
+                f"artifact_answers has no answer for assertion {_json(aid)} of task.json; a "
+                "verdict answers each assertion once",
+            )
+
+
+def _answer_problems(entry: dict, aid: str, forbidden: bool, accept: bool) -> list[str]:
+    """-> the problems of one answer: a question left out, or not answered true or false.
+
+    `aid` is the assertion's id as a message shows it. Question 4 is answered
+    exactly when the assertion is `forbidden`. With `accept`, an answer that is
+    not the good one is a problem too. It never raises: a value that is not a
+    boolean is named by its shape.
+    """
+    found: list[str] = []
+    for number, (key, good, question) in enumerate(ARTIFACT_QUESTIONS, start=1):
+        if key == FORBIDDEN_ONLY_QUESTION and not forbidden:
+            if key in entry:
+                found.append(
+                    f"assertion {aid} is in task.json's required list, so its answer has no "
+                    f"{key}; question {number} is only for a forbidden assertion"
+                )
+            continue
+        if key not in entry:
+            if key == FORBIDDEN_ONLY_QUESTION:
+                found.append(
+                    f"assertion {aid} is in task.json's forbidden list, so its answer has "
+                    f"{key} (question {number})"
+                )
+            else:
+                found.append(f"the answer for assertion {aid} has no {key} (question {number})")
+            continue
+        value = entry[key]
+        if not isinstance(value, bool):
+            found.append(
+                f"the answer for assertion {aid} gives {key} as {_shape_name(value)}, not true "
+                "or false"
+            )
+        elif accept and value is not good:
+            found.append(
+                f"the verdict is accept, but question {number} ({key}: {question}?) is answered "
+                f"{_json(value)} for assertion {aid}; accept needs {_json(good)}. That answer "
+                "shows the assertion is not the only correct reading, so the verdict is re-seed "
+                "or reject"
+            )
+    return found
+
+
+# The states of an active artifact instance's calibration verdict
+# (CalibrationState.state). bandit B105 -- not a credential: B105 matches on the
+# name, and "PASS" here means the instance passed the pack's gate.
+CALIBRATION_PASS = "pass"  # nosec B105
+CALIBRATION_FAIL = "fail"
+CALIBRATION_OUT_OF_DATE = "out_of_date"
+CALIBRATION_MISSING = "missing"
+CALIBRATION_MALFORMED = "malformed"
+CALIBRATION_STATES = (
+    CALIBRATION_PASS,
+    CALIBRATION_FAIL,
+    CALIBRATION_OUT_OF_DATE,
+    CALIBRATION_MISSING,
+    CALIBRATION_MALFORMED,
+)
+
+# The repair for a finding on a verdict's own path. The code stage writes every
+# active artifact instance's verdict again, so no prompt stage is re-dispatched.
+_RECALIBRATE = "re-run `rubrica calibrate --run`, which writes the verdict again"
+
+
+@dataclass(frozen=True)
+class CalibrationState:
+    """One active artifact instance's calibration verdict, as check-refs reads it.
+
+    `state` is one of CALIBRATION_STATES:
+
+    - "pass": the verdict is current, and its `ok` is true.
+    - "fail": the verdict is current, and its `ok` is false.
+    - "out_of_date": the verdict is well formed, but a file it records in
+      `inputs` is not that file on disk now, or the scenario's cells now give
+      another outcome class than the one it was computed for.
+    - "missing": 05-calibration/ has no verdict for the instance.
+    - "malformed": the verdict does not parse, is not an object, or a field that
+      check-refs reads (`scenario_id`, `inputs`, `ok`, `findings`,
+      `outcome_class`) is missing or wrong.
+
+    `findings` is what check_calibration reports for the instance once
+    05-calibration/ exists: none for "pass"; for "fail", one per finding the
+    verdict records, on the instance file calibrate blamed; for each other
+    state, findings on the verdict's own path.
+    """
+
+    scenario_id: str
+    state: str
+    findings: list[Finding]
+
+
+def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding]:
+    """Every active artifact instance has a calibration verdict that is current and passing.
+
+    `world` and `scenarios` are 01-world-model.json and 02-scenarios.json as
+    read: any JSON value, or None for a file that is absent. A wrong shape is
+    that document's own finding, so here it only leaves less to check.
+
+    Each finding names the file whose writer can fix it:
+
+    - A verdict that is out of date, malformed or missing is a finding on the
+      verdict's own path (calibration_states). Re-running `rubrica calibrate
+      --run` fixes it. rb-instantiate's own check-refs reads only the findings
+      under its instance directory, so a re-dispatched instance is never told
+      to repair what an old verdict said.
+    - A current verdict with `ok: false` is one finding per finding it records,
+      on 04-instances/<id>/<file>, the file calibrate blamed. rb-instantiate
+      repairs that file.
+    - A verdict whose file name is the id of no scenario, or of a scenario that
+      is not artifact-bound, is a finding on it: calibrate writes no such file.
+    - A scenario rejected as `failed_calibration` must be an artifact scenario
+      whose verdict has `ok: false`. Otherwise the finding is on
+      02-scenarios.json, at the scenario's rejected_reason.
+
+    The first three need 05-calibration/. While it does not exist, calibrate
+    has not run, and reporting every instance as missing its verdict would spend
+    the orchestrator's one repair attempt on a phantom, as check_verdicts says
+    of 05-verdicts/. The last rule holds whether or not 05-calibration/ exists:
+    with no verdict, the rejection's reason cannot be true.
+
+    The verdict of a rejected scenario is not held to being current or passing.
+    The stage never removes a verdict, and a rejected scenario's last one is the
+    evidence for its rejection.
+
+    It never raises on the content of a file. A file that exists and cannot be
+    read raises, for cli.py's exit 2, as in every checker here.
+    """
+    out: list[Finding] = []
+    if run.calibration_dir.is_dir():
+        for state in calibration_states(run, world, scenarios):
+            out.extend(state.findings)
+        out.extend(_stray_calibration_findings(run, world, scenarios))
+    out.extend(_failed_calibration_findings(run, world, scenarios))
+    return out
+
+
+def calibration_states(run: RunPaths, world: Any, scenarios: Any) -> list[CalibrationState]:
+    """-> one CalibrationState per active artifact scenario that has an instance directory.
+
+    In the order of 02-scenarios.json: the instances active_artifact_instances
+    names. `world` and `scenarios` are as check_calibration takes them.
+
+    It does not look at whether 05-calibration/ exists, so with none every
+    entry is "missing"; check_calibration reports nothing then.
+
+    The checks, in this order, so a verdict has one state:
+
+    1. The verdict is a file. If not, "missing".
+    2. It parses, is an object, and each field check-refs reads is well formed
+       (_verdict_problems). If not, "malformed", one finding per problem.
+    3. It is current (_out_of_date). If not, "out_of_date", one finding. So a
+       verdict that is both out of date and failing gives only that finding.
+    4. Its `ok` is true: "pass". Else "fail".
+
+    The files a verdict must record in `inputs` are the four instance files and
+    each file of 00-pack/ that the manifest's pack.files lists. Only those
+    paths are hashed, and no path is ever taken from a verdict. When the
+    manifest has no well-formed pack record, check_pack or check_world_model
+    names the cause, and the pack files are not compared (_pack_input_names).
+    """
+    if not isinstance(world, dict):
+        return []
+    instances = active_artifact_instances(run, world, scenarios)
+    pack_names = _pack_input_names(_load(run.manifest))
+    current: dict[Path, str | None] = {}
+    return [
+        _calibration_state(run, world, scenario, sid, pack_names, current)
+        for sid, scenario in instances
+    ]
+
+
+def active_artifact_instances(run: RunPaths, world: Any, scenarios: Any) -> list[tuple[str, dict]]:
+    """-> (id, scenario) for each active artifact scenario that has an instance directory.
+
+    These are the instances that `rubrica calibrate --run` writes a verdict for:
+    the verdicts calibration_states reads, and the ones `validate --stage
+    calibrate` asks for. In the order of 02-scenarios.json. An active artifact
+    scenario is one with status `active` whose capabilities are all
+    artifact-bound (scenario_binding_kind). `world` and `scenarios` are as
+    check_calibration takes them. A world model that is not an object gives []:
+    no scenario's binding kind can be known. A scenario id that comes twice is
+    taken once, where it comes first. Only safe ids have an instance directory
+    (RunPaths.scenario_ids_with_instances), so each id can be joined into a path.
+
+    It never raises on the content of a file. An instance folder that cannot be
+    listed raises, for cli.py's exit 2.
+    """
+    if not isinstance(world, dict):
+        return []
+    instantiated = set(run.scenario_ids_with_instances())
+    found: list[tuple[str, dict]] = []
+    seen: set[str] = set()
+    for scenario in _scenario_members(scenarios):
+        sid = _str_or_none(scenario.get("id"))
+        if (
+            sid is None
+            or sid in seen
+            or sid not in instantiated
+            or scenario.get("status") != "active"
+            or scenario_binding_kind(world, scenario) != "artifact"
+        ):
+            continue
+        seen.add(sid)
+        found.append((sid, scenario))
+    return found
+
+
+def _scenario_members(scenarios: Any) -> list[dict]:
+    """-> the object members of 02-scenarios.json's `scenarios`, or [] for a wrong shape."""
+    return dict_members(scenarios.get("scenarios")) if isinstance(scenarios, dict) else []
+
+
+def _pack_input_names(manifest: Any) -> list[str] | None:
+    """-> the 00-pack/ files a verdict records: the names of the manifest's pack.files.
+
+    In the record's order, and only the names that are files of a pack
+    (pack.PACK_FILES and pack.OPTIONAL_FILES), which are the only names
+    load_pack reads. Another name is layer 1's finding, and it is never joined
+    into a path. None when the manifest has no well-formed pack record: no
+    `pack` object, no `files` object, or a value in it that is not a sha256.
+    check_pack names a malformed record against the manifest, and
+    check_world_model a run whose artifact bindings have no pack. Then which
+    pack files a verdict must record is not known, so they are not compared.
+    """
+    record = manifest.get("pack") if isinstance(manifest, dict) else None
+    files = record.get("files") if isinstance(record, dict) else None
+    if not isinstance(files, dict) or not all(_is_sha256(d) for d in files.values()):
+        return None
+    known = pack.PACK_FILES + pack.OPTIONAL_FILES
+    return [name for name in files if name in known]
+
+
+def _run_relative(run: RunPaths, path: Path) -> str:
+    """-> `path` relative to the run's root, as a POSIX path: the form of a verdict's inputs."""
+    return path.relative_to(run.root).as_posix()
+
+
+def _calibration_state(
+    run: RunPaths,
+    world: dict,
+    scenario: dict,
+    sid: str,
+    pack_names: list[str] | None,
+    current: dict[Path, str | None],
+) -> CalibrationState:
+    """-> the CalibrationState of one active artifact instance's verdict. See calibration_states.
+
+    `current` caches the sha256 of each file read, so the pack files are hashed
+    once for every verdict.
+    """
+    path = run.calibration(sid)
+
+    def state(name: str, findings: list[Finding]) -> CalibrationState:
+        return CalibrationState(sid, name, findings)
+
+    def on_verdict(pointer: str, message: str) -> Finding:
+        return Finding(path, "refs", pointer, message)
+
+    if not path.is_file():
+        return state(
+            CALIBRATION_MISSING,
+            [
+                on_verdict(
+                    "",
+                    f"active artifact scenario {sid} has no calibration verdict; "
+                    "`rubrica calibrate --run` writes one for each active artifact instance",
+                )
+            ],
+        )
+    try:
+        verdict = read_json(path)
+    except ArtifactError as exc:
+        return state(CALIBRATION_MALFORMED, [on_verdict("", f"{exc}; {_RECALIBRATE}")])
+    if not isinstance(verdict, dict):
+        return state(
+            CALIBRATION_MALFORMED,
+            [
+                on_verdict(
+                    "",
+                    f"the calibration verdict is {_shape_name(verdict)}, not a JSON object; "
+                    f"{_RECALIBRATE}",
+                )
+            ],
+        )
+
+    # (input key, path) for each file the verdict must record. Every path is
+    # built here, from the instance's id and the manifest's pack names.
+    expected = [
+        (_run_relative(run, run.instance_dir(sid) / name), run.instance_dir(sid) / name)
+        for name in TASK_FILES
+    ]
+    if pack_names is not None:
+        expected += [
+            (_run_relative(run, run.pack_dir / name), run.pack_dir / name) for name in pack_names
+        ]
+    problems = _verdict_problems(
+        verdict, sid, [key for key, _ in expected], f"{run.pack_dir.name}/", pack_names is not None
+    )
+    if problems:
+        return state(
+            CALIBRATION_MALFORMED,
+            [on_verdict(pointer, f"{message}; {_RECALIBRATE}") for pointer, message in problems],
+        )
+
+    reason = _out_of_date(verdict, expected, scenario_outcome_class(world, scenario), current)
+    if reason is not None:
+        return state(
+            CALIBRATION_OUT_OF_DATE,
+            [on_verdict("", f"the calibration verdict is out of date: {reason}; {_RECALIBRATE}")],
+        )
+    if verdict["ok"]:
+        return state(CALIBRATION_PASS, [])
+    # Each `file` is one of TASK_FILES (_verdict_problems), so this joins no
+    # name a hand-edit chose. A recorded message can hold a newline: calibrate
+    # keeps a pack's exception text as it was, and a hand edit can add one. The
+    # exit-code contract is one finding per line, so each run of white space in
+    # it becomes one space here, as cli._one_line does for `calibrate --run`.
+    where = _run_relative(run, path)
+    return state(
+        CALIBRATION_FAIL,
+        [
+            Finding(
+                run.instance_dir(sid) / entry["file"],
+                "refs",
+                "",
+                f"calibration failed on this file ({where}): {' '.join(entry['message'].split())}",
+            )
+            for entry in verdict["findings"]
+        ],
+    )
+
+
+def _verdict_problems(
+    verdict: dict, sid: str, expected: list[str], pack_prefix: str, pack_compared: bool
+) -> list[tuple[str, str]]:
+    """-> (pointer, message) for each field check-refs reads that is missing or wrong.
+
+    The stage always writes `scenario_id`, `inputs` and `findings`, so a verdict
+    under 05-calibration/ must have them. `scenario_id` is `sid`, the verdict's
+    file name. `inputs` is an object whose keys are exactly `expected`, each
+    with a sha256. When the pack files are not compared (`pack_compared` false),
+    a key under `pack_prefix` is not held to the list. `ok` is a boolean.
+    `findings` is an array of objects, each with a `file` from TASK_FILES and a
+    non-empty string `message`, and it is empty exactly when `ok` is true.
+    `outcome_class` is one of calibrate.OUTCOME_CLASSES. It never raises: no
+    value is printed but a string, and no value is hashed but a string.
+    """
+    found: list[tuple[str, str]] = []
+    if "scenario_id" not in verdict:
+        found.append(("/scenario_id", f"the calibration verdict has no scenario_id; it is {sid}"))
+    elif verdict["scenario_id"] != sid:
+        found.append(
+            (
+                "/scenario_id",
+                f"the calibration verdict names scenario {_value_words(verdict['scenario_id'])} "
+                f"but is filed under {sid}",
+            )
+        )
+
+    inputs = verdict.get("inputs")
+    if "inputs" not in verdict:
+        found.append(
+            ("/inputs", "the calibration verdict has no inputs, so nothing says what it is about")
+        )
+    elif not isinstance(inputs, dict):
+        found.append(
+            ("/inputs", f"the calibration verdict's inputs is {_shape_name(inputs)}, not an object")
+        )
+    else:
+        recorded = [k for k in inputs if pack_compared or not k.startswith(pack_prefix)]
+        extra = [_json(k) for k in recorded if k not in expected]
+        lacking = [k for k in expected if k not in inputs]
+        if extra or lacking:
+            parts = []
+            if lacking:
+                parts.append(f"it lacks {_and_join(lacking)}")
+            if extra:
+                parts.append(f"it also names {_and_join(extra)}")
+            found.append(
+                (
+                    "/inputs",
+                    "the calibration verdict's inputs are not the files a verdict is computed "
+                    f"from: {' and '.join(parts)}. They are the four instance files and each "
+                    "pack file the manifest records",
+                )
+            )
+        for key in expected:
+            if key in inputs and not _is_sha256(inputs[key]):
+                found.append(
+                    (
+                        _json_pointer(("inputs", key)),
+                        f"the calibration verdict records {_value_words(inputs[key])} for "
+                        f"{key}, which is not a sha256 (64 lowercase hex digits)",
+                    )
+                )
+
+    outcome_class = verdict.get("outcome_class")
+    if outcome_class not in OUTCOME_CLASSES:
+        found.append(
+            (
+                "/outcome_class",
+                f"the calibration verdict's outcome_class is {_value_words(outcome_class)}, not "
+                f"one of {', '.join(OUTCOME_CLASSES)}",
+            )
+        )
+
+    ok = verdict.get("ok")
+    if not isinstance(ok, bool):
+        found.append(
+            ("/ok", f"the calibration verdict's ok is {_shape_name(ok)}, not true or false")
+        )
+    entries = verdict.get("findings")
+    if "findings" not in verdict:
+        found.append(("/findings", "the calibration verdict has no findings"))
+    elif not isinstance(entries, list):
+        found.append(
+            (
+                "/findings",
+                f"the calibration verdict's findings is {_shape_name(entries)}, not an array",
+            )
+        )
+    else:
+        bad = [
+            (f"/findings/{j}", problem)
+            for j, entry in enumerate(entries)
+            if (problem := _recorded_finding_problem(entry)) is not None
+        ]
+        found += bad
+        if not bad and ok is True and entries:
+            found.append(
+                (
+                    "/ok",
+                    f"the calibration verdict's ok is true, but it records {len(entries)} "
+                    f"finding{'s' if len(entries) != 1 else ''}; a verdict is ok exactly when "
+                    "it records no finding",
+                )
+            )
+        if not bad and ok is False and not entries:
+            found.append(
+                (
+                    "/findings",
+                    "the calibration verdict's ok is false, but it records no finding, so it "
+                    "names no instance file to repair",
+                )
+            )
+    return found
+
+
+def _recorded_finding_problem(entry: Any) -> str | None:
+    """-> what is wrong with one entry of a verdict's `findings`, or None."""
+    if not isinstance(entry, dict):
+        return f"this finding is {_shape_name(entry)}, not an object"
+    file = entry.get("file")
+    if not (isinstance(file, str) and file in TASK_FILES):
+        return (
+            f"this finding's file is {_value_words(file)}, not one of the task files "
+            f"({', '.join(TASK_FILES)})"
+        )
+    message = entry.get("message")
+    if not (isinstance(message, str) and message):
+        return f"this finding's message is {_value_words(message)}, not a non-empty string"
+    return None
+
+
+def _out_of_date(
+    verdict: dict,
+    expected: list[tuple[str, Path]],
+    outcome_class: str,
+    current: dict[Path, str | None],
+) -> str | None:
+    """-> why a well-formed verdict is out of date, or None when it is current.
+
+    Out of date when a file it records has another sha256 now, or is gone, and
+    when the scenario's cells now give another outcome class
+    (scenario_outcome_class) than the one it was computed for: calibrate takes
+    the class as an input, though no file holds it.
+    """
+    changed = []
+    for key, path in expected:
+        if path not in current:
+            current[path] = _current_sha256(path)
+        if verdict["inputs"][key] != current[path]:
+            changed.append(key)
+    reasons = []
+    if changed:
+        verb = "has" if len(changed) == 1 else "have"
+        reasons.append(f"{_and_join(changed)} {verb} changed, or gone, since it was written")
+    if verdict["outcome_class"] != outcome_class:
+        reasons.append(
+            f"it was computed for outcome class {verdict['outcome_class']}, but the scenario's "
+            f"cells now give {outcome_class}"
+        )
+    return "; and ".join(reasons) if reasons else None
+
+
+def _current_sha256(path: Path) -> str | None:
+    """-> the sha256 of the regular file at `path` now, or None when there is none.
+
+    A path that is not a regular file is not opened. A regular file is read
+    with pack.read_pack_file, which never opens a file for a blocking read. One
+    that cannot be read is a UsageError, exit 2, as for every file of the run
+    that cannot be read: no re-dispatch makes it readable.
+    """
+    if not path.is_file():
+        return None
+    try:
+        data = pack.read_pack_file(path)
+    except pack.PackError as exc:
+        raise UsageError(f"cannot read a file a calibration verdict records: {exc}") from exc
+    return hashlib.sha256(data).hexdigest()
+
+
+def _stray_calibration_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Finding]:
+    """-> a finding on each verdict whose file name is no scenario's id, or a non-artifact one's.
+
+    calibrate writes a verdict only for an artifact scenario's instance. A
+    verdict for an artifact scenario that is not active, or that has no
+    instance directory, gets no finding here: a rejected scenario keeps its
+    last verdict as evidence, and an instance directory that is missing is
+    check_instances' finding. A scenario list that cannot be read gives none,
+    and a world model that cannot be read leaves the binding kind unchecked:
+    each is that document's own finding.
+    """
+    if not (isinstance(scenarios, dict) and isinstance(scenarios.get("scenarios"), list)):
+        return []
+    by_id = _scenarios_by_id(scenarios)
+    out: list[Finding] = []
+    for path in list_json(run.calibration_dir):
+        scenario = by_id.get(path.stem)
+        if scenario is None:
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"calibration verdict for {path.stem}, which is the id of no scenario in "
+                    "02-scenarios.json; calibrate writes a verdict only for an artifact "
+                    "scenario's instance",
+                )
+            )
+            continue
+        kind = scenario_binding_kind(world, scenario) if isinstance(world, dict) else None
+        if kind is not None and kind != "artifact":
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"calibration verdict for {path.stem}, a {kind} scenario; calibrate writes "
+                    "a verdict only for an artifact scenario's instance",
+                )
+            )
+    return out
+
+
+def _failed_calibration_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Finding]:
+    """-> a finding on 02-scenarios.json per failed_calibration rejection with no failing verdict.
+
+    A scenario with status `rejected` and rejected_reason `failed_calibration`
+    must be an artifact scenario whose verdict is an object with `ok: false`.
+    The verdict need not be current: a rejected scenario's verdict is evidence,
+    and it is kept as it was. The pointer is the scenario's, in the form
+    check_scenarios uses, at its rejected_reason. A scenario whose binding kind
+    cannot be known (scenario_binding_kind is None) is reported by
+    check_scenarios, so here only its verdict is checked. A scenario with no
+    string id is layer 1's finding, and is skipped.
+    """
+    members = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
+    out: list[Finding] = []
+    for i, scenario in enumerate(members if isinstance(members, list) else []):
+        if not (
+            isinstance(scenario, dict)
+            and scenario.get("status") == "rejected"
+            and scenario.get("rejected_reason") == "failed_calibration"
+        ):
+            continue
+        sid = _str_or_none(scenario.get("id"))
+        if sid is None:
+            continue
+        problem = _no_failing_verdict(run, world, scenario, sid)
+        if problem is not None:
+            out.append(
+                Finding(
+                    run.scenarios,
+                    "refs",
+                    f"/scenarios/{i}/rejected_reason",
+                    f"scenario {sid} is rejected as failed_calibration, but {problem}; that "
+                    "reason names an artifact scenario whose calibration verdict has ok false",
+                )
+            )
+    return out
+
+
+def _no_failing_verdict(run: RunPaths, world: Any, scenario: dict, sid: str) -> str | None:
+    """-> why `scenario` has no failing calibration verdict, or None when it has one."""
+    kind = scenario_binding_kind(world, scenario) if isinstance(world, dict) else None
+    if kind is not None and kind != "artifact":
+        return f"it is a {kind} scenario, and calibrate checks only artifact scenarios"
+    if not is_safe_segment(sid):
+        return "its id is not a safe path segment, so no calibration verdict can be filed for it"
+    path = run.calibration(sid)
+    where = _run_relative(run, path)
+    if not path.is_file():
+        return f"it has no calibration verdict ({where})"
+    try:
+        verdict = read_json(path)
+    except ArtifactError:
+        return f"its calibration verdict ({where}) does not parse"
+    if not isinstance(verdict, dict):
+        return f"its calibration verdict ({where}) is not a JSON object"
+    if verdict.get("ok") is not False:
+        return f"its calibration verdict ({where}) has ok {_ok_words(verdict.get('ok'))}"
+    return None
+
+
+def _ok_words(ok: Any) -> str:
+    """How a message shows a verdict's `ok`: true or false, else its shape."""
+    return _json(ok) if isinstance(ok, bool) else _shape_name(ok)
 
 
 _PACKAGE_FILES = (
@@ -7103,6 +7969,7 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_coverage(run))
     findings.extend(check_instances(run))
     findings.extend(check_verdicts(run))
+    findings.extend(check_calibration(run, _load(run.world_model), _load(run.scenarios)))
     findings.extend(check_suite(run))
     findings.extend(check_report(run))
     return findings

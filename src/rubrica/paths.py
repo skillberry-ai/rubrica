@@ -92,6 +92,13 @@ STAGES = (
     "score-seal",
     "instantiate",
     "challenge",
+    # Code, for score-seal's reason: two runs over the same instances and the same
+    # pack write the same verdicts, byte for byte. It runs the target pack's gate
+    # on every active artifact instance and writes 05-calibration/<id>.json. It
+    # sorts after challenge, because a challenge verdict of reject or re-seed is
+    # acted on first (rb-orchestrate B9), and before emit, because gate 3 reads its
+    # verdicts. On a run with no artifact scenario it writes nothing.
+    "calibrate",
     "emit",
     "smoke",
 )
@@ -581,6 +588,15 @@ class RunPaths:
         return self.root / "05-verdicts"
 
     @property
+    def calibration_dir(self) -> Path:
+        """A run's calibration verdicts, one per artifact instance.
+
+        In the 05 band, beside 05-verdicts/: calibrate checks the instances that
+        challenge judges.
+        """
+        return self.root / "05-calibration"
+
+    @property
     def suite_dir(self) -> Path:
         return self.root / "06-suite"
 
@@ -729,6 +745,10 @@ class RunPaths:
 
     def verdict(self, scenario_id: str) -> Path:
         return self.verdicts_dir / f"{safe_segment(scenario_id)}.json"
+
+    def calibration(self, scenario_id: str) -> Path:
+        """One artifact instance's calibration verdict (schema/calibration-0.1.json)."""
+        return self.calibration_dir / f"{safe_segment(scenario_id)}.json"
 
     def task_dir(self, scenario_id: str) -> Path:
         return self.suite_dir / safe_segment(scenario_id)

@@ -52,7 +52,10 @@
         "status": { "enum": ["proposed", "active", "duplicate", "rejected"] },
         "duplicate_of": { "$ref": "#/$defs/id" },
         "rejected_reason": {
-          "enum": ["ambiguous", "not_derivable", "wrong_label", "out_of_scope", "blocked_by_gap"]
+          "enum": [
+            "ambiguous", "not_derivable", "wrong_label", "out_of_scope", "blocked_by_gap",
+            "failed_calibration"
+          ]
         },
         "provenance": {
           "type": "object",

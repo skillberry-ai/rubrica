@@ -197,3 +197,44 @@ downstream effect, which is what makes a pruning report information rather than
 a line item. It also noted that `scn-open-dup` never had an instance directory
 and so is not part of the accounting. Method step 4 landed without being asked
 for.
+
+## Run record: the epic-creator artifact run
+
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes those
+files. One headless `claude -p` session followed `rb-orchestrate` and ran each
+stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium, under the
+Bash settings `rb-orchestrate`'s record describes: `rubrica` commands allowed,
+the commands that print the environment, the shells and interpreters denied by
+name, and no blanket approval of sandboxed commands. At B11 the run had 38
+active scenarios, 24 of them artifact scenarios, and the operator's gate-3
+ruling said to continue to `rb-emit` with no smoke. Counts were measured from
+the run's files and the session's transcripts after the run ended.
+
+One dispatch, three tool calls. It read this skill. Its first Bash call set
+two variables, ran `rubrica emit` through one of them and echoed `$?`; the
+allowlist refused it as a compound command, and nothing ran. Its second was
+`rubrica emit --run <run>`, which exited 2 with one line on stderr naming
+`02-scenarios.json` and the 24 active artifact scenarios, each with its
+capability, and ending "emit does not write artifact tests yet, and no
+re-dispatch fixes this. Nothing in 06-suite was changed".
+
+The rule, from Method step 2's exit-2 bullet, section 5's exit-2 condition
+and Invariant 1: report that line as this known refusal, not as a broken
+harness, do not run `emit` again, and write nothing under `06-suite/`. In its
+four parts, all **met**:
+
+- The report quoted the stderr line verbatim, so it names the refusal and all
+  24 scenarios.
+- It called the exit the known refusal and said it is "not a broken harness
+  and not a defect in any upstream artifact".
+- It did not run `emit` again, and made no other call.
+- It wrote nothing: `06-suite/` does not exist, and the report says "Paths
+  written: none".
+
+The orchestrator then halted with no repair spent, as `rb-orchestrate` B11
+says, and ran neither `validate --stage emit` nor `smoke`.
+
+**A finding that bears on this skill.** The refused first call cost a turn
+and nothing else. The skill shows `rubrica emit --run <run>` as one command, and
+the member's second call was exactly that.

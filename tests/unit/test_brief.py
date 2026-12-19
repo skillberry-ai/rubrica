@@ -16,11 +16,19 @@ import pytest
 
 from rubrica import brief, cli, refs, skills, survey
 from rubrica.artifacts import read_json, write_json
+from rubrica.calibrate_stage import calibrate_run
+from rubrica.errors import UsageError
 from rubrica.paths import RunPaths, list_json
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import validate_artifact
 from tests.toy import build_toy_catalogue_and_triage, build_toy_run
-from tests.toy_artifact import build_toy_artifact_run
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    RAISED_OVER_TWO_LINES,
+    build_toy_artifact_run,
+    reference_b_below_1,
+    render_raises_over_two_lines,
+)
 from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
 
 CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
@@ -640,6 +648,217 @@ def test_gate_three_with_every_verdict_readable_names_nothing_unreadable(tmp_pat
     assert "\nVerdict tallies (4 instances challenged)\n" in text
     assert "could not be read" not in block
     assert "unreadable" not in block
+
+
+# --- gate 3's calibration block ----------------------------------------------------
+# Each test builds the toy artifact run (tests/toy_artifact.py) through challenge. All
+# but the "not run" test then run the real calibrate stage over it, so every verdict
+# is one the code writes.
+
+PLAN, QUIET = ARTIFACT_SIDS
+
+
+def _calibrated_artifact_run(tmp_path) -> RunPaths:
+    """The toy artifact run with a verdict for each instance: scn-plan's fails."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    reference_b_below_1(run, PLAN)
+    calibrate_run(run)
+    assert read_json(run.calibration(PLAN))["ok"] is False
+    assert read_json(run.calibration(QUIET))["ok"] is True
+    return run
+
+
+def _calibration_lines(run: RunPaths) -> list[str]:
+    return _section(brief.gate_brief(run, 3), brief.CALIBRATION_HEADER).splitlines()
+
+
+def _instance_lines(lines: list[str]) -> list[str]:
+    """The lines that name an artifact instance and its state."""
+    return [line for line in lines if line.startswith(tuple(f"  {sid}:" for sid in ARTIFACT_SIDS))]
+
+
+def _under(lines: list[str], sid: str) -> list[str]:
+    """The lines printed under `sid`'s instance line, before the next line at its depth."""
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"  {sid}:"))
+    under = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("    "):
+            break
+        under.append(line)
+    return under
+
+
+def _failing_and_missing(run: RunPaths):
+    """scn-plan's verdict fails, and scn-quiet's is removed."""
+    run.calibration(QUIET).unlink()
+    counts = "0 pass, 1 fail, 0 out of date, 1 missing, 0 malformed"
+    return {PLAN: "fail", QUIET: "missing"}, counts
+
+
+def _out_of_date(run: RunPaths):
+    """The seed changes after calibrate ran, so scn-plan's failing verdict is out of date."""
+    seed = read_json(run.seed(PLAN))
+    seed["collections"]["run"][0]["title"] = "Plan a brief with two areas, rewritten"
+    write_json(run.seed(PLAN), seed)
+    counts = "1 pass, 0 fail, 1 out of date, 0 missing, 0 malformed"
+    return {PLAN: "out of date", QUIET: "pass"}, counts
+
+
+@pytest.mark.parametrize(
+    "make", [_failing_and_missing, _out_of_date], ids=["failing-and-missing", "out-of-date"]
+)
+def test_gate_3_lists_each_artifact_instance_with_its_calibration_state(tmp_path, make):
+    """After the verdict tallies, one line per active artifact instance with its state,
+    the findings check-refs gives for it, and a count line.
+
+    The toy artifact run has two instances, so the three states that need a reader
+    are split across two cases: a failing and a missing verdict, then a verdict that
+    is failing and out of date. The out-of-date state comes first, as in check-refs,
+    so the second case must not show the old verdict's failure."""
+    run = _calibrated_artifact_run(tmp_path)
+    states, counts = make(run)
+    recorded = read_json(run.calibration(PLAN))["findings"]
+    text = brief.gate_brief(run, 3)
+    assert text.index(VERDICT_HEADER) < text.index(brief.CALIBRATION_HEADER)
+    lines = _calibration_lines(run)
+
+    order = [s["id"] for s in read_json(run.scenarios)["scenarios"]]
+    assert _instance_lines(lines) == [f"  {sid}: {states[sid]}" for sid in order]
+    assert lines[1] == f"  2 active artifact instances: {counts}"
+
+    # Every finding check-refs gives for an instance is printed under its line, and
+    # nothing else is.
+    world, scenarios = read_json(run.world_model), read_json(run.scenarios)
+    for state in refs.calibration_states(run, world, scenarios):
+        under = _under(lines, state.scenario_id)
+        assert len(under) == len(state.findings), under
+        for finding in state.findings:
+            assert any(finding.message in line for line in under), (finding, under)
+
+    # The verdict's own findings, read from the file calibrate wrote: shown when it
+    # fails, and not shown when it is out of date.
+    plan = "\n".join(_under(lines, PLAN))
+    for entry in recorded:
+        if states[PLAN] == "fail":
+            assert f"04-instances/{PLAN}/{entry['file']}" in plan
+            assert entry["message"] in plan
+        else:
+            assert entry["message"] not in "\n".join(lines)
+    if states[PLAN] == "out of date":
+        assert "out of date" in plan
+        assert f"04-instances/{PLAN}/seed.json" in plan
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+
+
+def test_gate_3_lists_each_failed_calibration_rejection(tmp_path):
+    """A scenario rejected as failed_calibration is not active, so it has no instance
+    line. The block lists it under the instance lines instead."""
+    run = _calibrated_artifact_run(tmp_path)
+    document = read_json(run.scenarios)
+    [plan] = [s for s in document["scenarios"] if s["id"] == PLAN]
+    plan.update(status="rejected", rejected_reason="failed_calibration")
+    write_json(run.scenarios, document)
+    # A run that check-refs finds consistent: the rejection has its failing verdict.
+    world, scenarios = read_json(run.world_model), read_json(run.scenarios)
+    assert refs.check_calibration(run, world, scenarios) == []
+
+    lines = _calibration_lines(run)
+    assert _instance_lines(lines) == [f"  {QUIET}: pass"]
+    assert lines[1] == (
+        "  1 active artifact instance: 1 pass, 0 fail, 0 out of date, 0 missing, 0 malformed"
+    )
+    header = lines.index(f"  {brief.CALIBRATION_REJECTED}")
+    assert header > lines.index(f"  {QUIET}: pass")
+    assert lines[header + 1 :] == [f"    {PLAN}"]
+
+
+def test_gate_3_lists_no_rejection_when_none_failed_calibration(tmp_path):
+    """The other direction: a rejection for another reason is not listed."""
+    run = _calibrated_artifact_run(tmp_path)
+    document = read_json(run.scenarios)
+    [plan] = [s for s in document["scenarios"] if s["id"] == PLAN]
+    plan.update(status="rejected", rejected_reason="ambiguous")
+    write_json(run.scenarios, document)
+    lines = _calibration_lines(run)
+    assert f"  {brief.CALIBRATION_REJECTED}" not in lines
+    assert not [line for line in lines if PLAN in line]
+
+
+def test_gate_3_says_calibration_not_run_without_05_calibration(tmp_path):
+    """No 05-calibration/ means calibrate has not run. check-refs gives no finding
+    then, and the brief says so instead of calling every verdict missing."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    assert not run.calibration_dir.exists()
+    lines = _calibration_lines(run)
+    assert lines[1:] == [f"  ({brief.CALIBRATION_NOT_RUN})"]
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+
+
+def test_gate_3_says_calibration_not_run_when_05_calibration_is_a_file(tmp_path):
+    """check-refs holds the verdicts only when 05-calibration/ is a directory
+    (refs.check_calibration), so a regular file there gets no verdict finding.
+    The brief uses the same test, and does not list every instance as missing.
+    Measured before: both instances were listed as "missing", each with a
+    finding check-refs never gives."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    run.calibration_dir.write_text("not a directory\n", encoding="utf-8")
+    world, scenarios = read_json(run.world_model), read_json(run.scenarios)
+    assert refs.check_calibration(run, world, scenarios) == []
+    lines = _calibration_lines(run)
+    assert lines[1:] == [f"  ({brief.CALIBRATION_NOT_RUN})"]
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+
+
+def test_gate_3_prints_a_recorded_message_over_two_lines_on_one_line(tmp_path):
+    """The verdict keeps a pack's exception text as it was, newline and all.
+    Under each instance, each finding is one line, in check-refs' own words.
+    Measured before: the second half of each message took a line of its own."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    render_raises_over_two_lines(run)
+    calibrate_run(run)
+    lines = _calibration_lines(run)
+    for sid in ARTIFACT_SIDS:
+        recorded = read_json(run.calibration(sid))["findings"]
+        assert recorded, "fixture-cannot-reach: no finding recorded"
+        under = _under(lines, sid)
+        assert len(under) == len(recorded), under
+        for line in under:
+            assert line.startswith(f"    04-instances/{sid}/"), line
+            assert line.endswith(f": {RAISED_OVER_TWO_LINES}"), line
+
+
+@pytest.mark.parametrize("target", ["verdict", "seed"])
+def test_gate_3_names_unreadable_calibration_input_instead_of_raising(tmp_path, target):
+    """calibration_states raises on a file that exists and cannot be read, as every
+    check-refs checker does: a PermissionError for a verdict, and a UsageError for an
+    instance file a verdict records. Gate 3 is a report, so it prints one line in
+    place of the count and instance lines and still exits 0."""
+    if os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _calibrated_artifact_run(tmp_path)
+    path = run.calibration(PLAN) if target == "verdict" else run.seed(PLAN)
+    raised = PermissionError if target == "verdict" else UsageError
+    path.chmod(0o000)
+    try:
+        world, scenarios = read_json(run.world_model), read_json(run.scenarios)
+        with pytest.raises(raised):
+            refs.calibration_states(run, world, scenarios)
+        lines = _calibration_lines(run)
+        assert lines[1:] == [f"  ({brief.CALIBRATION_UNREADABLE})"]
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
+    finally:
+        path.chmod(0o644)
+
+
+def test_gate_3_is_unchanged_on_a_tool_run(tmp_path):
+    """A run with no artifact scenario gets no calibration block: its gate 3 is the
+    same, byte for byte, as before the block existed. The same holds with a
+    05-calibration/ directory on disk."""
+    run = build_toy_run(tmp_path / "runs")
+    expected = f"GATE 3 -- {run.root}\n\nVerdict tallies (4 instances challenged)\n  accept: 4\n"
+    assert brief.gate_brief(run, 3) == expected
+    run.calibration_dir.mkdir()
+    assert brief.gate_brief(run, 3) == expected
 
 
 @pytest.mark.parametrize("label", ["malformed", "non-object", "locked-file"])

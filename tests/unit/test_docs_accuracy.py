@@ -211,20 +211,20 @@ def _artifact_kinds() -> set[str]:
     return {kind for kinds in validate.STAGE_ARTIFACTS.values() for kind in kinds}
 
 
-# The stage-produced kinds, plus `waivers`, `adoptions`, `calibration`,
-# `artifact-task` and `reference` by name. The union is needed because these are
-# the kinds in validate.ARTIFACT_SCHEMAS that are in neither STAGE_ARTIFACTS nor
-# CONFIG_KINDS: `waivers` and `adoptions` because no stage produces them and they
-# live inside a run, `calibration` because no stage writes it yet and code writes
-# it, not a person, and `artifact-task` and `reference` because the instantiate
-# stage does not declare them yet, though check-refs reads them. Deriving the
+# The stage-produced kinds, plus `waivers`, `adoptions`, `artifact-task` and
+# `reference` by name. The union is needed because these are the kinds in
+# validate.ARTIFACT_SCHEMAS that are in neither STAGE_ARTIFACTS nor CONFIG_KINDS:
+# `waivers` and `adoptions` because no stage produces them and they live inside a
+# run, and `artifact-task` and `reference` because the instantiate stage does not
+# declare them yet, though check-refs reads them. `calibration` left this list
+# when the calibrate stage joined STAGE_ARTIFACTS. Deriving the
 # parameters from STAGE_ARTIFACTS alone never sees them -- the `waivers` entry
 # shipped unguarded, and `adoptions` had none at all. Widening to ARTIFACT_SCHEMAS
 # instead is wrong: it fails on `agents` and `gold`, which artifacts.md documents
 # under their schema filenames (`agents-0.1.json`, `gold-0.1.json`) rather than as
 # a kind.
 _DOCUMENTED_KINDS = sorted(
-    _artifact_kinds() | {"waivers", "adoptions", "calibration", "artifact-task", "reference"}
+    _artifact_kinds() | {"waivers", "adoptions", "artifact-task", "reference"}
 )
 
 

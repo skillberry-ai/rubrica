@@ -138,7 +138,9 @@ action, and each command's log.
   start again from round 1. For a re-seed, move that stage's outputs aside
   (`04-instances/` for instantiate, `05-verdicts/` for challenge) and run that
   stage's own step from scratch; the refusal names the step. Either refusal also
-  names the values used before, as the other way on.
+  names the values used before, as the other way on. **Act on failed
+  calibrations** re-dispatches the same three stages, so the same rule and the
+  same ways out apply to it.
 - At most `--max-parallel` dispatches (default 3) run at once, across every run the
   console drives. Three is the cap `rb-orchestrate` uses for the shared gateway.
 - **Cancel** stops a job's running dispatches. Its finished members stay on disk.
@@ -206,6 +208,49 @@ artifact an earlier stage wrote, which is where the fix belongs.
 A check that exits 2 halts the job with no repair, because re-dispatching cannot
 fix a harness or filesystem problem.
 
+## A run with an artifact scenario
+
+When a scenario tests files that the target writes (its capabilities are bound to
+the target's pack), two more steps come after **Act on re-seed and reject
+verdicts**, before gate 3. On a run with no such scenario, neither step is shown.
+
+- **Calibrate each artifact instance** runs `rubrica calibrate --run`, then
+  `validate --stage calibrate` and `check-refs`. It is code: it checks each test with
+  the target's own gate and writes one verdict per test to `05-calibration/`. A
+  test that fails is not this step's finding, because the next step acts on it. A
+  verdict that is out of date or missing is fixed by running this step again. Any
+  other finding on a file under `05-calibration/` (a verdict for no such scenario,
+  say) fails the step, and you fix it or accept it, as for any code step.
+- **Act on failed calibrations** acts on each failing test whose challenge verdict
+  is `accept`; a test with another verdict is for **Act on re-seed and reject
+  verdicts**. A test has one re-dispatch, and a re-seed spends the same one. While
+  it is unspent, calibrate's lines for the test are attached, word for word, to a
+  new instantiate dispatch, and then challenge and calibrate run again. A test that
+  fails after that, or whose re-dispatch a re-seed spent already, is ruled rejected
+  through score, with `RUBRICA_REJECT`. Then both seals run, and calibrate and
+  `check-refs` run once more.
+
+Once `05-calibration/` exists, three earlier steps also run calibrate and
+`validate --stage calibrate` before their `check-refs`: **Build a test instance for
+each active scenario**, **Challenge each instance** and **Act on re-seed and reject
+verdicts**. Each of them can dispatch a test again (a Run or a Repair), and
+`check-refs` must never read a verdict older than the test it is about. A failing
+test that challenge accepted does not fail these steps: it is left to **Act on
+failed calibrations**.
+
+A verdict that is still out of date or missing after calibrate means that
+calibrate could not read the test's files (a missing reference, say). In these
+three steps and in **Calibrate each artifact instance**, `validate --stage
+calibrate` leaves that verdict to the `check-refs` after it, which names both the
+verdict and the test's files. It does so only once `05-calibration/` exists,
+because only then does `check-refs` report a verdict. When calibrate can read no
+test at all, it writes no verdict and no folder, and the step fails on the lines
+of `validate --stage calibrate`. In a Repair of **Build a test instance for each
+active scenario**, the line on the verdict goes to that test's member, with the
+lines on its files, because rebuilding the test is the fix. A verdict for no
+active artifact scenario names no member, so the repair does not start, as for
+any such line.
+
 ## Gates
 
 A gate shows its `gate-brief` split into sections, one card each. A long section
@@ -242,8 +287,9 @@ colon is required, so a note such as `gate 2 not approved: ...` or
 
 The console writes into a run only through `rubrica` commands and
 `dispatch-stage.sh`. Its own job records, logs, findings files and the small
-ledger of what it has done (which scenarios it re-seeded, which findings you
-accepted) live under `--lab` (default `$RUBRICA_LAB`, else `$TMPDIR/rubrica-lab`, the
+ledger of what it has done (which scenarios had their one re-dispatch, by a re-seed
+or a calibration repair, and which findings you accepted) live under `--lab`
+(default `$RUBRICA_LAB`, else `$TMPDIR/rubrica-lab`, the
 same default `dispatch-stage.sh` uses) in `console/<run name>/`. Dispatch transcripts
 go where `dispatch-stage.sh` puts them, in the same lab directory, and each dispatch
 gets its own Claude Code config folder under `cc-config-<lab name>/` beside the lab.
@@ -254,8 +300,8 @@ repository root only. Restarting the console marks jobs that were running as
 *interrupted*; the files on disk say what finished.
 
 Losing the lab directory loses one fact the run's files do not hold: which
-scenarios already had their one re-seed. The next follow-up would re-seed them
-again.
+scenarios already had their one re-dispatch, by a re-seed or a calibration repair.
+The next follow-up would re-dispatch them again.
 
 ## Safety
 
@@ -330,6 +376,7 @@ answering for every other one.
 
 The console follows `rb-orchestrate`'s walk in code: the same order, the same
 checks after each stage, one repair, the three-dispatch cap, re-seed once, rejects
-through `rb-score`. It does not use or change the skill. So a run driven from the
+through `rb-score`, and, on a run with an artifact scenario, calibrate and its one
+repair. It does not use or change the skill. So a run driven from the
 console is not evidence about whether `rb-orchestrate` works —
 [`limitations.md`](../design/limitations.md) records this.

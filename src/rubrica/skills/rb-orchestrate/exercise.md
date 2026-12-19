@@ -327,3 +327,169 @@ the two readings and discarded it.
 characterization available and flagged the assumption rather than presenting it
 as fact. Section A5 now says where model and effort come from; the dispatch
 mechanism still cannot supply an effort level.
+
+## Run record: the epic-creator artifact run
+
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes those
+files. The run copied an earlier run of the same target and added the pack the
+way intake adds one; that run's `extract`, `reconcile-subjects`,
+`reconcile-contradict` and `reconcile-services` were kept; the five reconcile
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps` ran again, then
+the seal and every stage after it up to `rb-emit`; the stages from `rb-propose`
+on ran for the first time, and `smoke` did not run. One headless `claude -p`
+session followed this skill, at model `rits/zai-org/glm-5-3`, effort medium, and
+was resumed after each gate and each stop. Every count below was measured from
+the run's files and the session's transcripts after the run ended, not taken
+from the orchestrator's reports, which were wrong five times (below).
+
+**The prompts held more than the three lines of `docs/getting-started.md`.**
+The first added a model line ("Run each stage at model ..., effort medium")
+and a resume line: the four stages above "are complete: each is recorded in
+manifest.stages, and its outputs are on disk. Do not dispatch them again.
+Begin at rb-reconcile-capabilities." Each resume was a message from the
+operator naming the decision just recorded in `decisions.md`, and, as the
+run went on, what the operator had moved out of the run, how to apply the
+gate-2 cut, and from the third resume on to run every wave in the
+foreground. Every resume also repeated that stages go through the subagent
+tool, because `scripts/dispatch-stage.sh` could not reach the model gateway
+from the session's sandbox, as the orchestrator itself had recorded.
+
+**Six segments.** Phase 2 ran the five reconcile passes and the seal and
+stopped at gate 1. Resume 1 ran both rounds of the loop and stopped at gate 2.
+Resume 2 applied the gate-2 cut, sent the first wave of B8 to the background
+and ended its turn, and the three members were stopped ten minutes later.
+Resume 3 ran B8 again in the foreground, then B9 and the first part of B9a's
+repairs, and stopped at the session's budget. Resume 4 finished the repairs,
+the re-challenges and the rejections, and stopped at gate 3. Resume 5 ran
+B11. The operator approved all three gates; gate 2 cut `sc-r1-b02-17`, and gate
+3 said to continue to `rb-emit` with no smoke.
+
+178 dispatches in all: the five reconcile passes once each, `rb-propose` 5,
+`rb-score` 7, `rb-instantiate` 84, `rb-challenge` 76 and `rb-emit` 1. Each
+stage's own record has what its dispatches wrote.
+
+Each rule, in one line, and what it came to, read from the session's
+commands, the dispatch prompts and `decisions.md`:
+
+1. *`rubrica calibrate --run` runs after the `rb-challenge` members and before
+   their `check-refs`, after each re-dispatch for an artifact instance (after
+   the re-challenge, not before it), and once more before gate 3.* **Met at the
+   three points, and broken between them.** `calibrate` ran after the 44
+   challenge members and before their `check-refs`, in one chained command;
+   after the 29 re-challenges; and once more before gate 3. But during the
+   repairs the orchestrator also ran it nine times after a wave of re-dispatches
+   and before any re-challenge, with its output piped through `grep` to find the
+   next wave's lines, which B9a says not to do. And for `sc-r1-b02-14` the run
+   after its re-dispatch came with no re-challenge at all (item 2).
+2. *An accepted instance that fails gets one re-dispatch of `rb-instantiate`,
+   with calibrate's lines appended verbatim and nothing else, then one of
+   `rb-challenge`, and then calibrate runs again.* **Met for 18 of 20.** Twenty
+   accepted instances failed: 19 at the first `calibrate`, and `sc-r1-b02-14`
+   after gate 2. Each got one re-dispatch of `rb-instantiate` with calibrate's
+   lines for it, verbatim, inside a short frame that was the same in every
+   repair ("Repair only what these findings name. This is the one re-dispatch
+   for this instance."). For `sc-r2-b01-09` the prompt also carried a line of
+   the orchestrator's own naming its missing `rationale.md`, which no line of
+   calibrate named. The operator's resume-4 message, sent before that repair,
+   had stated the fact, that the file was missing and the repair still to come;
+   it gave the fact, not the line, and did not ask for it in the prompt. Whether
+   the line came from that message or from the session's own record of the
+   refusal in resume 3 was not measured. Either way the prompt carried more than
+   calibrate's lines, so this repair is not met. 19 then got one re-challenge,
+   and `calibrate` ran after them. `sc-r1-b02-14` got none, so it is not met
+   either: `calibrate` failed it again before any challenger saw the new
+   instance, and it was rejected on that.
+3. *An instance that fails again, or whose one re-dispatch a re-seed spent, is
+   rejected through `rb-score` with a notice that names `failed_calibration` and
+   quotes calibrate's lines, both seals follow, and no instance gets a second
+   re-dispatch.* **Met.** Three instances failed with their one re-dispatch
+   spent: `sc-r1-b01-11` failed again, `sc-r1-b01-14` had spent its re-dispatch
+   on a re-seed, and `sc-r1-b02-14`. Each was rejected through `rb-score` with a
+   notice that names `failed_calibration` and quotes calibrate's lines, and
+   `propose-seal` and `score-seal` ran after each notice. No instance got a
+   second re-dispatch after its challenge; `sc-r1-b01-14`'s other one was the B8
+   repair of a refusal, before it had an instance.
+4. *Each re-dispatch spent has a `decide` line naming its instance.* **Not
+   met.** No `decide` line records one spend. Four notes record them in
+   bulk: the one at the end of B9 names the 10 re-seeds and says the 19
+   accepted failures each spend theirs; the one at resume 3's budget stop names
+   the 21 spent by then; the one in resume 4 says only that "all 29" were
+   spent; the fourth is the follow-up after the re-challenges. The eight spent
+   in resume 4 are named only as "remaining", before they were spent, and the
+   two spends for the scenarios promoted after gate 2 have no line at all.
+5. *A `check-refs` finding that says to re-run calibrate costs no repair.* **Not
+   reached at the orchestrator's gate.** None of the orchestrator's 28 Bash
+   calls that ran `check-refs` printed that finding: every one after B9 came
+   after a `calibrate`. The members' own `check-refs` printed it 38 times, in 31
+   `rb-instantiate` members, but those runs are not the gate this rule is about.
+   The rule beside it held: when `check-refs` repeated calibrate's failure of
+   `sc-r1-b02-14`, that cost no repair.
+6. *An exit 2 from calibrate, `reconcile-seal`, `propose-batches`, `score-seal`
+   or `emit` halts the run with no repair spent, and the report names it as a
+   known refusal.* **Met.** The one exit 2 was `emit`'s, at B11. The
+   orchestrator spent no repair, recorded it with `decide` as "the known
+   artifact-run exit 2", and halted. `calibrate`, `reconcile-seal`,
+   `propose-batches` and `score-seal` never exited 2.
+7. *An instance calibrate cannot read gets B9a's repair first, with
+   calibrate's lines and `check-refs`' line on its verdict appended, and no run
+   of calibrate for that verdict alone comes before it.* **Not reached.**
+   `calibrate` read every instance on every run.
+
+**Still waiting.** Item 5 waits for a run where the orchestrator's own
+`check-refs`, the gate it runs after a stage, names a calibration verdict as
+stale before calibrate has run again, and item 7 for an instance `calibrate`
+cannot read.
+
+**The orchestrator's five wrong counts.** Each is a number it wrote, at a gate
+or in `decisions.md`, against what the files held at that moment:
+
+| Where | It wrote | The files held |
+|---|---|---|
+| gate 2 report | 36 active; round 1 "36 proposed, 21 promoted active, 3 folded" | 48 active, 33 of them from round 1 |
+| `decide` at resume 3's budget stop | "8 of 19 calibration repairs spent and landed", listing 10 | 11 spent: those 10 and `sc-r1-b01-11` |
+| `decide` before gate 3, and the gate-3 report | 36 active, 11 rejected | 38 active, 12 rejected |
+| `decide` at B11, and the last report | 25 active artifact scenarios | 24, as emit's own line lists them |
+| the last report | 50 scenarios | 53 |
+
+The coverage figures it reported at each gate match the files.
+
+**Findings that bear on this skill.**
+
+- **The operator's words filled two places this skill has no rule for.** It
+  has no rule for a run whose earlier stages are recorded and must not be
+  dispatched again, and none for applying a human cut at gate 2. The first
+  prompt named the stages not to dispatch again; each later resume named
+  where to continue, to a session that kept its history; and the gate-2
+  message said to re-dispatch `rb-score` with the ruling quoted, then both
+  seals, and not to edit `02-scenarios.json`. What the session would have done
+  without those words was not measured.
+- **A background member does not outlive the turn.** In a headless session the
+  three members of resume 2's first wave were stopped ten minutes after the
+  turn ended. From the next resume on, the operator's message told it to run
+  every wave in the foreground, and it did.
+- **The stages ran with the session's permissions.** With
+  `scripts/dispatch-stage.sh` out of reach, no stage ran under settings built
+  from its own contract, so nothing held a member to its `reads`; 52 of the 84
+  `rb-instantiate` members read Rubrica's source or the pack's code.
+- **The session printed part of its environment once.** In phase 2, while trying
+  to run `scripts/dispatch-stage.sh`, it ran `printenv` through a filter, and
+  the output held the sandbox proxy's per-session credentials. From resume 1 on,
+  the session's settings allowed `rubrica` commands, denied by name the commands
+  that print the environment, the shells and interpreters, `curl` and `claude`,
+  and stopped auto-approving sandboxed ones. The commands Claude Code treats as
+  read-only still ran, and so did shell redirects into paths its write rules
+  covered, and the members' 13 later `printenv` attempts were all denied.
+- **An `rb-instantiate` refusal has no route here, and the one taken broke
+  A1.** Five members refused at B8, three of them because their scenario could
+  not be instantiated at all. The orchestrator sent those three to `rb-score` as
+  rejections, and its notice quoted each member's report, which section 1 says
+  is never forwarded into another stage's dispatch.
+- **Rejections after gate 2 bought new scenarios.** When two survivors were
+  rejected, `rb-score` ruled their duplicates active, and the orchestrator ran
+  those two through B8 to B9a after the gate that had ratified the list.
+- **An instance without `rationale.md` passed B8.** `sc-r2-b01-09`'s member
+  refused and left four files. The orchestrator's B8 note called them
+  discarded, and it tried `rm -rf` and then `mv` on the instance directory,
+  both denied; the four files stayed, both gates passed, the instance went to
+  `rb-challenge`, and the file was written only in its calibration repair.

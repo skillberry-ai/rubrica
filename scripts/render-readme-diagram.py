@@ -151,7 +151,7 @@ PHASES: list[dict] = [
     dict(
         verb="build",
         note=["concrete tests,", "then attack each"],
-        stages=["instantiate", "challenge"],
+        stages=["instantiate", "challenge", "calibrate"],
         gate=3,
     ),
     dict(

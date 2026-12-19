@@ -201,8 +201,8 @@ pack's code. `intake` and `check-refs` also hold the target to the same checks
 What this costs: `check-refs` cannot check anything that only the code knows.
 It cannot render a reference plan and parse it back, and it cannot tell whether
 a task fails a wrong output. That is `calibrate`'s question, and `calibrate` is
-not yet a stage. [`docs/design/limitations.md`](limitations.md) records what
-follows from that.
+its own code stage, after `challenge`. [`docs/design/limitations.md`](limitations.md)
+records what follows from that.
 
 ## Why `values` changes no score
 
@@ -323,24 +323,32 @@ they will fail loudly if a fixture stops carrying the defect it was built to
 exercise, or if a re-recorded dispatch stops declining where the earlier one
 did. Most of the pipeline's skills also carry an `exercise.md` beside their
 `SKILL.md`, recording what one measured dispatch actually did — not a
-reasoned estimate of what it should do. The prompt passes of the `triage-*` and
-`reconcile-*` families are the exception and have none, which
-[`docs/design/limitations.md`](limitations.md) records as a gap in the
-evidence rather than something this document should explain away.
+reasoned estimate of what it should do. The prompt passes of the `triage-*`
+family are the exception and have none, and so are those of the `reconcile-*`
+family except `rb-reconcile-capabilities`, `rb-reconcile-outcomes` and
+`rb-reconcile-goals`, which [`docs/design/limitations.md`](limitations.md)
+records as a gap in the evidence rather than something this document should
+explain away.
 
 ## What is not yet known
 
-One exercise is one sample. A prompt that refused correctly once, or produced
-a sound world model once, has not thereby been shown to do so reliably —
-`diff-runs` exists specifically to measure whether two runs over the same
-inputs land on the same judgment, and that measurement has not been taken at
-scale. The prompt stages this document's reasoning is built around —
-extract through emit — have not yet been run, end to end, against a real
-target system; the only run of that chain this document can point to is
-against the toy world built to exercise the contract. What changes when the
-inputs are large, messy, and genuinely contradictory in ways nobody
-constructed on purpose is open. [`docs/design/limitations.md`](limitations.md)
-is the record of what is known not to work yet, including the design
-questions that were raised and deliberately parked rather than resolved —
-read it before treating an absence of a finding as evidence that a corner of
-the pipeline works.
+One exercise is one sample. A prompt that refused correctly once, or produced a
+sound world model once, has not thereby been shown to do so reliably —
+`diff-runs` exists specifically to measure whether two runs over the same inputs
+land on the same judgment, and that measurement has not been taken at scale. The
+prompt stages this document's reasoning is built around — extract through emit —
+have been run against a real target system, the epic-creator skill, in two
+parts: an earlier run took it from extract through `rb-reconcile-services`, and
+the epic-creator artifact run kept four of those stages, extract,
+`rb-reconcile-subjects`, `rb-reconcile-contradict` and `rb-reconcile-services`,
+and ran again the five reconcile passes between the last two, then every stage
+after `rb-reconcile-services` up to `emit`'s refusal to compile an artifact
+test, from `rb-propose` on for the first time. No suite was emitted, so `smoke`
+has never run against it. That run is recorded in the `exercise.md` of
+`rb-orchestrate` and of each stage whose skill the artifact bindings changed,
+and `rb-orchestrate`'s says which stages it kept. What changes when the inputs
+are large, messy, and genuinely contradictory in ways nobody constructed on
+purpose is open. [`docs/design/limitations.md`](limitations.md) is the record of
+what is known not to work yet, including the design questions that were raised
+and deliberately parked rather than resolved — read it before treating an
+absence of a finding as evidence that a corner of the pipeline works.

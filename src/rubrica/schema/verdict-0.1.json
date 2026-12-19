@@ -31,6 +31,37 @@
       "minimum": 0,
       "description": "The fewest rules a correct output must chain, for a scenario whose capabilities are artifact-bound: the hop depth of such a scenario counts rules, not tool calls. A verdict has this or minimum_tool_calls_found, never both: the if/then/else below requires minimum_tool_calls_found unless this is present, and forbids it when this is. check-refs holds the verdict to the one of its scenario's hop unit."
     },
+    "artifact_answers": {
+      "type": "array",
+      "description": "For an artifact scenario: challenge's answers to the four questions, one entry for each assertion of the instance's task.json. The good answers are true, false, true and true. The fourth key is only for an assertion in the task's forbidden list. check-refs holds an active artifact scenario's verdict to one entry per assertion, the fourth key to the forbidden assertions, and an accept to good answers only. A tool scenario's verdict has no artifact_answers.",
+      "items": {
+        "type": "object",
+        "required": [
+          "assertion_id", "seed_implies", "another_correct_output_fails",
+          "holds_with_other_traceability"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "assertion_id": { "type": "string", "minLength": 1 },
+          "seed_implies": {
+            "type": "boolean",
+            "description": "Question 1: does the seed alone imply the assertion, without knowledge of a reference plan? The good answer is true."
+          },
+          "another_correct_output_fails": {
+            "type": "boolean",
+            "description": "Question 2: is there a different correct output that fails the assertion? The good answer is false."
+          },
+          "holds_with_other_traceability": {
+            "type": "boolean",
+            "description": "Question 3: does the assertion still hold if the output lists traceability more widely, or more narrowly, than the reference plans do? The good answer is true."
+          },
+          "forbidden_wrong_in_every_reading": {
+            "type": "boolean",
+            "description": "Question 4, for a forbidden assertion only: is the forbidden structure wrong in every reading of the seed, not only unusual? The good answer is true."
+          }
+        }
+      }
+    },
     "verdict": { "enum": ["accept", "re-seed", "reject"] },
     "flags": {
       "type": "array",

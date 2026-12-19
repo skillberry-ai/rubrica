@@ -30,7 +30,7 @@ from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
-from rubrica.artifacts import ArtifactError, read_json
+from rubrica.artifacts import ArtifactError, read_json, read_json_or_none
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import STAGES, RunPaths, list_json
@@ -113,8 +113,8 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # named constant -- the comment above CONFIG_KINDS records what restating the
     # literal cost the last time.
     "waivers": "waivers-0.1.json",
-    # calibrate's verdict for one artifact task. No stage writes it, since
-    # calibrate is not yet a stage, so it is in no STAGE_ARTIFACTS row.
+    # calibrate's verdict for one artifact task: 05-calibration/<id>.json, which the
+    # calibrate stage writes for each active artifact instance.
     "calibration": "calibration-0.1.json",
     # An artifact scenario's instance files: its task (task.json) and its two
     # reference graphs (reference_a.json, reference_b.json), which take the place
@@ -176,6 +176,7 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "score-seal": ("coverage",),
     "instantiate": ("seed", "expected"),
     "challenge": ("verdict",),
+    "calibrate": ("calibration",),
     "emit": ("suite-expected",),
     "smoke": ("report",),
 }
@@ -545,7 +546,8 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         # Every instance but an artifact one, which has task.json and two
         # references instead. The instance's own files decide, not its scenario:
         # this layer reads one artifact at a time. check-refs holds each instance
-        # to the file set its scenario's binding kind gives it.
+        # to the file set its scenario's binding kind gives it. When this lists
+        # none, validate_stage asks _owes_none whether none is owed.
         return [
             run.expected(sid)
             for sid in run.scenario_ids_with_instances()
@@ -635,7 +637,90 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         ]
     if kind == "score-part":
         return [run.score_part(r) for r in run.score_part_rounds()]
+    if kind == "calibration":
+        # Returned even when absent, one path per verdict calibrate owes, so a
+        # verdict it did not write is reported by its own path. [] when nothing
+        # is owed, and when which verdicts are owed is not known: validate_stage
+        # tells the two apart (_owes_none).
+        return _owed_verdicts(run) or []
     raise KeyError(f"unknown artifact kind {kind!r}")
+
+
+def _owed_verdicts(run: RunPaths) -> list[Path] | None:
+    """-> the calibration verdict each active artifact instance is owed, or None.
+
+    calibrate writes one verdict for each active artifact scenario that has an
+    instance directory (refs.active_artifact_instances). That set is a fact of
+    the scenario list and the world model, so this kind of layer 1 reads two
+    other documents to know which files it expects. Without them a calibrate
+    that wrote nothing would pass its own gate. `expected` reads them too, only
+    to know whether none is owed (_every_instance_is_an_artifact_one).
+
+    None when either document is absent, does not parse, or is not an object:
+    which verdicts are owed is then not known, and each document's own gate
+    names its defect. A file that exists and cannot be read raises, for cli.py's
+    exit 2.
+    """
+    # refs imports this module, so importing it at module scope here would be a
+    # load-time cycle.
+    from rubrica import refs
+
+    world = read_json_or_none(run.world_model)
+    scenarios = read_json_or_none(run.scenarios)
+    if not isinstance(world, dict) or not isinstance(scenarios, dict):
+        return None
+    instances = refs.active_artifact_instances(run, world, scenarios)
+    return [run.calibration(sid) for sid, _ in instances]
+
+
+def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
+    """True when the run has an instance directory, and each belongs to an artifact scenario.
+
+    An artifact scenario is one whose capabilities are all artifact-bound
+    (refs.scenario_binding_kind), whatever its status. Its instance holds
+    task.json and two references, never an expected.json. The world model and
+    the scenario list are read as _owed_verdicts reads them. False when there is
+    no instance directory, when one belongs to a tool scenario or to no listed
+    scenario, and when either document is absent, does not parse or is not an
+    object: the stage then owes its expected.json files as before, and each
+    document's own gate reports its defect. A document that exists and cannot
+    be read raises, for cli.py's exit 2, as in _owed_verdicts: a finding that
+    the stage produced nothing would blame the stage for an unreadable input.
+    """
+    # refs imports this module: see _owed_verdicts.
+    from rubrica import refs
+
+    instantiated = run.scenario_ids_with_instances()
+    if not instantiated:
+        return False
+    world = read_json_or_none(run.world_model)
+    scenarios = read_json_or_none(run.scenarios)
+    if not isinstance(world, dict) or not isinstance(scenarios, dict):
+        return False
+    listed = scenarios.get("scenarios")
+    kinds: dict[str, str | None] = {}
+    for scenario in listed if isinstance(listed, list) else []:
+        sid = scenario.get("id") if isinstance(scenario, dict) else None
+        if isinstance(sid, str):
+            # Where an id comes first, as refs.active_artifact_instances takes it.
+            kinds.setdefault(sid, refs.scenario_binding_kind(world, scenario))
+    return all(kinds.get(sid) == "artifact" for sid in instantiated)
+
+
+def _owes_none(run: RunPaths, kind: str) -> bool:
+    """True when the run owes no artifact of `kind`, so an empty list of them is clean.
+
+    Two kinds can be owed by none. The calibration verdicts: a run with no
+    active artifact instance, as every tool run is, gets no verdict from
+    calibrate and needs none. The expected.json files: a run whose every
+    instance belongs to an artifact scenario has none by design. Every other
+    kind keeps the rule that a stage which produced none of its kind has failed.
+    """
+    if kind == "calibration":
+        return _owed_verdicts(run) == []
+    if kind == "expected":
+        return _every_instance_is_an_artifact_one(run)
+    return False
 
 
 def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
@@ -650,7 +735,7 @@ def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
     findings: list[Finding] = []
     for kind in STAGE_ARTIFACTS[stage]:
         paths = _artifact_paths(run, kind)
-        if not paths:
+        if not paths and not _owes_none(run, kind):
             findings.append(
                 Finding(run.root, "schema", "", f"stage {stage!r} produced no {kind} artifact")
             )

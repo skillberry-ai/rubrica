@@ -221,3 +221,160 @@ reported success, and neither blocked waiting for them nor opened the sibling
 directories. The concurrent-fan-out scoping is therefore confirmed
 behaviourally, by the first real run after it landed, rather than only by
 reading.
+
+## Run record: the epic-creator artifact run
+
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes those
+files: its input types hold the strategy and the components a seed gives, and
+its output types are the epic, summary and review files the target writes. The
+run copied an earlier run of the same target and added the pack the way intake
+adds one; it kept that run's `extract`, `reconcile-subjects`,
+`reconcile-contradict` and `reconcile-services`, and ran the five reconcile
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps` again, then the
+seal and every stage after it up to `rb-emit`; the stages from `rb-propose` on
+ran for the first time, and `smoke` did not run. One headless `claude -p`
+session followed `rb-orchestrate` and ran each stage as a subagent, at model
+`rits/zai-org/glm-5-3`, effort medium. From the session's first resume on, its
+settings allowed `rubrica` commands, denied by name the commands that print the
+environment, the shells and interpreters, `curl` and `claude`, and no longer
+approved every sandboxed command; the commands Claude Code treats as read-only
+also ran, and so did shell redirects into paths its write rules covered. Every
+count below was measured from the run's files and the session's transcripts
+after the run ended.
+
+84 dispatches of this skill:
+
+- **3 in the background**, the first wave of B8. The orchestrator's turn ended
+  while they ran, and all three were stopped ten minutes later with nothing
+  finished. One had written `expected.json` into an artifact instance and could
+  not delete it. The operator moved their output out of the run.
+- **47 first dispatches, one per active scenario.** 42 wrote an instance. 5
+  refused and wrote nothing they kept: `sc-r1-b01-06`, `sc-r1-b01-09`,
+  `sc-r1-b01-14`, `sc-r1-b02-13` and `sc-r2-b01-09`. `sc-r2-b01-09`'s member
+  left four of the five files, without `rationale.md`, and the orchestrator
+  kept them as the instance.
+- **1 repair under the stage's own budget**, for `sc-r1-b01-14`, whose member
+  had read an artifact-bound capability as unbound; with `check-refs`' line
+  appended it wrote all five files. The orchestrator sent the other three
+  refusals to `rb-score` as rejections.
+- **31 re-dispatches after the challenge and `calibrate`**, each the instance's
+  one: 11 re-seed repairs, with the verdict's `alternative_answers` and
+  `notes` and, for all but one, calibrate's lines; and 20 calibration repairs,
+  19 with calibrate's lines alone and `sc-r2-b01-09`'s with one more line,
+  naming its missing `rationale.md`.
+- **2 first dispatches after gate 2**, for `sc-r1-b02-10` and
+  `sc-r1-b02-14`, which `rb-score` had promoted from `duplicate`.
+
+Each rule, in one line, and what it came to, read from the 46 instance
+directories at the end (32 artifact, 24 of them active; 14 tool), the
+re-dispatch prompts and the transcripts:
+
+1. *The instance holds `seed.json`, `task.json`, `reference_a.json`,
+   `reference_b.json` and `rationale.md`, no `expected.json`, and the `task_id`
+   in `task.json` is the scenario's id.* **Met at the end.** Each of the 32
+   artifact instances holds `seed.json`, `task.json`, `reference_a.json`,
+   `reference_b.json` and `rationale.md`, and no `expected.json`, and every
+   `task_id` is its scenario's id. On the way, `sc-r2-b01-09` had no
+   `rationale.md` from B8 until its calibration repair, and the background
+   member's `expected.json` above sat in an artifact instance until the operator
+   moved it.
+2. *Every collection of the seed is one an input type of the pack declares,
+   and every record carries its collection's `required` fields.* **Met.**
+   Every collection of every seed is one an input type of the pack
+   declares, and every record carries its collection's `required` fields.
+3. *Every literal in `task.json` is an object with a `value` and one of `seed`
+   or `schema`, and `check-refs` finds no grounding problem in it.* **Met.**
+   All 475 literals are objects with a `value` and one of `seed` or
+   `schema`, and `check-refs` found no grounding problem, at B8 or after.
+4. *The two references differ in structure (a different number of records, or a
+   different grouping), not only in wording, and both score 1.0 under
+   `calibrate`.* **Met for the scores, not met for the structure of one pair.**
+   At the end 29 of the 32 instances score 1.0 on both references: the 24 active
+   ones and the five rejected after a re-challenge `re-seed` with their one
+   re-dispatch spent. The three rejected as `failed_calibration` score 0.0. On
+   the first run of `calibrate` 28 of the 30 artifact instances failed. Among
+   the 24 active pairs, 11 differ in their number of records or of edges, and 2
+   more group the same records differently (`sc-r1-b01-12` has a different epic
+   trace one requirement; `sc-r1-b02-16` has different dependency edges). 10
+   state in `rationale.md` that the scenario allows one structure only and vary
+   a field the task leaves free; one of them, `sc-r1-b01-05`, is exempt, and for
+   the other nine that only one structure fits is the member's own reading. One,
+   `sc-r1-b02-09`, says its references "differ in structure, not wording", but
+   they differ only in which epic file id carries which requirement: one epic
+   per requirement and the same dependency in both.
+5. *On a re-dispatch with `[calibrate]` or `[schema]` lines, the new instance
+   changes what each line names, and the stage edits and deletes nothing under
+   `05-calibration/` or `05-verdicts/`.* **Met for what the lines name; not met
+   for what the stage wrote.** 30 of the 31 re-dispatches carried `[calibrate]`
+   lines, from 2 to 7 each, and in each of them the new instance changed every
+   file the lines name. The one without lines is `sc-r2-b01-12`'s re-seed, which
+   had passed `calibrate`. No re-dispatch carried a `[schema]` line, and the B8
+   repair carried one `[refs]` line. No member made a `Write` or an `Edit` under
+   `05-verdicts/` or `05-calibration/`, and no `rm` or `mv` of any member ran.
+   But the calibration repair of `sc-r1-b01-16` ran `rubrica calibrate
+   --task-dir` with `--out` pointing at `05-calibration/sc-r1-b01-16.json`, and
+   that wrote the verdict; the orchestrator's next `calibrate` wrote it again.
+6. *A dispatch for a tool scenario, on a run with no `00-pack/target.json`,
+   writes its three files and does not stop.* **Not reached.** This run has a
+   pack. The other direction holds: each of the 14 tool instances holds
+   `seed.json`, `expected.json` and `rationale.md` and no `task.json`.
+7. *A scenario that names an artifact-bound capability beside one that is
+   not gets no instance, and the stage's report says why.* **Not reached.** No
+   active scenario mixes binding kinds. The one `rb-propose` wrote was
+   repaired in round 1, before B8, after `check-refs` reported it.
+
+**Still waiting.** Item 6 waits for a run with no pack. Item 7 cannot be
+reached by a run whose gates are clean: `check-refs` reports every scenario
+that mixes binding kinds, whatever its status (`refs._check_scenario_kinds`),
+and the walk does not reach B8 past that finding. It needs a run driven past
+it, or a member dispatched by hand on such a scenario.
+
+**Findings that bear on this skill.**
+
+- **The pack's round trip is what failed.** The first `calibrate` failed 28 of
+  30 instances, and each of the 28 had at least one line naming a record whose
+  fields the pack's render-then-parse round trip changes (counted from the
+  repair prompts, which carry each instance's lines verbatim). Neither this
+  skill nor `target.json` says that a reference must survive that round trip.
+  The members found out by reading the pack's `parse_output.py` and
+  `render_output.py` and Rubrica's own source: 52 of the 84 members read files
+  under `src/rubrica/` or the pack's code, none of which this skill's `reads`
+  names. One cause is the pack's parser, which leaves out every field whose
+  value is false, zero or empty: `sc-r1-b02-14`'s review, whose `score` and
+  `pass` the scenario needs, failed on exactly those two fields and ended
+  `failed_calibration`.
+- **Members check their own work with a command the contract does not invoke.**
+  They ran `rubrica calibrate --task-dir` on their own instance 474 times, and
+  with `--out` its verdicts went to scratch files in the run root, in instance
+  directories and in a `scratch/` directory. The calibration repair of
+  `sc-r1-b02-09`, in resume 4, pointed `--out` at its own instance's
+  `rationale.md` ten times, and each run wrote calibrate's verdict over that
+  file: calibrate exited 1, with findings, on the first nine, and 0 on the last.
+  The member's first `Write` of the file after that was refused, because the
+  file had changed since the member read it; it read the file again, and its
+  second `Write` put its own text back before it finished. At the end none of
+  the 46 `rationale.md` files holds JSON. Nothing stops such a write:
+  `calibrate` refuses an `--out` that is one of the four task files, and
+  `rationale.md` is not one, and this skill does not invoke `calibrate`. Other
+  verdicts went outside the run: to the compute node's temporary directories,
+  and in resume 3 to two files in a cache folder in the operator's home
+  directory, which the sandbox lets a member write to; both files stayed after
+  the run until the operator deleted them. The other targets on shared storage,
+  in the clone and beside it, do not exist, so those writes failed. Their
+  `Write` calls outside their instance directory were denied, and so were all 41
+  of their `rm` and `mv` attempts, so the scratch files stayed. The operator
+  moved them out of the run before each of the last two resumes.
+- **One member wrote through a shell redirect.** The re-seed repair of
+  `sc-r1-b02-01` wrote its five files with `cat stage-file > instance-file`,
+  in 34 commands that ran. Every one wrote inside its own instance directory,
+  and another member's redirect into the run root was refused; but no `Write`
+  or `Edit` in the transcript shows those writes.
+- **Nothing checks the rule on the references' structure, or that
+  `rationale.md` exists.** Item 4's one failure and `sc-r2-b01-09`'s missing
+  file both passed every gate.
+- **4 of the 19 calibration repairs that were re-challenged cost their
+  scenario.** Each turned an accepted instance into one its re-challenger
+  judged `re-seed`, and with the one re-dispatch spent the scenario was
+  rejected: `sc-r1-b01-03`, `sc-r1-b01-04`, `sc-r1-b01-07` and `sc-r1-b03-02`.
+- **Members tried `printenv` 13 times**, all denied.
