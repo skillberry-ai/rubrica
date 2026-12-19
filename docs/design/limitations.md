@@ -159,9 +159,10 @@ in the target pack's code, and that stage's `reads` names neither
 transcripts; whether `scripts/audit-reads.sh` reads a subagent's transcript has
 not been measured. Members also wrote outside the run: `calibrate` verdicts in
 the compute node's temporary directories, and two in a cache folder in the
-operator's home directory, which the session's sandbox let them write and where
-both files remain. The other targets they named outside the run, on shared
-storage, do not exist, so those writes failed.
+operator's home directory, which the session's sandbox let them write; both
+files stayed after the run until the operator deleted them. The other targets
+they named outside the run, on shared storage, do not exist, so those writes
+failed.
 
 The only instrument that exists is a **transcript audit at dispatch time**:
 `scripts/audit-reads.sh` extracts every path a dispatched stage actually
@@ -3259,9 +3260,10 @@ of times, with `--out` at scratch files in the run root, in instance
 directories, in a scratch directory, and once at the instance's own verdict
 under `05-calibration/`; outside the run, in the compute node's temporary
 directories and, twice, in a cache folder in the operator's home directory,
-where both files remain. Their attempts to delete the scratch files were
-denied, and the operator moved the files out of the run by hand. One member
-also wrote its instance's files through shell redirects rather than `Write`.
+where both files stayed after the run until the operator deleted them. Their
+attempts to delete the scratch files were denied, and the operator moved the
+files out of the run by hand. One member also wrote its instance's files
+through shell redirects rather than `Write`.
 Another, in a calibration repair, pointed `--out` at its own instance's
 `rationale.md` ten times, and each run wrote `calibrate`'s verdict over that
 file. The member wrote its own text back before it finished, so the file the

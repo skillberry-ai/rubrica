@@ -359,12 +359,12 @@ it, or a member dispatched by hand on such a scenario.
   `rationale.md` is not one, and this skill does not invoke `calibrate`. Other
   verdicts went outside the run: to the compute node's temporary directories,
   and in resume 3 to two files in a cache folder in the operator's home
-  directory, which the sandbox lets a member write to; both files are still
-  there. The other targets on shared storage, in the clone and beside it, do not
-  exist, so those writes failed. Their `Write` calls outside their instance
-  directory were denied, and so were all 41 of their `rm` and `mv` attempts, so
-  the scratch files stayed. The operator moved them out of the run before each
-  of the last two resumes.
+  directory, which the sandbox lets a member write to; both files stayed after
+  the run until the operator deleted them. The other targets on shared storage,
+  in the clone and beside it, do not exist, so those writes failed. Their
+  `Write` calls outside their instance directory were denied, and so were all 41
+  of their `rm` and `mv` attempts, so the scratch files stayed. The operator
+  moved them out of the run before each of the last two resumes.
 - **One member wrote through a shell redirect.** The re-seed repair of
   `sc-r1-b02-01` wrote its five files with `cat stage-file > instance-file`,
   in 34 commands that ran. Every one wrote inside its own instance directory,
