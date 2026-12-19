@@ -334,13 +334,14 @@ One run of the whole chain against the epic-creator target, a skill that
 decomposes a strategy into epic files, with the target pack that describes those
 files. The run copied an earlier run of the same target and added the pack the
 way intake adds one; that run's `extract`, `reconcile-subjects`,
-`reconcile-contradict` and `reconcile-services` were kept, and the five
-reconcile passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps`, the
-seal and every stage after it ran again. One headless `claude -p` session
-followed this skill, at model `rits/zai-org/glm-5-3`, effort medium, and was
-resumed after each gate and each stop. Every count below was measured from the
-run's files and the session's transcripts after the run ended, not taken from
-the orchestrator's reports, which were wrong five times (below).
+`reconcile-contradict` and `reconcile-services` were kept; the five reconcile
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps` ran again, then
+the seal and every stage after it up to `rb-emit`; the stages from `rb-propose`
+on ran for the first time, and `smoke` did not run. One headless `claude -p`
+session followed this skill, at model `rits/zai-org/glm-5-3`, effort medium, and
+was resumed after each gate and each stop. Every count below was measured from
+the run's files and the session's transcripts after the run ended, not taken
+from the orchestrator's reports, which were wrong five times (below).
 
 **The prompts held more than the three lines of `docs/getting-started.md`.**
 The first added a model line ("Run each stage at model ..., effort medium")

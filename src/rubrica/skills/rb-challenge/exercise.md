@@ -270,9 +270,10 @@ decomposes a strategy into epic files, with the target pack that describes those
 files. The run copied an earlier run of the same target and added the pack the
 way intake adds one; it kept that run's `extract`, `reconcile-subjects`,
 `reconcile-contradict` and `reconcile-services`, and ran the five reconcile
-passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps`, the seal and
-every stage after it again. One headless `claude -p` session followed
-`rb-orchestrate` and ran each stage as a subagent, at model
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps` again, then the
+seal and every stage after it up to `rb-emit`; the stages from `rb-propose` on
+ran for the first time, and `smoke` did not run. One headless `claude -p`
+session followed `rb-orchestrate` and ran each stage as a subagent, at model
 `rits/zai-org/glm-5-3`, effort medium. Every count below was measured from the
 run's files and the session's transcripts after the run ended.
 

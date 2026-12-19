@@ -231,9 +231,10 @@ its output types are the epic, summary and review files the target writes. The
 run copied an earlier run of the same target and added the pack the way intake
 adds one; it kept that run's `extract`, `reconcile-subjects`,
 `reconcile-contradict` and `reconcile-services`, and ran the five reconcile
-passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps`, the seal and
-every stage after it again. One headless `claude -p` session followed
-`rb-orchestrate` and ran each stage as a subagent, at model
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps` again, then the
+seal and every stage after it up to `rb-emit`; the stages from `rb-propose` on
+ran for the first time, and `smoke` did not run. One headless `claude -p`
+session followed `rb-orchestrate` and ran each stage as a subagent, at model
 `rits/zai-org/glm-5-3`, effort medium. From the session's first resume on, its
 settings allowed `rubrica` commands, denied by name the commands that print the
 environment, the shells and interpreters, `curl` and `claude`, and no longer

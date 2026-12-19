@@ -18,11 +18,12 @@ the pack the way intake adds one, so `manifest.json` has a `pack` field and no
 `phase` block. It kept the output of that run's `extract`, `reconcile-subjects`,
 `reconcile-contradict` and `reconcile-services`, among them its 14 claims files
 and its contradictions, and ran the five reconcile passes from this one to
-`rb-reconcile-gaps`, the seal and every stage after it again. This pass was
-dispatched once, as a subagent of a headless `claude -p` session following
-`rb-orchestrate`, at model `rits/zai-org/glm-5-3`, effort medium. Every count
-below was measured from the run's files and the session's transcripts after the
-run ended.
+`rb-reconcile-gaps` again, then the seal and every stage after it up to
+`rb-emit`; the stages from `rb-propose` on ran for the first time, and `smoke`
+did not run. This pass was dispatched once, as a subagent of a headless `claude
+-p` session following `rb-orchestrate`, at model `rits/zai-org/glm-5-3`, effort
+medium. Every count below was measured from the run's files and the session's
+transcripts after the run ended.
 
 **What it wrote.** One `01-capabilities.json`, opened with one `Write` and
 finished with one `Edit`: 24 capabilities, of which 6 are artifact-bound, 16
