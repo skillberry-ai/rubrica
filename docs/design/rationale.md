@@ -332,21 +332,23 @@ explain away.
 
 ## What is not yet known
 
-One exercise is one sample. A prompt that refused correctly once, or produced
-a sound world model once, has not thereby been shown to do so reliably —
-`diff-runs` exists specifically to measure whether two runs over the same
-inputs land on the same judgment, and that measurement has not been taken at
-scale. The prompt stages this document's reasoning is built around —
-extract through emit — have been run against a real target system, the
-epic-creator skill, in two parts: an earlier run took it from extract through
-`rb-reconcile-services`, and the epic-creator artifact run kept those stages
-and ran every stage from `rb-reconcile-capabilities` on, up to `emit`'s refusal
-to compile an artifact test. No suite was emitted, so `smoke` has never run
-against it. That run is recorded in the `exercise.md` of `rb-orchestrate` and
-of each stage whose skill the artifact bindings changed, and `rb-orchestrate`'s
-says which stages it kept. What changes when the inputs are large, messy, and
-genuinely contradictory in ways nobody constructed on purpose is open. [`docs/design/limitations.md`](limitations.md)
-is the record of what is known not to work yet, including the design
-questions that were raised and deliberately parked rather than resolved —
-read it before treating an absence of a finding as evidence that a corner of
-the pipeline works.
+One exercise is one sample. A prompt that refused correctly once, or produced a
+sound world model once, has not thereby been shown to do so reliably —
+`diff-runs` exists specifically to measure whether two runs over the same inputs
+land on the same judgment, and that measurement has not been taken at scale. The
+prompt stages this document's reasoning is built around — extract through emit —
+have been run against a real target system, the epic-creator skill, in two
+parts: an earlier run took it from extract through `rb-reconcile-services`, and
+the epic-creator artifact run kept four of those stages, extract,
+`rb-reconcile-subjects`, `rb-reconcile-contradict` and `rb-reconcile-services`,
+and ran again the five reconcile passes between the last two and every stage
+after them, up to `emit`'s refusal to compile an artifact test. No suite was
+emitted, so `smoke` has never run against it. That run is recorded in the
+`exercise.md` of `rb-orchestrate` and of each stage whose skill the artifact
+bindings changed, and `rb-orchestrate`'s says which stages it kept. What changes
+when the inputs are large, messy, and genuinely contradictory in ways nobody
+constructed on purpose is open. [`docs/design/limitations.md`](limitations.md)
+is the record of what is known not to work yet, including the design questions
+that were raised and deliberately parked rather than resolved — read it before
+treating an absence of a finding as evidence that a corner of the pipeline
+works.

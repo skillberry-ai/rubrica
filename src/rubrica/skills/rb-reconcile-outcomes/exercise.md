@@ -10,13 +10,16 @@ criteria; it states what happened.
 ## Run record: the epic-creator artifact run
 
 One run of the whole chain against the epic-creator target, a skill that
-decomposes a strategy into epic files, with the target pack that describes
-those files. The run copied an earlier run of the same target and added the
-pack the way intake adds one. This pass was dispatched once, right after
+decomposes a strategy into epic files, with the target pack that describes those
+files. The run copied an earlier run of the same target and added the pack the
+way intake adds one; it kept that run's `extract`, `reconcile-subjects`,
+`reconcile-contradict` and `reconcile-services`, and ran the five reconcile
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps`, the seal and
+every stage after it again. This pass was dispatched once, right after
 `rb-reconcile-capabilities` had written 24 capabilities (6 artifact-bound, 16
-tool-bound, 2 with no binding), as a subagent of a headless `claude -p`
-session following `rb-orchestrate`, at model `rits/zai-org/glm-5-3`, effort
-medium. Every count below was measured from the run's files and the session's
+tool-bound, 2 with no binding), as a subagent of a headless `claude -p` session
+following `rb-orchestrate`, at model `rits/zai-org/glm-5-3`, effort medium.
+Every count below was measured from the run's files and the session's
 transcripts after the run ended.
 
 **What it wrote.** One `01-outcomes.json`, opened with one `Write` and

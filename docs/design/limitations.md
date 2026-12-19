@@ -2946,12 +2946,11 @@ On a run with an artifact scenario, `gate-brief --gate 3` lists each
 `failed_calibration` rejection by id (`brief._calibration_lines`). A scenario
 rejected for any other reason is not named. One rejected after a re-challenge
 `re-seed`, with its one re-dispatch spent, shows only as a `re-seed` in the
-verdict tally, which reads as a
-repair still to come, and one rejected before it had a verdict, after an
-`rb-instantiate` refusal or a cut at gate 2, does not show at all. Measured on
-the epic-creator artifact run: the brief named 3 of the 12 rejected scenarios,
-and the 5 `re-seed` verdicts in its tally were all on scenarios already
-rejected.
+verdict tally, which reads as a repair still to come, and one rejected before it
+had a verdict, after an `rb-instantiate` refusal or a cut at gate 2, does not
+show at all. Measured on the epic-creator artifact run: the brief named 3 of the
+12 rejected scenarios, and the 5 `re-seed` verdicts in its tally were all on
+scenarios already rejected.
 
 This matters because gate 3 is the last human look before `emit`, and the
 brief is the page that human reads first. The other rejections are in
@@ -3277,12 +3276,14 @@ stops that: `rationale.md` is not one of the four task files `calibrate`
 refuses as an `--out`, and `rb-instantiate` does not invoke the command, so it
 says nothing about where its verdict goes.
 
-Parked because the narrow fix does not close it. Refusing an `--out` outside
-the task directory would stop the scratch files but not the redirects, nor a
-write over `rationale.md`, which is inside the task directory, and
-naming the command in `rb-instantiate`'s `invokes` would make a member's
-self-check part of the stage, a ruling about the walk (whether a member should
-grade its own instance before the challenge does) that nobody has made.
+Parked because the narrow fix does not close it. Refusing an `--out` outside the
+task directory would stop the verdicts written to the run root, to `scratch/`
+and outside the run, but not the 185 of the 470 calls with an `--out` whose path
+lay inside an instance directory, which is a task directory, the ten over
+`rationale.md` among them, nor the redirects, and naming the command in
+`rb-instantiate`'s `invokes` would make a member's self-check part of the stage,
+a ruling about the walk (whether a member should grade its own instance before
+the challenge does) that nobody has made.
 
 ### A probe can carry a validity penalty from the sentinel value; it is recorded, not refused
 

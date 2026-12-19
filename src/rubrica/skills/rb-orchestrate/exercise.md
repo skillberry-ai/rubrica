@@ -331,11 +331,12 @@ mechanism still cannot supply an effort level.
 ## Run record: the epic-creator artifact run
 
 One run of the whole chain against the epic-creator target, a skill that
-decomposes a strategy into epic files, with the target pack that describes
-those files. The run copied an earlier run of the same target and added the
-pack the way intake adds one; that run's `extract`, `reconcile-subjects`,
-`reconcile-contradict` and `reconcile-services` were kept, and every stage from
-`rb-reconcile-capabilities` on ran again. One headless `claude -p` session
+decomposes a strategy into epic files, with the target pack that describes those
+files. The run copied an earlier run of the same target and added the pack the
+way intake adds one; that run's `extract`, `reconcile-subjects`,
+`reconcile-contradict` and `reconcile-services` were kept, and the five
+reconcile passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps`, the
+seal and every stage after it ran again. One headless `claude -p` session
 followed this skill, at model `rits/zai-org/glm-5-3`, effort medium, and was
 resumed after each gate and each stop. Every count below was measured from the
 run's files and the session's transcripts after the run ended, not taken from
@@ -389,12 +390,15 @@ commands, the dispatch prompts and `decisions.md`:
    repair ("Repair only what these findings name. This is the one re-dispatch
    for this instance."). For `sc-r2-b01-09` the prompt also carried a line of
    the orchestrator's own naming its missing `rationale.md`, which no line of
-   calibrate named. The fact came from the operator's resume-4 message, which
-   said the file was missing and the repair still to come; the message gave the
-   fact, not the line, and did not ask for it in the prompt, so this repair is
-   not met. 19 then got one re-challenge, and `calibrate` ran after them.
-   `sc-r1-b02-14` got none, so it is not met either: `calibrate` failed it again
-   before any challenger saw the new instance, and it was rejected on that.
+   calibrate named. The operator's resume-4 message, sent before that repair,
+   had stated the fact, that the file was missing and the repair still to come;
+   it gave the fact, not the line, and did not ask for it in the prompt. Whether
+   the line came from that message or from the session's own record of the
+   refusal in resume 3 was not measured. Either way the prompt carried more than
+   calibrate's lines, so this repair is not met. 19 then got one re-challenge,
+   and `calibrate` ran after them. `sc-r1-b02-14` got none, so it is not met
+   either: `calibrate` failed it again before any challenger saw the new
+   instance, and it was rejected on that.
 3. *An instance that fails again, or whose one re-dispatch a re-seed spent, is
    rejected through `rb-score` with a notice that names `failed_calibration` and
    quotes calibrate's lines, both seals follow, and no instance gets a second
@@ -414,10 +418,12 @@ commands, the dispatch prompts and `decisions.md`:
    in resume 4 are named only as "remaining", before they were spent, and the
    two spends for the scenarios promoted after gate 2 have no line at all.
 5. *A `check-refs` finding that says to re-run calibrate costs no repair.* **Not
-   reached.** No `check-refs` finding on this run said to re-run calibrate:
-   every `check-refs` after B9 came after a `calibrate`. The rule beside it
-   held: when `check-refs` repeated calibrate's failure of `sc-r1-b02-14`, that
-   cost no repair.
+   reached at the orchestrator's gate.** None of the orchestrator's 28 Bash
+   calls that ran `check-refs` printed that finding: every one after B9 came
+   after a `calibrate`. The members' own `check-refs` printed it 38 times, in 31
+   `rb-instantiate` members, but those runs are not the gate this rule is about.
+   The rule beside it held: when `check-refs` repeated calibrate's failure of
+   `sc-r1-b02-14`, that cost no repair.
 6. *An exit 2 from calibrate, `reconcile-seal`, `propose-batches`, `score-seal`
    or `emit` halts the run with no repair spent, and the report names it as a
    known refusal.* **Met.** The one exit 2 was `emit`'s, at B11. The
@@ -429,9 +435,10 @@ commands, the dispatch prompts and `decisions.md`:
    of calibrate for that verdict alone comes before it.* **Not reached.**
    `calibrate` read every instance on every run.
 
-**Still waiting.** Item 5 waits for a run where `check-refs` names a
-calibration verdict as stale before calibrate has run again, and item 7 for an
-instance `calibrate` cannot read.
+**Still waiting.** Item 5 waits for a run where the orchestrator's own
+`check-refs`, the gate it runs after a stage, names a calibration verdict as
+stale before calibrate has run again, and item 7 for an instance `calibrate`
+cannot read.
 
 **The orchestrator's five wrong counts.** Each is a number it wrote, at a gate
 or in `decisions.md`, against what the files held at that moment:
@@ -464,15 +471,14 @@ The coverage figures it reported at each gate match the files.
   `scripts/dispatch-stage.sh` out of reach, no stage ran under settings built
   from its own contract, so nothing held a member to its `reads`; 52 of the 84
   `rb-instantiate` members read Rubrica's source or the pack's code.
-- **The session printed part of its environment once.** In phase 2, while
-  trying to run `scripts/dispatch-stage.sh`, it ran `printenv` through a
-  filter, and the output held the sandbox proxy's per-session credentials.
-  From resume 1 on, the session's settings allowed `rubrica` commands, denied
-  by name the commands that print the environment, the shells and
-  interpreters, `curl` and `claude`, and stopped auto-approving sandboxed
-  ones. The commands Claude Code treats as read-only
-  still ran, and so did shell redirects into paths its write rules covered,
-  and the members' 13 later `printenv` attempts were all denied.
+- **The session printed part of its environment once.** In phase 2, while trying
+  to run `scripts/dispatch-stage.sh`, it ran `printenv` through a filter, and
+  the output held the sandbox proxy's per-session credentials. From resume 1 on,
+  the session's settings allowed `rubrica` commands, denied by name the commands
+  that print the environment, the shells and interpreters, `curl` and `claude`,
+  and stopped auto-approving sandboxed ones. The commands Claude Code treats as
+  read-only still ran, and so did shell redirects into paths its write rules
+  covered, and the members' 13 later `printenv` attempts were all denied.
 - **An `rb-instantiate` refusal has no route here, and the one taken broke
   A1.** Five members refused at B8, three of them because their scenario could
   not be instantiated at all. The orchestrator sent those three to `rb-score` as

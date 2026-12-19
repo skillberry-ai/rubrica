@@ -201,16 +201,15 @@ for.
 ## Run record: the epic-creator artifact run
 
 One run of the whole chain against the epic-creator target, a skill that
-decomposes a strategy into epic files, with the target pack that describes
-those files. One headless `claude -p` session followed `rb-orchestrate` and ran
-each stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium,
-under the Bash settings `rb-orchestrate`'s record describes: `rubrica`
-commands allowed, the commands that print the environment, the shells and
-interpreters denied by name, and no blanket approval of sandboxed commands. At
-B11 the run had 38 active scenarios, 24 of them artifact
-scenarios, and the operator's gate-3 ruling said to continue to `rb-emit` with
-no smoke. Counts were measured from the run's files and the session's
-transcripts after the run ended.
+decomposes a strategy into epic files, with the target pack that describes those
+files. One headless `claude -p` session followed `rb-orchestrate` and ran each
+stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium, under the
+Bash settings `rb-orchestrate`'s record describes: `rubrica` commands allowed,
+the commands that print the environment, the shells and interpreters denied by
+name, and no blanket approval of sandboxed commands. At B11 the run had 38
+active scenarios, 24 of them artifact scenarios, and the operator's gate-3
+ruling said to continue to `rb-emit` with no smoke. Counts were measured from
+the run's files and the session's transcripts after the run ended.
 
 One dispatch, three tool calls. It read this skill. Its first Bash call set
 two variables, ran `rubrica emit` through one of them and echoed `$?`; the

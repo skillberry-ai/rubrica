@@ -225,18 +225,20 @@ reading.
 ## Run record: the epic-creator artifact run
 
 One run of the whole chain against the epic-creator target, a skill that
-decomposes a strategy into epic files, with the target pack that describes
-those files: its input types hold the strategy and the components a seed
-gives, and its output types are the epic, summary and review files the
-target writes. The run copied an earlier run of the same target and added the
-pack the way intake adds one; every stage from `rb-reconcile-capabilities` on
-ran again. One headless `claude -p` session followed `rb-orchestrate` and ran
-each stage as a subagent, at model `rits/zai-org/glm-5-3`, effort medium.
-From the session's first resume on, its settings allowed `rubrica` commands,
-denied by name the commands that print the environment, the shells and
-interpreters, `curl` and `claude`, and no longer approved every sandboxed
-command; the commands Claude Code treats as read-only also ran, and so did
-shell redirects into paths its write rules covered. Every
+decomposes a strategy into epic files, with the target pack that describes those
+files: its input types hold the strategy and the components a seed gives, and
+its output types are the epic, summary and review files the target writes. The
+run copied an earlier run of the same target and added the pack the way intake
+adds one; it kept that run's `extract`, `reconcile-subjects`,
+`reconcile-contradict` and `reconcile-services`, and ran the five reconcile
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps`, the seal and
+every stage after it again. One headless `claude -p` session followed
+`rb-orchestrate` and ran each stage as a subagent, at model
+`rits/zai-org/glm-5-3`, effort medium. From the session's first resume on, its
+settings allowed `rubrica` commands, denied by name the commands that print the
+environment, the shells and interpreters, `curl` and `claude`, and no longer
+approved every sandboxed command; the commands Claude Code treats as read-only
+also ran, and so did shell redirects into paths its write rules covered. Every
 count below was measured from the run's files and the session's transcripts
 after the run ended.
 
@@ -346,21 +348,22 @@ it, or a member dispatched by hand on such a scenario.
   with `--out` its verdicts went to scratch files in the run root, in instance
   directories and in a `scratch/` directory. The calibration repair of
   `sc-r1-b02-09`, in resume 4, pointed `--out` at its own instance's
-  `rationale.md` ten times, and each run, three that exited 1 and seven that
-  exited 0, wrote calibrate's verdict over that file. The member's first `Write`
-  of the file after that was refused, because the file had changed since the
-  member read it; it read the file again, and its second `Write` put its own
-  text back before it finished. At the end none of the 46 `rationale.md` files
-  holds JSON. Nothing stops such a write: `calibrate` refuses an `--out` that is
-  one of the four task files, and `rationale.md` is not one, and this skill does
-  not invoke `calibrate`. Other verdicts went outside the run: to the compute
-  node's temporary directories, and in resume 3 to two files in a cache folder
-  in the operator's home directory, which the sandbox lets a member write to;
-  both files are still there. The other targets on shared storage, in the clone
-  and beside it, do not exist, so those writes failed. Their `Write` calls
-  outside their instance directory were denied, and so were all 41 of their `rm`
-  and `mv` attempts, so the scratch files stayed. The operator moved them out of
-  the run before each of the last two resumes.
+  `rationale.md` ten times, and each run wrote calibrate's verdict over that
+  file: calibrate exited 1, with findings, on the first nine, and 0 on the last.
+  The member's first `Write` of the file after that was refused, because the
+  file had changed since the member read it; it read the file again, and its
+  second `Write` put its own text back before it finished. At the end none of
+  the 46 `rationale.md` files holds JSON. Nothing stops such a write:
+  `calibrate` refuses an `--out` that is one of the four task files, and
+  `rationale.md` is not one, and this skill does not invoke `calibrate`. Other
+  verdicts went outside the run: to the compute node's temporary directories,
+  and in resume 3 to two files in a cache folder in the operator's home
+  directory, which the sandbox lets a member write to; both files are still
+  there. The other targets on shared storage, in the clone and beside it, do not
+  exist, so those writes failed. Their `Write` calls outside their instance
+  directory were denied, and so were all 41 of their `rm` and `mv` attempts, so
+  the scratch files stayed. The operator moved them out of the run before each
+  of the last two resumes.
 - **One member wrote through a shell redirect.** The re-seed repair of
   `sc-r1-b02-01` wrote its five files with `cat stage-file > instance-file`,
   in 34 commands that ran. Every one wrote inside its own instance directory,
