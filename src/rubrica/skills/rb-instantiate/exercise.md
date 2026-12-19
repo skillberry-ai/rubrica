@@ -341,18 +341,26 @@ it, or a member dispatched by hand on such a scenario.
   value is false, zero or empty: `sc-r1-b02-14`'s review, whose `score` and
   `pass` the scenario needs, failed on exactly those two fields and ended
   `failed_calibration`.
-- **Members check their own work with a command the contract does not
-  invoke.** They ran `rubrica calibrate --task-dir` on their own instance 474
-  times, and with `--out` its verdicts went to scratch files in the run root,
-  in instance directories and in a `scratch/` directory. Some went outside the
-  run: to the compute node's temporary directories, and in resume 3 to two
-  files in a cache folder in the operator's home directory, which the sandbox
-  lets a member write to; both files are still there. The other targets on
-  shared storage, in the clone and beside it, do not exist, so those writes
-  failed. Their `Write` calls outside their instance directory were denied,
-  and so were all 41 of their `rm` and `mv` attempts, so the scratch files
-  stayed. The operator moved them out of the run before each of the last two
-  resumes.
+- **Members check their own work with a command the contract does not invoke.**
+  They ran `rubrica calibrate --task-dir` on their own instance 474 times, and
+  with `--out` its verdicts went to scratch files in the run root, in instance
+  directories and in a `scratch/` directory. The calibration repair of
+  `sc-r1-b02-09`, in resume 4, pointed `--out` at its own instance's
+  `rationale.md` ten times, and each run, three that exited 1 and seven that
+  exited 0, wrote calibrate's verdict over that file. The member's first `Write`
+  of the file after that was refused, because the file had changed since the
+  member read it; it read the file again, and its second `Write` put its own
+  text back before it finished. At the end none of the 46 `rationale.md` files
+  holds JSON. Nothing stops such a write: `calibrate` refuses an `--out` that is
+  one of the four task files, and `rationale.md` is not one, and this skill does
+  not invoke `calibrate`. Other verdicts went outside the run: to the compute
+  node's temporary directories, and in resume 3 to two files in a cache folder
+  in the operator's home directory, which the sandbox lets a member write to;
+  both files are still there. The other targets on shared storage, in the clone
+  and beside it, do not exist, so those writes failed. Their `Write` calls
+  outside their instance directory were denied, and so were all 41 of their `rm`
+  and `mv` attempts, so the scratch files stayed. The operator moved them out of
+  the run before each of the last two resumes.
 - **One member wrote through a shell redirect.** The re-seed repair of
   `sc-r1-b02-01` wrote its five files with `cat stage-file > instance-file`,
   in 34 commands that ran. Every one wrote inside its own instance directory,

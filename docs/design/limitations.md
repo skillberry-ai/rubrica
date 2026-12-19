@@ -155,14 +155,13 @@ session's sandbox, the stage runs under the session's settings, whatever they
 allow, and not under settings built from its own contract. Measured on that
 run: 52 of its 84 `rb-instantiate` members read files under `src/rubrica/` or
 in the target pack's code, and that stage's `reads` names neither
-(`rb-instantiate/exercise.md`). Members also wrote outside the run: `calibrate`
-verdicts in the compute node's temporary directories, and two in a cache
-folder in the operator's home directory, which the session's sandbox let them
-write and where both files remain. The other targets they named outside the
-run, on shared storage, do not exist, so those writes failed. Those reads were
-counted from the session's
-own transcripts; whether `scripts/audit-reads.sh` reads a subagent's
-transcript has not been measured.
+(`rb-instantiate/exercise.md`). Those reads were counted from the session's own
+transcripts; whether `scripts/audit-reads.sh` reads a subagent's transcript has
+not been measured. Members also wrote outside the run: `calibrate` verdicts in
+the compute node's temporary directories, and two in a cache folder in the
+operator's home directory, which the session's sandbox let them write and where
+both files remain. The other targets they named outside the run, on shared
+storage, do not exist, so those writes failed.
 
 The only instrument that exists is a **transcript audit at dispatch time**:
 `scripts/audit-reads.sh` extracts every path a dispatched stage actually
@@ -3264,14 +3263,23 @@ directories and, twice, in a cache folder in the operator's home directory,
 where both files remain. Their attempts to delete the scratch files were
 denied, and the operator moved the files out of the run by hand. One member
 also wrote its instance's files through shell redirects rather than `Write`.
+Another, in a calibration repair, pointed `--out` at its own instance's
+`rationale.md` ten times, and each run wrote `calibrate`'s verdict over that
+file. The member wrote its own text back before it finished, so the file the
+run ended with is its own (`rb-instantiate/exercise.md`).
 
 This matters because a stage's `writes` bounds its `Write` tool and not the
 commands it may run, so a write made through one of them is outside the bound,
 and an audit that reads a transcript's `Write` and `Edit` calls does not see
 it. The files then stay: no stage removes a stray verdict, and a member cannot.
+And a verdict can replace a file the instance's contract requires. Nothing
+stops that: `rationale.md` is not one of the four task files `calibrate`
+refuses as an `--out`, and `rb-instantiate` does not invoke the command, so it
+says nothing about where its verdict goes.
 
 Parked because the narrow fix does not close it. Refusing an `--out` outside
-the task directory would stop the scratch files but not the redirects, and
+the task directory would stop the scratch files but not the redirects, nor a
+write over `rationale.md`, which is inside the task directory, and
 naming the command in `rb-instantiate`'s `invokes` would make a member's
 self-check part of the stage, a ruling about the walk (whether a member should
 grade its own instance before the challenge does) that nobody has made.
