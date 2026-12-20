@@ -306,7 +306,12 @@ def to_contract(
             continue
         if not_a_tool(f"/trajectory/operations/{i}/capability_id", capability_id, binding):
             continue
-        operations.append(call_spec(binding, operation.get("args", {})))
+        spec = call_spec(binding, operation.get("args", {}))
+        # Carried only when the oracle set it, so a package whose oracle has no
+        # mark keeps the contract bytes it had (verify.compute_reward caps on it).
+        if operation.get("decisive") is True:
+            spec["decisive"] = True
+        operations.append(spec)
 
     if problems:
         return None, problems
@@ -374,7 +379,8 @@ def _golden(expected: dict[str, Any], operations: list[dict[str, Any]]) -> dict[
     return, and inventing them would put fabricated data in the file the oracle
     agent is handed. The seed is the source of truth for results.
     """
-    return {"answer": expected["answer_reference"], "tool_calls": operations}
+    calls = [{"tool": op["tool"], "args": op["args"]} for op in operations]
+    return {"answer": expected["answer_reference"], "tool_calls": calls}
 
 
 def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dict[str, Any]) -> str:

@@ -498,6 +498,14 @@ worth nothing at all unless steps 1 to 3 finished first.
    (none, for an unchecked fact), and the kind that should check it: an
    `llm_judge` for either fragile shape.
 
+   Read the trajectory's `decisive` marks the same way. Each write the oracle
+   carries out -- the action the user asked for -- must be marked `"decisive":
+   true`, and no lookup or other read may be. In a test with a judge, an
+   unmatched decisive operation caps the reward. So an unmarked write lets a
+   missing or misdirected write keep most of its score, and a marked lookup caps
+   a correct answer that skipped it. Either is a `re-seed`: in `notes`, name the
+   operation by its 0-based index and whether to mark or unmark it.
+
    This check -- row 8 of the table below -- holds on every pass, a challenge
    after a re-seed included, and that is where it is most likely to fire: a repair that deleted a judge or cut a
    clause can leave an asked value or call that no assertion checks, and a
@@ -551,7 +559,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
    | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
-   | With judging on: a fact is held by a text check that is fragile on it, a check holds an id the user supplied, one judge asserts two or more asked facts, or a value or call the question asks for is checked by no assertion. With judging off: any judge assertion at all | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
+   | With judging on: a fact is held by a text check that is fragile on it, a check holds an id the user supplied, one judge asserts two or more asked facts, a value or call the question asks for is checked by no assertion, or a trajectory's `decisive` marks are wrong (a write the oracle carries out left unmarked, or a lookup marked). With judging off: any judge assertion at all, or a `decisive` mark | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct

@@ -755,3 +755,10 @@ def test_the_re_seed_branch_names_row_8s_causes():
         "row 8" in b and "wrong kind" in b and "user supplied" in b and "judging off" in b
         for b in owning
     ), "the re-seed branch never names row 8's causes"
+
+
+def test_the_re_seed_causes_include_a_wrong_decisive_mark():
+    """rb-orchestrate quotes the notes verbatim, and its list of empty-alternatives
+    causes must include row 8's decisive-mark cause, or it reads that re-seed as
+    an empty notice. Measured: red with the clause removed."""
+    assert "decisive" in _norm(method_body()), "rb-orchestrate omits the decisive-mark cause"

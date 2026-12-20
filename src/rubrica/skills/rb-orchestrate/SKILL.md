@@ -864,8 +864,9 @@ Then read each verdict and act:
   criterion that failed one of its `judge_checks`, a rule-made number with no
   stated derivation, and -- with judging on -- a fact checked by the wrong kind
   of assertion, by no assertion, or together with another asked fact in one
-  judge, or a check on an id the user supplied (its row 8), or, with judging
-  off, any `llm_judge` at all. In those, `alternative_answers`
+  judge, a check on an id the user supplied, or a wrong `decisive` mark on a
+  trajectory operation (its row 8), or, with judging off, any `llm_judge` or
+  `decisive` mark at all. In those, `alternative_answers`
   arrives empty and the `notes` are the entire reason for the re-seed, so
   appending only the alternatives hands the stage a repair dispatch with nothing
   in it. `rb-instantiate` is written to act on either shape and says what it owes

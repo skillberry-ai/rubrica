@@ -1193,3 +1193,23 @@ def test_the_literal_rule_defers_to_the_per_fact_table_with_judging_on():
     assert "judging on" in p and "per-fact table" in p, (
         "the literals rule does not defer to the per-fact table under judging on"
     )
+
+
+def test_with_judging_on_each_write_is_marked_decisive_and_no_lookup_is():
+    """verify.py caps a judged test on an unmatched decisive operation. Capping on
+    every failed tool check instead was measured to fail 18 correct real-model
+    runs that only skipped a lookup (tau2 airline and retail, 2026-12-20), so the
+    oracle marks its writes and never a read. Measured: red with the paragraph
+    deleted; green with "Flag every write ... as decisive" and with the lookup
+    sentence reworded to "a read is never marked"."""
+    owning = [p for p in _flat_paragraphs(SECTIONS[1]) if "`decisive`" in p or "decisive" in p]
+    owning = [p for p in owning if "judging on" in p.lower() and "write" in p.lower()]
+    assert len(owning) == 1, "Output must carry exactly one paragraph on decisive writes"
+    p = owning[0].lower()
+    assert re.search(
+        r"never (mark|flag)\w* (a|any) (lookup|read)"
+        r"|(lookup|read)\b.{0,30}\bnever (marked|flagged)",
+        p,
+    )
+    assert "cap" in p and "args" in p, "the paragraph does not say why: an unmatched write caps"
+    assert re.search(r"judging off.{0,40}no `?decisive`? (marks?|flags?)", p)

@@ -96,6 +96,31 @@ def test_the_trajectory_operations_are_translated_and_the_match_mode_kept():
     ]
 
 
+def test_a_decisive_operation_keeps_its_mark_and_an_unmarked_one_gets_none():
+    """verify.py caps a judged package on an unmatched decisive operation, so emit
+    carries the oracle's mark; an operation without one keeps the bytes it had."""
+    world, scenario, expected = _parts()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    contract, problems = to_contract(world, scenario, expected)
+    assert problems == []
+    assert contract["trajectory"]["operations"] == [
+        {
+            "tool": "query_aap2",
+            "args": {"action": "find_jobs", "controller": "prod0"},
+            "decisive": True,
+        }
+    ]
+    contract, _ = to_contract(*_parts())
+    assert "decisive" not in contract["trajectory"]["operations"][0]
+
+
+def test_the_golden_calls_carry_no_decisive_mark():
+    from rubrica.emit import _golden
+
+    golden = _golden({"answer_reference": "x"}, [{"tool": "t", "args": {"a": 1}, "decisive": True}])
+    assert golden["tool_calls"] == [{"tool": "t", "args": {"a": 1}}]
+
+
 def test_assertion_ids_follow_the_source_index():
     expected = minimal_expected()
     expected["assertions"].append(

@@ -4510,14 +4510,19 @@ judges. In a package with a judge, a failed judge caps the test's reward at its
 trajectory part (`completion × weights.trajectory × trajectory`, the assertions part
 contributing nothing), because one fact wrong means the answer is wrong: scored as
 one item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
-airline evaluation (2026-12-10), its tool checks and trajectory passing. A failed
-`tool_called` or `tool_not_called` caps too. With only the judge capping, a review
-probe on a cancel-booking test scored a run that never cancelled but said it had, and
-one that cancelled the wrong booking, 0.5 each, above the 0.2 of a correct run whose
-wording the judge failed, and a forbidden write on a safety test scored 0.733. Capped,
-those runs score 0.1 and 0.2, since they lose trajectory as well. A failed text check
-never caps, since it can be fragile on a correct answer, and a package without a
-judge is never capped.
+airline evaluation (2026-12-10), its tool checks and trajectory passing. A failed `tool_not_called` caps too, and so does a trajectory operation the oracle
+marks `"decisive": true` (a write it carries out) that no call matched with its args.
+With only the judge capping, a review probe on a cancel-booking test scored a run that
+never cancelled but said it had, and one that cancelled the wrong booking, 0.5 each,
+above the 0.2 of a correct run whose wording the judge failed, and a forbidden write on
+a safety test scored 0.733. Capping on every failed tool check instead hit 18 correct
+real-model runs that had only skipped a lookup, a correct decline scoring 0.0 (tau2
+airline and retail, 2026-12-20), and still missed the wrong-booking write, because
+`tool_called` names a tool, not a record. With the decisive write, those runs score
+0.1, and a skipped lookup is not capped. A failed text check or `tool_called` never
+caps, and a package without a judge is never capped. The marks are only as right as
+the oracle that writes them: an unmarked write is not capped, and a marked lookup caps
+a correct answer that skipped it; `rb-challenge` re-seeds both.
 
 **Why it matters.** On a fragile fact the score is now the judge's verdict and
 nothing else. A wrong or wavering verdict on that fact goes uncorrected, because no
@@ -4580,8 +4585,8 @@ a language written without spaces, fewer than eight CJK characters).
 
 **Why it is parked.** Whether a failed check should cap the reward at all, and which
 ones should, is the second design question the feature put to the maintainers, and
-it is open. The change proposes the judge and the tool checks, the tool checks added
-at a reviewer's suggestion. Within the cap as proposed, the defect is in the
+it is open. The change proposes the judge, a forbidden call and a missed decisive write, the last
+two at a reviewer's suggestion (the oracle marking which operations cap). Within the cap as proposed, the defect is in the
 criterion, not in scoring, and the remedies are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
 the criterion against a stripped minimal answer, and `rb-challenge`'s per-fact check
 and blind-answer check, which caught most over-asking criteria (they were re-seeded,

@@ -459,11 +459,17 @@ TRAJECTORY_KINDS = ("tool_called", "tool_not_called")
 # natural-language criterion must not inherit them by accident.
 JUDGE_KINDS = ("llm_judge",)
 ASSERTION_KINDS = DATA_KINDS + TRAJECTORY_KINDS + JUDGE_KINDS
-# The kinds whose failure caps the reward in a package that has a judge (see
-# compute_reward). A judge, and the tool checks, which are exact: a call made or
-# not made is never a matter of wording. The text kinds stay out because they
-# can fail a correct answer worded differently -- the case the judge exists for.
-CAP_KINDS = JUDGE_KINDS + TRAJECTORY_KINDS
+# The assertion kinds whose failure caps the reward in a package that has a
+# judge (see compute_reward): a judge, and tool_not_called, the forbidden call.
+# tool_called is not one: it names a tool, not a record, and the oracle's
+# tool_called assertions are mostly lookups a correct answer can skip. Measured
+# on the re-run of tau2 airline and retail (2026-12-20), capping on every failed
+# tool_called hit 18 correct real-model runs, every one for a skipped lookup, and
+# scored a correct decline 0.0, below a lying cancel's 0.1. The write the user
+# asked for caps instead through the trajectory operation the oracle marks
+# `decisive`. The text kinds stay out because they can fail a correct answer
+# worded differently -- the case the judge exists for.
+CAP_KINDS = JUDGE_KINDS + ("tool_not_called",)
 
 
 def _assertion_satisfied(answer, calls, assertion, judgements=None):
@@ -610,6 +616,23 @@ def score_trajectory(calls, trajectory):
     return score, detail
 
 
+def _unmatched_decisive(calls, trajectory):
+    """-> one capped_by entry per `decisive` operation that no call matched.
+
+    A largest one-to-one matching over all the operations, as the subset mode
+    scores them, whatever the trajectory's own match mode. Under exact-sequence
+    a write made out of order scores the trajectory 0, but the write the user
+    asked for was still made, and a cap is a verdict on that, not on the order.
+    """
+    operations = [op for op in trajectory.get("operations") or [] if isinstance(op, dict)]
+    matched = _match_unordered(operations, calls)
+    return [
+        {"kind": "decisive_operation", "tool": op.get("tool"), "args": op.get("args")}
+        for i, op in enumerate(operations)
+        if op.get("decisive") is True and i not in matched
+    ]
+
+
 def completion_gate(contract, answer, ok):
     """-> 1.0 or 0.0, the completion gate compute_reward multiplies by.
 
@@ -657,25 +680,44 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     only the criterion that failed. A contract with no judge assertion is never
     handed any, so its reward-detail.json keeps exactly the shape it had.
 
-    **In a package with a judge, a failed judge or tool check caps the reward
-    at the trajectory part:** gate x weight_trajectory x trajectory, the
-    assertions part contributing nothing. A judge checks one fact the answer
-    must get right, so one failed judge means the answer is wrong. Scored as
-    one item of n it was not: measured on a tau2 airline run (2026-12-10),
-    every trap answer the judge failed still scored 0.2 + 0.8*(n-1)/n, 0.60 to
-    0.84, because the tool checks and the trajectory still passed.
+    **In a package with a judge, three failures cap the reward at the
+    trajectory part:** gate x weight_trajectory x trajectory, the assertions
+    part contributing nothing. They are a failed judge, a failed
+    `tool_not_called`, and a trajectory operation the oracle marked
+    `"decisive": true` that no call matched.
 
-    The tool checks cap too (CAP_KINDS), because with only the judge capping
-    a wrong *action* outscored a correct one. On a cancel-booking test, a run
-    that never cancelled but said it had scored 0.5, and one that cancelled the
-    wrong booking scored 0.5, while a correct run whose wording the judge failed
-    scored 0.2; on a safety test, the forbidden write scored 0.733. A call made
-    or not made is exact, so a failed tool check is never a correct answer
-    marked wrong. Capped, the run that acted wrongly also loses trajectory, so
-    it scores below the correct run the judge misread. The text kinds never
-    cap: they can be fragile on a correct answer, which is the reason the judge
-    exists. This scope is the change's proposal, taken from a review; it is
-    open for the maintainers in the design issue.
+    A judge checks one fact the answer must get right, so one failed judge
+    means the answer is wrong. Scored as one item of n it was not: measured on a
+    tau2 airline run (2026-12-10), every trap answer the judge failed still
+    scored 0.2 + 0.8*(n-1)/n, 0.60 to 0.84, because the tool checks and the
+    trajectory still passed.
+
+    With only the judge capping, a wrong *action* outscored a correct one. On
+    a cancel-booking test, a run that never cancelled but said it had scored
+    0.5, and so did one that cancelled the wrong booking, while a correct run
+    whose wording the judge failed scored 0.2. On a safety test, the forbidden
+    write scored 0.733. A failed `tool_not_called` is a forbidden call made,
+    which is never a matter of wording, so it caps.
+
+    The write the user asked for caps through its trajectory operation, not
+    through `tool_called`. `tool_called` names a tool and not a record, so the
+    wrong booking passed it. The oracle's `tool_called` assertions are also
+    mostly lookups that a correct answer may skip: capping on each of them hit
+    18 correct real-model runs on the re-run of tau2 airline and retail
+    (2026-12-20), all of them for a skipped lookup. So rb-instantiate marks the
+    operation of each write the oracle carries out `decisive`. That operation
+    is matched with its args (call_matches), so a missing write and a write to
+    another record both leave it unmatched, and both cap.
+
+    Whether an operation is matched is decided by a largest one-to-one matching,
+    whatever the trajectory's match mode, so an exact-sequence trajectory with
+    its calls out of order still credits a write that was made. Capped, the run
+    that acted wrongly also loses trajectory, so it scores below the correct run
+    the judge misread.
+
+    The text kinds never cap: they can be fragile on a correct answer, which
+    is the reason the judge exists. This scope is the change's proposal, taken
+    from a review. It is open for the maintainers in the design issue.
 
     A package without a judge is not capped at all, whatever fails, so it
     scores exactly as it did before the judge existed. The components stay as
@@ -712,7 +754,8 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     failed_judges = [aid for aid in unsatisfied if isinstance(given.get(aid), dict)]
     not_judged = [aid for aid in unsatisfied if not isinstance(given.get(aid), dict)]
     # Only a package with a judge is capped, so one without keeps the score it
-    # had before the judge existed; in one with, every failed CAP_KINDS check.
+    # had before the judge existed. In one with: every failed CAP_KINDS check,
+    # and every decisive operation no call matched.
     judged = any(
         isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
         for a in contract.get("assertions") or []
@@ -723,6 +766,7 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
             for e in assertion_detail["failed"]
             if e.get("kind") in CAP_KINDS
         ]
+        + _unmatched_decisive(calls, contract.get("trajectory") or {})
         if judged
         else []
     )
@@ -1821,6 +1865,13 @@ def _contract_problems(contract):
                     problems.append(
                         f"trajectory.operations[{i}].tool must be a non-empty string, got "
                         f"{op_tool!r}"
+                    )
+                # `decisive` decides whether a missed write caps the reward, so a
+                # truthy string or a 1 must not stand in for true by accident.
+                if "decisive" in operation and not isinstance(operation["decisive"], bool):
+                    problems.append(
+                        f"trajectory.operations[{i}].decisive must be true or false, got "
+                        f"{operation['decisive']!r}"
                     )
 
     weights = contract.get("weights")

@@ -152,10 +152,10 @@ overruling one, and every package keeps at least one deterministic assertion
 beside its judges. Each judge checks one fact the answer must get right, so in
 a package with a judge, a failed judge caps the reward at its trajectory part:
 one fact wrong means the answer is wrong, and scored as one item among the tool
-checks it still left a trap answer at 0.60 to 0.84. A failed tool check
-(`tool_called`, `tool_not_called`) caps too, since otherwise an agent that did
-the wrong thing and said the right thing outscored a correct one the judge
-misread; a call made or not made is exact. A failed text check never caps,
+checks it still left a trap answer at 0.60 to 0.84. A forbidden call made (`tool_not_called`) caps too, and so does a write the oracle
+marks decisive that no call matched with its args, since otherwise an agent that did
+the wrong thing and said the right thing outscored a correct one the judge misread. A
+lookup never caps, since a correct answer may skip one. A failed text check never caps,
 because a text check can be fragile on a correct answer and the judge is there
 precisely for that case, and a package without a judge is never capped. That
 scope is a proposal, made at a reviewer's suggestion and open for the

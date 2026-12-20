@@ -1224,8 +1224,9 @@ The oracle for one instantiated scenario, derived from its own `seed.json`
 rather than the seed being built to fit a pre-chosen answer. Carries the
 `discriminating_fact` that makes the scenario answerable only one way, an
 `answer_reference`, one or more `assertions`, a `trajectory` (the tool calls
-expected, under a `match` mode of `subset`, `exact-set`, or `exact-sequence`),
-and a `completion` status.
+expected, under a `match` mode of `subset`, `exact-set`, or `exact-sequence`;
+with judging on, the operation of each write the oracle carries out is marked
+`"decisive": true`, never a lookup), and a `completion` status.
 
 Fields worth knowing: `assertions[].kind` — `answer_contains`,
 `answer_excludes`, and `value_equals` each require a `grounded_in.
@@ -1400,7 +1401,9 @@ Fields worth knowing: `contract` (always the literal string `rubrica/v1` —
 the value `suite/verify.py` checks before trusting anything else in the
 file); `trajectory.operations[].tool`/`args` (the capability's `binding.tool`
 and `binding.fixed_args` merged with the scenario's own call arguments, not
-the world model's `capability_id` — a transcript never shows a capability id).
+the world model's `capability_id` — a transcript never shows a capability id);
+`trajectory.operations[].decisive` (copied from the oracle's operation when it is
+`true`, absent otherwise; `golden.json`'s calls never carry it).
 
 An `llm_judge` assertion requires `target`, and a contract carrying one must also
 carry a non-empty top-level `question` (optional otherwise): the verifier refuses a
@@ -1413,20 +1416,22 @@ exists, so a package without one is unchanged.
 The verifier scores `reward = completion × (weights.assertions × assertions +
 weights.trajectory × trajectory)`, where `completion` is the 0-or-1 completion gate,
 `assertions` the share of assertions satisfied and `trajectory` the share of
-`trajectory.operations` matched. **In a package with an `llm_judge`, a failed judge
-or tool check caps the reward:** when any `llm_judge`, `tool_called` or
-`tool_not_called` assertion is not satisfied, the assertions part contributes nothing
-and `reward = completion × weights.trajectory × trajectory`. A judge checks one fact
+`trajectory.operations` matched. **In a package with an `llm_judge`, a failed judge, a forbidden call or a missed
+decisive write caps the reward:** when any `llm_judge` or `tool_not_called` assertion
+is not satisfied, or a trajectory operation marked `"decisive": true` is matched by no
+call (tool and args), the assertions part contributes nothing and `reward = completion
+× weights.trajectory × trajectory`. A judge checks one fact
 the answer must get right, so one failed judge means the answer is wrong; scored as
 one item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
-airline evaluation, because its tool checks and trajectory passed. The tool checks
-cap so that an agent that acted wrongly and said the right thing cannot outscore a
-correct one the judge misread. A failed text check (`answer_contains`,
-`answer_excludes`, `value_equals`) never caps, and a package without a judge is never
+airline evaluation, because its tool checks and trajectory passed. The forbidden call and the decisive write cap so that an agent that acted wrongly
+and said the right thing cannot outscore a correct one the judge misread; a lookup is
+never decisive, since a correct answer may skip one. A failed text check
+(`answer_contains`, `answer_excludes`, `value_equals`) or `tool_called` never caps, and a package without a judge is never
 capped. `reward.json` keeps all three components as scored and adds
 `"judge_cap": 1`, and `reward-detail.json` adds `"judge_cap": {"applied": true,
-"failed_judges": [<ids>], "capped_by": [{"id": <id>, "kind": <kind>}, ...]}`, where
-`capped_by` lists every failed assertion that capped; when nothing caps neither key
+"failed_judges": [<ids>], "capped_by": [...]}`, where `capped_by` lists every failed
+assertion that capped as `{"id", "kind"}` and every unmatched decisive operation as
+`{"kind": "decisive_operation", "tool", "args"}`; when nothing caps neither key
 is written, so a package without a judge writes exactly the files it did before. The
 cap and both keys apply only while the completion gate is open: at gate 0 no judge
 is called, the reward is 0 anyway, and the judge ids with no verdict are listed

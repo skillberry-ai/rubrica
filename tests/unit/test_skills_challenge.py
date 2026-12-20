@@ -997,3 +997,22 @@ def test_step_4_never_asks_to_move_an_exclusions_pointer_to_a_real_record():
         and re.search(r"(never|do not) ask for an exclusion's pointer to be moved", p)
         for p in _flat(SECTIONS[2])
     ), "Method does not forbid asking to move an exclusion's pointer to a real record"
+
+
+def test_the_review_checks_the_decisive_marks_and_row_8_names_them():
+    """A write left unmarked lets a missed or misdirected write keep most of its
+    score; a marked lookup caps a correct answer that skipped it. Either is a
+    re-seed under row 8. Measured: red with the paragraph deleted or the row's
+    clause removed; green with "flagged" for "marked" in both."""
+    owning = [p for p in _flat_method() if "decisive" in p and "re-seed" in p]
+    assert owning, "Method never checks a trajectory's decisive marks"
+    p = owning[0]
+    assert re.search(r"(unmarked|unflagged|not (marked|flagged))", p) and re.search(
+        r"(lookup|read)", p
+    )
+    rows = [
+        line.lower()
+        for line in _method_body().splitlines()
+        if line.strip().lower().startswith("| with judging on")
+    ]
+    assert rows and "decisive" in rows[0], "row 8 does not name a wrong decisive mark"

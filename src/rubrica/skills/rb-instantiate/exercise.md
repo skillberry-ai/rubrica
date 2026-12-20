@@ -876,6 +876,13 @@ re-seeding builds a fresh instance. Skill digest
 `2a45b0152837f749c34c1c31a7995a356858c6edab674233e90a62ee64bed98c` (sha256 of `SKILL.md`,
 the file committed with this record).
 
+**The skill changed after this round, and the round was not repeated.** A later commit
+added the rule that, with judging on, the trajectory operation of each write the
+oracle carries out is marked `"decisive": true` and no lookup is, so the current
+`SKILL.md` digest differs from the one above. Nothing below measured that rule. The toy
+world has no write capability, so a toy dispatch would have had no operation to mark in
+any case.
+
 Two runs, `build_toy_run(runs_dir, upto="score-seal")` (judging off) and the same with
 `llm_judge=True` (judging on; `01-world-model.json` carries the block, checked before
 dispatch). `04-instances/` absent in both before dispatch. Four dispatches per run through

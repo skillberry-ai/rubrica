@@ -806,6 +806,11 @@ whether a judge's `seed_pointer` supports its criterion, and never asks to move 
 `62051c1bca9f48b3ca734e0cecba31f2c50d549f866b6570bdd25a19debb4803` (sha256 of `SKILL.md`,
 the file committed with this record).
 
+**The skill changed after this round, and the round was not repeated.** A later commit
+added a row-8 check of the trajectory's `decisive` marks (a write the oracle carries out
+left unmarked, or a lookup marked), so the current `SKILL.md` digest differs from the one
+above. Nothing below measured that check; the toy world has no write capability.
+
 Three runs, `05-verdicts/` absent in each before dispatch, four dispatches each through
 `./scripts/dispatch-stage.sh challenge <run> <scenario_id>`, model sonnet, effort medium,
 members in sequence within a run:

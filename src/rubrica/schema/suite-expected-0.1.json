@@ -75,7 +75,11 @@
       "additionalProperties": false,
       "properties": {
         "tool": { "type": "string", "minLength": 1 },
-        "args": { "type": "object" }
+        "args": { "type": "object" },
+        "decisive": {
+          "type": "boolean",
+          "description": "Copied from the oracle's trajectory operation by emit. In a contract with an llm_judge, an unmatched decisive operation caps the reward (verify.compute_reward)."
+        }
       }
     },
     "assertion": {

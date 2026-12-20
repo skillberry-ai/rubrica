@@ -232,6 +232,19 @@ actually lives -- a `tool_called` assertion is emitted without argument
 constraints, so if the test depends on the agent calling a capability *with
 particular arguments*, that belongs in an operation's `args`.
 
+**With judging on, mark each write the oracle carries out `"decisive": true`.**
+These are the operations of the action the user asked for: the cancellation, the
+booking, the refund. In a test with a judge, an unmatched decisive operation caps
+the reward at its trajectory part, the same as a failed judge. An operation is
+unmatched when no call has its capability and its `args`, so a missing write and a
+write to another record both cap. Never mark a lookup or any other read. A correct
+answer may skip a lookup, and capping it was measured to fail correct answers
+(18 real-model runs on tau2 airline and retail, a correct decline scored 0.0).
+`tool_called` alone does not cap, because it names a tool and not a record. A
+refusal, a clarification or a confirmation request carries out no write, so its
+oracle has no decisive operation; its `tool_not_called` on the write is what caps.
+With judging off, write no `decisive` marks.
+
 `completion` is `{status, nonempty_answer}`, and `status` is about **the
 agent's own run**, not about your scenario's outcome class. It is the gate on
 whether the agent finished and answered at all. A scenario built on an
@@ -516,8 +529,9 @@ artifacts that validate and mean nothing.
    refund is 40" -- is two judges, one per fact, each with its own exclusions;
    do not list several asked facts in one criterion. A list the question asks
    for (every branch that stocks the item) is one fact. The verdict is binary,
-   and a failed judge -- like a failed tool check, in a test with a judge --
-   caps the test's whole reward at its trajectory part, so
+   and a failed judge -- like a forbidden call made, or a decisive write
+   missed, in a test with a judge -- caps the test's whole reward at its
+   trajectory part, so
    one judge per fact is what lets `reward-detail.json` name the fact an
    answer got wrong, and keeps each criterion small enough for the judge to
    decide.
