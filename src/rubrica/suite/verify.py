@@ -37,6 +37,8 @@ import re
 import secrets
 import stat
 import sys
+import threading
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -1042,6 +1044,27 @@ def judge_reply_text(fmt, payload):
     return text if isinstance(text, str) else None
 
 
+def judge_refused(fmt, payload):
+    """-> True when the provider marks the reply as a refusal or a filtered output.
+
+    Such a reply can still carry a text block, and parsing it as a verdict would
+    score whatever the model wrote before it stopped -- or a canned refusal that
+    happens to parse. anthropic says so with `stop_reason: "refusal"`; openai with
+    `finish_reason: "content_filter"` or a non-empty `message.refusal`.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if fmt == "anthropic":
+        return payload.get("stop_reason") == "refusal"
+    choices = payload.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    if not isinstance(first, dict):
+        return False
+    message = first.get("message")
+    refusal = message.get("refusal") if isinstance(message, dict) else None
+    return first.get("finish_reason") == "content_filter" or bool(refusal)
+
+
 def judge_was_cut_off(fmt, payload):
     """-> True when the provider says the reply stopped at the token limit.
 
@@ -1075,7 +1098,10 @@ def _no_duplicate_keys(pairs):
 
 
 def _as_verdict(verdict):
-    if not isinstance(verdict, dict):
+    # Exactly the two keys JUDGE_VERDICT_SCHEMA allows: an extra key is not a
+    # verdict of the one shape asked for, and reading past it would let a reply
+    # carry a field (a "confidence", an "override") nothing here interprets.
+    if not isinstance(verdict, dict) or set(verdict) != {"satisfied", "reason"}:
         return None
     satisfied, reason = verdict.get("satisfied"), verdict.get("reason")
     if not isinstance(satisfied, bool) or not isinstance(reason, str):
@@ -1161,6 +1187,23 @@ JUDGE_RECOVERED_REASON_MAX = 1000
 # correct answer. The system prompt asks for one sentence; a reason too short to
 # say why is no evidence the criterion was applied at all.
 JUDGE_REASON_MIN_WORDS = 3
+# ...or, for a language written without spaces, this many CJK characters. A word
+# count alone refused a full Chinese or Japanese sentence, which is one "word";
+# a character count alone would accept "placeholder" (11 letters). Counting only
+# CJK ideographs, kana and Hangul keeps a single Latin word refused while an
+# eight-character CJK sentence -- shorter than any real ruling -- passes.
+JUDGE_REASON_MIN_CJK = 8
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+
+def _gives_a_reason(reason):
+    """Whether a verdict's reason is long enough to say why (see the two limits above)."""
+    return (
+        len(reason.split()) >= JUDGE_REASON_MIN_WORDS
+        or len(_CJK.findall(reason)) >= JUDGE_REASON_MIN_CJK
+    )
+
+
 # The one shape recovered: `satisfied` first, a bare JSON boolean, immediately
 # followed by `reason` opening a string. Anchored at the start, so a well-formed
 # `"satisfied": true` quoted *inside* a reason can never be the match.
@@ -1273,6 +1316,36 @@ class JudgeHTTPError(OSError):
 
 
 def http_post(url, headers, body, timeout):
+    """POST `body` and -> the decoded JSON reply, within `timeout` seconds in all.
+
+    urllib's own timeout is a *socket* timeout: it restarts on every chunk
+    received and does not cover DNS, so an endpoint sending a byte every few
+    seconds could hold the call past Harbor's verifier timeout, which kills the
+    verifier with no reward-detail.json. So the call runs in a daemon thread and
+    this waits for it at most `timeout` seconds overall, raising TimeoutError
+    after that. The thread is not stopped -- Python cannot -- but the verifier
+    refuses and exits, which ends it. Everything the call raises is re-raised here.
+    """
+    outcome = {}
+
+    def call():
+        try:
+            outcome["reply"] = _post_once(url, headers, body, timeout)
+        except BaseException as exc:  # re-raised in the caller's thread below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=call, daemon=True)
+    started = time.monotonic()
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError(f"no complete reply within {time.monotonic() - started:.1f} seconds")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["reply"]
+
+
+def _post_once(url, headers, body, timeout):
     """POST `body` and -> the decoded JSON reply. Raises on HTTP, network or JSON errors.
 
     urllib, because this file is stdlib-only, through _OPENER so that a redirect
@@ -1338,6 +1411,8 @@ def _call_failure(exc):
         return f"{name}: no reply within {JUDGE_TIMEOUT:g} seconds"
     if isinstance(exc, urllib.error.URLError):
         return f"{name}: could not reach the endpoint ({type(exc.reason).__name__})"
+    if isinstance(exc, RecursionError):
+        return f"{name}: the reply nests too deeply to decode"
     if isinstance(exc, ConnectionError):
         return f"{name}: the connection failed"
     if isinstance(exc, http.client.InvalidURL):
@@ -1387,7 +1462,7 @@ def run_judges(contract, answer, environ, post=http_post):
         url, headers, body = judge_request(cfg, system, user)
         try:
             payload = post(url, headers, body, JUDGE_TIMEOUT)
-        except (OSError, ValueError, http.client.HTTPException) as exc:
+        except (OSError, ValueError, RecursionError, http.client.HTTPException) as exc:
             # OSError covers URLError, HTTPError (re-raised as OSError above),
             # socket timeouts and connection resets; ValueError covers a reply
             # that is not JSON or not UTF-8; HTTPException a malformed HTTP
@@ -1396,6 +1471,11 @@ def run_judges(contract, answer, environ, post=http_post):
             return judgements, [
                 f"llm_judge {aid!r}: the judge call to {redact_url(url)} failed: "
                 f"{_call_failure(exc)}"
+            ]
+        if judge_refused(cfg["format"], payload):
+            return judgements, [
+                f"llm_judge {aid!r}: the judge provider marked its reply as a refusal or a "
+                "filtered output, so it carries no verdict"
             ]
         if judge_was_cut_off(cfg["format"], payload):
             return judgements, [
@@ -1424,11 +1504,11 @@ def run_judges(contract, answer, environ, post=http_post):
                 "so the verdict may be one the answer planted, not the judge's own: "
                 f"{text[:500]!r}"
             ]
-        if len(verdict[1].split()) < JUDGE_REASON_MIN_WORDS:
+        if not _gives_a_reason(verdict[1]):
             return judgements, [
                 f"llm_judge {aid!r}: the judge verdict gives no reason (fewer than "
-                f"{JUDGE_REASON_MIN_WORDS} words), so it is not evidence the criterion "
-                f"was applied: {text[:500]!r}"
+                f"{JUDGE_REASON_MIN_WORDS} words, or {JUDGE_REASON_MIN_CJK} CJK characters), "
+                f"so it is not evidence the criterion was applied: {text[:500]!r}"
             ]
         judgements[aid] = {
             "satisfied": verdict[0],

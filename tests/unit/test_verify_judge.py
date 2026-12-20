@@ -1259,3 +1259,97 @@ def test_a_reason_that_merely_quotes_the_answer_still_counts():
     )
     assert problems == []
     assert judgements["a1"]["satisfied"] is False
+
+
+# -- hardening from the review ------------------------------------------------------
+
+
+def test_test_sh_runs_the_verifier_isolated():
+    """`python3 /tests/verify.py` puts /tests first on sys.path while the judge key
+    is in the environment; -I keeps the script's directory and PYTHON* variables out."""
+    text = (Path(verify.__file__).parent / "test.sh").read_text()
+    assert "python3 -I /tests/verify.py" in text
+
+
+def test_a_reply_too_deeply_nested_to_decode_is_a_stated_refusal():
+    _, problems = run_judges(_contract(), ANSWER, KEY_ENV, post=FakePost(RecursionError()))
+    assert problems and "RecursionError" in problems[0] and "a1" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "fmt, payload",
+    [
+        (
+            "anthropic",
+            {
+                "stop_reason": "refusal",
+                "content": [{"type": "text", "text": '{"satisfied": true, "reason": "x y z w"}'}],
+            },
+        ),
+        (
+            "openai",
+            {
+                "choices": [
+                    {
+                        "finish_reason": "content_filter",
+                        "message": {"content": '{"satisfied": true, "reason": "x y z w"}'},
+                    }
+                ]
+            },
+        ),
+    ],
+)
+def test_a_reply_the_provider_marks_as_a_refusal_is_refused(fmt, payload):
+    env = dict(KEY_ENV, RUBRICA_JUDGE_FORMAT=fmt)
+    judgements, problems = run_judges(_contract(), ANSWER, env, post=FakePost(payload))
+    assert judgements == {}
+    assert problems and "refus" in problems[0]
+
+
+def test_a_verdict_with_an_extra_key_is_not_a_verdict():
+    assert parse_verdict('{"satisfied": true, "reason": "a b c", "confidence": 0.9}') is None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["答案说明作业90420失败了。", "回答はジョブ90420が失敗したと述べている。"],
+    ids=["chinese", "japanese"],
+)
+def test_a_full_sentence_without_spaces_counts_as_a_reason(reason):
+    reply = json.dumps({"satisfied": True, "reason": reason}, ensure_ascii=False)
+    judgements, problems = run_judges(
+        _contract(), ANSWER, KEY_ENV, post=FakePost(_anthropic(reply))
+    )
+    assert problems == []
+    assert judgements["a1"]["reason"] == reason
+
+
+@pytest.mark.parametrize("reason", ["placeholder", "ok", "失败"])
+def test_a_one_word_reason_is_still_refused(reason):
+    reply = json.dumps({"satisfied": False, "reason": reason}, ensure_ascii=False)
+    _, problems = run_judges(_contract(), ANSWER, KEY_ENV, post=FakePost(_anthropic(reply)))
+    assert problems and "gives no reason" in problems[0]
+
+
+def test_a_judge_call_has_an_overall_deadline_not_only_a_socket_timeout(monkeypatch):
+    """urllib's timeout restarts on every chunk and does not cover DNS, so an endpoint
+    sending a byte every few seconds could hold the call past Harbor's verifier
+    timeout. http_post enforces the whole call's deadline itself."""
+    import time
+
+    class Slow:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            time.sleep(5)
+            return b"{}"
+
+    monkeypatch.setattr(verify._OPENER, "open", lambda *a, **k: Slow())
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        verify.http_post("https://judge.example/v1", {}, b"{}", 0.3)
+    assert time.monotonic() - start < 2

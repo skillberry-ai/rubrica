@@ -1434,7 +1434,10 @@ current Claude models reject them, and its reply is read from the first `text`
 block, past any thinking; both formats also carry the verdict's JSON schema as a
 structured-output constraint unless `RUBRICA_JUDGE_STRUCTURED=off`, and the reply is
 parsed the same way either way — and a judge failure (no key, HTTP error, timeout, an
-unparseable reply, a verdict whose reason has fewer than three words, a missing or
+unparseable reply, a verdict with any key beside `satisfied` and `reason`, a verdict whose
+reason has fewer than three words (or eight CJK characters, for a language written without
+spaces), a reply the provider marks as a refusal or a filtered output, no complete reply
+within `JUDGE_TIMEOUT` seconds overall, a missing or
 duplicate judge id) is a refusal like the ones below,
 never a score of 0. The answer reaches the judge fenced in tags carrying a fresh
 random nonce per call, so the answer cannot close its own fence. A reply that is not
