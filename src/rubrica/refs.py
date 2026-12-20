@@ -204,9 +204,11 @@ def _readable_targets(run: RunPaths) -> list[Path]:
     for sid in run.scenario_ids_with_instances():
         targets += [run.seed(sid), run.expected(sid), *_artifact_instance_files(run, sid)]
     targets += list_json(run.verdicts_dir)
-    # The calibration verdicts, beside the challenge verdicts. check_calibration
-    # reads each one, and its failed_calibration rule reads a rejected scenario's.
-    targets += list_json(run.calibration_dir)
+    # Not 05-calibration/. check_calibration names each verdict there that does not
+    # parse, on the verdict, and only it reads them. Listed here, one such verdict
+    # would stop every other checker, and calibrate writes again only an active
+    # artifact instance's: a stray verdict, or a rejected scenario's, would stop
+    # them for good.
     for sid in run.scenario_ids_with_tasks():
         task = run.task_dir(sid)
         targets += [
@@ -7086,31 +7088,68 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
     - A current verdict with `ok: false` is one finding per finding it records,
       on 04-instances/<id>/<file>, the file calibrate blamed. rb-instantiate
       repairs that file.
+    - Any other verdict that does not parse is a finding on it
+      (_unparsed_verdict_findings): calibrate does not write it again.
     - A verdict whose file name is the id of no scenario, or of a scenario that
       is not artifact-bound, is a finding on it: calibrate writes no such file.
     - A scenario rejected as `failed_calibration` must be an artifact scenario
       whose verdict has `ok: false`. Otherwise the finding is on
       02-scenarios.json, at the scenario's rejected_reason.
 
-    The first three need 05-calibration/. While it does not exist, calibrate
+    The first four need 05-calibration/. While it does not exist, calibrate
     has not run, and reporting every instance as missing its verdict would spend
     the orchestrator's one repair attempt on a phantom, as check_verdicts says
     of 05-verdicts/. The last rule holds whether or not 05-calibration/ exists:
     with no verdict, the rejection's reason cannot be true.
 
-    The verdict of a rejected scenario is not held to being current or passing.
-    The stage never removes a verdict, and a rejected scenario's last one is the
-    evidence for its rejection.
+    The verdict of a rejected scenario is not held to being current or passing,
+    only to parsing. The stage never removes a verdict, and a rejected
+    scenario's last one is the evidence for its rejection.
 
     It never raises on the content of a file. A file that exists and cannot be
     read raises, for cli.py's exit 2, as in every checker here.
     """
     out: list[Finding] = []
     if run.calibration_dir.is_dir():
-        for state in calibration_states(run, world, scenarios):
+        states = calibration_states(run, world, scenarios)
+        for state in states:
             out.extend(state.findings)
+        out.extend(_unparsed_verdict_findings(run, states))
         out.extend(_stray_calibration_findings(run, world, scenarios))
     out.extend(_failed_calibration_findings(run, world, scenarios))
+    return out
+
+
+def _unparsed_verdict_findings(run: RunPaths, states: list[CalibrationState]) -> list[Finding]:
+    """-> a finding on each verdict under 05-calibration/ that does not parse and `states` skip.
+
+    `states` is calibration_states' answer. It reads each active artifact
+    instance's verdict, and one that does not parse is "malformed" there, which
+    re-running calibrate fixes. Every other verdict -- a stray one, or the last
+    one of a scenario that is no longer active -- is read here, since
+    check_readable does not list 05-calibration/ (_readable_targets): this
+    finding is its only report. calibrate will not replace it, so the message
+    does not send the reader to calibrate, which rb-orchestrate runs, with no
+    repair spent, for a finding that says to re-run it. A file that exists and
+    cannot be read raises, for cli.py's exit 2.
+    """
+    read = {run.calibration(state.scenario_id) for state in states}
+    out: list[Finding] = []
+    for path in list_json(run.calibration_dir):
+        if path in read:
+            continue
+        try:
+            read_json(path)
+        except ArtifactError as exc:
+            out.append(
+                Finding(
+                    path,
+                    "refs",
+                    "",
+                    f"{exc}; it is no active artifact instance's verdict, the only kind "
+                    "calibrate writes, so calibrate will not replace it",
+                )
+            )
     return out
 
 

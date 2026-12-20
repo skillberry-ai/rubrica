@@ -102,7 +102,9 @@ _ACTIVE = (QUEUED, RUNNING)
 # 01-claims/trace.json to `notes`, and `trace` was never repaired.
 # 05-calibration/ is not one of them, on purpose. The calibrate code stage writes it,
 # never a member, so a finding on a verdict there (malformed, or a stray one) names
-# no member: running calibrate again rewrites such a verdict. A failing verdict's own
+# no member. Running calibrate again rewrites an active artifact instance's verdict.
+# It never rewrites or removes any other, a stray one or a rejected scenario's, so a
+# human removes or restores that file. A failing verdict's own
 # findings name the instance file calibrate blamed, under 04-instances/<id>/, so they
 # route as usual. One exception, in the instantiate step's repair once its recipe
 # calibrates: a verdict still out of date or missing after calibrate is one calibrate

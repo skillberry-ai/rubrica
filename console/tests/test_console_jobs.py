@@ -3391,9 +3391,10 @@ def test_a_missing_slice_reported_on_the_directory_still_reaches_its_member(tmp_
 
 
 def test_a_finding_on_a_calibration_verdict_names_no_member():
-    """05-calibration/ is the calibrate code stage's: running calibrate again fixes a
-    verdict there, and an instantiate repair cannot. A failing verdict's own finding
-    names the instance file under 04-instances/, so it still reaches its member."""
+    """05-calibration/ is the calibrate code stage's: running calibrate again fixes an
+    active instance's verdict there, and an instantiate repair cannot. A failing
+    verdict's own finding names the instance file under 04-instances/, so it still
+    reaches its member."""
     root = "/runs/r1"
     stale = (
         f"[refs] {root}/05-calibration/scn-plan.json: the calibration verdict is out of "

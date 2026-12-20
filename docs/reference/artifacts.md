@@ -1865,9 +1865,9 @@ finding names the file whose writer can fix it.
   instance directory.
 - A verdict whose file name is the id of no scenario, or of a tool or system
   scenario, is a finding on it.
-- The verdict of a rejected scenario is not checked. The stage never removes
-  a verdict, and a rejected scenario's last one is the evidence for its
-  rejection.
+- The verdict of a rejected scenario is not checked, except that it must
+  parse (below). The stage never removes a verdict, and a rejected scenario's
+  last one is the evidence for its rejection.
 
 One rule holds whether or not `05-calibration/` exists. A scenario rejected
 with `failed_calibration` must be an artifact scenario whose verdict has
@@ -1875,9 +1875,14 @@ with `failed_calibration` must be an artifact scenario whose verdict has
 `/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
 the evidence the rejection cites.
 
-A verdict that does not parse is named before every other finding, as any
-artifact of the run is (`check_readable`). A verdict or a `05-calibration/`
-that cannot be read (`chmod 000`) is exit 2.
+A verdict that does not parse is a finding on it, and every other check still
+runs: `check_readable`, which stops every other check, does not read
+`05-calibration/`. For an active artifact instance's verdict, that finding is
+the malformed one above, and re-running `rubrica calibrate --run` fixes it.
+`calibrate` writes no other verdict again, so for a stray verdict, or the last
+verdict of a scenario that is no longer active, the finding says that calibrate
+will not replace it: a person removes or restores the file. A verdict or a `05-calibration/` that cannot be
+read (`chmod 000`) is exit 2.
 
 The probes and their thresholds:
 

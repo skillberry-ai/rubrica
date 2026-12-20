@@ -343,10 +343,76 @@ def test_a_verdict_with_no_inputs_is_one_finding_on_it(tmp_path):
         assert [f.artifact for f in findings] == [run.calibration(PLAN)], (key, findings)
 
 
-def test_a_truncated_verdict_is_named_by_check_readable(tmp_path):
+_TRUNCATED = '{"schema_version": "0.1", "ta'
+
+
+def _active_verdict(tmp_path):
+    """An active artifact instance's verdict, which calibrate writes again."""
     run = _calibrated(tmp_path)
-    run.calibration(QUIET).write_text('{"schema_version": "0.1", "ta', encoding="utf-8")
-    assert [f.artifact for f in check_readable(run)] == [run.calibration(QUIET)]
+    path = run.calibration(PLAN)
+    return run, path, [(path, "malformed JSON"), (path, "rubrica calibrate --run")]
+
+
+def _rejected_verdict(tmp_path, reason):
+    run = _challenged(tmp_path)
+    reference_b_below_1(run)
+    calibrate_run(run)
+    _reject(run, PLAN, reason)
+    return run, run.calibration(PLAN)
+
+
+def _failed_calibration_verdict(tmp_path):
+    """The evidence a failed_calibration rejection cites: that rule names it too."""
+    run, path = _rejected_verdict(tmp_path, "failed_calibration")
+    return run, path, [(path, "malformed JSON"), (run.scenarios, "does not parse")]
+
+
+def _otherwise_rejected_verdict(tmp_path):
+    """A rejected scenario's last verdict: nothing else reads it."""
+    run, path = _rejected_verdict(tmp_path, "ambiguous")
+    return run, path, [(path, "malformed JSON"), (path, "calibrate will not replace it")]
+
+
+def _stray_verdict(tmp_path):
+    run = _calibrated(tmp_path)
+    path = run.calibration_dir / "foo.json"
+    return run, path, [(path, "id of no scenario"), (path, "malformed JSON")]
+
+
+UNPARSEABLE_VERDICTS = {
+    "an active instance's": _active_verdict,
+    "a failed_calibration rejection's": _failed_calibration_verdict,
+    "another rejected scenario's": _otherwise_rejected_verdict,
+    "a stray one": _stray_verdict,
+}
+
+
+@pytest.mark.parametrize(
+    "make", list(UNPARSEABLE_VERDICTS.values()), ids=list(UNPARSEABLE_VERDICTS)
+)
+def test_a_verdict_that_does_not_parse_is_a_finding_and_blocks_no_other_check(tmp_path, make):
+    """check_readable does not list 05-calibration/, so one verdict that does not
+    parse never stops every other checker. calibrate writes again only an active
+    artifact instance's verdict, so a verdict that does not parse is a finding
+    here whichever scenario it is for, or none."""
+    run, path, expected = make(tmp_path)
+    path.write_text(_TRUNCATED, encoding="utf-8")
+    # Another checker's finding, on a file no calibration rule reads.
+    run.verdict(QUIET).unlink()
+    assert check_readable(run) == []
+    calibration = _check(run)
+    for artifact, said in expected:
+        assert any(f.artifact == artifact and said in f.message for f in calibration), (
+            artifact,
+            said,
+            calibration,
+        )
+    assert {f.artifact for f in calibration} == {artifact for artifact, _ in expected}
+    findings = check_all(run)
+    assert all(f in findings for f in calibration), findings
+    assert any(
+        f.artifact == run.instance_dir(QUIET) and "has no verdict" in f.message for f in findings
+    ), findings
 
 
 def test_an_outcome_class_that_is_no_longer_the_scenarios_is_out_of_date(tmp_path):
@@ -553,10 +619,16 @@ def _check_refs(run, capsys):
 
 
 @pytest.mark.skipif(_running_as_root, reason="root reads a chmod 000 file")
-@pytest.mark.parametrize("target", ["verdict", "directory"])
+@pytest.mark.parametrize("target", ["verdict", "stray verdict", "directory"])
 def test_an_unreadable_verdict_or_calibration_dir_is_exit_two(tmp_path, capsys, target):
+    """A stray verdict is read too, though calibration_states skips it: it is
+    held to parsing, and a file that cannot be read is exit 2 in every checker."""
     run = _calibrated(tmp_path)
-    path = run.calibration(PLAN) if target == "verdict" else run.calibration_dir
+    if target == "stray verdict":
+        path = run.calibration_dir / "foo.json"
+        path.write_bytes(run.calibration(PLAN).read_bytes())
+    else:
+        path = run.calibration(PLAN) if target == "verdict" else run.calibration_dir
     mode = path.stat().st_mode
     path.chmod(0o000)
     try:
