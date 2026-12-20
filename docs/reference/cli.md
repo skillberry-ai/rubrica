@@ -1790,7 +1790,12 @@ labels or the verifier.
 (`API_KEY`, `URL`, `FORMAT`, `MODEL`, `STRUCTURED`) through to the verifier. When the suite
 contains an `llm_judge` assertion and `RUBRICA_JUDGE_API_KEY` is unset or empty,
 `smoke` exits 2 before any agent runs, since every judged task would otherwise
-refuse after the agents had already been paid for. Each package's verifier runs
+refuse after the agents had already been paid for. A judge that is set up but cannot
+be used -- an expired key, an unreachable host, a gateway that rejects the model, a
+run of 429s -- only shows once the verifiers run: each judged refusal for that reason
+carries `"judge_unavailable": true` in its `reward-detail.json`, and when every judged
+verifier run refused so, `smoke` exits 2 naming the judge setup, because nothing in
+the suite was measured and no stage re-dispatch can fix it. Each package's verifier runs
 under the same time budget its `task.toml` gives Harbor (`120 + 30 × <judge
 assertion count>` seconds), so smoke does not time out a package the platform
 would have scored.

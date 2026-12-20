@@ -8,6 +8,7 @@ Python scripts standing in for a weak baseline, a competent agent, and an oracle
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -480,3 +481,44 @@ def test_a_non_utf8_or_unreadable_expected_json_is_skipped_by_the_judge_scan(tmp
     (run.task_dir(SID) / "tests" / "expected.json").write_bytes(b"\xff\xfe\x00")
     report, _ = smoke_run(run, _roster(tmp_path))
     assert report is not None
+
+
+def test_a_judge_outage_on_every_judged_package_is_a_setup_error(tmp_path, monkeypatch):
+    """An expired key, an unreachable host or a run of 429s makes every judged
+    package refuse. That is the judge setup, not the suite, so exit 2 -- not exit 1
+    with one finding per cell, which rb-orchestrate would read as a suite defect."""
+    from rubrica.errors import UsageError
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k-unreachable")  # pragma: allowlist secret
+    # Port 9 (discard) on loopback: refused at once, and nothing leaves the host.
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "http://127.0.0.1:9/v1/messages")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    with pytest.raises(UsageError, match="judge") as err:
+        smoke_run(run, _roster(tmp_path))
+    assert "RUBRICA_JUDGE_" in str(err.value)
+
+
+def test_a_judge_outage_on_some_cells_only_is_not_a_setup_error(tmp_path, monkeypatch):
+    import rubrica.smoke as smoke
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k-unreachable")  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "http://127.0.0.1:9/v1/messages")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    real = smoke.verify_package
+    calls = []
+
+    def one_cell_answered(task_dir, **kwargs):
+        result = real(task_dir, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # as if the judge had answered this one cell
+            detail = kwargs["out_dir"] / "reward-detail.json"
+            payload = json.loads(detail.read_text())
+            payload.pop("judge_unavailable", None)
+            detail.write_text(json.dumps(payload))
+        return result
+
+    monkeypatch.setattr(smoke, "verify_package", one_cell_answered)
+    report, findings = smoke_run(run, _roster(tmp_path))
+    assert findings, "the refused cells are still findings"

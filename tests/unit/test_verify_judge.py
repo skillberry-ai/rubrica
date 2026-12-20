@@ -1376,3 +1376,35 @@ def test_the_recorded_url_is_redacted():
     env = dict(KEY_ENV, RUBRICA_JUDGE_URL="https://judge.example/v1/messages?key=sk-q")
     judgements, _ = run_judges(_contract(), ANSWER, env, post=FakePost(SATISFIED))
     assert judgements["a1"]["url"] == "https://judge.example/v1/messages"
+
+
+# -- a judge outage is marked, so smoke can call it a setup error ---------------------
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [OSError("reset"), TimeoutError(), verify.JudgeHTTPError("HTTP 429 from u: slow down")],
+    ids=["network", "timeout", "http-status"],
+)
+def test_a_failed_judge_call_marks_the_refusal_judge_unavailable(tmp_path, monkeypatch, reply):
+    monkeypatch.setattr(verify, "http_post", FakePost(reply))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "sk-test")
+    argv, out = _write_package(tmp_path, _contract())
+    assert main(argv) == 2
+    assert json.loads((out / "reward-detail.json").read_text())["judge_unavailable"] is True
+
+
+def test_a_missing_key_marks_the_refusal_judge_unavailable(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    argv, out = _write_package(tmp_path, _contract())
+    assert main(argv) == 2
+    assert json.loads((out / "reward-detail.json").read_text())["judge_unavailable"] is True
+
+
+def test_a_malformed_judge_reply_is_not_an_outage(tmp_path, monkeypatch):
+    """The judge answered; what it said is the package's problem, not the setup's."""
+    monkeypatch.setattr(verify, "http_post", FakePost(_anthropic("not a verdict at all")))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "sk-test")
+    argv, out = _write_package(tmp_path, _contract())
+    assert main(argv) == 2
+    assert "judge_unavailable" not in json.loads((out / "reward-detail.json").read_text())

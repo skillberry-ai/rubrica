@@ -1396,6 +1396,18 @@ def _planted(reason, answer):
     return bool(answer) and bool(needle) and needle in _normalised(answer)
 
 
+class JudgeUnavailable(str):
+    """A problem message that says the judge could not be used at all.
+
+    A str subclass so it travels in run_judges' problem list unchanged. It marks
+    a refusal whose cause is the judge setup or the provider -- no usable
+    setting, or a call that raised (network, HTTP status, timeout) -- rather than
+    the package or the reply. _score writes `"judge_unavailable": true` for it,
+    which is what lets smoke tell an outage (a setup error, exit 2) from a broken
+    package (a finding, exit 1).
+    """
+
+
 def _call_failure(exc):
     """-> a fixed description of a failed judge call, never the exception's own text.
 
@@ -1453,7 +1465,7 @@ def run_judges(contract, answer, environ, post=http_post):
         return {}, []
     cfg, problem = judge_config(environ)
     if problem:
-        return {}, [problem]
+        return {}, [JudgeUnavailable(problem)]
     judgements = {}
     for assertion in judges:
         aid = assertion.get("id")
@@ -1469,8 +1481,10 @@ def run_judges(contract, answer, environ, post=http_post):
             # response. Anything else is a bug here, and main's safety net
             # refuses on it with a traceback.
             return judgements, [
-                f"llm_judge {aid!r}: the judge call to {redact_url(url)} failed: "
-                f"{_call_failure(exc)}"
+                JudgeUnavailable(
+                    f"llm_judge {aid!r}: the judge call to {redact_url(url)} failed: "
+                    f"{_call_failure(exc)}"
+                )
             ]
         if judge_refused(cfg["format"], payload):
             return judgements, [
@@ -1992,7 +2006,7 @@ def main(argv=None):
 _OUTPUTS = ("reward.txt", "reward.json", "reward-detail.json")
 
 
-def _refuse(out, problems):
+def _refuse(out, problems, judge_unavailable=False):
     """Write the stated refusal: no reward.txt, the reason in reward-detail.json. -> 2.
 
     Refuse rather than write a misleading 0 -- or, for a weights problem, an
@@ -2005,8 +2019,11 @@ def _refuse(out, problems):
     already removed at the start of main().
     """
     message = scrub_secret("; ".join(problems), os.environ)
+    detail = {"error": message}
+    if judge_unavailable:
+        detail["judge_unavailable"] = True
     try:
-        (out / "reward-detail.json").write_text(json.dumps({"error": message}, indent=2))
+        (out / "reward-detail.json").write_text(json.dumps(detail, indent=2))
     except OSError as exc:
         # The refusal still stands -- exit 2, no reward.txt -- and stderr is
         # the only place left to say why.
@@ -2051,7 +2068,8 @@ def _score(args, out, removal_problems):
             # A judge that returned no verdict is a refusal, never a failed
             # assertion: a missing reward is visible to whoever reads the
             # trial, a quietly zeroed criterion is not.
-            return _refuse(out, problems)
+            unavailable = any(isinstance(p, JudgeUnavailable) for p in problems)
+            return _refuse(out, problems, judge_unavailable=unavailable)
     reward, detail = compute_reward(contract, calls, answer, ok, judgements)
     if notes:
         detail["transcript_notes"] = notes

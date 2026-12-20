@@ -1432,7 +1432,10 @@ its reason and its raw reply, plus what it takes to rebuild and trace the call: 
 `model` and `format` asked for, the `nonce` that fenced the answer (with the contract
 and the answer, it fixes the exact prompt), whether the request was `structured`, the
 redacted `url`, and the `provider_model` and `request_id` the provider reported, each
-`null` when the reply carries none. The judge is one call per assertion — at temperature 0
+`null` when the reply carries none. A refusal caused by the judge setup or the provider
+-- no usable setting, or a call that raised (network, HTTP status, timeout) -- also
+carries `"judge_unavailable": true`, which `smoke` reads to tell an outage from a broken
+package; a malformed reply does not. The judge is one call per assertion — at temperature 0
 on the openai format; the anthropic format sends no sampling parameters, because
 current Claude models reject them, and its reply is read from the first `text`
 block, past any thinking; both formats also carry the verdict's JSON schema as a

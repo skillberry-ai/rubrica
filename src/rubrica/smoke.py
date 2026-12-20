@@ -223,7 +223,7 @@ def scrubbed_env(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
 
     The JUDGE_ENV_VARS that are set in `environ` pass through, and nothing else
     does: the verifier needs them to call the judge, and the container's test.sh
-    receives the same four from the platform.
+    receives the same five from the platform.
     """
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1"}
     env.update({name: environ[name] for name in JUDGE_ENV_VARS if name in environ})
@@ -552,6 +552,20 @@ def verify_package(
     return completed.returncode, reward, ""
 
 
+def _judge_was_unavailable(out_dir: Path) -> bool:
+    """Whether the verifier refused because the judge could not be used at all.
+
+    Read from reward-detail.json's `judge_unavailable` flag, which verify.py sets
+    only for a missing setting or a failed call, never for a malformed reply. An
+    unreadable or absent file is False: it says nothing about the judge.
+    """
+    try:
+        payload = json.loads((out_dir / _REWARD_DETAIL_JSON).read_text(encoding="utf-8"))
+    except (OSError, *NOT_JSON_ERRORS):
+        return False
+    return isinstance(payload, dict) and payload.get("judge_unavailable") is True
+
+
 def _refusal_note(out_dir: Path, completed: subprocess.CompletedProcess) -> str:
     """Why the verifier produced no score, preferring its own stated reason.
 
@@ -854,6 +868,12 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
 
     tasks: list[dict] = []
     timed_out: list[tuple[int, int, str]] = []
+    # Judged cells, and those whose verifier refused because the judge could not be
+    # used at all (verify.py's judge_unavailable). The preflight above catches a
+    # missing or malformed setting only; an expired key, an unreachable host, a
+    # gateway that rejects the model or a run of 429s shows up here instead.
+    judged_cells = 0
+    unavailable: list[str] = []
     for sid in sids:
         task_dir = run.task_dir(sid)
         # The budget emit wrote into this package's task.toml, not the plain
@@ -880,6 +900,10 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
                 stderr_path=base / "verifier-stderr.txt",
                 timeout_sec=verifier_timeout,
             )
+            if _judge_count(task_dir):
+                judged_cells += 1
+                if _judge_was_unavailable(base / "verifier"):
+                    unavailable.append(verify_note or sid)
             # Only a nonzero exit is treated as unscoreable here. A crash leaves
             # an empty transcript, and verify.py cannot tell that apart from "the
             # agent legitimately answered nothing" -- it scores an empty
@@ -929,6 +953,16 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
         all_pass, all_fail = task_flags(task, roles)
         tasks.append({**task, "all_pass": all_pass, "all_fail": all_fail})
 
+    # Every judged cell refused for want of a judge: nothing in the suite was
+    # measured, and no stage re-dispatch can fix a judge setup, so this is a
+    # setup error (exit 2) under the exit-code contract -- not one finding per
+    # cell, which rb-orchestrate would read as a suite defect worth a repair.
+    if judged_cells and len(unavailable) == judged_cells:
+        raise UsageError(
+            f"every judged package ({judged_cells} verifier run(s)) refused because the judge "
+            "could not be used; check the RUBRICA_JUDGE_* settings, the key's validity and "
+            f"the endpoint's reachability. First refusal: {unavailable[0]}"
+        )
     summary = summarize(tasks, roles)
     verdict = verdict_for(tasks, summary, roles)
     report = {
