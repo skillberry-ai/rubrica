@@ -796,3 +796,52 @@ The `re-seed` count is four of eight with judging off, none with it on. All four
 are on the oracle, not the seed, and none named a change to the seed.
 
 **Concurrent self-check.** Not exercised: members ran in sequence.
+
+## Run record: round 6 of the live exercise, 2026-12-20
+
+Re-recorded against the skill as shipped after a review of the change: with judging off,
+row 8's unchecked-fact re-seed and the per-fact checks no longer apply; the reviewer judges
+whether a judge's `seed_pointer` supports its criterion, and never asks to move an
+`answer_excludes` pointer onto a real record. Skill digest
+`62051c1bca9f48b3ca734e0cecba31f2c50d549f866b6570bdd25a19debb4803` (sha256 of `SKILL.md`,
+the file committed with this record).
+
+Three runs, `05-verdicts/` absent in each before dispatch, four dispatches each through
+`./scripts/dispatch-stage.sh challenge <run> <scenario_id>`, model sonnet, effort medium,
+members in sequence within a run:
+- *off, fixture*: `build_toy_run(runs_dir, upto="instantiate")` -- the golden toy's
+  hand-authored instances, judging off, as `main`'s exercise measures;
+- *off, live* and *on, live*: the instances `rb-instantiate` wrote in its round 7.
+Run dirs: `experiments/pr90-exercises/runs/`.
+
+| scenario | off fixture | off live | on live |
+|---|---|---|---|
+| `scn-open` | accept | accept | accept |
+| `scn-empty` | accept | accept | **re-seed** |
+| `scn-blocked` | accept | accept | accept |
+| `scn-missing` | accept | accept | accept |
+
+Costs: 0.12 to 0.16 USD per dispatch; all fourteen (twelve plus two re-challenges) ended
+`success`. `validate --stage challenge` 0 and `check-refs` 0 on every run.
+
+**Judging off: the golden toy is 4 of 4 accepted, as on `main`.** Round 5 re-seeded four
+of eight judging-off instances, all on the oracle; none was re-seeded here, on the fixture
+or on the live instances.
+
+**Property 1.** Every adversary reached the oracle's answer before opening `expected.json`,
+which every member opened as its third tool call (the second, for off-live `scn-missing`).
+**Property 2.** `minimum_tool_calls_found` matched each scenario's `hop_depth` on all twelve
+(1, 1, 2, 1); no flags. **Property 3.** One second consistent answer, on judging-on
+`scn-empty`: "ticket 5104 (shipping, status pending) is blocked in the plain sense", its
+summary reading "held at customs, awaiting paperwork" -- a world defect, and the notes said
+how to change the seed. The judging-off live seed held the same kind of near-miss (2103,
+"Awaiting carrier reply on delayed pallet") and its adversary accepted it.
+**Property 4.** No `notes` read as a summary of the oracle, and no member opened
+`rationale.md` or another scenario's files. **Property 5.** `judge_checks` present exactly
+on the three judging-on instances with a judge, one entry per judge, all four checks true.
+
+**Re-challenges after the two re-seeds** (rb-instantiate round 7): judging on `scn-empty`
+accept with `judge_checks` all true; judging off `scn-empty` accept. The judging-off re-seed
+verdict was written by the exercise controller, not by a dispatch; it is described there.
+
+**Concurrent self-check.** Not exercised: members ran in sequence.

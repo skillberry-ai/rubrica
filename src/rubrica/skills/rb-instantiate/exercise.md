@@ -753,15 +753,8 @@ as a narrative; "what the policy lets the agent only offer is done when it is of
 `782ecf542475498e52dd2da207a087cbbc78b40869c96941aa8824c40ea3a361` (sha256 of
 `SKILL.md`).
 
-**The skill changed after this round, and the round was not repeated.** When the
-branch was rebased onto `main` (2026-12-13), `main` had added a rule to `## 3.
-Method` -- assert `answer_contains` only for a literal -- and one sentence was added
-to it so that, with judging on, it defers to the per-fact table. `main` had also
-changed re-seeding: the earlier instance is moved aside and a re-seed builds a
-fresh one, so the two re-seed rules this round inherited were reworded for that
-and moved into Method's *Re-seeding* part. So the current `SKILL.md` digest differs
-from the one above. Nothing below measured those changes; no re-seed was
-dispatched in this round in any case.
+**Superseded by round 7**, which measured the skill as shipped, with a re-seed
+dispatched in each mode. The digest above is no longer the shipped file's.
 
 Two separate runs, two fan-outs of four dispatches through `./scripts/dispatch-stage.sh
 instantiate <run> <scenario_id>`, one after another, in the foreground, in the order
@@ -873,3 +866,73 @@ and no rule that lets the agent only offer, so this rule had no case.
 
 Observation, not a failure call: one sample per scenario cannot say whether the off-mode
 absence scenarios' missing positive text check is stable.
+
+## Run record: round 7 of the live exercise, 2026-12-20
+
+Re-recorded against the skill as shipped after a review of the change: with judging off,
+the per-fact rules no longer apply and Invariant 7 governs an asked absence; a judge's
+pointer is anchored at a record or one past a list (the missing-field case was dropped);
+re-seeding builds a fresh instance. Skill digest
+`2a45b0152837f749c34c1c31a7995a356858c6edab674233e90a62ee64bed98c` (sha256 of `SKILL.md`,
+the file committed with this record).
+
+Two runs, `build_toy_run(runs_dir, upto="score-seal")` (judging off) and the same with
+`llm_judge=True` (judging on; `01-world-model.json` carries the block, checked before
+dispatch). `04-instances/` absent in both before dispatch. Four dispatches per run through
+`./scripts/dispatch-stage.sh instantiate <run> <scenario_id>`, model sonnet, effort medium;
+the two fan-outs ran at the same time, each member in sequence within its run. Then
+`rb-challenge` judged every instance (its own round 6), and one re-seed per mode was
+dispatched with `RUBRICA_RESEED=1`. Run dirs: `experiments/pr90-exercises/runs/`.
+
+| scenario | off cost (USD) | on cost (USD) |
+|---|---|---|
+| `scn-open` | 0.2081 | 0.1964 |
+| `scn-empty` | 0.1651 | 0.1700 |
+| `scn-blocked` | 0.1770 | 0.1780 |
+| `scn-missing` | 0.1516 | 0.1686 |
+| `scn-empty` re-seed | 0.1514 | 0.1751 |
+
+All ten dispatches ended `success`. `rubrica validate --stage instantiate` 0 and
+`rubrica check-refs` 0 on both runs after the fan-out and again after each re-seed.
+
+**Assertions written.** Judging off, no `llm_judge` and no `judging` block anywhere:
+`scn-open` value_equals 2101 + tool_called; `scn-empty` tool_called alone (Invariant 7's
+shape for an asked absence); `scn-blocked` value_equals 101, answer_contains `DSP-77`, two
+tool_called; `scn-missing` tool_called + answer_excludes "ticket 4109 is closed". Judging on,
+every `expected.json` carries `"judging": {"llm_judge": true}`: `scn-open` value_equals +
+tool_called (no judge); `scn-empty`, `scn-blocked` and `scn-missing` one `llm_judge` each,
+beside a tool_called (and a value_equals on `scn-blocked`). Each judge holds one fact and
+names its traps by value ("does not give the finance tax form question or the carrier depot
+scan as what it is waiting on").
+
+**Properties 1 to 4 -- PASS in both modes.** Each seed held near-misses named in its
+rationale; `rb-challenge` reached the oracle's answer independently on all eight, and found
+one second consistent answer (judging on, `scn-empty`: a pending shipping ticket whose
+summary read "held at customs, awaiting paperwork"). No sibling-slice reads.
+
+**Property 5.** Judging off: no `llm_judge`, and -- unlike rounds 5 and 6 -- no asked
+absence left without a text check is re-seeded, because none is required: `scn-empty`
+carries the `tool_called` alone that Invariant 7 allows. Judging on: three judges, every
+`judge_checks` entry all true.
+
+**Re-seeds (the first ever dispatched in this record).**
+- *Judging on, `scn-empty`* -- a genuine `rb-challenge` re-seed (the customs ticket). The
+  dispatcher moved `seed.json`, `expected.json` and `rationale.md` to
+  `superseded/instantiate/scn-empty/1/` before the dispatch; the member read none of them
+  (no tool call names `superseded/`) and rebuilt the seed from scratch -- every shipping
+  summary is new and none reads as stalled -- keeping the `tool_called` and the judge.
+  `rationale.md` opens with a *Re-seed* section naming the alternative answer and what in
+  the new world makes it wrong. `check-refs` was 0 with the old re-seed verdict still in
+  `05-verdicts/`. Re-challenged: `accept`, `judge_checks` all true.
+- *Judging off, `scn-empty`* -- **written by the exercise controller, not by a dispatch**:
+  the live `rb-challenge` accepted this instance, so a re-seed verdict was hand-written,
+  modelled on the genuine one above and naming the near-miss this seed held (2103, status
+  `waiting`, "Awaiting carrier reply on delayed pallet"). The dispatcher moved the three
+  files aside; the member rebuilt the world with no shipping ticket that reads as stalled,
+  wrote no `llm_judge` (judging off), and added an `answer_excludes` on a fabricated id.
+  Re-challenged: `accept`.
+- Neither re-seed was a check-only defect, so the step-5 repairs for those (a reworded
+  criterion, a split judge, an added check) were not exercised, and no judge was dropped.
+
+One `Bash` call was denied in the judging-on re-seed: a compound command setting a variable
+and running both gates on one line, as in round 6.
