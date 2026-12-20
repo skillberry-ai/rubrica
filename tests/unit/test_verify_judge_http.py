@@ -252,8 +252,8 @@ def test_scrub_secret_cuts_out_every_occurrence_of_the_key(text, key, expected):
     """The last guard removes the key wherever it appears, and its stripped form
     too, which is how a key with a trailing newline reaches a header. A key under
     four characters is left alone."""
-    from rubrica.suite.verify import scrub_secret
+    from rubrica.suite.verify import redact_judge_output
 
     assert (
-        scrub_secret(text, {"RUBRICA_JUDGE_API_KEY": key}) == expected
+        redact_judge_output(text, {"RUBRICA_JUDGE_API_KEY": key}) == expected
     )  # pragma: allowlist secret

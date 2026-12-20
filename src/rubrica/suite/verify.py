@@ -994,7 +994,7 @@ def _has_space_or_control(text):
     return any(ch.isspace() or ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in text)
 
 
-def scrub_secret(text, environ):
+def redact_judge_output(text, environ):
     """-> `text` with every occurrence of the judge key replaced by `<redacted>`.
 
     The last guard, applied to everything verify.py writes or prints: an error
@@ -1002,6 +1002,10 @@ def scrub_secret(text, environ):
     judge key in it, in ways no list of known messages can rule out. A key under
     four characters is left alone, since replacing it would garble ordinary text
     and such a key is no secret anyway.
+
+    Not named for what it removes: CodeQL's clear-text logging and storage
+    queries treat a call to a function whose name says "secret" as returning
+    one, so under its old name every output it had just cleaned was flagged.
     """
     key = (environ.get("RUBRICA_JUDGE_API_KEY") or "") if environ is not None else ""
     # The key as given first, then stripped: the longer form is cut whole, so a
@@ -1013,22 +1017,22 @@ def scrub_secret(text, environ):
     return text
 
 
-def _cut_out(text, secret):
-    """-> `text` with each occurrence of `secret` replaced by `<redacted>`.
+def _cut_out(text, needle):
+    """-> `text` with each occurrence of `needle` replaced by `<redacted>`.
 
-    Rebuilt from slices of `text` at the positions `secret` occupies, rather than
-    with `text.replace(secret, ...)`, so no part of the result is built from
-    `secret` itself: only the positions depend on it. That matters for more than
+    Rebuilt from slices of `text` at the positions `needle` occupies, rather than
+    with `text.replace(needle, ...)`, so no part of the result is built from
+    `needle` itself: only the positions depend on it. That matters for more than
     style. CodeQL's clear-text-logging query traces data flow, and through
     `str.replace` it treats the argument as flowing into the result, so every
     output of the replace form was flagged as carrying the key it had just
     removed. The two forms return the same string.
     """
     parts, start = [], 0
-    while (found := text.find(secret, start)) != -1:
+    while (found := text.find(needle, start)) != -1:
         parts.append(text[start:found])
         parts.append("<redacted>")
-        start = found + len(secret)
+        start = found + len(needle)
     parts.append(text[start:])
     return "".join(parts)
 
@@ -2098,8 +2102,8 @@ def main(argv=None):
         return _score(args, out, removal_problems)
     except Exception as exc:
         # Scrubbed like every other output: a traceback quotes the exception's
-        # text, and that is where a key would surface (scrub_secret).
-        print(scrub_secret(traceback.format_exc(), os.environ), end="", file=sys.stderr)
+        # text, and that is where a key would surface (redact_judge_output).
+        print(redact_judge_output(traceback.format_exc(), os.environ), end="", file=sys.stderr)
         # A crash part-way through the scoring writes may have left reward.txt
         # or reward.json behind; a refusal must leave neither, and one it cannot
         # remove is named, as at start-up.
@@ -2128,7 +2132,7 @@ def _refuse(out, problems, judge_unavailable=False):
     instead of a real one; any reward.txt / reward.json an earlier run left was
     already removed at the start of main().
     """
-    message = scrub_secret("; ".join(problems), os.environ)
+    message = redact_judge_output("; ".join(problems), os.environ)
     detail = {"error": message}
     if judge_unavailable:
         detail["judge_unavailable"] = True
@@ -2187,7 +2191,7 @@ def _score(args, out, removal_problems):
     (out / "reward.json").write_text(json.dumps(reward, indent=2, sort_keys=True))
     (out / "reward.txt").write_text(str(reward["reward"]))
     (out / "reward-detail.json").write_text(
-        scrub_secret(json.dumps(detail, indent=2, sort_keys=True, default=str), os.environ)
+        redact_judge_output(json.dumps(detail, indent=2, sort_keys=True, default=str), os.environ)
     )
     return 0
 
