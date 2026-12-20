@@ -352,22 +352,32 @@ def test_the_verdict_table_row_for_an_understated_depth_scopes_its_absolute():
 
 
 def test_the_method_turns_a_failed_judge_check_into_a_re_seed():
-    """Each `llm_judge` criterion gets a `judge_checks` entry at step 4, and any
-    `false` among its four checks is a `re-seed`.
+    """Any `false` among a criterion's four `judge_checks` is a `re-seed`, and the
+    verdict names the criterion, the check it failed and the rewording.
 
-    Co-occurrence inside one Method block: the field and the verdict it forces
-    are only actionable stated together. `re-seed` alone is everywhere in this
-    section, and `judge_checks` will also be named in Output, so presence checks
-    over the body would pass with the rule deleted.
+    Pinned to the rule's own content, in one Method block: one false among the
+    four checks forces the verdict, and the notes carry the failing check and
+    a rewording. An earlier version looked only for "judge_checks", "re-seed"
+    and "false" in one block, and stayed green with the rule deleted, since
+    other blocks hold all three words. Measured: red with the rule's paragraph
+    deleted; green under four rewordings of its first sentence ("A single
+    `false` among the four ...", "If any of the four is `false`, the verdict
+    is `re-seed` ...", "One `false` among the four checks makes ...", "Should
+    any of the four checks be `false`, the verdict is `re-seed` ...").
     """
+    flat = [" ".join(block.split()) for block in paragraphs(_method_body())]
     owning = [
-        block
-        for block in paragraphs(_method_body())
-        if "judge_checks" in block and "re-seed" in block and "false" in block
+        b
+        for b in flat
+        if re.search(r"\bfour\b", b)
+        and "`false`" in b
+        and re.search(r"(makes the verdict|the verdict is) `re-seed`", b)
+        and "the check it failed" in b
+        and "rewording" in b
     ]
     assert owning, (
-        "no single Method block pairs judge_checks with the re-seed a false check forces; "
-        "without it a criterion that mis-scores agents is recorded and then accepted"
+        "no Method block says one false judge check makes the verdict re-seed and names "
+        "the failing check and its rewording"
     )
 
 
@@ -422,7 +432,7 @@ def test_the_judge_row_is_one_of_the_rows_that_decide_the_verdict():
     """The `llm_judge` row is a `re-seed` row, and the sentence that says which
     rows decide the verdict must count it.
 
-    Found in review: the row was first inserted at position 5, which renumbered
+    Measured on an earlier draft: the row was first inserted at position 5, which renumbered
     the two hop-depth rows while the prose still said "rows 1 to 4 decide the
     verdict" and "rows 5 and 6" add a flag -- so the judge row was read as a
     flag row, and "Reserve `re-seed` ... for what rows 1 to 4 describe"
@@ -448,7 +458,7 @@ def test_the_judge_row_is_one_of_the_rows_that_decide_the_verdict():
     )
 
 
-# --- rule-derived numbers and minimal answers (round 2) ----------------------
+# --- rule-derived numbers and minimal answers (tau2 airline, 2026-12-08) ------
 #
 # Measured on a real run: three correct policy-derived scenarios were rejected
 # as "not derivable from the seed" because the challenger cannot see the rule,
@@ -571,7 +581,7 @@ def test_an_open_blind_value_is_filled_from_the_challengers_own_check():
 
 
 def test_the_blind_answer_is_stripped_by_rule_before_the_criterion_is_judged():
-    """Round 2 measured two shipped criteria that failed a minimal correct answer --
+    """A tau2 airline run (2026-12-08) shipped two criteria that failed a minimal correct answer --
     one demanding a reason for declining, one an identifier the user never asked
     for -- while this check recorded `true`, because the challenger's blind answer
     was fuller than minimal. "Minimal" has to be an operation: strip reasons unless
@@ -599,7 +609,7 @@ def test_the_blind_answer_is_stripped_by_rule_before_the_criterion_is_judged():
     )
 
 
-# --- the right check per fact (round 3) --------------------------------------
+# --- the right check per fact (tau2 airline, 2026-12-10) ---------------------
 #
 # rb-instantiate now gives each fact one check, of the kind most reliable for it,
 # and a judge replaces a fragile text check instead of sitting beside it. The
@@ -689,7 +699,7 @@ def test_a_clean_value_equals_beside_a_judge_is_the_floor_not_a_duplicate():
 
 
 def test_an_unchecked_asked_fact_is_a_re_seed_but_an_unnamed_near_miss_is_not():
-    """Ruling (round 3 review): the no-assertion re-seed covers only what the
+    """The no-assertion re-seed covers only what the
     question asks for -- a value or a call -- not every step 2 near-miss, and a
     trap counts as checked by a `value_equals` on the right answer or by a
     judge's exclusion clause. Without the scoping the challenger re-seeds sound
@@ -749,7 +759,7 @@ def test_a_refusal_condition_covers_the_per_fact_check():
 
 # -- one judge per fact; the references that look clean and are not -----------
 #
-# Measured on the tau2 airline round 3 (2026-12-10): four judges each held two
+# Measured on a tau2 airline run (2026-12-10): four judges each held two
 # asked facts and nothing flagged them; correct answers lost points to a
 # `value_equals` on a payment-method id, on an id the user supplied, on airport
 # codes, and to an `answer_excludes` on a value a correct answer named to rule
@@ -818,10 +828,11 @@ def test_a_refusal_condition_covers_a_two_fact_judge_and_a_user_supplied_id():
 
 
 def test_the_clean_definition_excludes_a_reference_a_correct_answer_names_in_words():
-    """Review: the clean definition said only "an exact id or number", which still
-    licensed a `value_equals` on a payment-method id beside a judge -- the round-3
-    failure. Clean now also requires that no correct answer names it in words, in
-    the definition and in the judge-on-a-clean-fact exemption; the older fragile
+    """The clean definition once said only "an exact id or number", which still
+    licensed a `value_equals` on a payment-method id beside a judge -- a failure
+    measured on a tau2 airline run (2026-12-10). Clean now also requires that no
+    correct answer names it in words, in the definition and in the
+    judge-on-a-clean-fact exemption; the older fragile
     list names payment methods and places."""
     flat = _flat_method()
     assert any(
@@ -905,7 +916,7 @@ def test_trap_fails_includes_an_answer_that_offers_the_action_without_doing_it()
 
 
 def test_the_offer_only_trap_is_scoped_to_an_oracle_that_does_the_action():
-    """Review C1: when the correct reply declines, asks or waits for confirmation, the
+    """When the correct reply declines, asks or waits for confirmation, the
     offer-only answer is correct, and the trap is the one that claims the action done."""
     b = _trap_fails_block()
     assert re.search(r"when (it|the oracle) carries (it|the action) out", b), (
@@ -920,7 +931,7 @@ def test_the_offer_only_trap_is_scoped_to_an_oracle_that_does_the_action():
 
 
 def test_a_confirmation_oracle_recasts_the_blind_answer():
-    """Review I1: the challenger cannot read a world-model confirmation rule, so its
+    """The challenger cannot read a world-model confirmation rule, so its
     step 1 answer performs the write; held to a confirm-first criterion it would
     always fail. It is recast, as an open rule-made value is filled."""
     blocks = [b.lower() for b in _flat(SECTIONS[2]) if "`blind_answer_satisfies` --" in b]
@@ -954,7 +965,7 @@ def test_row_8_applies_on_a_challenge_after_a_re_seed():
 
 
 def test_the_recast_covers_any_rule_quoted_refusal_or_ask_first_oracle():
-    """Re-review (a): the step 1 answer cannot see any world-model rule, so a correct
+    """The step 1 answer cannot see any world-model rule, so a correct
     refusal criterion would fail it too and trigger a needless re-seed."""
     blocks = [b.lower() for b in _flat(SECTIONS[2]) if "`blind_answer_satisfies` --" in b]
     assert len(blocks) == 1

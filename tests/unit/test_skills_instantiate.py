@@ -396,7 +396,7 @@ def per_fact_table() -> list[list[str]]:
 
 
 def test_each_fact_is_checked_by_the_kind_the_table_assigns():
-    """Round 3: each fact the answer must get right gets one check, the most
+    """Each fact the answer must get right gets one check, the most
     reliable kind for it. The table is the rule an author applies fact by fact,
     so it must map every kind it uses -- and both fragile shapes (several
     renderings, a trap a correct answer names) to the judge.
@@ -422,7 +422,8 @@ def test_each_fact_is_checked_by_the_kind_the_table_assigns():
 
 def test_a_judge_replaces_the_fragile_text_check_on_its_fact():
     """A judge added *beside* a fragile text check leaves the check failing the
-    correct answer it was meant to rescue (round 3, measured). The rule pinned:
+    correct answer it was meant to rescue (measured on a tau2 airline run,
+    2026-12-10). The rule pinned:
     one paragraph says the judge replaces the text check on that fact, and that
     no fact is checked twice.
     """
@@ -447,7 +448,8 @@ def test_a_judge_replaces_the_fragile_text_check_on_its_fact():
 
 def test_the_number_of_judges_follows_the_fragile_facts():
     """One judge per fragile fact: none for a clean id answer, several when
-    several facts are fragile. Measured before round 3: 0 or 1 judge per test,
+    several facts are fragile. Measured before this rule (tau2 airline, 2026-12-08):
+    0 or 1 judge per test,
     because the prose said to add *one*."""
     owning = [
         " ".join(para.lower().split())
@@ -508,20 +510,33 @@ def test_the_worked_criterion_earns_its_judge_through_the_dismissal_case():
 
 def test_it_requires_the_reference_answer_to_satisfy_the_criterion():
     """A criterion the reference answer fails fails every correct agent the same
-    way; rb-challenge would reject it after the fan-out had been paid for.
+    way, so the reference must satisfy it, and the fix is to reword the criterion,
+    never the reference, which was read out of the seed.
+
+    Pinned to that rule's content. An earlier version accepted any judge paragraph
+    naming `answer_reference` and "satisf", and stayed green with the rule
+    deleted. Measured: red with the paragraph deleted; green under four
+    rewordings ("must satisfy it" -> "has to meet it" / "has to satisfy it" /
+    "is held to it and must pass"; "Reword the criterion, never the reference
+    answer" -> "Change the criterion, not the reference answer").
     """
     owning = [
         para
         for para in judge_paragraphs()
-        if "answer_reference" in para and "satisf" in para.lower()
+        if "`answer_reference`" in para
+        and re.search(r"(satisf|meet|pass)", para.lower())
+        and re.search(r"(reword|change) the criterion, (never|not) the reference", para.lower())
     ]
-    assert owning, "no Method paragraph requires answer_reference to satisfy the criterion"
+    assert owning, (
+        "no Method paragraph requires answer_reference to satisfy the criterion and "
+        "says to reword the criterion, never the reference"
+    )
 
 
 def test_it_states_the_judge_grounding_rule():
     """check-refs accepts a judge pointer that resolves, or one past a list's
-    last record, or a missing field of an existing record -- and compares
-    nothing about the criterion. The skill must state that rule where the
+    last record -- for a value a record lacks the pointer is the record itself --
+    and compares nothing about the criterion. The skill must state that rule where the
     criterion is discussed, not leave the author to infer it from the
     answer_excludes paragraph.
     """
@@ -577,7 +592,7 @@ def test_it_requires_a_target_on_a_judge_assertion():
     assert bullet, "the Method judge-kind grounding bullet does not list `target`"
 
 
-# --- criterion correctness and minimality (round 2) --------------------------
+# --- criterion correctness and minimality (tau2 airline, 2026-12-08) ---------
 #
 # Measured on a real run: the judge follows a criterion literally, so a wrong
 # policy number is rewarded and every clause the question did not ask for fails
@@ -736,7 +751,8 @@ def test_a_re_seed_for_a_fragile_text_check_is_repaired_in_expected():
 
 def test_the_shortest_answer_is_made_by_stripping_and_the_criterion_cut_to_it():
     """The rationale's shortest answer is only a check if it is actually minimal.
-    Round 2 shipped a criterion requiring a reason the question did not ask for and
+    A tau2 airline run (2026-12-08) shipped a criterion requiring a reason the question
+    did not ask for and
     one requiring an identifier the user never asked for. The Method must say how
     the answer is stripped -- reasons unless asked why, unneeded identifiers,
     restated inputs -- and that each clause the stripped answer fails is dropped or
@@ -760,7 +776,7 @@ def test_the_shortest_answer_is_made_by_stripping_and_the_criterion_cut_to_it():
 
 
 def test_the_clean_floor_is_defined_and_a_record_in_words_is_the_fragile_one():
-    """Review: "clean" and "a card or record" were undefined, so an exact record id
+    """ "Clean" and "a card or record" were once undefined, so an exact record id
     could read as fragile. The table row limits it to a reference in words, and the
     Method defines clean as one canonical rendering, never money/date/status."""
     judged = [fact.lower() for fact, check in per_fact_table() if check.startswith("`llm_judge`")]
@@ -792,7 +808,7 @@ def test_a_clean_value_equals_may_stay_beside_a_judge_as_the_floor():
 
 # -- one judge per fact; the references that look clean and are not -----------
 #
-# Measured on the tau2 airline round 3 (2026-12-10): every instance got exactly
+# Measured on a tau2 airline run (2026-12-10): every instance got exactly
 # one judge, four of them each held two asked facts, and correct answers still
 # lost points to a `value_equals` on a payment-method id a correct answer calls
 # "your gift card", on an id the user supplied, on airport codes a correct answer
@@ -936,7 +952,7 @@ def test_the_per_fact_table_is_a_judging_on_rule():
 
 
 def test_judging_off_writes_tests_as_before_the_judge_existed():
-    """Review of this change: with judging off the new per-fact rules changed the
+    """With judging off, the per-fact rules once changed the
     tests written, and an asked absence -- which no text check can state -- was
     re-seeded twice and rejected. With judging off the per-fact part does not
     apply, no `llm_judge` is written, and Invariant 7 governs an absence.
@@ -1000,7 +1016,7 @@ def test_an_action_s_criterion_states_the_completed_outcome():
 
 
 def test_the_completed_outcome_rule_is_scoped_to_an_oracle_that_does_the_action():
-    """Review C1: keyed on "the user asks for an action", the rule writes "has been
+    """Keyed on "the user asks for an action", the rule wrote "has been
     cancelled" for a scenario whose correct reply declines (retail b01-02). It must key
     on the oracle, and when the oracle does not act, the refusal, question or
     confirmation request is the correct answer and the trap is claiming it done."""
@@ -1019,7 +1035,7 @@ def test_the_completed_outcome_rule_is_scoped_to_an_oracle_that_does_the_action(
 
 
 def test_with_judging_off_the_tool_called_checks_the_action_and_not_its_value():
-    """Review I2: the action's tool call shows it happened; a result value the question
+    """The action's tool call shows it happened; a result value the question
     asks for still needs its own check, or it is the asked fact left to the
     `tool_called` alone that Method forbids."""
     p = _action_paragraph()
@@ -1030,7 +1046,7 @@ def test_with_judging_off_the_tool_called_checks_the_action_and_not_its_value():
 
 
 def test_a_recorded_confirmation_rule_makes_the_oracle_a_confirmation_request():
-    """Review I1: under a rule that writes need explicit confirmation, a single-turn
+    """Under a rule that writes need explicit confirmation, a single-turn
     instruction with no go-ahead is correctly answered by asking first, with no write."""
     owning = [
         p
@@ -1119,7 +1135,7 @@ def test_a_re_seed_that_loosens_a_criterion_keeps_its_constraints():
 
 
 def test_a_confirmation_oracle_still_realises_the_discriminating_fact():
-    """Re-review (c): a fact phrased as the action's outcome and an oracle that asks to
+    """A fact phrased as the action's outcome and an oracle that asks to
     confirm it must not read as contradictory; Invariant 1 still copies it verbatim."""
     owning = [
         p
@@ -1133,7 +1149,8 @@ def test_a_confirmation_oracle_still_realises_the_discriminating_fact():
 
 
 def test_the_reference_answer_is_written_as_a_reply_not_a_narrative():
-    """Round 5 airline b01-01: a reference written as "the agent tells the user ..."
+    """Measured on a tau2 airline run (b01-01, 2026-12-10): a reference written as "the
+    agent tells the user ..."
     failed its own judge 3 of 3 times, because the judge reads it as no reply."""
     owning = [p for p in _flat_method() if "`answer_reference`" in p and "narrative" in p]
     assert len(owning) == 1, "no Method paragraph says to write the reference as a reply"
@@ -1143,7 +1160,8 @@ def test_the_reference_answer_is_written_as_a_reply_not_a_narrative():
 
 
 def test_an_offer_the_policy_allows_is_the_outcome_not_an_issue():
-    """Round 5 airline: criteria required a certificate issued where the policy says
+    """Measured on a tau2 airline run (2026-12-10): criteria required a certificate issued
+    where the policy says
     the agent can offer one, failing 7 correct offers."""
     owning = [p for p in _flat_method() if "only offer" in p and "criterion" in p]
     assert len(owning) == 1, "no Method paragraph covers an action the policy only offers"
@@ -1154,7 +1172,8 @@ def test_an_offer_the_policy_allows_is_the_outcome_not_an_issue():
 
 
 def test_an_exclusion_names_values_never_a_class_of_thing():
-    """Round 2 retail b02-12: "does not give a variant or item id" failed the golden
+    """Measured on a tau2 retail run (b02-12, 2026-12-10): "does not give a variant or item
+    id" failed the golden
     answer, which names product ids, 3 of 3 times."""
     owning = [p for p in _flat_method() if "exclusion names values" in p]
     assert len(owning) == 1, "no Method paragraph says an exclusion names values"
