@@ -560,6 +560,29 @@ output; if your provider rejects that parameter, set `RUBRICA_JUDGE_STRUCTURED=o
 Without a key, a suite with no `llm_judge` assertion runs as before; a package
 with one is not graded. A run minted without `--llm-judge` needs no key at all.
 
+Running judge packages under Harbor takes two flags. Harbor asks you to confirm
+the `[verifier.env]` the package forwards, so an unattended run needs
+`harbor run -y`. And a judge package allows network access to one host only, the
+default judge URL's, so with a gateway pass `--allow-verifier-host <gateway host>`
+to `harbor run` as well; the package itself is not edited.
+
+On a podman host, two things in Harbor's network allowlist can fail. They are
+Harbor and podman issues, not rubrica's, and packages without a judge are not
+affected, since they declare no allowlist:
+- Harbor builds an egress sidecar from a Docker Hub image, and podman refuses
+  the short name when it enforces short-name resolution. Pull the image by its
+  full name first (`podman pull docker.io/gogost/gost@sha256:...`), or add
+  `unqualified-search-registries = ["docker.io"]` to `registries.conf`.
+- Harbor calls `podman compose ... exec --no-TTY`, which podman-compose 1.5
+  rejects; it accepts only `-T`. A small wrapper named by
+  `PODMAN_COMPOSE_PROVIDER`, rewriting `--no-TTY` to `-T`, works around it.
+
+**Cost.** Each judge assertion is one model call each time its package is
+graded, so a suite run makes (judge assertions) × (trials) calls, and `smoke`
+multiplies that by the roster: (judge assertions) × (trials) × (roster agents).
+The calls are short, one criterion and one answer each, but on a large suite or
+roster they add up.
+
 ## The hand-picked shortcut
 
 `intake --input` reaches the same state the intake step above reaches, with no

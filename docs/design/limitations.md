@@ -1587,8 +1587,9 @@ fit under the ceiling, which is the entry above's gap seen from the other side.
 That run's scenarios were trimmed to 14 by hand; `rubrica set-limit` is the
 remedy on the record.
 
-**Why it is parked.** Ruled *upstream behaviour, recorded and not fixed* in the
-change that tightened the `llm_judge` criteria: giving `rb-score` a "valid but
+**Why it is parked.** Recorded as upstream behaviour and not fixed by the change
+that tightened the `llm_judge` criteria, a choice proposed for the maintainers'
+review: giving `rb-score` a "valid but
 over the ceiling" disposition is an enum and prompt change to the barrier whose
 rulings move the coverage numbers, and choosing which valid scenarios to drop is
 a selection rule nobody has written. Until one exists, a run that overshoots
@@ -4455,8 +4456,11 @@ inflated by an answer written to the judge rather than to the question. Smoke's
 oracle and weak-baseline spread is measured through the same judge, so it carries
 the same noise.
 
-**Why it is parked.** Ruled *accepted for v1; mitigated by temperature 0 where the
-format allows it, the fenced answer, and the recorded raw reply* (the judge's raw
+**Why it is parked.** Open: this is the first of the two design questions the
+feature put to the maintainers, whether a grader may call a model at all. The
+change's author proposes accepting it for an opt-in feature, mitigated by
+temperature 0 where the format allows it, the fenced answer, and a record of each
+call complete enough to rebuild its request (the judge's raw
 reply and reason are kept in `reward-detail.json`, so a disputed score can be read
 after the fact). The alternative, restricting the suite to deterministic
 assertions, is what `llm_judge` exists to relax: some correct answers have no
@@ -4523,8 +4527,9 @@ so beside one of them the judge still decides alone. Whether the floor is a
 *meaningful* one, a `tool_called` that a do-nothing agent cannot satisfy, is prose for
 `rb-challenge` and gate 3.
 
-**Why it is parked.** Ruled *accepted by design* in the change that made the check
-per fact: a fragile text check kept beside the judge scored correct answers wrong
+**Why it is parked.** Open: this is the second of the two design questions the
+feature put to the maintainers. The change that made the check per fact proposes
+it: a fragile text check kept beside the judge scored correct answers wrong
 whatever the judge said, which is the worse error. The cap was chosen by the change's
 author on the same evidence (2026-12-10) and is proposed for the maintainers' review:
 a wrong answer scoring 0.84 is the error the judge exists to catch. Measured after the
@@ -4567,8 +4572,10 @@ read `{"satisfied": false, "reason": "placeholder"}`, and each capped a correct
 answer. A verdict whose reason has fewer than three words is now refused as well (or, for
 a language written without spaces, fewer than eight CJK characters).
 
-**Why it is parked.** The defect is in the criterion, not in scoring, and the remedies
-are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
+**Why it is parked.** Whether a failed judge should cap the reward at all, and which
+failed checks should, is the second design question the feature put to the
+maintainers, and it is open. Within the cap as proposed, the defect is in the
+criterion, not in scoring, and the remedies are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
 the criterion against a stripped minimal answer, and `rb-challenge`'s per-fact check
 and blind-answer check, which caught most over-asking criteria (they were re-seeded,
 then rejected) but missed one. Two later measurements the same day found more.
@@ -4609,7 +4616,7 @@ reject a scenario because the rule is absent from the seed. So keeping a wrong r
 out rests on `rb-instantiate` deriving every rule-made number in the open and on
 `rb-challenge`'s consistency check above, and neither verifies the rule text.
 
-**Why it is parked.** Ruled *a contract change, for the maintainers*: giving
+**Why it is parked.** Left to the maintainers as a contract change: giving
 `rb-challenge` the world model's rules widens the `reads` of the stage whose
 independence rests on reading little, and no deterministic gate can recompute a
 prose rule. The remedy available today is a human at gate 3 reading the stated

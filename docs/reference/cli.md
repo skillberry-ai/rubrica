@@ -1683,7 +1683,9 @@ A run carries `llm_judge` assertions only when it was minted with
 run whose world model has judging off is one finding per judge against that
 `expected.json`, and the package is not written, since a hand edit at gate 3 comes
 after `check-refs`. **Packages with an `llm_judge` assertion** also get a `[verifier]` table in
-`task.toml`; a package without one is byte-identical to what it was before. The
+`task.toml`; a package without one has the same `task.toml` and `expected.json` as
+before, and its verifier gives the same output and makes no network call. (Its
+`tests/verify.py` and `tests/test.sh` are the new ones every package ships.) The
 verifier calls an LLM once per judge assertion, so the table carries what that call
 needs:
 
@@ -1721,7 +1723,15 @@ a gateway instead of Anthropic, set the `RUBRICA_JUDGE_*` variables and pass
 time; the emitted `task.toml` is not edited. And allowlist mode makes
 Harbor build an egress-control sidecar container that pulls a Docker Hub image, so
 a podman host that enforces short-name resolution needs
-`unqualified-search-registries = ["docker.io"]` in its `registries.conf`.
+`unqualified-search-registries = ["docker.io"]` in its `registries.conf`, or the
+image pulled by its full name first. Harbor then calls `podman compose ... exec
+--no-TTY`, which podman-compose 1.5 rejects (it accepts only `-T`); a wrapper named
+by `PODMAN_COMPOSE_PROVIDER` that rewrites the flag works around it. Both are
+Harbor and podman issues, and neither touches a package without a judge.
+
+Each judge assertion costs one model call every time its package is graded: a
+suite run makes (judge assertions) × (trials) calls, and `smoke` makes (judge
+assertions) × (trials) × (roster agents).
 
 ### `rubrica smoke`
 

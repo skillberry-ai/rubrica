@@ -104,6 +104,16 @@ judgment,
 under one of the `decline_reason` codes. An exclusion is arithmetic; a decline
 is the thing gate 0 exists to review.
 
+## criterion
+
+The plain-language statement an **llm_judge** assertion carries in its `value`:
+what a correct answer must state, with the facts and values it checks, and the
+traps it must not fall for. A judge sees only the question, the assertion's
+`target`, the criterion and the agent's final answer, so the criterion states
+its facts rather than pointing at the seed. `rb-instantiate` writes it and
+`rb-challenge` checks it four ways (**judge_checks**)
+(`src/rubrica/skills/rb-instantiate/SKILL.md`, Method step 5).
+
 ## deficiency
 
 Something the admitted set does not cover that the objective needs, recorded by
@@ -321,6 +331,34 @@ it. `emit` refuses, with exit 2, a run in which an active scenario names an
 artifact-bound capability, since the artifact emitter is not built yet.
 `RunPaths.scenario_ids_with_instances` is how the rest of the run asks which
 scenarios got that far.
+
+## judge_checks
+
+The verdict field in which `rb-challenge` records its four checks on each
+**llm_judge** criterion: `decidable`, `reference_satisfies`,
+`blind_answer_satisfies` and `trap_fails`, with a `note`, one entry per judge
+keyed by `assertion_index` (`src/rubrica/schema/verdict-0.1.json`). Any `false`
+makes the verdict `re-seed`, and the schema rejects `accept` beside one.
+`check-refs` requires exactly one entry per judge on an `accept` verdict.
+
+## judging
+
+A run's opt-in to **llm_judge** assertions: `{"llm_judge": true}`, written into
+`manifest.json` by `rubrica intake --llm-judge`, copied by `reconcile-seal` into
+the world model and by `rb-instantiate` into each `expected.json`. Absent means
+off, the default: no judge is written, no grader calls a model, and both skills
+write and review tests as they did before the judge existed. `check-refs`
+reports copies that disagree, and any judge in a run with judging off.
+
+## llm_judge
+
+The one assertion kind graded by a model: its `value` is a **criterion**, and at
+verify time `verify.py` asks an LLM whether the agent's answer satisfies it
+(`src/rubrica/suite/verify.py`, `JUDGE_KINDS`). Written only in a run with
+**judging** on, for a fact a string match gets wrong: one with several natural
+wordings, or a trap a correct answer names to rule it out. A failed judge caps
+the reward at its trajectory part, and any failure of the judge call is a
+refusal, never a score.
 
 ## manifest
 
