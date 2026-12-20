@@ -227,6 +227,8 @@ verdicts**, before gate 3. On a run with no such scenario, neither step is shown
   verdicts**. A test has one re-dispatch, and a re-seed spends the same one. While
   it is unspent, calibrate's lines for the test are attached, word for word, to a
   new instantiate dispatch, and then challenge and calibrate run again. A test that
+  passes by the time calibrate runs has nothing to redo: nothing is dispatched for
+  it, its re-dispatch stays unspent, and the job's message names it. A test that
   fails after that, or whose re-dispatch a re-seed spent already, is ruled rejected
   through score, with `RUBRICA_REJECT`. Then both seals run, and calibrate and
   `check-refs` run once more.

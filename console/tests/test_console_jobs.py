@@ -2719,6 +2719,39 @@ def test_a_repair_with_no_line_from_calibrate_dispatches_nothing(
     assert console.ledger_view(name)["reseeded"] == []
 
 
+def test_an_instance_that_passes_by_the_time_calibrate_runs_is_dropped(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """The step listed scn-plan under recalibrate from a current, failing verdict, but
+    its files pass when calibrate runs (here the verdict was edited to fail). calibrate
+    then prints no line for it, and its verdict passes, so there is nothing to redo:
+    it is dropped, nothing is dispatched, and its one re-dispatch is unspent. Measured
+    before: the job halted on "calibrate printed no line for scn-plan", with no
+    next action."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+
+    def fail(verdict):
+        finding = {"file": "reference_b.json", "message": "reference_b scores 0.667, below 1.0"}
+        verdict.update(ok=False, findings=[finding])
+
+    doc = json.loads(run.calibration("scn-plan").read_text())
+    fail(doc)
+    run.calibration("scn-plan").write_text(json.dumps(doc), encoding="utf-8")
+    assert _calibration_followup(console, name)["recalibrate"] == ["scn-plan"], (
+        "fixture-cannot-reach: scn-plan must be listed under recalibrate"
+    )
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=60)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert "scn-plan" in job.message and "no re-dispatch was spent" in job.message
+    assert order == ["check-skills", "calibrate", "check-refs"]
+    assert _calls(fake) == []
+    assert console.ledger_view(name)["reseeded"] == []
+    assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
+
+
 # -- a re-dispatch of instantiate or challenge, once calibrate has run (B9a) ----------
 
 

@@ -411,6 +411,17 @@ def unwritten_calibrations(run: RunPaths) -> frozenset[str]:
     return frozenset(state.scenario_id for state in states if state.state in unwritten)
 
 
+def passing_calibrations(run: RunPaths) -> frozenset[str]:
+    """The active artifact instances whose calibration verdict is current and passing.
+
+    Read after calibrate has run, by the calibration follow-up: an instance it
+    listed under `recalibrate` that is one of these passes now, so it has
+    nothing to redo (B9a). Empty when the states cannot be read.
+    """
+    states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
+    return frozenset(s.scenario_id for s in states if s.state == refs.CALIBRATION_PASS)
+
+
 # -- recipes -----------------------------------------------------------------
 
 

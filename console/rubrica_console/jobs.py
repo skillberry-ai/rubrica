@@ -1744,7 +1744,9 @@ class Console:
         recorded in the ledger's `reseeded`, the set a re-seed spends too. Then
         challenge, and calibrate again, so that nothing reads a verdict older than
         the new files: dispatch-stage.sh refuses to reject an accepted instance whose
-        verdict is out of date.
+        verdict is out of date. An instance that passes by the time calibrate runs
+        has nothing to redo, so it is dropped (_calibration_findings): nothing is
+        dispatched for it, and its re-dispatch stays unspent.
 
         `reject` lists the instances whose re-dispatch was spent already, and an
         instance that fails again joins it. score rules each one rejected from
@@ -1756,7 +1758,15 @@ class Console:
         recalibrate = list(op.get("recalibrate") or [])
         if recalibrate:
             out = self._gate(job, ["calibrate", *rid], "calibrate", go_on=True)
-            lines = self._calibration_findings(job, out, run.root, recalibrate)
+            lines = self._calibration_findings(job, out, run, recalibrate)
+            passed = [sid for sid in recalibrate if sid not in lines]
+            if passed:
+                job.message = (
+                    f"calibrate now passes {', '.join(passed)}: nothing was re-dispatched "
+                    "for it, and no re-dispatch was spent"
+                )
+            recalibrate = [sid for sid in recalibrate if sid in lines]
+        if recalibrate:
             self._dispatch_members(job, run, "instantiate", recalibrate, opts, per_member=lines)
             with self._lock:
                 state = self._state(job.run)
@@ -1830,20 +1840,26 @@ class Console:
         return out
 
     def _calibration_findings(
-        self, job, out: str, root: Path, members: list[str]
+        self, job, out: str, run: RunPaths, members: list[str]
     ) -> dict[str, Path]:
         """calibrate's lines for each instance in `members`, each instance in its own file.
 
         A line belongs to the instance whose file it names (_finding_owners), so an
-        instance never receives a sibling's lines. An instance with no line would be
-        re-dispatched as if for the first time, so the job halts first, with nothing
-        dispatched and no re-dispatch spent.
+        instance never receives a sibling's lines. An instance with no line whose
+        verdict now passes (pipeline.passing_calibrations) has nothing to redo, so
+        it gets no file and the caller drops it. Halting on it left the step failing
+        with no next action. Any other instance with no line would be re-dispatched
+        as if for the first time, so the job halts first, with nothing dispatched
+        and no re-dispatch spent.
         """
         routed: dict[str, list[str]] = {}
         for line in out.splitlines():
-            for owner in _finding_owners(line, root, members):
+            for owner in _finding_owners(line, run.root, members):
                 routed.setdefault(owner, []).append(line)
         missing = [m for m in members if m not in routed]
+        if missing:
+            passing = pipeline.passing_calibrations(run)
+            missing = [m for m in missing if m not in passing]
         if missing:
             raise _Stop(
                 HALTED,
