@@ -1428,7 +1428,11 @@ ids stay in `reward-detail.json` because Harbor refuses a `reward.json` holding 
 non-numeric value.
 
 `reward-detail.json` records, for each `llm_judge` assertion, the judge's verdict,
-its reason and its raw reply. The judge is one call per assertion — at temperature 0
+its reason and its raw reply, plus what it takes to rebuild and trace the call: the
+`model` and `format` asked for, the `nonce` that fenced the answer (with the contract
+and the answer, it fixes the exact prompt), whether the request was `structured`, the
+redacted `url`, and the `provider_model` and `request_id` the provider reported, each
+`null` when the reply carries none. The judge is one call per assertion — at temperature 0
 on the openai format; the anthropic format sends no sampling parameters, because
 current Claude models reject them, and its reply is read from the first `text`
 block, past any thinking; both formats also carry the verdict's JSON schema as a

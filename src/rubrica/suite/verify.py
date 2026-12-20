@@ -1510,12 +1510,25 @@ def run_judges(contract, answer, environ, post=http_post):
                 f"{JUDGE_REASON_MIN_WORDS} words, or {JUDGE_REASON_MIN_CJK} CJK characters), "
                 f"so it is not evidence the criterion was applied: {text[:500]!r}"
             ]
+        # Enough to rebuild the exact call and to name the one that answered: the
+        # nonce fixes the prompt (judge_messages), `structured` the request shape,
+        # the redacted URL the endpoint; `provider_model` and `request_id` are what
+        # the provider says it ran, which can differ from the model asked for (a
+        # gateway alias) and is what its support needs. Neither is required of a
+        # reply, so either is None when absent.
+        provider_model = payload.get("model") if isinstance(payload, dict) else None
+        request_id = payload.get("id") if isinstance(payload, dict) else None
         judgements[aid] = {
             "satisfied": verdict[0],
             "reason": verdict[1],
             "model": cfg["model"],
             "format": cfg["format"],
             "raw": text,
+            "nonce": nonce,
+            "structured": cfg["structured"],
+            "url": redact_url(url),
+            "provider_model": provider_model if isinstance(provider_model, str) else None,
+            "request_id": request_id if isinstance(request_id, str) else None,
         }
         if recovered:
             # Visible in reward-detail.json: this verdict was read out of a reply

@@ -1086,7 +1086,7 @@ def test_a_contract_without_judges_makes_no_call(tmp_path, monkeypatch):
 
 def test_the_detail_records_model_reason_and_raw_reply(tmp_path, monkeypatch):
     raw = '```json\n{"satisfied": true, "reason": "The answer names 90420."}\n```'
-    post = FakePost(_anthropic(raw))
+    post = FakePost(dict(_anthropic(raw), model="claude-reported-model", id="msg_0123"))
     monkeypatch.setattr(verify, "http_post", post)
     monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "sk-test")
     monkeypatch.setenv("RUBRICA_JUDGE_MODEL", "judge-model-x")
@@ -1094,13 +1094,23 @@ def test_the_detail_records_model_reason_and_raw_reply(tmp_path, monkeypatch):
     assert main(argv) == 0
     assert (out / "reward.txt").read_text() == "1.0"
     detail = json.loads((out / "reward-detail.json").read_text())
-    assert detail["judgements"]["a1"] == {
+    judgement = detail["judgements"]["a1"]
+    nonce = judgement.pop("nonce")
+    assert re.fullmatch(r"[0-9a-f]{16}", nonce)
+    assert judgement == {
         "satisfied": True,
         "reason": "The answer names 90420.",
         "model": "judge-model-x",
         "format": "anthropic",
         "raw": raw,
+        "structured": True,
+        "url": JUDGE_DEFAULT_URL,
+        "provider_model": "claude-reported-model",
+        "request_id": "msg_0123",
     }
+    # The nonce recorded is the one the call fenced the answer with, so the exact
+    # prompt can be rebuilt from the contract, the answer and the detail.
+    assert f"<answer-{nonce}>" in post.calls[0]["body"]["messages"][0]["content"]
     assert "sk-test" not in (out / "reward-detail.json").read_text()
 
 
@@ -1353,3 +1363,16 @@ def test_a_judge_call_has_an_overall_deadline_not_only_a_socket_timeout(monkeypa
     with pytest.raises(TimeoutError):
         verify.http_post("https://judge.example/v1", {}, b"{}", 0.3)
     assert time.monotonic() - start < 2
+
+
+def test_a_reply_without_a_model_or_id_records_none_for_them():
+    judgements, _ = run_judges(_contract(), ANSWER, KEY_ENV, post=FakePost(SATISFIED))
+    assert judgements["a1"]["provider_model"] is None
+    assert judgements["a1"]["request_id"] is None
+    assert judgements["a1"]["structured"] is True
+
+
+def test_the_recorded_url_is_redacted():
+    env = dict(KEY_ENV, RUBRICA_JUDGE_URL="https://judge.example/v1/messages?key=sk-q")
+    judgements, _ = run_judges(_contract(), ANSWER, env, post=FakePost(SATISFIED))
+    assert judgements["a1"]["url"] == "https://judge.example/v1/messages"
