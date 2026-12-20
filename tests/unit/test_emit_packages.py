@@ -669,3 +669,28 @@ def test_emit_refuses_an_llm_judge_from_a_run_with_judging_off(tmp_path):
         (run.expected(SID), "/assertions/3/kind"),
     ]
     assert all("judging off" in f.message for f in findings)
+
+
+def test_the_suite_contract_schema_requires_a_question_beside_a_judge(tmp_path):
+    """verify.py refuses a judge contract with no `question`; the schema now says
+    the same, so `validate` catches it before a package ever runs."""
+    from rubrica.validate import validate_artifact
+
+    run = _run(tmp_path, expected=_judged_expected(), world=_judging_world())
+    emit_run(run)
+    path = run.task_dir(SID) / "tests" / "expected.json"
+    contract = json.loads(path.read_text())
+    del contract["question"]
+    path.write_text(json.dumps(contract))
+    findings = validate_artifact(path, "suite-expected")
+    assert findings and any("question" in f.message for f in findings)
+
+
+def test_a_suite_contract_without_a_judge_still_needs_no_question(tmp_path):
+    from rubrica.validate import validate_artifact
+
+    run = _run(tmp_path)
+    emit_run(run)
+    contract = run.task_dir(SID) / "tests" / "expected.json"
+    assert "question" not in json.loads(contract.read_text())
+    assert validate_artifact(contract, "suite-expected") == []

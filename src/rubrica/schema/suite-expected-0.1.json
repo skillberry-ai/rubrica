@@ -43,6 +43,25 @@
       }
     }
   },
+  "allOf": [
+    {
+      "$comment": "verify.py refuses a contract with an llm_judge and no question, since the judge is shown the question; this makes validate say the same before a package runs.",
+      "if": {
+        "required": ["assertions"],
+        "properties": {
+          "assertions": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": { "kind": { "const": "llm_judge" } }
+            }
+          }
+        }
+      },
+      "then": { "required": ["question"] }
+    }
+  ],
   "$defs": {
     "id": {
       "type": "string",

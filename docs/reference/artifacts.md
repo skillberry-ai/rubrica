@@ -1400,7 +1400,9 @@ the world model's `capability_id` — a transcript never shows a capability id).
 
 An `llm_judge` assertion requires `target`, and a contract carrying one must also
 carry a non-empty top-level `question` (optional otherwise): the verifier refuses a
-judge contract without it, since the judge would be grading an answer blind.
+judge contract without it, since the judge would be grading an answer blind, and the
+schema requires it too (an `if`/`then` on any `llm_judge` assertion), so `validate`
+reports it before a package runs.
 `emit` copies it from the scenario's `user_intent`, and only when a judge assertion
 exists, so a package without one is unchanged.
 
