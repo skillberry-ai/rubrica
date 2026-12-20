@@ -587,11 +587,26 @@ def _calibrate_argv(tmp_path, run, mode, old, new):
 
 
 @pytest.mark.parametrize("mode", ["task-dir", "run"])
-@pytest.mark.parametrize("module", ["yaml", "rubrica_no_such_module"])
-def test_a_lazy_yaml_import_names_the_packs_extra(tmp_path, capsys, monkeypatch, mode, module):
-    """Exit 2 naming the module, and the extra for yaml alone; no verdict, empty stdout."""
+@pytest.mark.parametrize(
+    ("line", "module"),
+    [
+        ("import yaml", "yaml"),
+        ("import rubrica_no_such_module", "rubrica_no_such_module"),
+        # A package the pack imports from: the statement names it and each parent.
+        ("from rubrica_no_such_pkg.sub import thing  # noqa: F401", "rubrica_no_such_pkg"),
+        # yaml is the packs extra however the pack imports it.
+        ("import importlib; importlib.import_module('ya' + 'ml')", "yaml"),
+    ],
+)
+def test_a_lazy_yaml_import_names_the_packs_extra(
+    tmp_path, capsys, monkeypatch, mode, line, module
+):
+    """Exit 2 naming the module, and the extra for yaml alone; no verdict, empty stdout.
+
+    Only for a module the pack itself imports, by an import statement in one of its
+    modules, or yaml: the test below gives the other side."""
     run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
-    argv, out = _calibrate_argv(tmp_path, run, mode, *_parse_body(f"import {module}"))
+    argv, out = _calibrate_argv(tmp_path, run, mode, *_parse_body(line))
     monkeypatch.setitem(sys.modules, "yaml", None)
     code = main(["calibrate", *argv])
     captured = capsys.readouterr()
@@ -612,12 +627,19 @@ def test_a_lazy_yaml_import_names_the_packs_extra(tmp_path, capsys, monkeypatch,
         ("raise ValueError('a pack bug')", "ValueError: a pack bug"),
         # ImportError but not ModuleNotFoundError: the module is there, a name in it is not.
         ("from os import rubrica_no_such_name  # noqa: F401", "ImportError: cannot import name"),
+        # A module no import statement of the pack names: here the task's data picks
+        # it, so a repair of the task can fix it. Measured before: exit 2, a PackError.
+        (
+            "import importlib; importlib.import_module('rubrica_fmt_' + str(len(seed)))",
+            "ModuleNotFoundError: No module named 'rubrica_fmt_",
+        ),
     ],
 )
 def test_another_raise_in_a_pack_function_is_still_a_finding(
     tmp_path, capsys, monkeypatch, mode, line, said
 ):
-    """The control: only a ModuleNotFoundError stops the run. Other raises keep their findings."""
+    """The control: only a ModuleNotFoundError of a module the pack imports stops the
+    run. Other raises keep their findings."""
     run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
     argv, out = _calibrate_argv(tmp_path, run, mode, *_parse_body(line))
     monkeypatch.setitem(sys.modules, "yaml", None)

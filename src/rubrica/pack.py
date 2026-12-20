@@ -35,6 +35,7 @@ hashes are the bytes it parsed or ran, so a verdict can record which pack ran.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import importlib.util
@@ -83,9 +84,9 @@ class PackError(UsageError):
     """A target pack that cannot be loaded or used. The message names the file at fault.
 
     calibrate raises it too, for a result of a kind that no correct pack
-    function returns for any task, and for a module a pack function cannot
-    import as it runs (docs/reference/artifacts.md, under "The target pack",
-    lists the kinds).
+    function returns for any task, and for a module the pack imports that a
+    pack function cannot import as it runs (docs/reference/artifacts.md, under
+    "The target pack", lists the kinds).
     """
 
 
@@ -115,6 +116,10 @@ class Pack:
     # each module it imported. The bytes hashed are the bytes that were parsed or
     # run, so the pack that ran is the pack these name.
     digests: dict[str, str]
+    # Every module an import statement in the pack's modules names, with each of
+    # its parent packages (_imported_names). calibrate's guard reads it to tell a
+    # library the pack needs from a module a task's data chose.
+    imports: frozenset[str] = frozenset()
 
 
 def read_pack_target(root: Path) -> dict:
@@ -145,11 +150,13 @@ def load_pack(root: Path) -> Pack:
     # target, since that is all a caller that imports nothing needs.
     present = _list_pack(root)
     found = {}
+    imports: set[str] = set()
     for name, functions in FUNCTIONS.items():
         if name in present:
             source = _read_regular(root / name)
             module = _import(root / name, source)
             digests[name] = _sha256(source)
+            imports |= _imported_names(source)
             found.update({fn: _function(module, root / name, fn) for fn in functions})
     return Pack(
         root=root,
@@ -161,7 +168,33 @@ def load_pack(root: Path) -> Pack:
         render_input=found.get("render_input"),
         single_valued_edges=frozenset(target.get("single_valued_edges", [])),
         digests=digests,
+        imports=frozenset(imports),
     )
+
+
+def _imported_names(source: bytes) -> set[str]:
+    """-> every module an import statement in `source` names, and each parent package.
+
+    `source` is a module's bytes, which _import has compiled already, so it
+    parses. `import a.b` gives a and a.b. `from a.b import c` gives a, a.b and
+    a.b.c, since c may be a submodule. A relative import gives none: a pack's
+    modules cannot import each other, nor a module beside them. A name passed to
+    importlib.import_module is not a statement's, and is not here: a task's data
+    can choose it.
+    """
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            dotted = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            dotted = [node.module]
+            dotted += [f"{node.module}.{alias.name}" for alias in node.names if alias.name != "*"]
+        else:
+            continue
+        for name in dotted:
+            parts = name.split(".")
+            names.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+    return names
 
 
 def _sha256(data: bytes) -> str:

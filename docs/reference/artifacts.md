@@ -1616,11 +1616,14 @@ pack errors:
   depth, such as a dict subclass whose `__deepcopy__` raises. It gives
   `<pack>/parse_output.py: parse() returned a value that could not be copied:
   TypeError: ...`.
-- A pack function that raises `ModuleNotFoundError`: a library the pack needs
-  is not installed where `calibrate` runs. A `parse` that runs `import yaml`
-  there gives `<pack>/parse_output.py: parse() raised ModuleNotFoundError: No
-  module named 'yaml'; install the packs extra: pip install 'rubrica[packs]'`.
-  The advice is for `yaml` alone, as at import.
+- A pack function that raises `ModuleNotFoundError` for a module the pack
+  itself imports: a library the pack needs is not installed where `calibrate`
+  runs. A `parse` that runs `import yaml` there gives
+  `<pack>/parse_output.py: parse() raised ModuleNotFoundError: No module named
+  'yaml'; install the packs extra: pip install 'rubrica[packs]'`. The advice is
+  for `yaml` alone, as at import. A module the pack itself imports is one that
+  an `import` or `from ... import` statement in one of its modules names, with
+  each parent package, or `yaml` however it is imported (`Pack.imports`).
 
 No task file is read into one of these values, so only the pack's code can
 make one, and no repair of a task file installs a library. Every other defect
@@ -1630,8 +1633,11 @@ is a finding:
   a value that a probe wrote, as one that writes a number field with `int()`
   did on a string. A raise is any exception, `SystemExit` and
   `asyncio.CancelledError` included, and an `ImportError` that is not a
-  `ModuleNotFoundError`, such as a name a module lacks. Only
-  `KeyboardInterrupt` is let through, so Ctrl-C still stops the run.
+  `ModuleNotFoundError`, such as a name a module lacks. So is a
+  `ModuleNotFoundError` for a module that no import statement of the pack
+  names, such as one `importlib.import_module` looks up by a name built from
+  the task: a repair of the task can fix it. Only `KeyboardInterrupt` is let
+  through, so Ctrl-C still stops the run.
 - A graph of the right type that the verifier refuses, an empty `{}`
   included. A correct `echo` that copies a `NaN` from `seed.json` into a field
   returns one.
@@ -1724,7 +1730,8 @@ that raises when it is imported or is nested too deeply to compile, or a module
 that lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
 import counts the same exceptions as a raise in a pack function: every one but
 `KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
-a pack function is a finding, unless it is a `ModuleNotFoundError`. A pack file that is not a regular file is
+a pack function is a finding, unless it is a `ModuleNotFoundError` for a module
+the pack itself imports. A pack file that is not a regular file is
 refused before it is read or imported, and it is never opened for a blocking
 read, so a FIFO that no process writes to cannot hang the command.
 `pack.read_pack_target` makes the same checks on the directory and on
