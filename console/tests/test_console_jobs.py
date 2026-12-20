@@ -2834,6 +2834,26 @@ def test_a_failing_instance_challenge_did_not_accept_does_not_fail_the_step(
     assert follow[key] == ["scn-plan"]
 
 
+def test_a_rejection_that_did_not_take_is_the_b9_followups_own_finding(
+    tmp_path, fake, monkeypatch, failing_reference
+):
+    """scn-plan fails calibrate, and challenge judged it reject, so B9's follow-up
+    rejects it through score. The fake's score rules nothing, so after the step
+    scn-plan is still active and failing. Its line is that step's own finding: left
+    alone, the step would read as done, and running it again would pay for score
+    again with nothing changed."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
+    _verdicts_to(run, {"scn-plan": "reject"})
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    assert order == ["check-skills", *_REJECTION, *_CALIBRATE, "check-refs"]
+    [score] = [c for c in _calls(fake) if c["stage"] == "score"]
+    assert score["reject"] == "scn-plan"
+    assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    assert str(run.reference_b("scn-plan")) in findings
+
+
 @pytest.mark.parametrize("stage", ["instantiate", "challenge"])
 @pytest.mark.parametrize("target", ["artifact-before-calibrate", "tool"])
 def test_with_no_calibration_the_step_runs_no_calibrate(
