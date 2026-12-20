@@ -317,7 +317,9 @@ malformed or out of date is a finding on the verdict, which
 [`rubrica calibrate --run`](#rubrica-calibrate) writes again. Any other verdict
 that does not parse is a finding on it too. calibrate writes it again only for an
 active artifact scenario that has an instance folder, and never for a stray one
-or a scenario no longer active. No verdict stops the other checks. A
+or a scenario no longer active. A verdict that does not parse stops no other
+check. A verdict or a `05-calibration/` that cannot be read (`chmod 000`) is
+exit 2, as for any file of the run that cannot be read. A
 current verdict that fails is one finding per recorded finding, on the instance
 file the gate blamed. A scenario rejected as `failed_calibration` without a failing verdict
 is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
