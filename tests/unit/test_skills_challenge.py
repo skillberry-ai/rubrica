@@ -963,3 +963,26 @@ def test_the_recast_covers_any_rule_quoted_refusal_or_ask_first_oracle():
         "the blind-answer recast is limited to confirm-before-write, not any rule-quoted "
         "refusal or ask-first oracle"
     )
+
+
+def test_step_4_judges_whether_a_judges_pointer_supports_its_criterion():
+    """rb-instantiate tells its author that rb-challenge judges whether a judge's
+    record supports the criterion; rb-challenge has to say it does, since no gate
+    compares the two. Measured: red with the paragraph deleted; green with "judge
+    what it shows" reworded to "decide what it shows"."""
+    owner = [p for p in _flat(SECTIONS[2]) if "seed_pointer`" in p and "`llm_judge`" in p]
+    assert owner, "Method never says rb-challenge reviews a judge's pointer"
+    p = owner[0]
+    assert re.search(r"never that the record supports", p) and "row 4" in p, p
+
+
+def test_step_4_never_asks_to_move_an_exclusions_pointer_to_a_real_record():
+    """Rounds 3 to 5 of the live exercise asked for an `answer_excludes` pointer to be
+    moved to a real record, which check-refs rejects. Measured: red with the
+    sentence deleted; green with "never ask for" reworded to "do not ask for"."""
+    assert any(
+        "`answer_excludes`" in p
+        and re.search(r"resolve to \*?nothing\*?", p)
+        and re.search(r"(never|do not) ask for an exclusion's pointer to be moved", p)
+        for p in _flat(SECTIONS[2])
+    ), "Method does not forbid asking to move an exclusion's pointer to a real record"

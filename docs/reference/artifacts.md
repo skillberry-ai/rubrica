@@ -1234,7 +1234,11 @@ scenario's — the reachability gate cannot resolve a pointer into a sibling's
 seed); `tool_called` and `tool_not_called` instead require a `capability_id`
 and forbid `grounded_in`. `llm_judge` is graded later by an LLM against the criterion
 in `value`: it requires `target` and `grounded_in.seed_pointer` and forbids
-`capability_id`.
+`capability_id`. A judge's pointer names the record its fact lives in. `check-refs`
+accepts it when it resolves in the seed, or points one past the last record of a
+list (a criterion about an absent record); for a value a record lacks it points at
+the record itself, never at a field the record does not carry. Whether that record
+supports the criterion is `rb-challenge`'s judgment: no gate compares the two.
 
 `judging` is optional: the world model's `judging` block, copied verbatim, and absent
 when the world model has none. It is how `rb-challenge`, which reads neither the world

@@ -350,6 +350,19 @@ worth nothing at all unless steps 1 to 3 finished first.
    and against the calls you actually needed. Append what you find to your
    pre-registered notes; revise nothing you wrote before this line.
 
+   **Follow each data pointer, and judge what it shows.** A data kind's and an
+   `llm_judge`'s `grounded_in.seed_pointer` is the record a reviewer follows to
+   check the assertion, and `check-refs` only checks that it resolves, never
+   that the record supports the assertion -- that is yours. For an `llm_judge`,
+   the record at the pointer (or, for an absence, the collection one past its
+   last record, or the record that lacks the value) must be the one the
+   criterion's fact lives in; one that supports nothing in the criterion is
+   row 4, naming the assertion and the record that would. An `answer_excludes`
+   is the other way round: its pointer must resolve to *nothing*, since it
+   points at what the seed lacks, and `check-refs` rejects one that resolves.
+   So never ask for an exclusion's pointer to be moved to a real record; if
+   the exclusion is wrong, name the check that should replace it.
+
    **A stated derivation is checked, not rejected.** Where an assertion's
    `rationale` (the field in `expected.json`, not `rationale.md`) states how a
    rule-made number was derived -- the rule as the author read it, the seed
