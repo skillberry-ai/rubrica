@@ -861,8 +861,11 @@ Then read each verdict and act:
   prescribes `re-seed` for except a second answer produces no alternative answer
   at all: a call the adversary needed that the scenario never declared, an
   oracle it believes is wrong, its own self-reported anchoring, an `llm_judge`
-  criterion that failed one of its `judge_checks`, and a rule-made number with
-  no stated derivation. In those, `alternative_answers`
+  criterion that failed one of its `judge_checks`, a rule-made number with no
+  stated derivation, and -- with judging on -- a fact checked by the wrong kind
+  of assertion, by no assertion, or together with another asked fact in one
+  judge, or a check on an id the user supplied (its row 8), or, with judging
+  off, any `llm_judge` at all. In those, `alternative_answers`
   arrives empty and the `notes` are the entire reason for the re-seed, so
   appending only the alternatives hands the stage a repair dispatch with nothing
   in it. `rb-instantiate` is written to act on either shape and says what it owes

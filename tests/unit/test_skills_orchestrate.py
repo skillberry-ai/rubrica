@@ -738,3 +738,20 @@ def test_the_re_seed_branch_names_every_cause_that_carries_no_alternative():
         "the re-seed branch never names a failed judge check and a missing derivation as "
         "causes whose verdict carries no alternative answer"
     )
+
+
+def test_the_re_seed_branch_names_row_8s_causes():
+    """rb-challenge's row 8 re-seeds a fact checked by the wrong kind, by no assertion
+    or in a two-fact judge, and a check on a user-supplied id; with judging off, an
+    llm_judge at all. None carries an alternative answer, so the branch must name
+    them. Measured: red with the row-8 clause deleted; green with "by no
+    assertion" reworded to "by none at all" and "the wrong kind" kept."""
+    owning = [
+        " ".join(block.split())
+        for block in method_body().split("\n\n")
+        if "`re-seed`" in block and "`alternative_answers`" in block and "`notes`" in block
+    ]
+    assert any(
+        "row 8" in b and "wrong kind" in b and "user supplied" in b and "judging off" in b
+        for b in owning
+    ), "the re-seed branch never names row 8's causes"
