@@ -35,4 +35,7 @@ skip = ./.git,./docs/superpowers,docs/superpowers,./docs/assets,docs/assets,./do
 # neeeds: quoted on purpose in docs/design/limitations.md as the misspelt
 #   edge kind the artifact verifier accepted (`neeeds` for `needs`). The
 #   example is the point of that entry, so it stays as written.
-ignore-words-list = unparseable,pre-emptive,pre-emptively,re-uses,sting,neeeds
+# gost: the name of the egress-proxy image Harbor pulls (docker.io/gogost/gost),
+#   quoted in docs/getting-started.md's podman workaround, not a misspelling of
+#   "ghost".
+ignore-words-list = unparseable,pre-emptive,pre-emptively,re-uses,sting,neeeds,gost
