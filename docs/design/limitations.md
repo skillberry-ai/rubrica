@@ -4442,9 +4442,13 @@ transcript, which the rest of the suite is built to be.
 satisfies the criterion". The answer is fenced in the judge prompt, in tags carrying
 a fresh random nonce per call so the answer cannot close its own fence, and the
 judge is told to treat it as data, which lowers the rate and does not make the
-judge immune. A verdict-shaped object the agent wrote into its answer is never
-counted as the judge's, however the judge echoes it; a judge that is talked into
-writing its own `satisfied: true` is the part that remains. The rest of the assertions in a task are deterministic and are not exposed.
+judge immune. A verdict whose reason occurs verbatim in the agent's answer is
+refused, on every path the reply can be parsed by (whole reply, fenced, prose,
+recovered) and whatever whitespace the judge re-serialised it with. Until review
+found it, that check ran only on the prose search, so a reply that *was* the
+planted object -- every reply's shape under structured output -- counted. What
+remains is a judge talked into writing its own `satisfied: true` with a reason of
+its own, and a planted verdict the judge paraphrased rather than copied. The rest of the assertions in a task are deterministic and are not exposed.
 
 **Why it matters.** A judge reward can differ between reruns, and a reward can be
 inflated by an answer written to the judge rather than to the question. Smoke's

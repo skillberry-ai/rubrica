@@ -1299,6 +1299,30 @@ def http_post(url, headers, body, timeout):
     return json.loads(raw.decode("utf-8"))
 
 
+def _normalised(text):
+    return " ".join(text.split())
+
+
+def _planted(reason, answer):
+    """Whether a verdict's reason occurs verbatim in the answer, whitespace aside.
+
+    The guard runs after every parse path -- strict whole reply, fenced, prose,
+    recovered -- because a planted verdict reaches each of them differently. The
+    prose search skipped an object found verbatim in the answer, but a reply that
+    *is* that object took the strict path and was never checked; under structured
+    output, the default, every reply takes the strict path. Comparing the parsed
+    reason rather than the raw object also catches a copy the judge re-serialised
+    (compact JSON, other indentation, a reason re-wrapped across lines).
+
+    A reason that *quotes* the answer is untouched: the test is the reason inside
+    the answer, never the answer inside the reason. A refusal, not a failed
+    assertion, because whether the judge or the answer wrote the verdict is
+    exactly what cannot be told.
+    """
+    needle = _normalised(reason)
+    return bool(answer) and bool(needle) and needle in _normalised(answer)
+
+
 def _call_failure(exc):
     """-> a fixed description of a failed judge call, never the exception's own text.
 
@@ -1393,6 +1417,12 @@ def run_judges(contract, answer, environ, post=http_post):
             return judgements, [
                 f"llm_judge {aid!r}: the judge reply is not a verdict of the form "
                 f'{{"satisfied": <true|false>, "reason": "<string>"}}: {text[:500]!r}'
+            ]
+        if _planted(verdict[1], answer):
+            return judgements, [
+                f"llm_judge {aid!r}: the judge's reason occurs verbatim in the agent's answer, "
+                "so the verdict may be one the answer planted, not the judge's own: "
+                f"{text[:500]!r}"
             ]
         if len(verdict[1].split()) < JUDGE_REASON_MIN_WORDS:
             return judgements, [
