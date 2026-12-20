@@ -734,8 +734,41 @@ def test_a_judge_grounded_one_past_a_collection_is_clean(tmp_path):
     assert _judge_findings(tmp_path, f"/collections/jobs/{end}") == []
 
 
-def test_a_judge_grounded_at_a_missing_field_of_a_record_is_clean(tmp_path):
-    assert _judge_findings(tmp_path, "/collections/jobs/0/nofield") == []
+def test_a_judge_grounded_at_a_field_no_record_declares_is_reported(tmp_path):
+    """Seed conformance already puts every declared field in every record, so a
+    field a record lacks can only be a name the world model does not declare -- a
+    typo like `stauts` for `status`. The same pointer on a value_equals is
+    reported; an absent value is anchored at the record itself."""
+    for pointer in ("/collections/jobs/0/nofield", "/collections/jobs/0/stauts"):
+        findings = _judge_findings(tmp_path, pointer)
+        assert [f.pointer for f in findings] == ["/assertions/0/grounded_in/seed_pointer"]
+
+
+@pytest.mark.parametrize(
+    "grounded_in",
+    ["<absent>", None, "a string", {}, {"seed_pointer": 7}, {"seed_pointer": "collections/jobs/0"}],
+    ids=["absent", "null", "string", "empty", "int-pointer", "no-leading-slash"],
+)
+def test_a_malformed_judge_grounding_is_a_finding_on_expected_not_a_crash(tmp_path, grounded_in):
+    judge = judge_at("/collections/jobs/0")
+    if grounded_in == "<absent>":
+        del judge["grounded_in"]
+    else:
+        judge["grounded_in"] = grounded_in
+    run = _judged(tmp_path, expected=minimal_expected(assertions=[judge, TOOL_CALLED]))
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/assertions/0/grounded_in/seed_pointer")
+    ]
+
+
+def test_a_malformed_judge_grounding_in_a_judging_off_run_gets_both_findings(tmp_path):
+    """The crash hid every other finding, including the judging-off one."""
+    judge = judge_at("/collections/jobs/0")
+    del judge["grounded_in"]
+    run = _run(tmp_path, expected=minimal_expected(assertions=[judge, TOOL_CALLED]))
+    pointers = sorted(f.pointer for f in check_instances(run))
+    assert pointers == ["/assertions/0/grounded_in/seed_pointer", "/assertions/0/kind"]
 
 
 @pytest.mark.parametrize(
@@ -750,9 +783,7 @@ def test_a_judge_grounded_at_a_missing_field_of_a_record_is_clean(tmp_path):
 )
 def test_a_judge_grounded_nowhere_in_the_seed_is_reported(tmp_path, pointer):
     findings = _judge_findings(tmp_path, pointer)
-    assert any(
-        "not an absence inside an existing collection or record" in f.message for f in findings
-    )
+    assert any("not an absence inside an existing collection" in f.message for f in findings)
     assert any(f.pointer == "/assertions/0/grounded_in/seed_pointer" for f in findings)
 
 
@@ -1001,3 +1032,52 @@ def test_an_instance_whose_judging_copy_differs_from_the_world_model_is_reported
     findings = check_instances(run)
     assert [(f.artifact, f.pointer) for f in findings] == [(run.expected("scn-001"), "/judging")]
     assert "copy the world model's block verbatim" in findings[0].message
+
+
+# -- judge_checks on verdicts no stage rewrites at that point -------------------------
+
+
+@pytest.mark.parametrize("verdict_kind", ["re-seed", "reject"])
+def test_a_non_accept_verdict_is_not_held_to_the_current_oracle(tmp_path, verdict_kind):
+    """A re-seed verdict stays in 05-verdicts/ while rb-instantiate rebuilds the
+    oracle, and check-refs runs before rb-challenge can write a new one. A split,
+    added or dropped judge then disagrees with the old entries, and a gate failure
+    there sent the repair to rb-instantiate, which cannot write verdicts, halting
+    the orchestrator. A step-3 reject never opens the oracle, so it has none."""
+    verdict = minimal_verdict(verdict=verdict_kind, notes="n")
+    verdict["judge_checks"] = [_check(0)]  # index 0 is now the tool_called
+    run = _judged(
+        tmp_path, expected=minimal_expected(assertions=[TOOL_CALLED, JUDGE]), verdict=verdict
+    )
+    assert [f for f in check_verdicts(run) if "judge_checks" in f.pointer] == []
+
+
+def test_a_non_accept_verdict_still_has_its_present_entries_shape_checked(tmp_path):
+    verdict = minimal_verdict(verdict="re-seed", notes="n")
+    verdict["judge_checks"] = ["not an object", _check(True)]
+    run = _judged(
+        tmp_path, expected=minimal_expected(assertions=[TOOL_CALLED, JUDGE]), verdict=verdict
+    )
+    pointers = [f.pointer for f in check_verdicts(run)]
+    assert "/judge_checks/0" in pointers and "/judge_checks/1/assertion_index" in pointers
+
+
+# -- the judge-only floor is a positive deterministic check -------------------------------
+
+ANSWER_EXCLUDES = {
+    "kind": "answer_excludes",
+    "value": "90421",
+    "rationale": "the near-miss job",
+    "grounded_in": {"seed_pointer": "/collections/jobs/9/job_id"},
+}
+TOOL_NOT_CALLED = {**TOOL_CALLED, "kind": "tool_not_called"}
+
+
+@pytest.mark.parametrize(
+    "other", [ANSWER_EXCLUDES, TOOL_NOT_CALLED], ids=["excludes", "not-called"]
+)
+def test_a_judge_beside_only_a_negative_check_is_still_judge_only(tmp_path, other):
+    """answer_excludes and tool_not_called can only fail an answer, never confirm
+    one, so beside them the judge still decides alone."""
+    run = _judged(tmp_path, expected=minimal_expected(assertions=[JUDGE, other]))
+    assert any(f.pointer == "/assertions" and "positive" in f.message for f in check_instances(run))

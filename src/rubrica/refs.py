@@ -6263,21 +6263,21 @@ def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
 
 
 def _judge_pointer_is_anchored(seed: dict, seed_pointer: str) -> bool:
-    """Does an llm_judge's seed_pointer name something in this seed? Three cases pass.
+    """Does an llm_judge's seed_pointer name something in this seed? Two cases pass.
 
     1. It resolves: a record, a field, a whole collection -- a positive fact.
     2. Its parent is a list and it is exactly one past the end
        (`/collections/jobs/2` over two jobs): "the record that is not there",
        which is how a criterion about an absence names the collection it is
        about. Any further index is a typo, not an absence.
-    3. Its parent is an object at depth >= 3 -- a record inside
-       `/collections/<c>/<i>` -- and the last segment is a non-empty key that
-       record lacks: "the field this record does not have". The floor is what
-       keeps `/collections/<missing>` (depth 2, a collection the seed does not
-       declare) and `/<typo>` (depth 1) out, since both parents are objects too.
-       The empty key is refused because `/collections/jobs/0/` is a trailing-slash
-       typo for the record itself, and accepting it would anchor a criterion at a
-       field name no seed can carry.
+
+    A third case once passed: a key a record lacks ("the field this record does
+    not have"). It was dropped because seed conformance already requires every
+    declared field in every record, so in a clean run that case could only accept
+    a name the world model does not declare -- `/collections/jobs/0/stauts` for
+    `status` was clean for a judge while the same pointer on a value_equals was
+    reported. A value a record lacks is anchored just as well at the record
+    itself, which is case 1.
 
     Everything else names nothing in this seed, so check_instances reports it.
     """
@@ -6285,11 +6285,7 @@ def _judge_pointer_is_anchored(seed: dict, seed_pointer: str) -> bool:
         return True
     parent_pointer, _, last = seed_pointer.rpartition("/")
     parent = resolve_pointer(seed, parent_pointer)
-    if isinstance(parent, list):
-        return last == str(len(parent))
-    if isinstance(parent, dict):
-        return last != "" and len(parent_pointer.split("/")) - 1 >= 3
-    return False
+    return isinstance(parent, list) and last == str(len(parent))
 
 
 def _check_reachability(
@@ -6336,23 +6332,14 @@ def _check_reachability(
                     "capability_refs; coverage would credit cells this test does not exercise",
                 )
             continue
-        if kind in JUDGE_KINDS:
-            # A criterion is not a seed value, so no substring rule applies. It must
-            # still be anchored: at a record (a positive fact), one past the last
-            # record of a list, or at a missing field of an existing record. A
-            # missing collection, a far-past-the-end index and a root-level typo
-            # name nothing in this seed. Layer 2 checks references only.
-            seed_pointer = assertion["grounded_in"]["seed_pointer"]
-            if not _judge_pointer_is_anchored(seed, seed_pointer):
-                report(
-                    f"{pointer}/grounded_in/seed_pointer",
-                    f"{seed_pointer} does not resolve in this scenario's seed and is not an "
-                    "absence inside an existing collection or record (one past the last "
-                    "record, or a missing field of a record)",
-                )
+        if kind not in DATA_KINDS and kind not in JUDGE_KINDS:
             continue
-        if kind not in DATA_KINDS:
-            continue
+        # The same guard for a judge as for a data kind. A judge's grounded_in used
+        # to be subscripted directly, so a missing or malformed one raised
+        # (KeyError, TypeError, AttributeError, or ValueError from resolve_pointer)
+        # and the CLI printed one `[internal]` line naming the run folder -- not
+        # expected.json -- that hid every other finding, the judging-off one this
+        # same assertion should get included.
         grounded_in = assertion.get("grounded_in")
         seed_pointer = grounded_in.get("seed_pointer") if isinstance(grounded_in, dict) else None
         if not isinstance(seed_pointer, str):
@@ -6370,6 +6357,20 @@ def _check_reachability(
                 f"seed_pointer {seed_pointer!r} is not a JSON pointer (no leading '/'), so it "
                 "cannot be resolved in this scenario's seed",
             )
+            continue
+        if kind in JUDGE_KINDS:
+            # A criterion is not a seed value, so no substring rule applies. It must
+            # still be anchored: at a record (a positive fact), or one past the last
+            # record of a list (an absence). A missing collection, a far-past-the-end
+            # index and a root-level typo name nothing in this seed. Layer 2 checks
+            # references only.
+            if not _judge_pointer_is_anchored(seed, seed_pointer):
+                report(
+                    f"{pointer}/grounded_in/seed_pointer",
+                    f"{seed_pointer} does not resolve in this scenario's seed and is not an "
+                    "absence inside an existing collection (one past the last record); for "
+                    "a value a record lacks, point at the record itself",
+                )
             continue
         resolved = resolve_pointer(seed, seed_pointer)
         if kind == "answer_excludes":
@@ -6729,6 +6730,10 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
             )
 
 
+# The assertion kinds that can confirm an answer, not only fail it.
+POSITIVE_DETERMINISTIC_KINDS = ("tool_called", "value_equals", "answer_contains")
+
+
 def _check_not_judge_only(report, expected: dict) -> None:
     """rb-instantiate's Invariant 9, the part a gate can decide: not every assertion is a judge.
 
@@ -6745,13 +6750,20 @@ def _check_not_judge_only(report, expected: dict) -> None:
     assertions = expected.get("assertions")
     if not isinstance(assertions, list) or not assertions:
         return
-    if all(isinstance(a, dict) and a.get("kind") in JUDGE_KINDS for a in assertions):
+    # Only a check that can *confirm* an answer is a floor: answer_excludes and
+    # tool_not_called can fail one but never pass it on their own merit, so beside
+    # them the judge still decides alone. [llm_judge, answer_excludes] used to pass.
+    has_judge = any(isinstance(a, dict) and a.get("kind") in JUDGE_KINDS for a in assertions)
+    if has_judge and not any(
+        isinstance(a, dict) and a.get("kind") in POSITIVE_DETERMINISTIC_KINDS for a in assertions
+    ):
         report(
             "/assertions",
-            "every assertion is llm_judge, so a model call alone grades the answer; "
-            "rb-instantiate Invariant 9 requires at least one deterministic assertion "
+            "no positive deterministic assertion stands beside the llm_judge, so a model "
+            "call alone grades the answer; rb-instantiate Invariant 9 requires at least one "
             "(the tool_called that reaches the answer, or a value_equals or answer_contains "
-            "on an exact value)",
+            "on an exact value) -- answer_excludes and tool_not_called can only fail an "
+            "answer, never confirm one",
         )
 
 
@@ -6780,8 +6792,17 @@ def _check_judge_checks(report, expected: dict, verdict: dict) -> None:
     ]
     checks = verdict.get("judge_checks")
     checks = checks if isinstance(checks, list) else []
+    # Only an accept is held to the oracle on disk. A re-seed verdict stays in
+    # 05-verdicts/ while rb-instantiate rebuilds the oracle, and check-refs runs
+    # before rb-challenge can write a new verdict: a split, added or dropped judge
+    # then disagrees with the old entries, and a finding there sent the repair to
+    # rb-instantiate, which cannot write verdicts, so the orchestrator halted
+    # before the re-challenge that would fix it. A step-3 reject never opens the
+    # oracle, so it records none. Both still have the entries they carry
+    # shape-checked, since that is the verdict's own defect either way.
+    current = verdict.get("verdict") == "accept"
     if not judge_indices:
-        if checks:
+        if checks and current:
             report(
                 "/judge_checks",
                 "the verdict records judge_checks but expected.json carries no llm_judge "
@@ -6807,6 +6828,8 @@ def _check_judge_checks(report, expected: dict, verdict: dict) -> None:
             )
             continue
         seen[index] = j
+        if not current:
+            continue
         if not 0 <= index < len(assertions):
             report(
                 pointer,
@@ -6817,7 +6840,7 @@ def _check_judge_checks(report, expected: dict, verdict: dict) -> None:
             report(
                 pointer, f"assertion_index {index} names a {kind} assertion, not an llm_judge one"
             )
-    for i in judge_indices:
+    for i in judge_indices if current else ():
         if i not in seen:
             report(
                 "/judge_checks",

@@ -643,10 +643,10 @@ artifacts that validate and mean nothing.
 
    Its `seed_pointer` is the record the criterion's fact lives in, and
    `check-refs` accepts it if it resolves in your seed, or points one past the
-   last record of a list, or names a field an existing record does not carry
-   (`/collections/responses/1/location`) -- the last two for a criterion about
-   an absence, which still never licenses leaving a declared field out
-   (Invariant 2).
+   last record of a list -- the latter for a criterion about an absent record.
+   For a value a record lacks, point at the record itself
+   (`/collections/responses/1`), never at a field name it does not carry, which
+   still never licenses leaving a declared field out (Invariant 2).
    Nothing compares the criterion with the value at the pointer: whether that
    record supports the criterion is `rb-challenge`'s judgment, so choose the
    pointer a reviewer would follow to check it.

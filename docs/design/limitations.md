@@ -4515,11 +4515,13 @@ deterministic check of the same fact sits beside it to disagree, and since a fai
 judge caps the reward, one wrong verdict moves the whole test, not one item: a
 correct answer the judge wrongly fails scores no more than its trajectory part, and
 a wrong one it wrongly passes escapes the cap. What bounds this is the floor: every
-instance keeps at least one deterministic assertion (the tool call, or an exact
-value an answer writes verbatim), which `check-refs` enforces by refusing an
-instance whose assertions are all `llm_judge`. Whether that floor is a *meaningful*
-one, a `tool_called` that a do-nothing agent cannot satisfy rather than an exclusion
-a refusal collects for free, is prose for `rb-challenge` and gate 3.
+instance keeps at least one *positive* deterministic assertion (the tool call, or an
+exact value an answer writes verbatim), which `check-refs` enforces by refusing an
+instance with a judge and no `tool_called`, `value_equals` or `answer_contains`: an
+`answer_excludes` or a `tool_not_called` can only fail an answer, never confirm one,
+so beside one of them the judge still decides alone. Whether the floor is a
+*meaningful* one, a `tool_called` that a do-nothing agent cannot satisfy, is prose for
+`rb-challenge` and gate 3.
 
 **Why it is parked.** Ruled *accepted by design* in the change that made the check
 per fact: a fragile text check kept beside the judge scored correct answers wrong
