@@ -4,7 +4,8 @@
 runs over the same instances and the same pack write the same verdicts, byte
 for byte, so a verdict that changes points to a changed input.
 
-For each active scenario whose capabilities are artifact-bound, in the order of
+For each active scenario whose capabilities are artifact-bound and that has an
+instance folder (refs.active_artifact_instances), in the order of
 02-scenarios.json, it reads the scenario's instance (04-instances/<id>/) with
 calibrate.read_task, runs calibrate.calibrate() with the run's pack copy
 (00-pack/) and the scenario's outcome class, and writes the verdict to
@@ -57,7 +58,7 @@ def calibrate_run(run: RunPaths) -> list[Finding]:
 
     -> every finding: each instance file read_task refused, and each finding of
     the gate, against 04-instances/<id>/<file>. [] on a run with no active
-    artifact scenario, which writes nothing and creates no 05-calibration/.
+    artifact instance, which writes nothing and creates no 05-calibration/.
 
     Raises UsageError (exit 2) for a world model or a scenario list that cannot
     be read or has the wrong shape, a scenario id that is not a safe path
@@ -69,22 +70,26 @@ def calibrate_run(run: RunPaths) -> list[Finding]:
     listed = _object_or_refuse(run.scenarios, _read(run.scenarios), ("scenarios",))
     scenarios = _rows_with_string_id(run.scenarios, "scenarios", listed["scenarios"])
     refs.refuse_an_unusable_pack(run, world, writer="calibrate")
-    selected = [
-        scenario
-        for scenario in scenarios
-        if scenario.get("status") == "active"
-        and refs.scenario_binding_kind(world, scenario) == ARTIFACT
-    ]
-    if not selected:
-        return []
-    for scenario in selected:
+    for scenario in scenarios:
         # Before any path is joined. RunPaths would raise UnsafeSegment, which the
         # CLI's catch-all reports as an [internal] finding against the run.
-        if not is_safe_segment(scenario["id"]):
+        if (
+            scenario.get("status") == "active"
+            and refs.scenario_binding_kind(world, scenario) == ARTIFACT
+            and not is_safe_segment(scenario["id"])
+        ):
             raise UsageError(
                 f"{run.scenarios} has the scenario id {scenario['id']!r}, which is not a "
                 "safe path segment, so calibrate reads no instance for it"
             )
+    # The set `validate --stage calibrate` and check-refs ask a verdict for, so the
+    # three agree on what is owed. An active artifact scenario with no instance
+    # folder (one instantiate refused, say) is not read: check-refs names the
+    # missing instance (check_instances). Measured before: four `missing artifact`
+    # findings for it, exit 1, while validate and check-refs said nothing was owed.
+    selected = [scenario for _, scenario in refs.active_artifact_instances(run, world, listed)]
+    if not selected:
+        return []
     # Loaded once, for every instance. Under a usable pack, the files load_pack
     # reads are the files the manifest's pack.files records (refs.pack_state), so
     # its digests name each of them.

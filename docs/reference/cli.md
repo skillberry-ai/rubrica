@@ -419,21 +419,24 @@ first calls it, and no verdict is written.
 **The run mode: `--run RUN`.** It reads the run's world model and scenario
 list. When a capability is artifact-bound, it checks that the run's pack copy,
 `00-pack/`, is usable: still what the manifest records. Then,
-for each active scenario whose capabilities are artifact-bound, in the order of
-`02-scenarios.json`, it runs the gate on the scenario's instance,
-`04-instances/<scenario-id>/`, with the pack copy. The outcome class comes from
+for each active scenario whose capabilities are artifact-bound and that has an
+instance folder, in the order of `02-scenarios.json`, it runs the gate on the
+scenario's instance, `04-instances/<scenario-id>/`, with the pack copy. Those are
+the instances `validate --stage calibrate` and `check-refs` ask a verdict for. An
+active artifact scenario with no instance folder is not read, and gets no
+finding here: `check-refs` names the missing instance. The outcome class comes from
 the cells the scenario names (see [`calibration`](artifacts.md#calibration)).
 It writes one verdict per instance to `05-calibration/<scenario-id>.json`. Each
 verdict records the sha256 of every file it was computed from, and the gate's
 findings. A rejected scenario is not calibrated. A run with no active artifact
-scenario writes nothing and creates no `05-calibration/`. This mode is the
+instance writes nothing and creates no `05-calibration/`. This mode is the
 `calibrate` stage, between `challenge` and gate 3: `rb-orchestrate` runs it on a
 run with an artifact scenario, and `validate --stage calibrate` checks the
 verdicts it writes.
 
 | Input | Exit |
 |---|---|
-| Every instance passes the gate, or the run has no active artifact scenario | 0. stdout is empty. |
+| Every instance passes the gate, or the run has no active artifact instance | 0. stdout is empty. |
 | Any finding from the gate | 1. stdout holds one finding per line, and nothing else. Each finding has the layer `calibrate` and names the instance file it blames, `04-instances/<scenario-id>/<file>`. The verdict is written, with the same findings in it. |
 | An instance file that is missing, does not parse as JSON, or is not an object, or a `seed.json` that fails the `seed` schema | 1, naming the file. That instance gets no verdict, and every other instance still gets its own. `rb-instantiate` writes these files, so a re-dispatch can repair them. |
 | `--run` that is blank, is not a directory, or is not a run | 2. |

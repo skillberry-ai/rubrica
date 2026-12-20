@@ -15,15 +15,18 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import shutil
 
 import pytest
 
 import rubrica.calibrate_stage
+from rubrica import refs
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.errors import UsageError
-from rubrica.validate import validate_artifact
+from rubrica.refs import check_instances
+from rubrica.validate import validate_artifact, validate_stage
 from tests.toy import build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
 
@@ -145,6 +148,30 @@ def test_a_seed_that_fails_its_schema_is_a_finding_and_gets_no_verdict(tmp_path)
     ]
     assert not run.calibration(PLAN).exists()
     assert run.calibration(QUIET).exists()
+
+
+@pytest.mark.parametrize("gone", [[PLAN], [PLAN, QUIET]], ids=["one", "every"])
+def test_an_active_artifact_scenario_with_no_instance_is_not_calibrated(tmp_path, gone):
+    """calibrate reads the instances refs.active_artifact_instances names: the ones
+    `validate --stage calibrate` and check-refs ask a verdict for. A scenario
+    instantiate wrote no folder for owes none, and check-refs reports the missing
+    instance itself (check_instances). Measured before: four `missing artifact`
+    findings, one per instance file, and exit 1."""
+    run = _run(tmp_path)
+    for sid in gone:
+        shutil.rmtree(run.instance_dir(sid))
+    world, listed = read_json(run.world_model), read_json(run.scenarios)
+    owed = [sid for sid, _ in refs.active_artifact_instances(run, world, listed)]
+    assert owed == [sid for sid in ARTIFACT_SIDS if sid not in gone]
+    assert calibrate_run(run) == []
+    if owed:
+        assert sorted(p.stem for p in run.calibration_dir.iterdir()) == sorted(owed)
+    else:
+        assert not run.calibration_dir.exists()
+    assert validate_stage(run, "calibrate") == []
+    assert any(
+        f.artifact == run.instances_dir and PLAN in f.message for f in check_instances(run)
+    ), "fixture-cannot-reach: check-refs must name the missing instance"
 
 
 def test_a_rejected_scenario_is_not_calibrated(tmp_path):

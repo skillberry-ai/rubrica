@@ -198,9 +198,10 @@ round is partitioned by `max_scenario_part_bytes`.
 
 `calibrate` is code, for `score-seal`'s reason: two runs over the same instances
 and the same pack write the same verdicts. It has work only on an artifact run.
-For each active scenario whose capabilities are artifact-bound, it runs the
-target pack's gate on the instance — its task, its seed and its two reference
-plans — and writes one verdict, `05-calibration/<sid>.json`, with the sha256 of
+For each active scenario whose capabilities are artifact-bound and that has an
+instance, it runs the target pack's gate on the instance — its task, its seed
+and its two reference plans — and writes one verdict,
+`05-calibration/<sid>.json`, with the sha256 of
 every file it read. On a run with no artifact scenario it writes nothing.
 
 `check-refs` holds each verdict current and passing. A verdict whose files have
