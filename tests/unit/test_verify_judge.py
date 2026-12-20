@@ -1006,7 +1006,7 @@ def test_a_second_judge_failing_refuses_the_package(tmp_path, monkeypatch):
     assert not (out / "reward.json").exists()
     error = json.loads((out / "reward-detail.json").read_text())["error"]
     assert "a2" in error
-    assert "connection reset" in error
+    assert "OSError" in error  # named by class: its own text is never copied
     assert len(post.calls) == 2
 
 
@@ -1189,12 +1189,23 @@ def test_a_failed_call_names_the_url_without_its_query_string():
     assert "https://judge.example/v1/messages failed" in problems[0]
 
 
-def test_a_url_with_credentials_is_redacted_too():
+def test_a_url_with_credentials_is_refused_before_any_call_and_not_echoed():
+    """Userinfo can be the key, and http.client quotes it on a missing port, so the
+    URL is refused outright rather than called and redacted afterwards."""
     env = dict(KEY_ENV, RUBRICA_JUDGE_URL="https://user:pw@judge.example/v1#frag")
-    _, problems = run_judges(_contract(), ANSWER, env, post=FakePost(OSError("reset")))
+    post = FakePost()
+    _, problems = run_judges(_contract(), ANSWER, env, post=post)
+    assert post.calls == []
+    assert "RUBRICA_JUDGE_URL" in problems[0] and "userinfo" in problems[0]
     assert "pw" not in problems[0]
     assert "frag" not in problems[0]
-    assert "https://judge.example/v1 failed" in problems[0]
+
+
+def test_a_failed_call_is_described_by_a_fixed_sentence_not_the_error_text():
+    """An exception's own text can quote a header or the URL, so it is never copied."""
+    _, problems = run_judges(_contract(), ANSWER, KEY_ENV, post=FakePost(OSError("q=SECRETTEXT")))
+    assert "SECRETTEXT" not in problems[0]
+    assert "OSError" in problems[0]
 
 
 def test_a_cfg_without_the_structured_key_fails_loudly_not_unstructured():

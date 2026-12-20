@@ -846,6 +846,16 @@ def judge_config(environ):
             "RUBRICA_JUDGE_API_KEY is unset or empty, and this contract carries an llm_judge "
             "assertion that cannot be graded without it"
         )
+    # A key read from a file or a Kubernetes secret often ends in a newline. Sent
+    # as a header it makes http.client raise "Invalid header value b'Bearer
+    # <key>\n'", and that text -- the key in full -- used to reach
+    # reward-detail.json and stderr through str(exc). Refused here instead, naming
+    # the variable and never the value, which is also the fix a human needs.
+    if _has_space_or_control(key):
+        return None, (
+            "RUBRICA_JUDGE_API_KEY contains whitespace or a control character (often a "
+            "trailing newline from a file or secret); strip it and run again"
+        )
     fmt = environ.get("RUBRICA_JUDGE_FORMAT") or "anthropic"
     if fmt not in JUDGE_FORMATS:
         return None, f"RUBRICA_JUDGE_FORMAT must be one of {list(JUDGE_FORMATS)}, got {fmt!r}"
@@ -855,10 +865,32 @@ def judge_config(environ):
     # reward-detail.json, so anything but http(s) is refused before any call.
     # This is also what bandit's B310 asks of an urlopen-style call.
     url = environ.get("RUBRICA_JUDGE_URL") or JUDGE_DEFAULT_URL
-    if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
+    # Two URL shapes made http.client quote the URL, key included, in its error
+    # text: whitespace or a control character ("URL can't contain control
+    # characters. '...?key=<key> x'") and userinfo with no port ("nonnumeric
+    # port: '<key>@host'"). Neither is a URL a judge endpoint needs -- the key
+    # belongs in RUBRICA_JUDGE_API_KEY -- so both are refused before any call,
+    # without echoing the URL.
+    if _has_space_or_control(url):
+        return None, (
+            "RUBRICA_JUDGE_URL contains whitespace or a control character; it is not "
+            "echoed here, since a URL can carry a key"
+        )
+    try:
+        parts = urllib.parse.urlsplit(url)
+        has_userinfo = "@" in parts.netloc
+    except ValueError:
+        return None, "RUBRICA_JUDGE_URL is not a parseable URL; it is not echoed here"
+    if has_userinfo:
+        return None, (
+            "RUBRICA_JUDGE_URL carries userinfo (user:password@host); put the key in "
+            "RUBRICA_JUDGE_API_KEY instead. The URL is not echoed here, since the userinfo "
+            "may be the key"
+        )
+    if parts.scheme.lower() not in ("http", "https"):
         return None, (
             f"RUBRICA_JUDGE_URL must be an http or https URL, got scheme "
-            f"{urllib.parse.urlsplit(url).scheme or '(none)'!r}"
+            f"{parts.scheme or '(none)'!r}"
         )
     structured = environ.get("RUBRICA_JUDGE_STRUCTURED") or "on"
     if structured not in JUDGE_STRUCTURED_VALUES:
@@ -873,6 +905,27 @@ def judge_config(environ):
         "model": environ.get("RUBRICA_JUDGE_MODEL") or JUDGE_DEFAULT_MODEL,
         "structured": structured == "on",
     }, None
+
+
+def _has_space_or_control(text):
+    """Whether `text` holds whitespace, or a C0/C1 control character or DEL."""
+    return any(ch.isspace() or ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in text)
+
+
+def scrub_secret(text, environ):
+    """-> `text` with every occurrence of the judge key replaced by `<redacted>`.
+
+    The last guard, applied to everything verify.py writes or prints: an error
+    raised deep in urllib or http.client can quote a header or a URL, and the
+    judge key in it, in ways no list of known messages can rule out. A key under
+    four characters is left alone, since replacing it would garble ordinary text
+    and such a key is no secret anyway.
+    """
+    key = (environ.get("RUBRICA_JUDGE_API_KEY") or "") if environ is not None else ""
+    for candidate in {key, key.strip()}:
+        if len(candidate) >= 4:
+            text = text.replace(candidate, "<redacted>")
+    return text
 
 
 def _answer_tags(nonce):
@@ -1210,6 +1263,15 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+class JudgeHTTPError(OSError):
+    """An HTTP error status from the judge endpoint, with a message http_post wrote.
+
+    Its text is safe to report as it stands -- a redacted URL, the status and the
+    provider's own error body -- which is what tells run_judges to keep it rather
+    than replace it with a fixed message.
+    """
+
+
 def http_post(url, headers, body, timeout):
     """POST `body` and -> the decoded JSON reply. Raises on HTTP, network or JSON errors.
 
@@ -1228,13 +1290,43 @@ def http_post(url, headers, body, timeout):
         if 300 <= exc.code < 400:
             # The Location is not echoed: it is the attacker's URL in the
             # hostile case, and a query string there is as sensitive as ours.
-            raise OSError(
+            raise JudgeHTTPError(
                 f"HTTP {exc.code} from {redact_url(url)}: the judge endpoint redirected, and "
                 "redirects are refused so the judge key is never sent to another URL"
             ) from exc
         detail = exc.read()[:500].decode("utf-8", errors="replace")
-        raise OSError(f"HTTP {exc.code} from {redact_url(url)}: {detail}") from exc
+        raise JudgeHTTPError(f"HTTP {exc.code} from {redact_url(url)}: {detail}") from exc
     return json.loads(raw.decode("utf-8"))
+
+
+def _call_failure(exc):
+    """-> a fixed description of a failed judge call, never the exception's own text.
+
+    str(exc) from urllib and http.client can quote a request header or the URL,
+    and either can hold the judge key (see judge_config). So only JudgeHTTPError,
+    whose message http_post built from a redacted URL, keeps its text; every
+    other exception is named by its class and a sentence fixed per class.
+    """
+    name = type(exc).__name__
+    if isinstance(exc, JudgeHTTPError):
+        return str(exc)
+    if isinstance(exc, TimeoutError):
+        return f"{name}: no reply within {JUDGE_TIMEOUT:g} seconds"
+    if isinstance(exc, urllib.error.URLError):
+        return f"{name}: could not reach the endpoint ({type(exc.reason).__name__})"
+    if isinstance(exc, ConnectionError):
+        return f"{name}: the connection failed"
+    if isinstance(exc, http.client.InvalidURL):
+        return f"{name}: RUBRICA_JUDGE_URL is not a valid URL for an HTTP request"
+    if isinstance(exc, http.client.HTTPException):
+        return f"{name}: the endpoint sent a malformed HTTP response"
+    if isinstance(exc, UnicodeDecodeError):
+        return f"{name}: the reply is not UTF-8"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"{name}: the reply is not JSON"
+    if isinstance(exc, ValueError):
+        return f"{name}: the request could not be sent (an invalid URL or header value)"
+    return f"{name}: the call failed"
 
 
 def run_judges(contract, answer, environ, post=http_post):
@@ -1279,7 +1371,7 @@ def run_judges(contract, answer, environ, post=http_post):
             # refuses on it with a traceback.
             return judgements, [
                 f"llm_judge {aid!r}: the judge call to {redact_url(url)} failed: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_call_failure(exc)}"
             ]
         if judge_was_cut_off(cfg["format"], payload):
             return judgements, [
@@ -1758,7 +1850,9 @@ def main(argv=None):
     try:
         return _score(args, out, removal_problems)
     except Exception as exc:
-        traceback.print_exc(file=sys.stderr)
+        # Scrubbed like every other output: a traceback quotes the exception's
+        # text, and that is where a key would surface (scrub_secret).
+        print(scrub_secret(traceback.format_exc(), os.environ), end="", file=sys.stderr)
         # A crash part-way through the scoring writes may have left reward.txt
         # or reward.json behind; a refusal must leave neither, and one it cannot
         # remove is named, as at start-up.
@@ -1787,7 +1881,7 @@ def _refuse(out, problems):
     instead of a real one; any reward.txt / reward.json an earlier run left was
     already removed at the start of main().
     """
-    message = "; ".join(problems)
+    message = scrub_secret("; ".join(problems), os.environ)
     try:
         (out / "reward-detail.json").write_text(json.dumps({"error": message}, indent=2))
     except OSError as exc:
@@ -1842,7 +1936,7 @@ def _score(args, out, removal_problems):
     (out / "reward.json").write_text(json.dumps(reward, indent=2, sort_keys=True))
     (out / "reward.txt").write_text(str(reward["reward"]))
     (out / "reward-detail.json").write_text(
-        json.dumps(detail, indent=2, sort_keys=True, default=str)
+        scrub_secret(json.dumps(detail, indent=2, sort_keys=True, default=str), os.environ)
     )
     return 0
 

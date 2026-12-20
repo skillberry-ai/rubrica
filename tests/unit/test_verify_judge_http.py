@@ -118,3 +118,120 @@ def test_an_http_error_message_drops_the_query_string(stub):
     assert "sk-query-secret" not in str(err.value)
     assert f"HTTP 500 from {base}/judge:" in str(err.value)
     assert json.loads(str(err.value).split(": ", 1)[1]) == {"error": "nope"}
+
+
+# -- the judge key never reaches an output, with sockets blocked ---------------------
+#
+# Each input below makes urllib or http.client raise an error whose own text quotes
+# the key (measured: the review of this feature). These tests drive the real
+# http_post and _OPENER -- not the fakes the scoring tests use -- with every socket
+# refused, so nothing can leave the host, and check three layers separately:
+# judge_config refuses the input; _call_failure never repeats the exception's text;
+# and main() scrubs the key from everything it writes even if both were bypassed.
+
+SECRET = "sk-live-0123456789abcdefSECRET"  # pragma: allowlist secret
+
+
+@pytest.fixture
+def _sockets_blocked(monkeypatch):
+    import socket
+
+    def refuse(*args, **kwargs):
+        raise OSError("sockets are blocked in this test")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+# (environment, the exception the raw input makes http_post raise)
+LEAKY_INPUTS = {
+    "key-with-newline": (
+        {"RUBRICA_JUDGE_API_KEY": SECRET + "\n", "RUBRICA_JUDGE_FORMAT": "openai"},
+        ValueError,
+    ),
+    "key-with-cr": (
+        {"RUBRICA_JUDGE_API_KEY": SECRET + "\rX", "RUBRICA_JUDGE_FORMAT": "openai"},
+        ValueError,
+    ),
+    "userinfo-no-port": (
+        {
+            "RUBRICA_JUDGE_API_KEY": "k-ok-1",  # pragma: allowlist secret
+            "RUBRICA_JUDGE_URL": f"https://user:{SECRET}@judge.example/v1",
+        },
+        http.client.InvalidURL,
+    ),
+    "query-key-and-space": (
+        {
+            "RUBRICA_JUDGE_API_KEY": "k-ok-1",  # pragma: allowlist secret
+            "RUBRICA_JUDGE_URL": f"https://judge.example/v1?key={SECRET} x",
+        },
+        http.client.InvalidURL,
+    ),
+}
+
+
+def _raw_cfg(environ):
+    """The config judge_config would build if it did not refuse the input."""
+    return {
+        "key": environ["RUBRICA_JUDGE_API_KEY"],
+        "url": environ.get("RUBRICA_JUDGE_URL") or verify.JUDGE_DEFAULT_URL,
+        "format": environ.get("RUBRICA_JUDGE_FORMAT") or "anthropic",
+        "model": "m",
+        "structured": True,
+    }
+
+
+@pytest.mark.parametrize("case", sorted(LEAKY_INPUTS))
+def test_judge_config_refuses_a_leaky_input_without_echoing_it(case):
+    environ, _ = LEAKY_INPUTS[case]
+    cfg, problem = verify.judge_config(environ)
+    assert cfg is None
+    assert "RUBRICA_JUDGE_" in problem
+    assert SECRET not in problem
+
+
+@pytest.mark.parametrize("case", sorted(LEAKY_INPUTS))
+def test_the_raw_error_quotes_the_key_and_the_reported_one_does_not(case, _sockets_blocked):
+    environ, expected_type = LEAKY_INPUTS[case]
+    cfg = _raw_cfg(environ)
+    url, headers, body = verify.judge_request(cfg, "s", "u")
+    with pytest.raises(expected_type) as caught:
+        http_post(url, headers, body, 1)
+    # The leak is real: this is the text str(exc) used to copy into the refusal.
+    assert SECRET in str(caught.value)
+    assert SECRET not in verify._call_failure(caught.value)
+
+
+@pytest.mark.parametrize("case", sorted(LEAKY_INPUTS))
+def test_main_writes_no_key_even_past_judge_config(
+    case, tmp_path, monkeypatch, capsys, _sockets_blocked
+):
+    """judge_config bypassed on purpose: the fixed messages and the scrub must hold alone."""
+    from tests.unit.test_verify_judge import _contract, _write_package
+
+    environ, _ = LEAKY_INPUTS[case]
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(verify, "judge_config", lambda env: (_raw_cfg(environ), None))
+    argv, out = _write_package(tmp_path, _contract())
+    assert verify.main(argv) == 2
+    written = (out / "reward-detail.json").read_text()
+    assert SECRET not in written
+    assert SECRET not in capsys.readouterr().err
+
+
+def test_an_unexpected_error_quoting_the_key_is_scrubbed(tmp_path, monkeypatch, capsys):
+    """The safety net's traceback and message are scrubbed too."""
+    from tests.unit.test_verify_judge import _contract, _write_package
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", SECRET)
+
+    def explode(*args, **kwargs):
+        raise RuntimeError(f"something quoted {SECRET}")
+
+    monkeypatch.setattr(verify, "http_post", explode)
+    argv, out = _write_package(tmp_path, _contract())
+    assert verify.main(argv) == 2
+    detail = (out / "reward-detail.json").read_text()
+    assert "internal error" in detail and SECRET not in detail
+    assert SECRET not in capsys.readouterr().err

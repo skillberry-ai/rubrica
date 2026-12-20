@@ -1701,7 +1701,12 @@ The verifier never follows a redirect from the judge endpoint: any 3xx is a refu
 because urllib would otherwise re-send the request, key header included, to whatever
 host the `Location` names. A judge URL quoted in a refusal has its query string,
 fragment and credentials removed, since `reward-detail.json` is the file that gets
-shared. No judge call is made when the completion gate is already 0 (an errored run
+shared. The key itself is kept out of every output three ways: a key holding
+whitespace or a control character, and a URL holding whitespace, a control
+character or userinfo, are refused before any call, naming the variable but not its
+value; a failed call is described by a fixed sentence per error type, never by the
+error's own text, which can quote a header or the URL; and every occurrence of the
+key is replaced by `<redacted>` in `reward-detail.json` and on stderr. No judge call is made when the completion gate is already 0 (an errored run
 under `status: ok`, or an empty answer), since the reward is 0 whatever the verdict.
 
 The suite's `tests/expected.json` also gains a top-level `question`, copied from
