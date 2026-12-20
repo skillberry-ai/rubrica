@@ -583,6 +583,13 @@ def test_an_unreadable_template_file_exits_two_and_leaves_the_suite_untouched(
 # -- llm_judge packages -------------------------------------------------------
 
 
+def _judging_world():
+    """A world model whose run opted in with `intake --llm-judge`."""
+    from tests.builders import JUDGING_ON
+
+    return minimal_world_model(judging=JUDGING_ON)
+
+
 def _judged_expected():
     expected = minimal_expected()
     for _ in range(2):
@@ -602,7 +609,7 @@ def test_a_judge_package_toml_gives_the_verifier_key_and_allowlist(tmp_path):
     from rubrica.emit import JUDGE_ALLOWED_HOSTS, VERIFIER_TIMEOUT_SEC
     from rubrica.suite.verify import JUDGE_DEFAULT_MODEL, JUDGE_DEFAULT_URL, JUDGE_TIMEOUT
 
-    run = _run(tmp_path, expected=_judged_expected())
+    run = _run(tmp_path, expected=_judged_expected(), world=_judging_world())
     emitted, findings = emit_run(run)
     assert findings == []
     payload = tomllib.loads((run.task_dir(SID) / "task.toml").read_text())
@@ -639,10 +646,26 @@ def test_a_package_without_judges_is_byte_identical_to_before(tmp_path):
 def test_the_emitted_judge_contract_validates_against_suite_expected(tmp_path):
     from rubrica.validate import validate_artifact
 
-    run = _run(tmp_path, expected=_judged_expected())
+    run = _run(tmp_path, expected=_judged_expected(), world=_judging_world())
     emit_run(run)
     contract = run.task_dir(SID) / "tests" / "expected.json"
     assert validate_artifact(contract, "suite-expected") == []
     assert json.loads(contract.read_text())["question"] == (
         minimal_scenarios()["scenarios"][0]["user_intent"].rstrip("\n")
     )
+
+
+def test_emit_refuses_an_llm_judge_from_a_run_with_judging_off(tmp_path):
+    """check-refs holds the opt-in, but a hand edit at gate 3 comes after it, and a
+    package with a judge reads the key and opens the network. emit backstops the
+    rule the way it backstops binding_is_drivable: one finding per judge, against
+    expected.json, and no package."""
+    run = _run(tmp_path, expected=_judged_expected())
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert not run.task_dir(SID).exists()
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected(SID), "/assertions/2/kind"),
+        (run.expected(SID), "/assertions/3/kind"),
+    ]
+    assert all("judging off" in f.message for f in findings)

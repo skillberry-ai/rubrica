@@ -1679,7 +1679,10 @@ rubrica emit --run runs/run-20260806-123005
 ```
 
 A run carries `llm_judge` assertions only when it was minted with
-`intake --llm-judge`. **Packages with an `llm_judge` assertion** also get a `[verifier]` table in
+`intake --llm-judge`, and `emit` holds that too: an `llm_judge` in an instance of a
+run whose world model has judging off is one finding per judge against that
+`expected.json`, and the package is not written, since a hand edit at gate 3 comes
+after `check-refs`. **Packages with an `llm_judge` assertion** also get a `[verifier]` table in
 `task.toml`; a package without one is byte-identical to what it was before. The
 verifier calls an LLM once per judge assertion, so the table carries what that call
 needs:

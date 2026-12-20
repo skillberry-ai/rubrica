@@ -39,6 +39,7 @@ from rubrica.refs import (
     MINIMUM_FOUND_FIELDS,
     binding_is_drivable,
     binding_kind,
+    judging_enabled,
     minimum_found_unit,
     service_tool_names,
 )
@@ -600,6 +601,30 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
             )
             continue
 
+        # The opt-in, backstopped here as binding_is_drivable is: check-refs holds
+        # it, but a hand edit at gate 3 comes after check-refs, and a package with
+        # a judge reads the key and opens the network. A run that did not ask for
+        # judges must never ship one.
+        assertions = expected.get("assertions") if isinstance(expected, dict) else None
+        if not judging_enabled(world) and isinstance(assertions, list):
+            judged = [
+                i
+                for i, a in enumerate(assertions)
+                if isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+            ]
+            if judged:
+                findings.extend(
+                    Finding(
+                        run.expected(sid),
+                        "emit",
+                        f"/assertions/{i}/kind",
+                        "this run has judging off (the world model carries no judging.llm_judge: "
+                        "true), so emit ships no llm_judge; check that fact with the most "
+                        "robust deterministic kind instead",
+                    )
+                    for i in judged
+                )
+                continue
         contract, problems = to_contract(world, scenario, expected)
         if contract is None:
             findings.extend(
