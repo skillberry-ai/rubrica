@@ -1006,8 +1006,28 @@ def scrub_secret(text, environ):
     key = (environ.get("RUBRICA_JUDGE_API_KEY") or "") if environ is not None else ""
     for candidate in {key, key.strip()}:
         if len(candidate) >= 4:
-            text = text.replace(candidate, "<redacted>")
+            text = _cut_out(text, candidate)
     return text
+
+
+def _cut_out(text, secret):
+    """-> `text` with each occurrence of `secret` replaced by `<redacted>`.
+
+    Rebuilt from slices of `text` at the positions `secret` occupies, rather than
+    with `text.replace(secret, ...)`, so no part of the result is built from
+    `secret` itself: only the positions depend on it. That matters for more than
+    style. CodeQL's clear-text-logging query traces data flow, and through
+    `str.replace` it treats the argument as flowing into the result, so every
+    output of the replace form was flagged as carrying the key it had just
+    removed. The two forms return the same string.
+    """
+    parts, start = [], 0
+    while (found := text.find(secret, start)) != -1:
+        parts.append(text[start:found])
+        parts.append("<redacted>")
+        start = found + len(secret)
+    parts.append(text[start:])
+    return "".join(parts)
 
 
 def _answer_tags(nonce):

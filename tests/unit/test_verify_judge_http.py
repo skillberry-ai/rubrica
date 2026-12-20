@@ -235,3 +235,25 @@ def test_an_unexpected_error_quoting_the_key_is_scrubbed(tmp_path, monkeypatch, 
     detail = (out / "reward-detail.json").read_text()
     assert "internal error" in detail and SECRET not in detail
     assert SECRET not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("text", "key", "expected"),
+    [
+        ("a sk-abcdef b sk-abcdef", "sk-abcdef", "a <redacted> b <redacted>"),
+        ("Bearer sk-abcdef\n end", "sk-abcdef\n", "Bearer <redacted> end"),
+        ("sk-abcdefsk-abcdef", "sk-abcdef", "<redacted><redacted>"),
+        ("nothing to hide", "sk-abcdef", "nothing to hide"),
+        ("abc stays", "abc", "abc stays"),
+        ("no key set", "", "no key set"),
+    ],
+)
+def test_scrub_secret_cuts_out_every_occurrence_of_the_key(text, key, expected):
+    """The last guard removes the key wherever it appears, and its stripped form
+    too, which is how a key with a trailing newline reaches a header. A key under
+    four characters is left alone."""
+    from rubrica.suite.verify import scrub_secret
+
+    assert (
+        scrub_secret(text, {"RUBRICA_JUDGE_API_KEY": key}) == expected
+    )  # pragma: allowlist secret
