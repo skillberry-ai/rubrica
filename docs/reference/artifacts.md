@@ -1892,10 +1892,14 @@ A verdict that does not parse is a finding on it, and every other check still
 runs: `check_readable`, which stops every other check, does not read
 `05-calibration/`. For an active artifact instance's verdict, that finding is
 the malformed one above, and re-running `rubrica calibrate --run` fixes it.
-`calibrate` writes no other verdict again, so for a stray verdict, or the last
-verdict of a scenario that is no longer active, the finding says that calibrate
-will not replace it: a person removes or restores the file. A verdict or a `05-calibration/` that cannot be
-read (`chmod 000`) is exit 2.
+Any other verdict that does not parse gets a finding that says calibrate writes
+a verdict only for an active artifact scenario that has an instance folder.
+`calibrate` writes the verdict of an active artifact scenario whose instance
+folder is missing again on its first run after `rb-instantiate` writes that
+folder. It never
+writes a stray verdict or the last verdict of a scenario that is no longer
+active, and it never removes one, so a person removes or restores such a file.
+A verdict or a `05-calibration/` that cannot be read (`chmod 000`) is exit 2.
 
 The probes and their thresholds:
 

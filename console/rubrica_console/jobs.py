@@ -101,15 +101,16 @@ _ACTIVE = (QUEUED, RUNNING)
 # folder called `notes-app` once sent the findings on both 01-claims/notes.json and
 # 01-claims/trace.json to `notes`, and `trace` was never repaired.
 # 05-calibration/ is not one of them, on purpose. The calibrate code stage writes it,
-# never a member, so a finding on a verdict there (malformed, or a stray one) names
-# no member. Running calibrate again rewrites an active artifact instance's verdict.
-# It never rewrites or removes any other, a stray one or a rejected scenario's, so a
-# human removes or restores that file. A failing verdict's own
-# findings name the instance file calibrate blamed, under 04-instances/<id>/, so they
-# route as usual. One exception, in the instantiate step's repair once its recipe
-# calibrates: a verdict still out of date or missing after calibrate is one calibrate
-# could not write, because it could not read that instance, so its line goes to that
-# instance's member (_unread_instances).
+# never a member, so a finding on a verdict there (malformed, or a stray one) names no
+# member. Running calibrate again rewrites an active artifact instance's verdict. It
+# never removes a verdict, and it never writes a stray one or a rejected scenario's,
+# so a human removes or restores that file. An active artifact scenario with no
+# instance folder gets its verdict again once instantiate writes the folder. A failing
+# verdict's own findings name the instance file calibrate blamed, under
+# 04-instances/<id>/, so they route as usual. One exception, in the instantiate step's
+# repair once its recipe calibrates: a verdict still out of date or missing after
+# calibrate is one calibrate could not write, because it could not read that instance,
+# so its line goes to that instance's member (_unread_instances).
 _SLICE_DIR = re.compile(
     r"(?P<dir>00-dispositions|01-claims|01-contradictions|02-scenarios/round-\d+"
     r"|04-instances|05-verdicts)(?:/(?P<slice>[^/#:\s]+))?(?=[/#]|: )"

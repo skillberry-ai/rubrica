@@ -315,8 +315,9 @@ Once `05-calibration/` exists, each active artifact instance must have a
 calibration verdict that is current and passing. A verdict that is missing,
 malformed or out of date is a finding on the verdict, which
 [`rubrica calibrate --run`](#rubrica-calibrate) writes again. Any other verdict
-that does not parse, a stray one or that of a scenario no longer active, is a
-finding on it too, which calibrate will not replace. No verdict stops the other checks. A
+that does not parse is a finding on it too. calibrate writes it again only for an
+active artifact scenario that has an instance folder, and never for a stray one
+or a scenario no longer active. No verdict stops the other checks. A
 current verdict that fails is one finding per recorded finding, on the instance
 file the gate blamed. A scenario rejected as `failed_calibration` without a failing verdict
 is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.

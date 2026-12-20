@@ -23,6 +23,7 @@ import contextlib
 import dataclasses
 import io
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -344,6 +345,11 @@ def test_a_verdict_with_no_inputs_is_one_finding_on_it(tmp_path):
 
 
 _TRUNCATED = '{"schema_version": "0.1", "ta'
+# What the finding on a verdict calibration_states does not read says: when
+# calibrate writes a verdict, so the reader knows whether it will write this one.
+_WRITES_ONLY = (
+    "calibrate writes a verdict only for an active artifact scenario that has an instance folder"
+)
 
 
 def _active_verdict(tmp_path):
@@ -370,13 +376,22 @@ def _failed_calibration_verdict(tmp_path):
 def _otherwise_rejected_verdict(tmp_path):
     """A rejected scenario's last verdict: nothing else reads it."""
     run, path = _rejected_verdict(tmp_path, "ambiguous")
-    return run, path, [(path, "malformed JSON"), (path, "calibrate will not replace it")]
+    return run, path, [(path, "malformed JSON"), (path, _WRITES_ONLY)]
 
 
 def _stray_verdict(tmp_path):
     run = _calibrated(tmp_path)
     path = run.calibration_dir / "foo.json"
-    return run, path, [(path, "id of no scenario"), (path, "malformed JSON")]
+    return run, path, [(path, "id of no scenario"), (path, "malformed JSON"), (path, _WRITES_ONLY)]
+
+
+def _instance_less_verdict(tmp_path):
+    """An active artifact scenario's verdict whose instance folder is gone. Moved, not
+    removed, so a test can put it back as instantiate would write it."""
+    run = _calibrated(tmp_path)
+    shutil.move(run.instance_dir(PLAN), tmp_path / "moved-instance")
+    path = run.calibration(PLAN)
+    return run, path, [(path, "malformed JSON"), (path, _WRITES_ONLY)]
 
 
 UNPARSEABLE_VERDICTS = {
@@ -384,6 +399,7 @@ UNPARSEABLE_VERDICTS = {
     "a failed_calibration rejection's": _failed_calibration_verdict,
     "another rejected scenario's": _otherwise_rejected_verdict,
     "a stray one": _stray_verdict,
+    "an active scenario's with no instance folder": _instance_less_verdict,
 }
 
 
@@ -413,6 +429,38 @@ def test_a_verdict_that_does_not_parse_is_a_finding_and_blocks_no_other_check(tm
     assert any(
         f.artifact == run.instance_dir(QUIET) and "has no verdict" in f.message for f in findings
     ), findings
+
+
+@pytest.mark.parametrize(
+    ("make", "written"),
+    [
+        (_instance_less_verdict, True),
+        (_failed_calibration_verdict, False),
+        (_otherwise_rejected_verdict, False),
+        (_stray_verdict, False),
+    ],
+    ids=[
+        "an active scenario's, once its instance folder is back",
+        "a failed_calibration rejection's",
+        "another rejected scenario's",
+        "a stray one",
+    ],
+)
+def test_calibrate_writes_again_only_what_the_finding_says_it_writes(tmp_path, make, written):
+    """The finding on a verdict that does not parse says calibrate writes a verdict
+    only for an active artifact scenario that has an instance folder. That is true
+    both ways: once instantiate writes the missing folder, calibrate writes the
+    verdict again, and it leaves a stray one or a rejected scenario's as it is."""
+    run, path, _ = make(tmp_path)
+    path.write_text(_TRUNCATED, encoding="utf-8")
+    moved = tmp_path / "moved-instance"
+    if moved.exists():
+        shutil.move(moved, run.instance_dir(PLAN))
+    calibrate_run(run)
+    assert (path.read_text(encoding="utf-8") != _TRUNCATED) == written
+    if written:
+        assert read_json(path)["ok"] is True
+        assert _check(run) == []
 
 
 def test_an_outcome_class_that_is_no_longer_the_scenarios_is_out_of_date(tmp_path):

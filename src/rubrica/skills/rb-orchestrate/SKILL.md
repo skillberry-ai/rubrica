@@ -1043,9 +1043,9 @@ again, with no repair spent: the stage is code, and running it writes the
 verdict again. If the same finding comes back, calibrate could not write that
 verdict: halt, and report the finding with calibrate's lines. Any other finding
 on a file under `05-calibration/` -- a verdict for a scenario that is not an
-artifact scenario, or for no scenario at all, or one that does not parse for a
-scenario no longer active -- names a file that calibrate will not write again
-and never removes, and that no stage you dispatch writes: halt, and
+artifact scenario, or for no scenario at all, or one that does not parse and is
+not an active artifact instance's -- names a file that calibrate does not write
+now and never removes, and that no stage you dispatch writes: halt, and
 report it as a harness problem, as A4 says of a repair that cannot be spent.
 
 **B10. Human gate 3: rejects and re-seeds.** Present the verdicts and, on a run

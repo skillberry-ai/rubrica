@@ -7089,7 +7089,8 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
       on 04-instances/<id>/<file>, the file calibrate blamed. rb-instantiate
       repairs that file.
     - Any other verdict that does not parse is a finding on it
-      (_unparsed_verdict_findings): calibrate does not write it again.
+      (_unparsed_verdict_findings): calibrate writes it again only once its
+      scenario is an active artifact instance.
     - A verdict whose file name is the id of no scenario, or of a scenario that
       is not artifact-bound, is a finding on it: calibrate writes no such file.
     - A scenario rejected as `failed_calibration` must be an artifact scenario
@@ -7125,13 +7126,16 @@ def _unparsed_verdict_findings(run: RunPaths, states: list[CalibrationState]) ->
 
     `states` is calibration_states' answer. It reads each active artifact
     instance's verdict, and one that does not parse is "malformed" there, which
-    re-running calibrate fixes. Every other verdict -- a stray one, or the last
-    one of a scenario that is no longer active -- is read here, since
+    re-running calibrate fixes. Every other verdict -- a stray one, the last one
+    of a scenario that is no longer active, or that of an active artifact
+    scenario whose instance folder is missing -- is read here, since
     check_readable does not list 05-calibration/ (_readable_targets): this
-    finding is its only report. calibrate will not replace it, so the message
-    does not send the reader to calibrate, which rb-orchestrate runs, with no
-    repair spent, for a finding that says to re-run it. A file that exists and
-    cannot be read raises, for cli.py's exit 2.
+    finding is its only report. calibrate writes such a verdict again only once
+    its scenario is an active artifact instance, as when instantiate writes the
+    missing folder (check_instances' finding). So the message says which
+    verdicts calibrate writes, and does not send the reader to calibrate, which
+    rb-orchestrate runs, with no repair spent, for a finding that says to re-run
+    it. A file that exists and cannot be read raises, for cli.py's exit 2.
     """
     read = {run.calibration(state.scenario_id) for state in states}
     out: list[Finding] = []
@@ -7146,8 +7150,8 @@ def _unparsed_verdict_findings(run: RunPaths, states: list[CalibrationState]) ->
                     path,
                     "refs",
                     "",
-                    f"{exc}; it is no active artifact instance's verdict, the only kind "
-                    "calibrate writes, so calibrate will not replace it",
+                    f"{exc}; calibrate writes a verdict only for an active artifact "
+                    "scenario that has an instance folder, and it never removes one",
                 )
             )
     return out
