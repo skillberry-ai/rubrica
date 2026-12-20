@@ -854,37 +854,36 @@ def test_inputs_say_expected_json_carries_the_judging_setting():
     ), "Inputs does not say expected.json's `judging` block carries the setting"
 
 
-def test_with_judging_off_a_fragile_text_check_is_not_a_re_seed():
-    """Row 8's fragile-rendering half applies only when the run enabled judging: with
-    it off, re-seeding a text check would ask for a kind the author may not write."""
-    assert any(
-        "judging off" in p
-        and "renderings" in p
-        and re.search(r"is not a `re-seed`", p)
-        and "`answer_excludes`" in p
-        and re.search(r"`llm_judge` in an instance whose `judging` is off is a `re-seed`", p)
+def test_with_judging_off_the_per_fact_check_is_skipped():
+    """With judging off, rb-instantiate writes tests as before the judge existed, so
+    the per-fact check does not apply: no fragile check, unchecked asked fact or
+    user-supplied id is a re-seed. Only an `llm_judge` in such an instance is.
+    Measured: red with the judging-off paragraph deleted; green with "skip the
+    per-fact check" reworded to "pass over the per-fact check"."""
+    owner = [
+        p
         for p in _flat(SECTIONS[2])
-    ), "Method does not scope the fragile-text re-seed to runs with judging on"
+        if "judging off" in p and re.search(r"(skip|pass over) the per-fact check", p)
+    ]
+    assert owner, "Method does not skip the per-fact check with judging off"
+    p = owner[0]
+    assert "asked value or call no assertion checks" in p and "none of these is a `re-seed`" in p
+    assert re.search(r"`llm_judge` in an instance whose `judging` is off", p)
 
 
-def test_row_8_and_its_refusal_state_the_judging_off_scope():
-    row = [line for line in _method_body().splitlines() if "fragile on it" in line]
-    assert len(row) == 1 and "judging off" in row[0], "row 8 does not state the judging-off scope"
-    assert "a judge appears with judging off" in row[0]
+def test_row_8_and_its_refusal_are_scoped_to_judging_on():
+    """Measured: red with row 8's judging-off half removed; green with the refusal
+    condition reworded to "holds only when `judging` is on"."""
+    row = [
+        line
+        for line in _method_body().splitlines()
+        if line.lstrip().startswith("|") and "fragile on it" in line
+    ]
+    assert len(row) == 1, row
+    assert "With judging on:" in row[0] and "With judging off: any judge assertion" in row[0]
     refusal = [p for p in _flat(SECTIONS[4]) if "checked by the wrong kind" in p and "judging" in p]
-    assert refusal and "does not apply" in refusal[0], (
-        "the per-fact refusal condition does not scope the fragile half to judging on"
-    )
-
-
-def test_with_judging_off_an_unchecked_asked_fact_still_re_seeds():
-    """The other half of the instantiate ruling: with judging off the author must
-    still check every asked fact, and the challenger still re-seeds one that is
-    unchecked, so the two skills agree on that mode."""
-    owner = [p for p in _flat(SECTIONS[2]) if "judging off" in p and "still re-seed" in p]
-    assert owner, "Method does not list what still re-seeds with judging off"
-    assert any(re.search(r"asked value or call no assertion checks", p) for p in owner), (
-        "the judging-off list drops the unchecked-asked-fact re-seed"
+    assert refusal and re.search(r"only (with|when) `judging` (is )?on", refusal[0]), (
+        "the per-fact refusal condition is not scoped to judging on"
     )
 
 

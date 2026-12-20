@@ -541,9 +541,9 @@ yourself, which the pipeline never produces. See
 
 An `llm_judge` assertion is graded by an LLM when the suite runs. Runs do not
 write them unless you ask: add `--llm-judge` to the `rubrica intake` command that
-mints the run (either path). Without it, `rb-instantiate` checks every fact with
-deterministic text and tool checks, as before the judge existed, and nothing in
-the suite calls a model. The setting is fixed when the run is minted. With it, set
+mints the run (either path). Without it, `rb-instantiate` and `rb-challenge`
+write and review tests as they did before the judge existed -- deterministic text
+and tool checks only -- and nothing in the suite calls a model. The setting is fixed when the run is minted. With it, set
 the judge's key in the shell you run the suite from:
 
 ```bash

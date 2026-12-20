@@ -334,11 +334,12 @@ artifacts that validate and mean nothing.
    follow the hops the scenario claims, and write down what that yields. Then
    write it into `answer_reference` as a sentence a person holding the seed
    could check -- naming the specific record or value, not "the correct
-   ticket". Write it as the reply the agent sends the user, addressed to
-   them ("Your flight HAT170 departs at 09:10"), never as a narrative about
-   the exchange ("The agent tells the user that ..."): every criterion is held
-   against it as a reply, and the judge's fixed prompt counts an answer with
-   no statement addressed to the user as satisfying nothing.
+   ticket". With judging on, write it as the reply the agent sends the
+   user, addressed to them ("Your flight HAT170 departs at 09:10"), never as
+   a narrative about the exchange ("The agent tells the user that ..."):
+   every criterion is held against it as a reply, and the judge's fixed
+   prompt counts an answer with no statement addressed to the user as
+   satisfying nothing.
 
    **Never write the answer first and hope the world agrees.** It is the most
    common way a generated benchmark acquires a label that is true of nothing,
@@ -428,8 +429,8 @@ artifacts that validate and mean nothing.
    `rationale` which near-miss you meant to rule out, since the pointer alone
    cannot show a reader whether an absence was deliberate or a broken pointer.
 
-   **Check each fact once, with the kind of check most reliable for it.**
-   List the facts the answer must get right -- each value it must state,
+   **With judging on, check each fact once, with the kind of check most
+   reliable for it.** List the facts the answer must get right -- each value it must state,
    each trap it must not fall for, the call it must make -- and give each
    one the check this table assigns:
 
@@ -438,8 +439,8 @@ artifacts that validate and mean nothing.
    | an exact id or number with one canonical rendering, which a correct answer writes verbatim and no correct answer names in words instead | `value_equals` |
    | a distinctive string a correct answer must contain verbatim and no trap contains | `answer_contains` |
    | a fabrication a correct answer has no reason to mention, not even to rule it out (a value the seed lacks) | `answer_excludes` |
-   | a fact with several natural renderings: a status word, an amount of money, a date, a payment method, card, place or record referred to in words ("your store credit", "the card ending 4411", "the Lyon office", "the March booking") rather than by its exact id -- even when the seed holds a canonical id for it | `llm_judge` with judging on; with judging off, the most robust text check available for it (below) |
-   | a trap a correct answer would naturally name in order to dismiss it | `llm_judge` with judging on; with judging off, a `value_equals` on the right answer, which the trap fails -- either way never an `answer_excludes` on the trap's value |
+   | a fact with several natural renderings: a status word, an amount of money, a date, a payment method, card, place or record referred to in words ("your store credit", "the card ending 4411", "the Lyon office", "the March booking") rather than by its exact id -- even when the seed holds a canonical id for it | `llm_judge` |
+   | a trap a correct answer would naturally name in order to dismiss it | `llm_judge` -- never an `answer_excludes` on the trap's value |
    | an id or value the user supplied in the question | no check -- never a `value_equals` on it |
    | whether the agent called the right tool | `tool_called` / `tool_not_called` |
 
@@ -478,20 +479,19 @@ artifacts that validate and mean nothing.
    clause, whatever its pointer resolves to; `answer_excludes` is only for a
    fabrication a correct answer has no reason to mention at all.
 
-   **With judging off, the judge rows fall back to text checks.** Write no
-   `llm_judge`, and give each fragile fact the most robust deterministic check
-   it has: a `value_equals` on its exact decisive value or canonical id when a
-   correct answer is likely to write it verbatim, an `answer_contains` on its
-   most distinctive token otherwise, and for a trap a `value_equals` on the
-   right answer, never an `answer_excludes` on the trap. Every fact the
-   question asks for gets that text check, even when no text check would pass
-   every correct answer written another way: never leave an asked fact to the
-   `tool_called` alone, because `rb-challenge` re-seeds an asked fact no
-   assertion checks in either mode. Say in the assertion's `rationale` that a
-   judge would have been the sturdier check.
-   This is a known weakness the run chose, not a defect for you to work around:
-   `rb-challenge` does not re-seed a fragile text check in a run with judging
-   off. Everything below about criteria applies only with judging on.
+   **With judging off, none of this part applies, and step 5 is what it was
+   before the judge existed.** Write no `llm_judge`, and write the assertions
+   by the rules above this part -- the closed vocabulary, the grounding of each
+   family, `answer_contains` kept to literals, `answer_excludes` kept to
+   fabrications -- and by the capability rules that close step 5 ("Three rules
+   constrain ..."). No table assigns a kind per fact, no asked fact must carry
+   a text check, and an asked absence may rest on its `tool_called` alone, as
+   Invariant 7 allows; `rb-challenge` does not re-seed an unchecked fact or a
+   fragile text check in a run with judging off. Everything from the table
+   above to those capability rules applies only with judging on, except the
+   derivation of a rule-made number below, which applies in both modes
+   because `rb-challenge` decides whether such a number is derivable before
+   it may read the judging setting.
 
    Write the criterion as one self-contained statement, decidable from the
    answer text alone. At run time the judge sees only the question, the
@@ -725,20 +725,20 @@ no longer holds. An oracle the adversary derived differently is an `expected.jso
 to derive again from the new seed in step 4, not one to defend, and an anchored
 reading calls for a world worth attacking afresh.
 
-Five of the re-seed reasons are defects in `expected.json`, not in the world, and
-the new instance fixes each at step 5 rather than in the seed: a criterion that failed
-a `judge_checks` entry is reworded where the `notes` say it failed; a fragile fact
-a text check held gets the kind the `notes` name for it (step 5's table) -- never
-an `llm_judge` in a run whose world model has judging off, where it gets the most
-robust text check the fact has -- and an id the user supplied gets no check at
-all; a judge that held several asked facts is split, one judge per fact the
-`notes` name; an unchecked fact gets the check the `notes` name; and a rule-made
-number gets its derivation written into that assertion's `rationale` -- the rule
-as you read it, the seed values, the arithmetic. The world may be built just as
-before for all five; changing it to fit a check is the wrong fix.
+With judging on, five of the re-seed reasons are defects in `expected.json`, not
+in the world, and the new instance fixes each at step 5 rather than in the seed: a
+criterion that failed a `judge_checks` entry is reworded where the `notes` say it
+failed; a fragile fact a text check held gets the kind the `notes` name for it
+(step 5's table), and an id the user supplied gets no check at all; a judge that
+held several asked facts is split, one judge per fact the `notes` name; an
+unchecked fact gets the check the `notes` name; and a rule-made number gets its
+derivation written into that assertion's `rationale` -- the rule as you read it,
+the seed values, the arithmetic. With judging off only the last can arrive, and
+it is fixed the same way. The world may be built just as before for all five;
+changing it to fit a check is the wrong fix.
 
-**Every asked fact still gets its check, with every constraint on it.** When a
-re-seed's `notes` say a judge over-asked or held two facts, rewrite its criterion for the
+**With judging on, every asked fact still gets its check, with every constraint
+on it.** When a re-seed's `notes` say a judge over-asked or held two facts, rewrite its criterion for the
 fact the question asks, or split it into one judge per fact -- do not delete the
 judge. Dropping it leaves the asked fact unchecked, and a wrong answer then scores
 full marks. A fact may go without a judge only when another assertion now checks
@@ -820,7 +820,9 @@ spent the entire budget.
 
 7. An absence-shaped scenario carries at least one assertion a refusal cannot
    satisfy: a `tool_called`, or a positive `answer_contains` on something the
-   seed does contain.
+   seed does contain. With judging off that is enough for an asked absence;
+   with judging on, the absence the question asks about is also stated by a
+   judge (step 5), since no text check can state it.
 
 8. `answer_reference` is a sentence a person could check against the seed --
    specific enough to be wrong. "The correct ticket is identified" is not

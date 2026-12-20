@@ -4540,13 +4540,15 @@ Judging is opt-in (`intake --llm-judge`), and off is the default. A run minted
 without it gets no `llm_judge` assertion, so a fact with several natural renderings
 (money, a date, a status word, a record named in words) is checked by the most
 robust text check `rb-instantiate` can find for it, or left to the `tool_called`
-that reaches it, and `rb-challenge` does not re-seed that check. Such a check can
+that reaches it -- an asked absence included, as Invariant 7 allows -- and
+`rb-challenge` does not re-seed that check: with judging off, both skills write and
+review tests as they did before the judge existed. Such a check can
 fail a correct answer written another way, which is the error the judge was added
 to remove; the airline evaluation above measured text checks right on 38 of 66
 labelled answers against the judge's 62.
 
-**Why it is parked.** Ruled *accepted as the default* in the change that made judging
-opt-in (2026-12-10): a user who did not ask for it should not get graders that call a
+**Why it is parked.** Chosen as the default by the change that made judging opt-in
+(2026-12-10), and proposed for the maintainers' review: a user who did not ask for it should not get graders that call a
 model, need a key, and score non-deterministically. The remedy is one flag at intake.
 
 ### Under the cap, a wrong criterion costs a correct answer most of its reward

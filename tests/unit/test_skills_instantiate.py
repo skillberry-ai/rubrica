@@ -921,26 +921,47 @@ def test_output_copies_the_judging_block_into_expected_verbatim():
     ), "Output does not tell the author to copy `judging` into expected.json verbatim"
 
 
-def test_the_per_fact_table_states_both_modes_on_each_judge_row():
+def test_the_per_fact_table_is_a_judging_on_rule():
+    """With judging off, rb-instantiate writes tests as before the judge existed,
+    so the per-fact table introduces itself as a judging-on rule, and its judge
+    rows name only the judge. Measured: red with "With judging on," removed from
+    the paragraph that introduces the table; green with it reworded to "When
+    judging is on,"."""
+    intro = [p for p in _flat_paragraphs(METHOD) if "check each fact once" in p.lower()]
+    assert len(intro) == 1, intro
+    assert re.search(r"(with|when) judging (is )?on", intro[0].lower()), intro[0]
     judged = [check for _, check in per_fact_table() if check.startswith("`llm_judge`")]
     assert len(judged) == 2, judged
-    for check in judged:
-        assert "judging on" in check and "judging off" in check, (
-            f"a judge row does not state what to write with judging off: {check!r}"
-        )
-    trap = [c for f, c in per_fact_table() if "trap" in f.lower() and "dismiss" in f.lower()]
-    assert any(re.search(r"judging off, a `value_equals` on the right answer", c) for c in trap)
+    assert not any("judging off" in check for check in judged), judged
 
 
-def test_judging_off_writes_no_judge_and_the_most_robust_text_check():
-    assert any(
-        "judging off" in p.lower()
-        and re.search(r"no `llm_judge`", p)
-        and "most robust" in p
-        and "`value_equals`" in p
-        and "`answer_contains`" in p
+def test_judging_off_writes_tests_as_before_the_judge_existed():
+    """Review of this change: with judging off the new per-fact rules changed the
+    tests written, and an asked absence -- which no text check can state -- was
+    re-seeded twice and rejected. With judging off the per-fact part does not
+    apply, no `llm_judge` is written, and Invariant 7 governs an absence.
+    Measured: red with the judging-off paragraph deleted; green with "as it was
+    before the judge existed" reworded to "as it was written before judges"."""
+    owner = [
+        p
         for p in _flat_paragraphs(METHOD)
-    ), "Method does not say what a fragile fact gets with judging off"
+        if "judging off" in p.lower() and "no `llm_judge`" in p.lower()
+    ]
+    assert owner, "Method has no judging-off paragraph"
+    p = owner[0]
+    assert re.search(r"before (the judge existed|judges)", p), p
+    assert "invariant 7" in p.lower() and re.search(r"`tool_called` alone", p), p
+    assert "`rb-challenge` does not re-seed" in p, p
+
+
+def test_judging_off_no_longer_demands_a_text_check_on_every_asked_fact():
+    """The old judging-off rule -- never leave an asked fact to the `tool_called` --
+    is what made an asked absence unwritable. Measured: red with the old sentence
+    restored to the judging-off paragraph."""
+    flat = _flat_paragraphs(METHOD)
+    assert not any(
+        re.search(r"never leave an asked fact to the `tool_called`", p.lower()) for p in flat
+    )
 
 
 def test_invariant_nine_forbids_any_judge_with_judging_off():
@@ -948,21 +969,6 @@ def test_invariant_nine_forbids_any_judge_with_judging_off():
         "judging off" in p and "no assertion is an `llm_judge`" in p
         for p in _flat_paragraphs(SECTIONS[3])
     ), "Invariant 9 does not forbid an llm_judge with judging off"
-
-
-def test_judging_off_gives_every_asked_fact_a_text_check_never_tool_called_alone():
-    """rb-challenge re-seeds an asked fact no assertion checks in both modes, so an
-    instantiate escape that left a fragile fact to the tool call would spend the
-    run's one repair. The ruling: with judging off, always a text check."""
-    flat = _flat_paragraphs(METHOD)
-    owner = [p for p in flat if "judging off" in p.lower() and "no `llm_judge`" in p]
-    assert owner, "Method has no judging-off fallback paragraph"
-    assert any(re.search(r"never leave an asked fact to the `tool_called`", p) for p in owner), (
-        "the judging-off paragraph does not forbid leaving an asked fact to the tool call"
-    )
-    assert not any(re.search(r"leave the fact to the\s+`tool_called`", p) for p in flat), (
-        "Method still offers the tool_called fallback with judging off"
-    )
 
 
 # -- Phase B: an action's criterion, a contradicted number, and re-seed repairs ----

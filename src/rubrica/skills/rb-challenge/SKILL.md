@@ -453,23 +453,20 @@ worth nothing at all unless steps 1 to 3 finished first.
    You judge the criterion; you never rewrite it. A scenario with no
    `llm_judge` carries no `judge_checks`.
 
-   **Read `judging` before the per-fact check: the two modes are checked
-   differently.** With judging on, everything below applies. With judging
-   off, the run's author had no judge to use, so a fact with several natural
-   renderings held by the most robust text check it has -- a `value_equals`
-   or `answer_contains`, the fragile references below included -- is not a
-   `re-seed`: that is the run's chosen trade-off, and a re-seed would ask for
-   a kind the author may not write. Note the fragility in `notes` and let the
-   other rows decide. Three things still re-seed with judging off: an
-   `answer_excludes` on a trap a correct answer would name, which fails that
-   answer whatever the run chose (the kind that should check it is a
-   `value_equals` on the right answer); a check on an id the user supplied;
-   and an asked value or call no assertion checks. And an `llm_judge` in an
-   instance whose `judging` is off is a `re-seed` too, naming the assertion
+   **Read `judging` before the per-fact check: it applies only with judging
+   on.** With judging on, everything from here to the table applies. With
+   judging off, the run's author wrote the instance as it was written before
+   the judge existed, so skip the per-fact check: a fact held by a text check
+   that is fragile on it, an asked value or call no assertion checks, a check
+   on an id the user supplied -- none of these is a `re-seed` with judging off,
+   and the other rows decide as they always have. Note what you saw in
+   `notes` if it bears on the verdict. One thing does re-seed with judging off:
+   an `llm_judge` in an instance whose `judging` is off, naming the assertion
    and the deterministic kind that should replace it -- a grader that calls a
    model the run never asked for.
 
-   **Then check that each fact is checked exactly once, by the right kind.**
+   **Then, with judging on, check that each fact is checked exactly once, by the
+   right kind.**
    List the facts the answer must get right -- each value the question asks
    it to state, and the call it must make -- and the step 2 traps an agent
    could fall for, and find the assertion that checks each. A trap counts as
@@ -541,7 +538,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
    | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
-   | A fact is held by a text check that is fragile on it (with judging on; with judging off only an `answer_excludes` on a trap a correct answer names), a check holds an id the user supplied, one judge asserts two or more asked facts, a judge appears with judging off, or a value or call the question asks for is checked by no assertion | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
+   | With judging on: a fact is held by a text check that is fragile on it, a check holds an id the user supplied, one judge asserts two or more asked facts, or a value or call the question asks for is checked by no assertion. With judging off: any judge assertion at all | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct
@@ -745,11 +742,10 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   the fact, the assertion index and the kind that should check it. The pull
   is to accept an otherwise clean scenario because each assertion, read
   alone, is correct; a fragile check still scores the correct agent wrong.
-  With `judging` off in `expected.json` the several-renderings half does not
-  apply -- a fragile fact held by its most robust text check is noted, not
-  re-seeded, since no judge was available -- while an `answer_excludes` on a
-  trap a correct answer names, a user-supplied id, an unchecked asked fact,
-  and any `llm_judge` at all still are.
+  This condition applies only with `judging` on in `expected.json`. With
+  judging off the instance was written as before the judge existed, and the
+  only case here is an `llm_judge` at all, which is a `re-seed` naming the
+  deterministic kind that should replace it.
 
 - **You realise at step 4 that you read `expected.json` earlier than step
   4.** Say so in `notes` and mark the verdict `re-seed`. Do not reconstruct
