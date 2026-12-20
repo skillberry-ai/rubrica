@@ -1696,23 +1696,41 @@ class Console:
                 raise _Stop(HALTED, conflict)
             self._reject_via_score(job, run, reject, op, opts)
         # A re-seeded instance is calibrated again before check-refs reads its verdict.
-        self._calibrated_check_refs(job, run)
+        # The failing instances this step did not accept stay its own findings.
+        self._calibrated_check_refs(job, run, own_unaccepted=True)
 
-    def _calibrated_check_refs(self, job, run, *, always: bool = False) -> None:
+    def _calibrated_check_refs(
+        self, job, run, *, always: bool = False, own_unaccepted: bool = False
+    ) -> None:
         """check-refs, with calibrate before it once 05-calibration/ exists (B9a).
 
         From then on check-refs holds each calibration verdict to its instance's
         files, so after a re-dispatch of instantiate or challenge calibrate runs
         first, and check-refs never reads a verdict older than the instance. With
         `always`, calibrate runs even before then: the calibrate step writes the
-        first verdicts. A failing verdict of an instance challenge accepted is the
-        calibration follow-up's to act on, not a finding of the step that runs
-        this. With no 05-calibration/ and no `always`, as on every tool run, this
-        is a plain check-refs.
+        first verdicts. With no 05-calibration/ and no `always`, as on every tool
+        run, this is a plain check-refs.
+
+        A failing verdict is a follow-up's to act on, not a finding of the step
+        that runs this. An instance challenge accepted is the calibration
+        follow-up's. Any other one, judged re-seed or reject or not judged yet, is
+        B9's follow-up's once challenge has judged it: the half _calibrate_followup
+        leaves too. So neither half fails the instantiate, challenge or calibrate
+        step. As a finding, the line would go to that instance's member
+        (_split_findings): a challenge repair spent on files challenge cannot
+        change, or a re-instantiation outside the B9a budget, with nothing
+        recorded in `reseeded`.
+
+        With `own_unaccepted`, for B9's follow-up itself, only the accepted half
+        is left. A failing instance it did not accept, still active after it, is
+        one whose rejection did not take: its own finding, as the accepted half is
+        _calibrate_followup's.
         """
         if always or pipeline.calibration_ran(run):
             self._calibrate(job, run, unwritten_to_check_refs=True)
         leave = pipeline.failing_calibration_lines(run, accepted=True)
+        if not own_unaccepted:
+            leave |= pipeline.failing_calibration_lines(run, accepted=False)
         self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
 
     def _calibrate_followup(self, job, run, step, op, opts) -> None:

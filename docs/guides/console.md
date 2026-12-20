@@ -217,10 +217,11 @@ verdicts**, before gate 3. On a run with no such scenario, neither step is shown
 - **Calibrate each artifact instance** runs `rubrica calibrate --run`, then
   `validate --stage calibrate` and `check-refs`. It is code: it checks each test with
   the target's own gate and writes one verdict per test to `05-calibration/`. A
-  test that fails is not this step's finding, because the next step acts on it. A
-  verdict that is out of date or missing is fixed by running this step again. Any
-  other finding on a file under `05-calibration/` (a verdict for no such scenario,
-  say) fails the step, and you fix it or accept it, as for any code step.
+  test that fails is not this step's finding: the next step acts on it when
+  challenge accepted it, and **Act on re-seed and reject verdicts** when challenge
+  did not. A verdict that is out of date or missing is fixed by running this step
+  again. Any other finding on a file under `05-calibration/` (a verdict for no such
+  scenario, say) fails the step, and you fix it or accept it, as for any code step.
 - **Act on failed calibrations** acts on each failing test whose challenge verdict
   is `accept`; a test with another verdict is for **Act on re-seed and reject
   verdicts**. A test has one re-dispatch, and a re-seed spends the same one. While
@@ -235,8 +236,13 @@ Once `05-calibration/` exists, three earlier steps also run calibrate and
 each active scenario**, **Challenge each instance** and **Act on re-seed and reject
 verdicts**. Each of them can dispatch a test again (a Run or a Repair), and
 `check-refs` must never read a verdict older than the test it is about. A failing
-test that challenge accepted does not fail these steps: it is left to **Act on
-failed calibrations**.
+test does not fail **Build a test instance for each active scenario** or
+**Challenge each instance**, whatever its challenge verdict. When challenge
+accepted it, it is left to **Act on failed calibrations**. Otherwise it is left to
+**Act on re-seed and reject verdicts**, once challenge has judged it. In **Act on
+re-seed and reject verdicts** itself, only a test that challenge accepted is left.
+A failing test with another verdict that is still active after that step is one
+whose rejection did not take, so it fails the step.
 
 A verdict that is still out of date or missing after calibrate means that
 calibrate could not read the test's files (a missing reference, say). In these

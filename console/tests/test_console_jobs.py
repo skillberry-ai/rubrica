@@ -2777,6 +2777,30 @@ def test_a_repaired_challenge_step_calibrates_before_check_refs(
     assert (follow["recalibrate"], follow["reject"]) == (["scn-plan"], [])
 
 
+@pytest.mark.parametrize(("verdict", "key"), [("re-seed", "reseed"), ("reject", "reject")])
+@pytest.mark.parametrize("stage", ["instantiate", "challenge"])
+def test_a_failing_instance_challenge_did_not_accept_does_not_fail_the_step(
+    tmp_path, fake, monkeypatch, failing_reference, stage, verdict, key
+):
+    """scn-plan fails calibrate, and challenge judged it re-seed or reject, so its lines
+    are B9's follow-up's, not a finding of the step that calibrates before its
+    check-refs. As a finding they would route to scn-plan: a challenge repair spent on
+    files challenge cannot change, or a re-instantiation outside the B9a budget with
+    nothing in `reseeded`. The step runs for scn-quiet alone."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
+    _verdicts_to(run, {"scn-plan": verdict})
+    if stage == "instantiate":
+        shutil.rmtree(run.instance_dir("scn-quiet"))
+    else:
+        run.verdict("scn-quiet").unlink()
+    job = console.wait(console.run_step(name, stage, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert [(c["stage"], c["member"]) for c in _calls(fake)] == [(stage, "scn-quiet")]
+    assert console.ledger_view(name)["reseeded"] == []
+    follow = pipeline.find(console.steps(name), "followup").recipe[0]
+    assert follow[key] == ["scn-plan"]
+
+
 @pytest.mark.parametrize("stage", ["instantiate", "challenge"])
 @pytest.mark.parametrize("target", ["artifact-before-calibrate", "tool"])
 def test_with_no_calibration_the_step_runs_no_calibrate(
