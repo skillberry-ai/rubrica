@@ -1004,7 +1004,10 @@ def scrub_secret(text, environ):
     and such a key is no secret anyway.
     """
     key = (environ.get("RUBRICA_JUDGE_API_KEY") or "") if environ is not None else ""
-    for candidate in {key, key.strip()}:
+    # The key as given first, then stripped: the longer form is cut whole, so a
+    # trailing newline does not survive beside the redaction. A set here made the
+    # order, and so the output, vary between runs.
+    for candidate in dict.fromkeys((key, key.strip())):
         if len(candidate) >= 4:
             text = _cut_out(text, candidate)
     return text
