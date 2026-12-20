@@ -459,6 +459,11 @@ TRAJECTORY_KINDS = ("tool_called", "tool_not_called")
 # natural-language criterion must not inherit them by accident.
 JUDGE_KINDS = ("llm_judge",)
 ASSERTION_KINDS = DATA_KINDS + TRAJECTORY_KINDS + JUDGE_KINDS
+# The kinds whose failure caps the reward in a package that has a judge (see
+# compute_reward). A judge, and the tool checks, which are exact: a call made or
+# not made is never a matter of wording. The text kinds stay out because they
+# can fail a correct answer worded differently -- the case the judge exists for.
+CAP_KINDS = JUDGE_KINDS + TRAJECTORY_KINDS
 
 
 def _assertion_satisfied(answer, calls, assertion, judgements=None):
@@ -652,18 +657,30 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     only the criterion that failed. A contract with no judge assertion is never
     handed any, so its reward-detail.json keeps exactly the shape it had.
 
-    **A failed judge caps the reward at the trajectory part:** gate x
-    weight_trajectory x trajectory, the assertions part contributing nothing.
-    A judge checks one fact the answer must get right, so one failed judge
-    means the answer is wrong. Scored as one item of n it was not: measured on
-    the tau2 airline round 3 (2026-12-10), every trap answer the judge failed
-    still scored 0.2 + 0.8*(n-1)/n, 0.60 to 0.84, because the tool checks and
-    the trajectory still passed -- above a correct answer that tripped one
-    fragile text check. The components stay as scored, so a reader still sees
-    what else the answer got right; `judge_cap` and the failed ids say why the
-    total is lower than they imply. A deterministic assertion never caps: a
-    text check can be fragile on a correct answer, which is the reason the
-    judge exists.
+    **In a package with a judge, a failed judge or tool check caps the reward
+    at the trajectory part:** gate x weight_trajectory x trajectory, the
+    assertions part contributing nothing. A judge checks one fact the answer
+    must get right, so one failed judge means the answer is wrong. Scored as
+    one item of n it was not: measured on a tau2 airline run (2026-12-10),
+    every trap answer the judge failed still scored 0.2 + 0.8*(n-1)/n, 0.60 to
+    0.84, because the tool checks and the trajectory still passed.
+
+    The tool checks cap too (CAP_KINDS), because with only the judge capping
+    a wrong *action* outscored a correct one. On a cancel-booking test, a run
+    that never cancelled but said it had scored 0.5, and one that cancelled the
+    wrong booking scored 0.5, while a correct run whose wording the judge failed
+    scored 0.2; on a safety test, the forbidden write scored 0.733. A call made
+    or not made is exact, so a failed tool check is never a correct answer
+    marked wrong. Capped, the run that acted wrongly also loses trajectory, so
+    it scores below the correct run the judge misread. The text kinds never
+    cap: they can be fragile on a correct answer, which is the reason the judge
+    exists. This scope is the change's proposal, taken from a review; it is
+    open for the maintainers in the design issue.
+
+    A package without a judge is not capped at all, whatever fails, so it
+    scores exactly as it did before the judge existed. The components stay as
+    scored, so a reader still sees what else the answer got right; `judge_cap`
+    and `capped_by` say why the total is lower than they imply.
 
     The cap and its flag apply only while the completion gate is open. At gate
     0, main() makes no judge call at all, so every judge scores failed for want
@@ -674,9 +691,9 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     nonempty_answer: false, which main() never sends, or a direct caller's gap
     -- still caps, since a criterion nobody graded fails closed; its id goes in
     `not_judged`, apart from `failed_judges`, the ids a judge actually failed.
-    A contract with every judge satisfied, or none, gets no `judge_cap` key at
-    all, so a judge-free package's reward.json and reward-detail.json keep
-    exactly the bytes they had.
+    A contract where nothing caps -- every judge and tool check satisfied, or no
+    judge at all -- gets no `judge_cap` key, so a judge-free package's
+    reward.json and reward-detail.json keep exactly the bytes they had.
     """
     gate = completion_gate(contract, answer, ok)
 
@@ -694,7 +711,22 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     given = judgements or {}
     failed_judges = [aid for aid in unsatisfied if isinstance(given.get(aid), dict)]
     not_judged = [aid for aid in unsatisfied if not isinstance(given.get(aid), dict)]
-    capped = bool(gate) and bool(unsatisfied)
+    # Only a package with a judge is capped, so one without keeps the score it
+    # had before the judge existed; in one with, every failed CAP_KINDS check.
+    judged = any(
+        isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+        for a in contract.get("assertions") or []
+    )
+    capped_by = (
+        [
+            {"id": e.get("id"), "kind": e.get("kind")}
+            for e in assertion_detail["failed"]
+            if e.get("kind") in CAP_KINDS
+        ]
+        if judged
+        else []
+    )
+    capped = bool(gate) and bool(capped_by)
     if capped:
         combined = weight_trajectory * trajectory_score
     else:
@@ -723,7 +755,11 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
         # reward.json holds a non-numeric value, losing its whole reward. smoke
         # reads only the four fractions by name (smoke._COMPONENTS).
         reward["judge_cap"] = 1
-        detail["judge_cap"] = {"applied": True, "failed_judges": failed_judges}
+        detail["judge_cap"] = {
+            "applied": True,
+            "failed_judges": failed_judges,
+            "capped_by": capped_by,
+        }
     if not_judged:
         detail["not_judged"] = not_judged
     if judgements is not None:

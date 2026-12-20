@@ -356,9 +356,9 @@ The one assertion kind graded by a model: its `value` is a **criterion**, and at
 verify time `verify.py` asks an LLM whether the agent's answer satisfies it
 (`src/rubrica/suite/verify.py`, `JUDGE_KINDS`). Written only in a run with
 **judging** on, for a fact a string match gets wrong: one with several natural
-wordings, or a trap a correct answer names to rule it out. A failed judge caps
-the reward at its trajectory part, and any failure of the judge call is a
-refusal, never a score.
+wordings, or a trap a correct answer names to rule it out. In a package with a
+judge, a failed judge or tool check caps the reward at its trajectory part, and
+any failure of the judge call is a refusal, never a score.
 
 ## manifest
 

@@ -149,12 +149,17 @@ It is admitted because some correct answers have no string to match — a
 paraphrase, a value ruled out in passing — and a text check then scores a right
 answer wrong. On such a fact the judge replaces the text check rather than
 overruling one, and every package keeps at least one deterministic assertion
-beside its judges. Each judge checks one fact the answer must get right, so a
-failed judge caps the reward at its trajectory part: one fact wrong means the
-answer is wrong, and scored as one item among the tool checks it still left a
-trap answer at 0.60 to 0.84. A failed deterministic assertion never caps,
+beside its judges. Each judge checks one fact the answer must get right, so in
+a package with a judge, a failed judge caps the reward at its trajectory part:
+one fact wrong means the answer is wrong, and scored as one item among the tool
+checks it still left a trap answer at 0.60 to 0.84. A failed tool check
+(`tool_called`, `tool_not_called`) caps too, since otherwise an agent that did
+the wrong thing and said the right thing outscored a correct one the judge
+misread; a call made or not made is exact. A failed text check never caps,
 because a text check can be fragile on a correct answer and the judge is there
-precisely for that case. None of this touches emit's own argument: emit stays a
+precisely for that case, and a package without a judge is never capped. That
+scope is a proposal, made at a reviewer's suggestion and open for the
+maintainers in the design issue. None of this touches emit's own argument: emit stays a
 pure function of its inputs, and two runs with identical stage-4 and stage-5
 artifacts still emit byte-identical packages, judge criteria included. The
 non-determinism is in the *verdict* at scoring time, not in the suite. And it

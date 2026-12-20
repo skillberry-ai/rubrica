@@ -516,7 +516,8 @@ artifacts that validate and mean nothing.
    refund is 40" -- is two judges, one per fact, each with its own exclusions;
    do not list several asked facts in one criterion. A list the question asks
    for (every branch that stocks the item) is one fact. The verdict is binary,
-   and a failed judge caps the test's whole reward at its trajectory part, so
+   and a failed judge -- like a failed tool check, in a test with a judge --
+   caps the test's whole reward at its trajectory part, so
    one judge per fact is what lets `reward-detail.json` name the fact an
    answer got wrong, and keeps each criterion small enough for the judge to
    decide.

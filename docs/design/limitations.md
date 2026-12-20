@@ -4506,12 +4506,18 @@ the correct answer, and a judge beside it could only add one point back.
 `rb-challenge` re-seeds a fragile text check left on such a fact; a clean
 `value_equals` on its exact decisive value may stay, as the floor. Each judge checks
 one fact the question asks for, so a criterion that names two asked facts is two
-judges. A failed judge caps the test's reward at its trajectory part (`completion ×
-weights.trajectory × trajectory`, the assertions part contributing nothing), because
-one fact wrong means the answer is wrong: scored as one item of n, a trap answer the
-judge failed still scored 0.60 to 0.84 on the tau2 airline evaluation (round 3,
-2026-12-10), its tool checks and trajectory passing. A failed deterministic
-assertion never caps, since a text check can be fragile on a correct answer.
+judges. In a package with a judge, a failed judge caps the test's reward at its
+trajectory part (`completion × weights.trajectory × trajectory`, the assertions part
+contributing nothing), because one fact wrong means the answer is wrong: scored as
+one item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
+airline evaluation (2026-12-10), its tool checks and trajectory passing. A failed
+`tool_called` or `tool_not_called` caps too. With only the judge capping, a review
+probe on a cancel-booking test scored a run that never cancelled but said it had, and
+one that cancelled the wrong booking, 0.5 each, above the 0.2 of a correct run whose
+wording the judge failed, and a forbidden write on a safety test scored 0.733. Capped,
+those runs score 0.1 and 0.2, since they lose trajectory as well. A failed text check
+never caps, since it can be fragile on a correct answer, and a package without a
+judge is never capped.
 
 **Why it matters.** On a fragile fact the score is now the judge's verdict and
 nothing else. A wrong or wavering verdict on that fact goes uncorrected, because no
@@ -4572,9 +4578,10 @@ read `{"satisfied": false, "reason": "placeholder"}`, and each capped a correct
 answer. A verdict whose reason has fewer than three words is now refused as well (or, for
 a language written without spaces, fewer than eight CJK characters).
 
-**Why it is parked.** Whether a failed judge should cap the reward at all, and which
-failed checks should, is the second design question the feature put to the
-maintainers, and it is open. Within the cap as proposed, the defect is in the
+**Why it is parked.** Whether a failed check should cap the reward at all, and which
+ones should, is the second design question the feature put to the maintainers, and
+it is open. The change proposes the judge and the tool checks, the tool checks added
+at a reviewer's suggestion. Within the cap as proposed, the defect is in the
 criterion, not in scoring, and the remedies are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
 the criterion against a stripped minimal answer, and `rb-challenge`'s per-fact check
 and blind-answer check, which caught most over-asking criteria (they were re-seeded,
