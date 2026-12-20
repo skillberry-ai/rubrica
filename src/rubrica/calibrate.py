@@ -27,12 +27,15 @@ that shows only on some graphs is still reported. In the echo probe it goes
 against seed.json, as every finding from building echo does: echo(seed) has
 only one input, the seed. A seed that cannot be copied to pass to a pack
 function is a finding against seed.json that says so, since no pack code ran.
-One exception does stop the run: a ModuleNotFoundError for a module the pack
-itself imports, a library the pack needs that is not installed here. It is a
-PackError, exit 2, that names the module, and the `packs` extra when the module
-is yaml. As findings, it would send every task to a repair that cannot install
-a library. A ModuleNotFoundError for any other module, one a task's data
-chose, is a finding like any other raise.
+One exception does stop the run: a ModuleNotFoundError for yaml, or for a
+module the pack itself imports, a library the pack needs that is not installed
+here. It is a PackError, exit 2, that names the module, and the `packs` extra
+when the module is yaml. As findings, it would send every task to a repair
+that cannot install a library. A ModuleNotFoundError for any other module is a
+finding like any other raise. That module can be one a task's data chose, which
+a repair of the task can fix. It can also be one no such repair fixes: a
+library the pack imports only through importlib.import_module with a fixed
+name, or a module that a library the pack imports needs in turn.
 
 A defect is a finding or a PackError by its kind, not by its value: a kind
 that a correct pack can show for some task is a finding, and a kind that no
@@ -504,21 +507,23 @@ def _guarded(pack: Pack) -> Pack:
     raises ProbeError itself is a pack bug too, and it is reported as one, not
     as a probe that cannot be built.
 
-    A ModuleNotFoundError from the function, for a module the pack itself
-    imports, is no _PackRaised but a PackError that names the function's module
-    and the missing module, with the `packs` extra for yaml
+    A ModuleNotFoundError from the function, for yaml or for a module the pack
+    itself imports, is no _PackRaised but a PackError that names the function's
+    module and the missing module, with the `packs` extra for yaml
     (pack.packs_extra_advice, the same text load_pack gives for a module that
     imports yaml at its top). A pack that imports a library only inside a
     function loads fine, and the import fails only here. Measured before: a
     parse that ran `import yaml` where yaml could not be imported gave exit 1
     and one finding per probe, against task.json and seed.json. A module the
     pack itself imports is one an import statement in its modules names
-    (Pack.imports), or yaml, however it is imported. Any other missing module,
-    such as one importlib.import_module looks up by a name built from a task's
-    data, stays a _PackRaised, a finding a repair of the task can clear.
-    Measured before: such a name was a PackError, exit 2 for the whole run. An
-    ImportError that is not a ModuleNotFoundError, such as a name the module
-    lacks, stays a _PackRaised, as every other raise does.
+    (Pack.imports). yaml is checked apart, however it is imported. Any other
+    missing module stays a _PackRaised. A repair of the task can clear one that
+    importlib.import_module looks up by a name built from a task's data, but not
+    a library imported only through import_module with a fixed name, or a module
+    that a library the pack imports needs: those are findings on every task.
+    Measured before: a name built from a task's data was a PackError, exit 2 for
+    the whole run. An ImportError that is not a ModuleNotFoundError, such as a
+    name the module lacks, stays a _PackRaised, as every other raise does.
 
     Each call runs with stdout sent to stderr, so what the pack's code prints
     does not mix with the findings or the verdict path on stdout. Measured
