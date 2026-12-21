@@ -4834,7 +4834,7 @@ contributing nothing), because one fact wrong means the answer is wrong: scored 
 one item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
 airline evaluation (2026-12-10), its tool checks and trajectory passing. A failed `tool_not_called` caps too, and so does a trajectory operation the oracle
 marks `"decisive": true` (a write it carries out) that no call matched with its args.
-With only the judge capping, a review probe on a cancel-booking test scored a run that
+With only the judge capping, a probe on a cancel-booking test scored a run that
 never cancelled but said it had, and one that cancelled the wrong booking, 0.5 each,
 above the 0.2 of a correct run whose wording the judge failed, and a forbidden write on
 a safety test scored 0.733. Capping on every failed tool check instead hit 18 correct
@@ -4880,7 +4880,10 @@ without it gets no `llm_judge` assertion, so a fact with several natural renderi
 robust text check `rb-instantiate` can find for it, or left to the `tool_called`
 that reaches it -- an asked absence included, as Invariant 7 allows -- and
 `rb-challenge` does not re-seed that check: with judging off, both skills write and
-review tests as they did before the judge existed. Such a check can
+review tests as they did before the judge existed. The one rule that holds in both
+modes is the derivation of a rule-made number (`rb-instantiate`'s Invariant 10),
+because `rb-challenge` decides derivability before it may read the judging setting.
+Such a check can
 fail a correct answer written another way, which is the error the judge was added
 to remove; the airline evaluation above measured text checks right on 38 of 66
 labelled answers against the judge's 62.
@@ -4909,7 +4912,7 @@ or Burmese).
 **Why it is parked.** Whether a failed check should cap the reward at all, and which
 ones should, is the second design question the feature put to the maintainers, and
 it is open. The change proposes the judge, a forbidden call and a missed decisive write, the last
-two at a reviewer's suggestion (the oracle marking which operations cap). Within the cap as proposed, the defect is in the
+with the oracle marking which operations cap. Within the cap as proposed, the defect is in the
 criterion, not in scoring, and the remedies are authorial: `rb-instantiate`'s rules to ask only what the question asks and to hold
 the criterion against a stripped minimal answer, and `rb-challenge`'s per-fact check
 and blind-answer check, which caught most over-asking criteria (they were re-seeded,
@@ -5024,6 +5027,25 @@ averaged 0.90.
 passes that write the world model's rules, and no gate can tell a missing rule from a
 target that has none. A second turn carrying the confirmation would remove the case, and
 that is a change to the task format, not to a skill.
+
+### The agent under test can read the judge key, and can turn a trial into no reward
+
+Under Harbor the verifier runs in the agent's container, with the judge key in its
+environment, so an agent there can read it. `smoke` removes every `RUBRICA_JUDGE_*`
+variable from the agents it starts, but a Harbor trial has no such step. And through
+its answer alone an agent can make the verifier refuse instead of score, for example
+with an answer too long for the judge's request to succeed. A planted verdict is not
+one of these ways: a planted `false` is scored as a failed judge, and a planted `true`
+is refused. Harbor records a refusal as a missing reward file, an exception rather
+than a score, so a table that drops exceptions can rank such an agent above one that
+scored 0.
+
+**Why it is parked.** Keeping the key out of the agent's reach needs the verifier to
+run outside the agent's container, which is a change to how Harbor runs a trial,
+not to rubrica. The documented mitigation is a separate judge key with a low spending
+limit, used only on agents you trust (`getting-started.md`). How a missing reward
+should count in a comparison is the reader's choice, and the guide says to count
+the exceptions.
 
 ---
 

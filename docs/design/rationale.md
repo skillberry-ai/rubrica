@@ -158,8 +158,7 @@ the wrong thing and said the right thing outscored a correct one the judge misre
 lookup never caps, since a correct answer may skip one. A failed text check never caps,
 because a text check can be fragile on a correct answer and the judge is there
 precisely for that case, and a package without a judge is never capped. That
-scope is a proposal, made at a reviewer's suggestion and open for the
-maintainers in the design issue. None of this touches emit's own argument: emit stays a
+scope is a proposal, open for the maintainers in the design issue. None of this touches emit's own argument: emit stays a
 pure function of its inputs, and two runs with identical stage-4 and stage-5
 artifacts still emit byte-identical packages, judge criteria included. The
 non-determinism is in the *verdict* at scoring time, not in the suite. And it

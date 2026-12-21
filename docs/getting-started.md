@@ -559,7 +559,11 @@ An `llm_judge` assertion is graded by an LLM when the suite runs. Runs do not
 write them unless you ask: add `--llm-judge` to the `rubrica intake` command that
 mints the run (either path). Without it, `rb-instantiate` and `rb-challenge`
 write and review tests as they did before the judge existed -- deterministic text
-and tool checks only -- and nothing in the suite calls a model. The setting is fixed when the run is minted. With it, set
+and tool checks only -- and nothing in the suite calls a model, with one
+exception: a number made by applying a world-model rule carries its derivation
+in the assertion that states it (`rb-instantiate`'s Invariant 10), and
+`rb-challenge` checks that derivation, in both modes. The setting is fixed when
+the run is minted. With it, set
 the judge's key in the shell you run the suite from:
 
 ```bash
@@ -592,6 +596,17 @@ affected, since they declare no allowlist:
 - Harbor calls `podman compose ... exec --no-TTY`, which podman-compose 1.5
   rejects; it accepts only `-T`. A small wrapper named by
   `PODMAN_COMPOSE_PROVIDER`, rewriting `--no-TTY` to `-T`, works around it.
+
+**Use a separate judge key, and run judged suites only on agents you trust.**
+The verifier needs the key, and under Harbor the verifier runs in the container
+of the agent under test, so an agent there can read the key. Give the judge its
+own key, with a low spending limit, rather than a key you use for anything else.
+`smoke` removes every `RUBRICA_JUDGE_*` variable from the agents it runs, but a
+Harbor trial cannot. An agent can also turn a trial into no reward through its
+answer alone, for example with an answer too long for the judge's request to
+succeed: the verifier then refuses rather than scores, and Harbor records the
+missing reward file as an exception. Count those exceptions when you compare
+agents.
 
 **Cost.** Each judge assertion is one model call each time its package is
 graded, so a suite run makes (judge assertions) × (trials) calls, and `smoke`

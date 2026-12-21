@@ -347,7 +347,9 @@ A run's opt-in to **llm_judge** assertions: `{"llm_judge": true}`, written into
 `manifest.json` by `rubrica intake --llm-judge`, copied by `reconcile-seal` into
 the world model and by `rb-instantiate` into each `expected.json`. Absent means
 off, the default: no judge is written, no grader calls a model, and both skills
-write and review tests as they did before the judge existed. `check-refs`
+write and review tests as they did before the judge existed, except that a
+number made by applying a world-model rule carries its derivation in both modes
+(`rb-instantiate`'s Invariant 10). `check-refs`
 reports copies that disagree, and any judge in a run with judging off.
 
 ## llm_judge
