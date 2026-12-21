@@ -552,6 +552,29 @@ def verify_package(
     return completed.returncode, reward, ""
 
 
+def _judge_was_attempted(out_dir: Path) -> bool:
+    """Whether the verifier asked the judge anything for this cell.
+
+    True when reward-detail.json records verdicts (`judgements`), the judge
+    unavailable, or a judge problem (an `error` naming an llm_judge). A cell whose
+    gate is 0 -- an empty answer, a role that crashed -- never calls the judge, so
+    it says nothing about whether the judge works, and counting it as judged made
+    a full outage look partial.
+    """
+    try:
+        payload = json.loads((out_dir / _REWARD_DETAIL_JSON).read_text(encoding="utf-8"))
+    except (OSError, *NOT_JSON_ERRORS):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error")
+    return (
+        "judgements" in payload
+        or payload.get("judge_unavailable") is True
+        or (isinstance(error, str) and error.startswith("llm_judge"))
+    )
+
+
 def _judge_was_unavailable(out_dir: Path) -> bool:
     """Whether the verifier refused because the judge could not be used at all.
 
@@ -868,8 +891,9 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
 
     tasks: list[dict] = []
     timed_out: list[tuple[int, int, str]] = []
-    # Judged cells, and those whose verifier refused because the judge could not be
-    # used at all (verify.py's judge_unavailable). The preflight above catches a
+    # Judged cells -- those whose verifier asked the judge, not every cell of a judged
+    # package (_judge_was_attempted) -- and those whose verifier refused because the
+    # judge could not be used at all (verify.py's judge_unavailable). The preflight above catches a
     # missing or malformed setting only; an expired key, an unreachable host, a
     # gateway that rejects the model or a run of 429s shows up here instead.
     judged_cells = 0
@@ -900,7 +924,7 @@ def smoke_run(run: RunPaths, specs: tuple[AgentSpec, ...]) -> tuple[dict | None,
                 stderr_path=base / "verifier-stderr.txt",
                 timeout_sec=verifier_timeout,
             )
-            if _judge_count(task_dir):
+            if _judge_count(task_dir) and _judge_was_attempted(base / "verifier"):
                 judged_cells += 1
                 if _judge_was_unavailable(base / "verifier"):
                     unavailable.append(verify_note or sid)

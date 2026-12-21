@@ -522,3 +522,33 @@ def test_a_judge_outage_on_some_cells_only_is_not_a_setup_error(tmp_path, monkey
     monkeypatch.setattr(smoke, "verify_package", one_cell_answered)
     report, findings = smoke_run(run, _roster(tmp_path))
     assert findings, "the refused cells are still findings"
+
+
+def test_a_judge_outage_is_a_setup_error_even_when_a_cell_never_called_the_judge(
+    tmp_path, monkeypatch
+):
+    """A cell whose gate is 0 -- an empty answer, or a role that crashed -- never calls
+    the judge, so it cannot report the judge unavailable. Counting it as judged made a
+    full outage look partial, and smoke exited 1 instead of 2."""
+    import rubrica.smoke as smoke
+    from rubrica.errors import UsageError
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k-unreachable")  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "http://127.0.0.1:9/v1/messages")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    real = smoke.verify_package
+    calls = []
+
+    def first_cell_scored_without_a_judge_call(task_dir, **kwargs):
+        result = real(task_dir, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # as if this role answered nothing: gate 0, no judge call
+            detail = kwargs["out_dir"] / "reward-detail.json"
+            detail.write_text(json.dumps({"reward": 0.0, "completion": 0.0}))
+            return 0, {"reward": 0.0}, ""
+        return result
+
+    monkeypatch.setattr(smoke, "verify_package", first_cell_scored_without_a_judge_call)
+    with pytest.raises(UsageError, match="judge"):
+        smoke_run(run, _roster(tmp_path))
