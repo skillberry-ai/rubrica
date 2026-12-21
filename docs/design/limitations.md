@@ -4903,7 +4903,8 @@ that was before the verifier asked for the verdict as structured output by defau
 (2026-12-10) had no malformed reply in 1,098 calls, but two schema-valid verdicts
 read `{"satisfied": false, "reason": "placeholder"}`, and each capped a correct
 answer. A verdict whose reason has fewer than three words is now refused as well (or, for
-a language written without spaces, fewer than eight CJK characters).
+a language written without spaces, fewer than eight of its characters: CJK, Thai, Lao, Khmer
+or Burmese).
 
 **Why it is parked.** Whether a failed check should cap the reward at all, and which
 ones should, is the second design question the feature put to the maintainers, and

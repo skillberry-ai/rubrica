@@ -1496,7 +1496,8 @@ under `"not_judged"` in `reward-detail.json` instead. With the gate open, a judg
 with no verdict (an empty answer under `nonempty_answer: false`, which is never
 sent) still caps, and is listed under `"not_judged"` rather than `"failed_judges"`.
 Harbor reads `reward.json` before `reward.txt` and averages every key, a missing one
-as 0, so a job's mean `judge_cap` is the share of trials a judge capped; the failed
+as 0, so a job's mean `judge_cap` is the share of trials capped -- by a failed judge,
+a forbidden call or a missed decisive write, which `capped_by` tells apart; the failed
 ids stay in `reward-detail.json` because Harbor refuses a `reward.json` holding a
 non-numeric value.
 
@@ -1515,8 +1516,8 @@ block, past any thinking; both formats also carry the verdict's JSON schema as a
 structured-output constraint unless `RUBRICA_JUDGE_STRUCTURED=off`, and the reply is
 parsed the same way either way — and a judge failure (no key, HTTP error, timeout, an
 unparseable reply, a verdict with any key beside `satisfied` and `reason`, a verdict whose
-reason has fewer than three words (or eight CJK characters, for a language written without
-spaces), a reply the provider marks as a refusal or a filtered output, no complete reply
+reason has fewer than three words (or eight characters, for a language written without
+spaces: CJK, Thai, Lao, Khmer or Burmese), a reply the provider marks as a refusal or a filtered output, no complete reply
 within `JUDGE_TIMEOUT` seconds overall, a missing or
 duplicate judge id) is a refusal like the ones below,
 never a score of 0. The answer reaches the judge fenced in tags carrying a fresh

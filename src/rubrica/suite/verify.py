@@ -811,7 +811,8 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     0, main() makes no judge call at all, so every judge scores failed for want
     of a verdict; flagging those trials would count every errored or empty run
     as capped and break the one meaning `judge_cap` has in Harbor's mean (the
-    share of trials a judge capped), for a reward that is 0 either way. With
+    share of trials capped -- by a failed judge, a forbidden call or a missed
+    decisive write), for a reward that is 0 either way. With
     the gate open, a judge with no verdict -- an empty answer under
     nonempty_answer: false, which main() never sends, or a direct caller's gap
     -- still caps, since a criterion nobody graded fails closed; its id goes in
@@ -1044,6 +1045,9 @@ def judge_config(environ):
     try:
         parts = urllib.parse.urlsplit(url)
         has_userinfo = "@" in parts.netloc
+        # Read for its check only: a non-numeric port raises here, as it does in
+        # redact_url, so it is refused now rather than by every package later.
+        _ = parts.port
     except ValueError:
         return None, "RUBRICA_JUDGE_URL is not a parseable URL; it is not echoed here"
     if has_userinfo:
@@ -1409,13 +1413,17 @@ JUDGE_RECOVERED_REASON_MAX = 1000
 # correct answer. The system prompt asks for one sentence; a reason too short to
 # say why is no evidence the criterion was applied at all.
 JUDGE_REASON_MIN_WORDS = 3
-# ...or, for a language written without spaces, this many CJK characters. A word
-# count alone refused a full Chinese or Japanese sentence, which is one "word";
-# a character count alone would accept "placeholder" (11 letters). Counting only
-# CJK ideographs, kana and Hangul keeps a single Latin word refused while an
-# eight-character CJK sentence -- shorter than any real ruling -- passes.
+# ...or, for a language written without spaces, this many of its characters. A
+# word count alone refused a full Chinese, Japanese or Thai sentence, which is one
+# "word"; a character count alone would accept "placeholder" (11 letters).
+# Counting only the characters of the scripts written without spaces -- CJK
+# ideographs, kana and Hangul, and Thai, Lao, Khmer and Burmese -- keeps a single
+# Latin word refused while an eight-character sentence in one of them passes.
 JUDGE_REASON_MIN_CJK = 8
-_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+_CJK = re.compile(
+    r"[\u0e00-\u0e7f\u0e80-\u0eff\u1000-\u109f\u1780-\u17ff"
+    r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
+)
 
 
 def _gives_a_reason(reason):
@@ -1790,7 +1798,8 @@ def run_judges(contract, answer, environ, post=http_post):
         if not _gives_a_reason(verdict[1]):
             return judgements, [
                 f"llm_judge {aid!r}: the judge verdict gives no reason (fewer than "
-                f"{JUDGE_REASON_MIN_WORDS} words, or {JUDGE_REASON_MIN_CJK} CJK characters), "
+                f"{JUDGE_REASON_MIN_WORDS} words, or {JUDGE_REASON_MIN_CJK} characters of a script "
+                "written without spaces), "
                 f"so it is not evidence the criterion was applied: {quoted!r}"
             ]
         # Enough to rebuild the exact call and to name the one that answered: the

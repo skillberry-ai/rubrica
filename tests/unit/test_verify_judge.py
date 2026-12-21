@@ -1711,3 +1711,29 @@ def test_a_malformed_judge_reply_is_not_an_outage(tmp_path, monkeypatch):
     argv, out = _write_package(tmp_path, _contract())
     assert main(argv) == 2
     assert "judge_unavailable" not in json.loads((out / "reward-detail.json").read_text())
+
+
+def test_a_url_with_a_non_numeric_port_is_a_config_refusal():
+    """redact_url reads the port and calls such a URL unparseable; judge_config did
+    not, so smoke's preflight let it through and then every package refused."""
+    cfg, problem = judge_config(dict(KEY_ENV, RUBRICA_JUDGE_URL="https://judge.example:abc/v1"))
+    assert cfg is None
+    assert problem and "RUBRICA_JUDGE_URL" in problem
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "คำตอบระบุว่างานที่ล้มเหลวคืองาน",  # Thai
+        "ຄຳຕອບບອກວ່າວຽກທີ່ລົ້ມເຫຼວ",  # Lao
+        "ចម្លើយបញ្ជាក់ថាការងារបរាជ័យ",  # Khmer
+        "အဖြေကအလုပ်မအောင်မြင်ကြောင်းဖော်ပြသည်",  # Burmese
+    ],
+    ids=["thai", "lao", "khmer", "burmese"],
+)
+def test_a_reason_in_a_language_written_without_spaces_counts(reason):
+    assert verify._gives_a_reason(reason)
+
+
+def test_a_single_latin_word_is_still_no_reason():
+    assert not verify._gives_a_reason("placeholder")
