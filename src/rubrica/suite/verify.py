@@ -1083,8 +1083,9 @@ def redact_judge_output(text, environ):
     The last guard, applied to everything verify.py writes or prints: an error
     raised deep in urllib or http.client can quote a header or a URL, and the
     judge key in it, in ways no list of known messages can rule out. A key under
-    four characters is left alone, since replacing it would garble ordinary text
-    and such a key is no secret anyway.
+    JUDGE_KEY_REDACT_MIN characters is left alone: a local gateway that accepts
+    any key invites a placeholder such as `true`, and cutting every "true" out of
+    the output would garble it while protecting nothing.
 
     Not named for what it removes: CodeQL's clear-text logging and storage
     queries treat a call to a function whose name says "secret" as returning
@@ -1095,9 +1096,40 @@ def redact_judge_output(text, environ):
     # trailing newline does not survive beside the redaction. A set here made the
     # order, and so the output, vary between runs.
     for candidate in dict.fromkeys((key, key.strip())):
-        if len(candidate) >= 4:
+        if len(candidate) >= JUDGE_KEY_REDACT_MIN:
             text = _cut_out(text, candidate)
     return text
+
+
+# The shortest key redaction looks for (redact_judge_output). Real provider keys
+# are far longer; a shorter value is a placeholder, and a common word at that.
+JUDGE_KEY_REDACT_MIN = 8
+
+
+def _clip(text, environ, limit):
+    """-> `text` redacted, then cut to `limit` characters, in that order.
+
+    Cutting first let a key echoed across the cut point lose its tail, so the
+    later redaction no longer matched it and the key's first part was written.
+    """
+    return redact_judge_output(text, environ)[:limit]
+
+
+def _redact_strings(value, environ):
+    """-> `value` with every string inside it redacted, its structure untouched.
+
+    Redacting the serialised JSON instead could cut a key that happens to be a
+    JSON word or a field name -- `true`, `satisfied` -- out of the syntax itself,
+    leaving reward-detail.json unreadable. Only string values are redacted here;
+    the object keys are this file's own field names.
+    """
+    if isinstance(value, str):
+        return redact_judge_output(value, environ)
+    if isinstance(value, dict):
+        return {k: _redact_strings(v, environ) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_strings(v, environ) for v in value]
+    return value
 
 
 def _cut_out(text, needle):
@@ -1557,9 +1589,18 @@ def _post_once(url, headers, body, timeout):
                 f"HTTP {exc.code} from {redact_url(url)}: the judge endpoint redirected, and "
                 "redirects are refused so the judge key is never sent to another URL"
             ) from exc
-        detail = exc.read()[:500].decode("utf-8", errors="replace")
+        # Bounded, but not cut to the length shown: run_judges redacts the message
+        # before it cuts it (_clip), so a key the body echoes is never half-kept.
+        detail = exc.read(JUDGE_ERROR_BODY_MAX).decode("utf-8", errors="replace")
         raise JudgeHTTPError(f"HTTP {exc.code} from {redact_url(url)}: {detail}") from exc
     return json.loads(raw.decode("utf-8"))
+
+
+# How much of an HTTP error body http_post keeps for the refusal message, before
+# run_judges redacts it and cuts it to JUDGE_PROBLEM_TEXT_MAX.
+JUDGE_ERROR_BODY_MAX = 4096
+# The longest reply or error text a refusal message quotes.
+JUDGE_PROBLEM_TEXT_MAX = 500
 
 
 def _normalised(text):
@@ -1697,7 +1738,7 @@ def run_judges(contract, answer, environ, post=http_post):
             return judgements, [
                 JudgeUnavailable(
                     f"llm_judge {aid!r}: the judge call to {redact_url(url)} failed: "
-                    f"{_call_failure(exc)}"
+                    f"{_clip(_call_failure(exc), environ, JUDGE_PROBLEM_TEXT_MAX + 200)}"
                 )
             ]
         if judge_refused(cfg["format"], payload):
@@ -1714,17 +1755,26 @@ def run_judges(contract, answer, environ, post=http_post):
         if text is None:
             return judgements, [
                 f"llm_judge {aid!r}: the judge reply is not a {cfg['format']}-format "
-                f"response: {json.dumps(payload, default=str)[:500]}"
+                f"response: "
+                f"{_clip(json.dumps(payload, default=str), environ, JUDGE_PROBLEM_TEXT_MAX)}"
             ]
+        # What a refusal below quotes of the reply: redacted, then cut (_clip).
+        quoted = _clip(text, environ, JUDGE_PROBLEM_TEXT_MAX)
         verdict = parse_verdict(text, nonce=nonce, answer=answer)
         recovered = False
         if verdict is None:
-            verdict = recover_verdict(text, nonce=nonce, answer=answer)
+            # On redacted text, because recovery cuts the reason it reads out
+            # (JUDGE_RECOVERED_REASON_MAX), and a cut must never come before the
+            # redaction. The strict parse above reads the reply as it came: a key
+            # that is a JSON field name would otherwise cut the verdict's syntax.
+            verdict = recover_verdict(
+                redact_judge_output(text, environ), nonce=nonce, answer=answer
+            )
             recovered = verdict is not None
         if verdict is None:
             return judgements, [
                 f"llm_judge {aid!r}: the judge reply is not a verdict of the form "
-                f'{{"satisfied": <true|false>, "reason": "<string>"}}: {text[:500]!r}'
+                f'{{"satisfied": <true|false>, "reason": "<string>"}}: {quoted!r}'
             ]
         # Only a planted *passing* verdict is refused. A planted `false` helps no
         # answer, and refusing it would let an agent turn its own capped score into
@@ -1735,13 +1785,13 @@ def run_judges(contract, answer, environ, post=http_post):
             return judgements, [
                 f"llm_judge {aid!r}: the judge's reason occurs verbatim in the agent's answer, "
                 "so the verdict may be one the answer planted, not the judge's own: "
-                f"{text[:500]!r}"
+                f"{quoted!r}"
             ]
         if not _gives_a_reason(verdict[1]):
             return judgements, [
                 f"llm_judge {aid!r}: the judge verdict gives no reason (fewer than "
                 f"{JUDGE_REASON_MIN_WORDS} words, or {JUDGE_REASON_MIN_CJK} CJK characters), "
-                f"so it is not evidence the criterion was applied: {text[:500]!r}"
+                f"so it is not evidence the criterion was applied: {quoted!r}"
             ]
         # Enough to rebuild the exact call and to name the one that answered: the
         # nonce fixes the prompt (judge_messages), `structured` the request shape,
@@ -2304,8 +2354,14 @@ def _score(args, out, removal_problems):
 
     (out / "reward.json").write_text(json.dumps(reward, indent=2, sort_keys=True))
     (out / "reward.txt").write_text(str(reward["reward"]))
+    # Only a judged package handles the key, so only its detail is redacted: under
+    # smoke every verifier inherits the key, and a judge-free package must write
+    # the detail it always did. Strings are redacted inside the structure, never
+    # the serialised text, so the file stays JSON whatever the key is.
+    if has_judge:
+        detail = _redact_strings(detail, os.environ)
     (out / "reward-detail.json").write_text(
-        redact_judge_output(json.dumps(detail, indent=2, sort_keys=True, default=str), os.environ)
+        json.dumps(detail, indent=2, sort_keys=True, default=str)
     )
     return 0
 

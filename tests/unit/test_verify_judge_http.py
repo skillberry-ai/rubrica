@@ -41,6 +41,7 @@ class _Stub(http.server.BaseHTTPRequestHandler):
 
     status = 200
     hits: list = []
+    body: bytes | None = None  # a test's own reply body, else the default for the status
 
     def _reply(self, status, body=b"{}", location=None):
         self.send_response(status)
@@ -64,7 +65,8 @@ class _Stub(http.server.BaseHTTPRequestHandler):
             host, port = self.server.server_address
             self._reply(status, location=f"http://{host}:{port}/stolen")
         else:
-            self._reply(status, b'{"ok": true}' if status == 200 else b'{"error": "nope"}')
+            default = b'{"ok": true}' if status == 200 else b'{"error": "nope"}'
+            self._reply(status, type(self).body or default)
 
     do_POST = _handle
     do_GET = _handle
@@ -77,6 +79,7 @@ class _Stub(http.server.BaseHTTPRequestHandler):
 def stub():
     _Stub.hits = []
     _Stub.status = 200
+    _Stub.body = None
     server = http.server.HTTPServer(("127.0.0.1", 0), _Stub)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -248,12 +251,74 @@ def test_an_unexpected_error_quoting_the_key_is_scrubbed(tmp_path, monkeypatch, 
         ("no key set", "", "no key set"),
     ],
 )
-def test_scrub_secret_cuts_out_every_occurrence_of_the_key(text, key, expected):
+def test_redaction_cuts_out_every_occurrence_of_the_key(text, key, expected):
     """The last guard removes the key wherever it appears, and its stripped form
     too, which is how a key with a trailing newline reaches a header. A key under
-    four characters is left alone."""
+    eight characters is left alone."""
     from rubrica.suite.verify import redact_judge_output
 
     assert (
         redact_judge_output(text, {"RUBRICA_JUDGE_API_KEY": key}) == expected
     )  # pragma: allowlist secret
+
+
+# -- redaction happens before a text is cut, and never breaks the JSON ---------------
+
+LONG_KEY = "sk-live-" + "k" * 42  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    ("status", "prefix"),
+    [(401, b'{"error": "'), (200, b'{"not_the_format": "')],
+    ids=["error-body", "reply-not-in-the-format"],
+)
+def test_a_key_echoed_across_a_cut_leaves_no_prefix_behind(stub, status, prefix):
+    """A body that echoes the key across the point where it is cut for display used
+    to keep the key's first part: the text was cut first and redacted only later,
+    when the cut-off key no longer matched. Through the real http_post and a stub."""
+    base, handler = stub
+    handler.status = status
+    handler.body = prefix + b"x" * (466 - len(prefix)) + LONG_KEY.encode() + b' end"}'
+    env = {
+        "RUBRICA_JUDGE_API_KEY": LONG_KEY,
+        "RUBRICA_JUDGE_URL": f"{base}/judge",
+        "RUBRICA_JUDGE_STRUCTURED": "off",
+    }
+    from tests.unit.test_verify_judge import ANSWER, _contract
+
+    _, problems = verify.run_judges(_contract(), ANSWER, env, post=http_post)
+    assert problems
+    assert LONG_KEY[:12] not in "; ".join(problems)
+
+
+@pytest.mark.parametrize("key", ["true", "satisfied", "trajectory"])
+def test_a_placeholder_key_that_is_a_common_word_keeps_reward_detail_valid_json(
+    tmp_path, monkeypatch, key
+):
+    from tests.unit.test_verify_judge import SATISFIED, FakePost, _contract, _write_package
+
+    monkeypatch.setattr(verify, "http_post", FakePost(SATISFIED))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", key)
+    argv, out = _write_package(tmp_path, _contract())
+    assert verify.main(argv) == 0
+    detail = json.loads((out / "reward-detail.json").read_text())
+    assert detail["judgements"]["a1"]["satisfied"] is True
+
+
+def test_a_package_without_a_judge_writes_the_same_detail_whatever_the_key(tmp_path, monkeypatch):
+    """Under smoke every verifier inherits the key, so a judge-free package must not
+    have its reward-detail.json rewritten by redaction."""
+    from tests.builders import minimal_suite_expected
+    from tests.unit.test_verify_judge import _write_package
+
+    written = []
+    for i, key in enumerate([None, "trajectory"]):
+        if key is None:
+            monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", key)
+        (tmp_path / str(i)).mkdir()
+        argv, out = _write_package(tmp_path / str(i), minimal_suite_expected())
+        assert verify.main(argv) == 0
+        written.append((out / "reward-detail.json").read_text())
+    assert written[0] == written[1]

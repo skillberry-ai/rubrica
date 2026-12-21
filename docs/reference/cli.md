@@ -1819,7 +1819,13 @@ whitespace or a control character, and a URL holding whitespace, a control
 character or userinfo, are refused before any call, naming the variable but not its
 value; a failed call is described by a fixed sentence per error type, never by the
 error's own text, which can quote a header or the URL; and every occurrence of the
-key is replaced by `<redacted>` in `reward-detail.json` and on stderr. No judge call is made when the completion gate is already 0 (an errored run
+key is replaced by `<redacted>` in `reward-detail.json` and on stderr. That
+redaction comes before any text is cut for display, so a key echoed across a cut
+leaves nothing behind; it rewrites string values, never the JSON's own syntax, so the
+file stays valid whatever the key is; it skips a key under 8 characters, a
+placeholder such as `true` that a local gateway may accept; and in a package with no
+judge it does not run, so that package's detail is the same with or without a key
+set. No judge call is made when the completion gate is already 0 (an errored run
 under `status: ok`, or an empty answer), since the reward is 0 whatever the verdict.
 
 The suite's `tests/expected.json` also gains a top-level `question`, copied from
