@@ -230,6 +230,17 @@ def scrubbed_env(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
     return env
 
 
+def agent_env(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
+    """The environment an agent under test runs in: this one, less the judge settings.
+
+    The agent is the party the judge grades. With the key it could call the judge
+    itself, or spend the key's budget, so every RUBRICA_JUDGE_* variable stays with
+    the verifier (scrubbed_env) and none reaches the agent. Everything else passes
+    through unchanged: a roster's command may need its own credentials and PATH.
+    """
+    return {name: value for name, value in environ.items() if not name.startswith("RUBRICA_JUDGE_")}
+
+
 def _judge_count(task_dir: Path) -> int:
     """How many judge assertions this package's expected.json declares; 0 if unreadable.
 
@@ -444,6 +455,7 @@ def run_agent(
             **_DECODE,
             timeout=spec.timeout_sec,
             check=False,
+            env=agent_env(),
         )
     except subprocess.TimeoutExpired as exc:
         # CPython quirk, not a decoding bug in this code: on a timeout with

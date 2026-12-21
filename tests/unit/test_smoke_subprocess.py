@@ -839,3 +839,30 @@ def test_the_scrubbed_env_carries_every_judge_name_and_omits_unset_ones():
 def test_the_scrubbed_env_defaults_to_the_process_environment(monkeypatch):
     monkeypatch.setenv("RUBRICA_JUDGE_MODEL", "m-x")
     assert scrubbed_env()["RUBRICA_JUDGE_MODEL"] == "m-x"
+
+
+def test_the_agent_never_sees_the_judge_settings(tmp_path, monkeypatch):
+    """The agent under test is the party the judge grades, and the key would let it
+    call the judge itself or spend it. Only the verifier receives the judge settings."""
+    monkeypatch.setenv(
+        "RUBRICA_JUDGE_API_KEY", "sk-judge-key-agent-must-not-see"
+    )  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "https://judge.example/v1/messages")
+    run = _emitted(tmp_path)
+    logs, _, base = _paths(run)
+    seen = tmp_path / "seen.json"
+    probe = _script(
+        tmp_path,
+        "probe.py",
+        "import json, os\n"
+        f"open({str(seen)!r}, 'w').write(json.dumps(sorted(k for k in os.environ "
+        "if k.startswith('RUBRICA_JUDGE'))))\n",
+    )
+    run_agent(
+        _spec(probe),
+        task_dir=run.task_dir(SID),
+        logs_dir=logs,
+        stderr_path=base / "agent-stderr.txt",
+        scenario_id=SID,
+    )
+    assert json.loads(seen.read_text()) == []
