@@ -6352,8 +6352,13 @@ def _judge_pointer_is_anchored(seed: dict, seed_pointer: str) -> bool:
     reported. A value a record lacks is anchored just as well at the record
     itself, which is case 1.
 
+    The empty pointer is refused: it resolves to the seed itself, so a judge could
+    cite the whole seed as its grounding, which grounds nothing.
+
     Everything else names nothing in this seed, so check_instances reports it.
     """
+    if seed_pointer == "":
+        return False
     if resolve_pointer(seed, seed_pointer) is not UNSET:
         return True
     parent_pointer, _, last = seed_pointer.rpartition("/")
@@ -7006,9 +7011,28 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
         # Before the hop-unit check below, which ends this verdict's checks early
         # (`continue`) when it records the wrong minimum_* field: judge_checks is
         # independent of the hop unit, so a verdict wrong in both gets both findings.
-        expected = _load(run.expected(sid))
-        if isinstance(expected, dict):
-            _check_judge_checks(report, expected, verdict)
+        # A tool instance's only: an artifact instance has no expected.json, and a
+        # stray one is check_instances' finding -- a /judge_checks finding here
+        # would send rb-challenge to repair a file it is told never to open. So an
+        # artifact verdict that carries judge_checks is the finding instead, as a
+        # tool verdict's artifact_answers is.
+        scenario_for_kind = by_id.get(sid)
+        artifact_bound = (
+            isinstance(world, dict)
+            and isinstance(scenario_for_kind, dict)
+            and scenario_binding_kind(world, scenario_for_kind) == "artifact"
+        )
+        if artifact_bound:
+            if "judge_checks" in verdict:
+                report(
+                    "/judge_checks",
+                    f"scenario {sid} is artifact-bound, so its verdict has no judge_checks; "
+                    "judge checks are for the llm_judge assertions of a tool instance",
+                )
+        else:
+            expected = _load(run.expected(sid))
+            if isinstance(expected, dict):
+                _check_judge_checks(report, expected, verdict)
         # Before the unit check below, which stops reading a verdict whose count
         # is in the other unit: the answers are checked on every verdict.
         _check_artifact_answers(report, run, world, by_id.get(sid), sid, verdict)

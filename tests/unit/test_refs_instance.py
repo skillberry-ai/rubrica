@@ -1081,3 +1081,42 @@ def test_a_judge_beside_only_a_negative_check_is_still_judge_only(tmp_path, othe
     one, so beside them the judge still decides alone."""
     run = _judged(tmp_path, expected=minimal_expected(assertions=[JUDGE, other]))
     assert any(f.pointer == "/assertions" and "positive" in f.message for f in check_instances(run))
+
+
+# -- judge checks belong to tool instances only --------------------------------------
+
+
+def _artifact_run(tmp_path):
+    from tests.toy_artifact import build_toy_artifact_run
+
+    return build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+
+
+def test_a_stray_expected_json_on_an_artifact_scenario_sends_no_repair_to_challenge(tmp_path):
+    """check_instances names the stray expected.json; check_verdicts must not add a
+    /judge_checks finding on the verdict, which would send rb-challenge to repair a
+    file it is told never to open for an artifact instance."""
+    run = _artifact_run(tmp_path)
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    write_json(run.expected("scn-plan"), expected)
+    findings = check_verdicts(run)
+    assert not any(
+        f.artifact == run.verdict("scn-plan") and f.pointer.startswith("/judge_checks")
+        for f in findings
+    )
+
+
+def test_an_artifact_verdict_that_carries_judge_checks_is_one_finding_on_it(tmp_path):
+    run = _artifact_run(tmp_path)
+    verdict = json.loads(run.verdict("scn-plan").read_text())
+    verdict["judge_checks"] = []
+    write_json(run.verdict("scn-plan"), verdict)
+    findings = [f for f in check_verdicts(run) if f.artifact == run.verdict("scn-plan")]
+    assert [f.pointer for f in findings] == ["/judge_checks"]
+    assert "artifact-bound" in findings[0].message
+
+
+def test_a_judge_grounded_at_the_whole_seed_is_reported(tmp_path):
+    """The empty pointer resolves to the seed itself, which grounds nothing."""
+    findings = _judge_findings(tmp_path, "")
+    assert findings and any("/assertions/0" in f.pointer for f in findings)
