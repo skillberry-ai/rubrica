@@ -537,14 +537,23 @@ def test_it_requires_the_reference_answer_to_satisfy_the_criterion():
     deleted. Measured: red with the paragraph deleted; green under four
     rewordings ("must satisfy it" -> "has to meet it" / "has to satisfy it" /
     "is held to it and must pass"; "Reword the criterion, never the reference
-    answer" -> "Change the criterion, not the reference answer").
+    answer" -> "Change the criterion, not the reference answer"). Widened when
+    "Fix the criterion, never the reference answer" turned it red: the verb is
+    not the rule. Re-measured: green with "Fix ...", "Rewrite the criterion, not
+    the reference answer", "Change the criterion rather than the reference
+    answer" and "Edit the criterion, never the reference answer"; red with the
+    sentence deleted.
     """
     owning = [
         para
         for para in judge_paragraphs()
         if "`answer_reference`" in para
         and re.search(r"(satisf|meet|pass)", para.lower())
-        and re.search(r"(reword|change) the criterion, (never|not) the reference", para.lower())
+        and re.search(
+            r"(reword|change|fix|rewrite|edit|revise|amend|adjust) the criterion,? "
+            r"(never|not|rather than|instead of)( (change|edit|touch))? the reference",
+            para.lower(),
+        )
     ]
     assert owning, (
         "no Method paragraph requires answer_reference to satisfy the criterion and "
@@ -814,13 +823,21 @@ def test_a_clean_value_equals_may_stay_beside_a_judge_as_the_floor():
     """The one allowed overlap: a clean `value_equals` on the judged fact's exact
     decisive value never fails a correct answer, so it may stay as the
     deterministic floor; a fragile text check on the judge's fact may not.
-    Stated in Method and in Invariant 9, the two places an author reads it."""
+    Stated in Method and in Invariant 9, the two places an author reads it.
+    Measured in a /tmp copy: red with Invariant 9's floor sentence deleted; green
+    with "may stay" -> "can remain", "clean `value_equals`" -> "exact
+    `value_equals`", "decisive value" -> "exact value", and "fragile text check"
+    -> "fragile check", each in both sections."""
     for heading in (SECTIONS[2], SECTIONS[3]):
         flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), heading))]
         assert any(
-            re.search(r"clean `value_equals`.{0,80}decisive value.{0,80}may stay", p)
+            re.search(
+                r"(clean|exact) `value_equals`.{0,80}(decisive|exact) value"
+                r".{0,80}(may|can) (stay|remain|be kept)",
+                p,
+            )
             and "floor" in p
-            and "fragile text check" in p
+            and re.search(r"fragile (text )?check", p)
             for p in flat
         ), f"{heading} never allows a clean value_equals beside a judge as the floor"
 
@@ -1006,7 +1023,7 @@ def test_invariant_nine_forbids_any_judge_with_judging_off():
     ), "Invariant 9 does not forbid an llm_judge with judging off"
 
 
-# -- Phase B: an action's criterion, a contradicted number, and re-seed repairs ----
+# -- an action's criterion, a contradicted number, and re-seed repairs ------------
 #
 # Measured on 112 real answers (tau2 airline) and a tau2 retail run (2026-12-10):
 # a criterion naming only the value passed a reply that quoted it and then asked
@@ -1085,7 +1102,7 @@ def test_a_recorded_confirmation_rule_makes_the_oracle_a_confirmation_request():
 
 
 def test_the_completion_wording_is_the_judge_prompt_s():
-    """Class 2: the criterion paragraph and the judge's fixed prompt must say the same
+    """The criterion paragraph and the judge's fixed prompt must say the same
     thing about tense, or a criterion and its grader read one answer two ways."""
     from rubrica.suite.verify import JUDGE_SYSTEM_PROMPT
 
@@ -1102,7 +1119,7 @@ def test_the_completion_wording_is_the_judge_prompt_s():
 
 
 def test_a_derivation_that_contradicts_the_fact_refuses_the_scenario():
-    """Class 4: Invariant 1 copies `discriminating_fact` verbatim, so a wrong number
+    """Invariant 1 copies `discriminating_fact` verbatim, so a wrong number
     in it reaches the criterion unless the contradiction refuses the scenario."""
     for heading in (SECTIONS[2], SECTIONS[3]):
         assert any(
@@ -1124,7 +1141,7 @@ def test_a_derivation_that_contradicts_the_fact_refuses_the_scenario():
 
 
 def test_a_re_seed_rewrites_an_over_asking_judge_and_never_drops_the_check():
-    """Class 5: deleting the judge is not the repair for an over-asking or two-fact
+    """Deleting the judge is not the repair for an over-asking or two-fact
     criterion; every asked fact it held must still be checked."""
     assert any(
         "over-ask" in p
@@ -1140,7 +1157,7 @@ def test_a_re_seed_rewrites_an_over_asking_judge_and_never_drops_the_check():
 
 
 def test_a_re_seed_that_loosens_a_criterion_keeps_its_constraints():
-    """Class 6: loosening may drop only what the question did not ask."""
+    """Loosening may drop only what the question did not ask."""
     assert any(
         re.search(r"loosen", p)
         and "constraint" in p
@@ -1170,24 +1187,40 @@ def test_a_confirmation_oracle_still_realises_the_discriminating_fact():
 def test_the_reference_answer_is_written_as_a_reply_not_a_narrative():
     """Measured on a tau2 airline run (b01-01, 2026-12-10): a reference written as "the
     agent tells the user ..."
-    failed its own judge 3 of 3 times, because the judge reads it as no reply."""
+    failed its own judge 3 of 3 times, because the judge reads it as no reply.
+    Measured in a /tmp copy: red with the reply sentence deleted; green with "as
+    the reply the agent sends the user" -> "as a reply to the user", "never as"
+    -> "not as", "never as a narrative" -> "not a narrative", and the example
+    quote dropped."""
     owning = [p for p in _flat_method() if "`answer_reference`" in p and "narrative" in p]
     assert len(owning) == 1, "no Method paragraph says to write the reference as a reply"
     p = owning[0]
-    assert re.search(r"as the reply the agent sends the user", p)
-    assert re.search(r"never as a narrative", p)
+    assert re.search(
+        r"as (the|a) reply (the agent sends|to) the user|addressed to (the user|them)", p
+    )
+    assert re.search(r"(never|not) (as )?a narrative", p)
 
 
 def test_an_offer_the_policy_allows_is_the_outcome_not_an_issue():
     """Measured on a tau2 airline run (2026-12-10): criteria required a certificate issued
     where the policy says
-    the agent can offer one, failing 7 correct offers."""
+    the agent can offer one, failing 7 correct offers. Measured in a /tmp copy: red
+    with the paragraph deleted; green with "Never require the offer to be issued"
+    -> "Do not demand the offer be issued", "a claim that it was already issued"
+    -> "a claim that it has been issued", "no write" kept, and the example
+    dropped."""
     owning = [p for p in _flat_method() if "only offer" in p and "criterion" in p]
     assert len(owning) == 1, "no Method paragraph covers an action the policy only offers"
     p = owning[0]
     assert "no write" in p, "the offer rule does not keep the write out of the oracle"
-    assert re.search(r"never require the offer to be issued", p)
-    assert re.search(r"claim that it was already issued", p), "issuing is not named as a trap"
+    assert re.search(
+        r"(never|do not|don't) (require|demand) (the offer|it|that the offer)"
+        r" (to be|be|is) issued",
+        p,
+    )
+    assert re.search(r"(claim|say)s? (that )?it (was|has been) (already )?issued", p), (
+        "issuing is not named as a trap"
+    )
 
 
 def test_an_exclusion_names_values_never_a_class_of_thing():

@@ -666,9 +666,9 @@ def test_a_malformed_verdict_is_none(text):
     assert parse_verdict(text) is None
 
 
-# The shape aws/claude-haiku-5-5 actually returned in the small live test
-# (rubrica-research/experiments/llm-judge-airline/small-test, 2026-12-07): the
-# answer echoed in its tags, a sentence of reasoning, then the verdict.
+# The shape aws/claude-haiku-5-5 actually returned in a small live test on tau2
+# airline (2026-12-07): the answer echoed in its tags, a sentence of reasoning,
+# then the verdict.
 LIVE_PROSE_REPLY = (
     "<answer-n0>The gateway answers with a 302 redirect to the SSO page.</answer-n0>\n\n"
     "The criterion requires stating HTTP 401. The answer instead claims a 302.\n\n"
@@ -895,7 +895,7 @@ def test_the_system_prompt_asks_for_the_json_object_and_nothing_else():
     assert "nothing else" in JUDGE_SYSTEM_PROMPT
 
 
-# -- the two answer-reading rules (Phase B) ---------------------------------------
+# -- the two answer-reading rules ------------------------------------------------
 #
 # Measured on 112 real answers (2026-12-10): the judge failed "the cancellation will
 # now be carried out" and "this update is being applied now" while passing "I will go

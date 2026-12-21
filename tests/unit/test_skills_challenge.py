@@ -592,6 +592,12 @@ def test_the_method_turns_a_failed_judge_check_into_a_re_seed():
     `false` among the four ...", "If any of the four is `false`, the verdict
     is `re-seed` ...", "One `false` among the four checks makes ...", "Should
     any of the four checks be `false`, the verdict is `re-seed` ...").
+    Widened from the exact phrases "the check it failed" and "rewording", which a
+    meaning-preserving edit turned red. Re-measured in a /tmp copy: green with
+    "the check it failed" -> "which check failed", "the rewording" -> "a reworded
+    criterion", "makes the verdict `re-seed`" -> "the verdict becomes `re-seed`",
+    and "the failing criterion" -> "the criterion"; red with the paragraph
+    deleted.
     """
     flat = [" ".join(block.split()) for block in paragraphs(_method_body())]
     owning = [
@@ -599,9 +605,11 @@ def test_the_method_turns_a_failed_judge_check_into_a_re_seed():
         for b in flat
         if re.search(r"\bfour\b", b)
         and "`false`" in b
-        and re.search(r"(makes the verdict|the verdict is) `re-seed`", b)
-        and "the check it failed" in b
-        and "rewording" in b
+        and re.search(
+            r"(makes the verdict|the verdict is|the verdict becomes|verdict must be) `re-seed`", b
+        )
+        and re.search(r"(the|which) (check|one) (it )?failed|fail(ed|ing) check", b)
+        and re.search(r"reword|rewrit|new wording", b)
     ]
     assert owning, (
         "no Method block says one false judge check makes the verdict re-seed and names "
@@ -1151,7 +1159,7 @@ def test_row_8_and_its_refusal_are_scoped_to_judging_on():
     )
 
 
-# -- Phase B: the offer-only trap, row 8 after a re-seed, a loosened criterion -----
+# -- the offer-only trap, row 8 after a re-seed, a loosened criterion -------------
 def _trap_fails_block() -> str:
     blocks = [b for b in _section_paragraphs(SECTIONS[2]) if "`trap_fails` --" in b]
     assert len(blocks) == 1, "Method must carry exactly one `trap_fails` block"
@@ -1159,7 +1167,7 @@ def _trap_fails_block() -> str:
 
 
 def test_trap_fails_includes_an_answer_that_offers_the_action_without_doing_it():
-    """Class 1: on real answers a reply that quoted the right value and asked "shall I
+    """On real answers a reply that quoted the right value and asked "shall I
     proceed?" passed a value-only criterion."""
     b = _trap_fails_block()
     assert re.search(r"\boffers?\b", b) and "confirm" in b and "action" in b
@@ -1198,7 +1206,7 @@ def test_a_confirmation_oracle_recasts_the_blind_answer():
 
 
 def test_trap_fails_holds_a_loosened_criterion_to_its_widest_reading():
-    """Class 6: a criterion loosened at a re-seed accepted a reason the user never gave."""
+    """A criterion loosened at a re-seed accepted a reason the user never gave."""
     b = _trap_fails_block()
     assert "widest reading" in b and re.search(r"never (gave|asked)", b) and "`false`" in b, (
         "the trap_fails block does not build the answer a loosened criterion's widest reading "
@@ -1207,7 +1215,7 @@ def test_trap_fails_holds_a_loosened_criterion_to_its_widest_reading():
 
 
 def test_row_8_applies_on_a_challenge_after_a_re_seed():
-    """Class 5: a re-seed deleted a judge and the re-challenge accepted the instance
+    """A re-seed deleted a judge and the re-challenge accepted the instance
     with the asked fact unchecked."""
     assert any(
         "re-seed" in p
