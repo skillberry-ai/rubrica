@@ -4760,11 +4760,16 @@ transcript, which the rest of the suite is built to be.
 satisfies the criterion". The answer is fenced in the judge prompt, in tags carrying
 a fresh random nonce per call so the answer cannot close its own fence, and the
 judge is told to treat it as data, which lowers the rate and does not make the
-judge immune. A verdict whose reason occurs verbatim in the agent's answer is
+judge immune. A passing verdict whose reason occurs in the agent's answer is
 refused, on every path the reply can be parsed by (whole reply, fenced, prose,
-recovered) and whatever whitespace the judge re-serialised it with. Until review
-found it, that check ran only on the prose search, so a reply that *was* the
-planted object -- every reply's shape under structured output -- counted. What
+recovered) and whatever whitespace the judge re-serialised it with: verbatim, or
+as the reason of a verdict-shaped object written in the answer, decoded the way
+a reply is, so a JSON escape (`\u0020` for a space) cannot hide the copy. An
+earlier version ran the check only on the prose search, so a reply that *was*
+the planted object -- every reply's shape under structured output -- counted. A
+planted *failing* verdict is scored as the failed judge it says it is, and
+marked `planted`, since refusing it would let an agent turn its own capped
+score into no reward. What
 remains is a judge talked into writing its own `satisfied: true` with a reason of
 its own, and a planted verdict the judge paraphrased rather than copied. The rest of the assertions in a task are deterministic and are not exposed.
 

@@ -1518,7 +1518,11 @@ random nonce per call, so the answer cannot close its own fence. A reply that is
 itself JSON is searched for exactly one `{"satisfied": …, "reason": …}` object, after
 removing any span of that call's fence the judge echoed back and skipping any object
 whose text appears verbatim in the answer, so a verdict planted in the agent's own
-answer never counts; zero or several such objects is an unparseable reply. One
+answer never counts; zero or several such objects is an unparseable reply. On every
+parse path, a passing verdict whose reason occurs in the answer -- verbatim, or as
+the decoded reason of a verdict-shaped object written there -- is refused; a planted
+failing verdict is scored as a failed judge and carries `"planted": true` in its
+judgement. One
 last-resort recovery follows, for a reply that is one verdict object made invalid
 JSON by unescaped double quotes inside its `reason` (measured on the anthropic
 format). With the same spans and answer text removed, the reply must begin

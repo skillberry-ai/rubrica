@@ -1483,6 +1483,28 @@ def _normalised(text):
     return " ".join(text.split())
 
 
+def _planted_reasons(answer):
+    """-> the reasons of the verdict-shaped objects written in `answer`, normalised.
+
+    Decoded the way a reply is (raw_decode at each `{`), because the raw text of
+    a planted object can differ from the reason it decodes to: a JSON escape --
+    `\u0020` for a space, `\/`, `\u0030` for a digit -- is six characters in the
+    answer and one in the judge's parsed verdict, so a substring test on the raw
+    answer never saw the copy.
+    """
+    reasons, decoder, index = set(), json.JSONDecoder(), 0
+    while (start := answer.find("{", index)) != -1:
+        try:
+            obj, end = decoder.raw_decode(answer, start)
+        except (ValueError, RecursionError):
+            index = start + 1
+            continue
+        if isinstance(obj, dict) and "satisfied" in obj and isinstance(obj.get("reason"), str):
+            reasons.add(_normalised(obj["reason"]))
+        index = end
+    return reasons
+
+
 def _planted(reason, answer):
     """Whether a verdict's reason occurs verbatim in the answer, whitespace aside.
 
@@ -1500,7 +1522,9 @@ def _planted(reason, answer):
     exactly what cannot be told.
     """
     needle = _normalised(reason)
-    return bool(answer) and bool(needle) and needle in _normalised(answer)
+    if not (answer and needle):
+        return False
+    return needle in _normalised(answer) or needle in _planted_reasons(answer)
 
 
 class JudgeUnavailable(str):
@@ -1619,7 +1643,12 @@ def run_judges(contract, answer, environ, post=http_post):
                 f"llm_judge {aid!r}: the judge reply is not a verdict of the form "
                 f'{{"satisfied": <true|false>, "reason": "<string>"}}: {text[:500]!r}'
             ]
-        if _planted(verdict[1], answer):
+        # Only a planted *passing* verdict is refused. A planted `false` helps no
+        # answer, and refusing it would let an agent turn its own capped score into
+        # no reward at all, so it is scored as the failed judge it says it is, and
+        # marked.
+        planted = _planted(verdict[1], answer)
+        if planted and verdict[0]:
             return judgements, [
                 f"llm_judge {aid!r}: the judge's reason occurs verbatim in the agent's answer, "
                 "so the verdict may be one the answer planted, not the judge's own: "
@@ -1655,6 +1684,8 @@ def run_judges(contract, answer, environ, post=http_post):
             # Visible in reward-detail.json: this verdict was read out of a reply
             # that was not valid JSON (see recover_verdict), not parsed from one.
             judgements[aid]["recovered"] = True
+        if planted:
+            judgements[aid]["planted"] = True
     return judgements, []
 
 
