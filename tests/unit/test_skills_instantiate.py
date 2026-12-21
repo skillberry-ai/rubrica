@@ -1234,6 +1234,26 @@ def test_with_judging_on_each_write_is_marked_decisive_and_no_lookup_is():
     assert re.search(r"judging off.{0,40}no `?decisive`? (marks?|flags?)", p)
 
 
+def test_a_decisive_operation_lists_only_the_args_that_pick_the_record():
+    """Each listed arg of a decisive operation must match, so an arg the question
+    did not fix caps a correct write that chose another value. Measured in a /tmp
+    copy: red with the args sentences deleted; green with "only the `args` that
+    pick the record" reworded to "only the `args` that identify the record", with
+    "Leave out every value" reworded to "Omit every value", with "the values the
+    question itself fixes" reworded to "the values the question fixes", and with
+    the example list dropped."""
+    owning = [
+        p
+        for p in _flat_paragraphs(SECTIONS[1])
+        if "decisive" in p and "judging on" in p.lower() and "write" in p.lower()
+    ]
+    assert len(owning) == 1, "Output must carry exactly one paragraph on decisive writes"
+    p = owning[0].lower()
+    assert re.search(r"only the `?args`? that (pick|identify|select) the record", p)
+    assert re.search(r"the values the question (itself )?fixes", p)
+    assert re.search(r"(leave out|omit|never list) every value", p)
+
+
 # --- the artifact branch -----------------------------------------------------
 #
 # A scenario whose every capability is artifact-bound gets another instance: a

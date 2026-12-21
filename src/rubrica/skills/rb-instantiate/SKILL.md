@@ -278,7 +278,13 @@ unmatched when no call has its capability and its `args`, so a missing write and
 write to another record both cap. Never mark a lookup or any other read. A correct
 answer may skip a lookup, and capping it was measured to fail correct answers
 (18 real-model runs on tau2 airline and retail, a correct decline scored 0.0).
-`tool_called` alone does not cap, because it names a tool and not a record. A
+`tool_called` alone does not cap, because it names a tool and not a record.
+Give a decisive operation only the `args` that pick the record -- the
+reservation, order or item ids -- and the values the question itself fixes, such
+as the new date the user asked for. Leave out every value a correct agent may
+choose or write another way: a payment method the user did not name, an optional
+note, a field the tool fills in. Each listed arg must match, so one the question
+did not fix caps a correct write that chose differently. A
 refusal, a clarification or a confirmation request carries out no write, so its
 oracle has no decisive operation; its `tool_not_called` on the write is what caps.
 With judging off, write no `decisive` marks.

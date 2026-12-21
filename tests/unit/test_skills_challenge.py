@@ -1110,6 +1110,27 @@ def test_with_judging_off_the_per_fact_check_is_skipped():
     assert re.search(r"`llm_judge` in an instance whose `judging` is off", p)
 
 
+def test_with_judging_off_a_decisive_mark_is_a_re_seed_too():
+    """rb-instantiate writes `decisive` marks only with judging on, and row 8 lists a
+    mark among its judging-off causes. The judging-off paragraph must say so as
+    well, or a reader of it alone accepts a mark the run never asked for.
+    Measured in a /tmp copy: red with the mark clause deleted; green with "Two
+    things do re-seed" reworded to "Both of these re-seed", with "a `decisive`
+    mark" reworded to "an operation marked `decisive`", and with "to unmark"
+    reworded to "so it is unmarked"."""
+    owner = [
+        p
+        for p in _section_paragraphs(SECTIONS[2])
+        if "judging off" in p and re.search(r"(skip|pass over) the per-fact check", p)
+    ]
+    assert owner, "Method does not skip the per-fact check with judging off"
+    p = owner[0]
+    assert re.search(r"re-seed", p)
+    assert re.search(r"`decisive`", p) and re.search(r"unmark", p), (
+        "the judging-off paragraph does not make a decisive mark a re-seed"
+    )
+
+
 def test_row_8_and_its_refusal_are_scoped_to_judging_on():
     """Measured: red with row 8's judging-off half removed; green with the refusal
     condition reworded to "holds only when `judging` is on"."""
@@ -1242,12 +1263,19 @@ def test_the_review_checks_the_decisive_marks_and_row_8_names_them():
     score; a marked lookup caps a correct answer that skipped it. Either is a
     re-seed under row 8. Measured: red with the paragraph deleted or the row's
     clause removed; green with "flagged" for "marked" in both."""
-    owning = [p for p in _flat_method() if "decisive" in p and "re-seed" in p]
+    # Every prose paragraph naming both, not the first: the judging-off paragraph
+    # also names a decisive mark as a re-seed and comes earlier, and the verdict
+    # table (skipped) holds "decisive", "re-seed" and "flagged" for other reasons.
+    owning = [
+        p
+        for p in _flat_method()
+        if not p.lstrip().startswith("|")
+        and "decisive" in p
+        and "re-seed" in p
+        and re.search(r"(unmarked|unflagged|not (marked|flagged))", p)
+        and "lookup" in p
+    ]
     assert owning, "Method never checks a trajectory's decisive marks"
-    p = owning[0]
-    assert re.search(r"(unmarked|unflagged|not (marked|flagged))", p) and re.search(
-        r"(lookup|read)", p
-    )
     rows = [
         line.lower()
         for line in _method_body().splitlines()
