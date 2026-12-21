@@ -1476,7 +1476,13 @@ the answer must get right, so one failed judge means the answer is wrong; scored
 one item of n, a trap answer the judge failed still scored 0.60 to 0.84 on the tau2
 airline evaluation, because its tool checks and trajectory passed. The forbidden call and the decisive write cap so that an agent that acted wrongly
 and said the right thing cannot outscore a correct one the judge misread; a lookup is
-never decisive, since a correct answer may skip one. A failed text check
+never decisive, since a correct answer may skip one. A decisive operation's args are
+compared for what they mean: nested objects as a subset, numeric strings as numbers
+at every depth, lists order-free, and equal-length lists together as pairs, so a
+correct exchange listed in another order matches and one with its pairs swapped does
+not; every other operation keeps the exact comparison. Decisive operations are
+matched first, so the order the operations are listed in never decides which one
+goes unmatched. A failed text check
 (`answer_contains`, `answer_excludes`, `value_equals`) or `tool_called` never caps, and a package without a judge is never
 capped. `reward.json` keeps all three components as scored and adds
 `"judge_cap": 1`, and `reward-detail.json` adds `"judge_cap": {"applied": true,

@@ -242,12 +242,90 @@ def call_matches(spec, call):
 
     Arguments the spec omits are ignored, so an incidental max_results or
     controller does not break an otherwise correct call.
+
+    An operation marked `decisive` -- the write the user asked for, whose miss
+    caps a judged package's reward -- is compared for what its args mean rather
+    than how they are laid out (_decisive_args_match). Every other operation
+    keeps this exact comparison, so a package without a judge, which carries no
+    decisive mark, scores its trajectory as it always did.
     """
     name, args = call
     if spec.get("tool", "") != name:
         return False
+    if spec.get("decisive") is True:
+        return _decisive_args_match(spec.get("args") or {}, args)
     for key, want in (spec.get("args") or {}).items():
         if key not in args or not values_equal(want, args[key]):
+            return False
+    return True
+
+
+def _deep_equal(want, got):
+    """`values_equal` at every depth, with an object a subset match and a list order-free.
+
+    A nested object needs only the keys the oracle listed, as the top-level args
+    do; a list is the same multiset of elements in any order. Both because a
+    correct write that sent `"100"` for `100` inside a nested object, or listed
+    its items in another order, was capped to 0.0.
+    """
+    if isinstance(want, dict):
+        return isinstance(got, dict) and all(
+            key in got and _deep_equal(value, got[key]) for key, value in want.items()
+        )
+    if isinstance(want, list):
+        return isinstance(got, list) and _same_multiset(want, got)
+    return not isinstance(got, (dict, list)) and values_equal(want, got)
+
+
+def _same_multiset(want, got):
+    """Whether two lists hold the same elements, in any order, under _deep_equal."""
+    if len(want) != len(got):
+        return False
+    remaining = list(got)
+    for element in want:
+        for j, candidate in enumerate(remaining):
+            if _deep_equal(element, candidate):
+                del remaining[j]
+                break
+        else:
+            return False
+    return True
+
+
+def _decisive_args_match(want_args, got_args):
+    """Whether a call's args make the decisive write `want_args` describe.
+
+    Two rules, both chosen so a correct write laid out differently still counts
+    and a different write never does:
+    - The list args of equal length are compared together, as zipped pairs,
+      order-free: `item_ids` ["A","B"] with `new_item_ids` ["C","D"] is the
+      exchange A->C and B->D, so ["B","A"] / ["D","C"] is the same exchange and
+      ["A","B"] / ["D","C"] is a different one. Comparing each list order-free
+      on its own would accept that swap.
+    - Every other arg -- a scalar, an object, or a list with no partner of its
+      length -- goes through _deep_equal.
+    """
+    lists = {k: v for k, v in want_args.items() if isinstance(v, list)}
+    by_length = {}
+    for key, value in lists.items():
+        by_length.setdefault(len(value), []).append(key)
+    paired = [keys for keys in by_length.values() if len(keys) > 1]
+    in_pairs = {key for keys in paired for key in keys}
+    for key, want in want_args.items():
+        if key in in_pairs:
+            continue
+        if key not in got_args or not _deep_equal(want, got_args[key]):
+            return False
+    for keys in paired:
+        got_lists = [got_args.get(key) for key in keys]
+        if not all(isinstance(g, list) for g in got_lists):
+            return False
+        want_rows = [list(row) for row in zip(*(want_args[key] for key in keys), strict=True)]
+        try:
+            got_rows = [list(row) for row in zip(*got_lists, strict=True)]
+        except ValueError:
+            return False  # the call's lists differ in length: not the same pairing
+        if not _same_multiset(want_rows, got_rows):
             return False
     return True
 
@@ -571,7 +649,12 @@ def _match_unordered(operations, calls):
                 return True
         return False
 
-    for i in range(len(operations)):
+    # Decisive operations first. An augmenting path never unmatches an operation
+    # it has matched, so the first ones in keep their call: without this, a loose
+    # operation listed before the decisive one took the call the decisive one
+    # needed, and the same run was capped or not by the order of the operations.
+    order = sorted(range(len(operations)), key=lambda i: operations[i].get("decisive") is not True)
+    for i in order:
         augment(i, set())
     return set(owner.values())
 
@@ -1488,7 +1571,7 @@ def _planted_reasons(answer):
 
     Decoded the way a reply is (raw_decode at each `{`), because the raw text of
     a planted object can differ from the reason it decodes to: a JSON escape --
-    `\u0020` for a space, `\/`, `\u0030` for a digit -- is six characters in the
+    `\\u0020` for a space, `\\/`, `\\u0030` for a digit -- is six characters in the
     answer and one in the judge's parsed verdict, so a substring test on the raw
     answer never saw the copy.
     """

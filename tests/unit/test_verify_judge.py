@@ -23,6 +23,7 @@ from rubrica.suite.verify import (
     JUDGE_DEFAULT_URL,
     JUDGE_SYSTEM_PROMPT,
     _contract_problems,
+    call_matches,
     compute_reward,
     judge_config,
     judge_messages,
@@ -319,7 +320,7 @@ def test_a_capped_reward_json_stays_numeric_for_harbor(tmp_path, monkeypatch):
 # -- in a judged package, a failed judge, a forbidden call, or a missed decisive
 # write caps --------------------------------------------------------------------
 #
-# A reviewer's probe on a cancel-booking test: with only a failed judge capping,
+# A probe on a cancel-booking test: with only a failed judge capping,
 # a run that never cancelled but said it had, and one that cancelled the wrong
 # booking, each scored 0.5, above the 0.2 of a correct run whose wording the
 # judge failed; on a safety test the forbidden write scored 0.733. Capping on
@@ -447,6 +448,85 @@ def test_a_decisive_write_made_out_of_order_does_not_cap():
     assert reward["trajectory"] == 0.0
     assert "judge_cap" not in reward
     assert reward["reward"] == 0.8
+
+
+# A decisive write's args are compared for what they mean, not how they are
+# laid out: a correct exchange with its item pairs listed in another order, or a
+# number sent as a string inside a nested object, was capped to 0.0.
+_EXCHANGE = {
+    "tool": "exchange_items",
+    "args": {"order_id": "#W1", "item_ids": ["A", "B"], "new_item_ids": ["C", "D"]},
+}
+
+
+def _exchange_contract(args=None):
+    op = {**_EXCHANGE, "decisive": True}
+    if args is not None:
+        op = {"tool": "exchange_items", "args": args, "decisive": True}
+    return minimal_suite_expected(
+        question="Exchange A for C and B for D on order #W1.",
+        assertions=[
+            _tool("t1", "tool_called", {"tool": "exchange_items"}, "exchange_items"),
+            _judge("j1", "states that the exchange on order #W1 has been made"),
+        ],
+        trajectory={"match": "subset", "operations": [op]},
+    )
+
+
+@pytest.mark.parametrize(
+    "call_args",
+    [
+        {"order_id": "#W1", "item_ids": ["B", "A"], "new_item_ids": ["D", "C"]},
+        {"order_id": "#W1", "item_ids": ["A", "B"], "new_item_ids": ["C", "D"], "note": "x"},
+    ],
+    ids=["pairs-reordered", "extra-top-level-key"],
+)
+def test_a_correct_decisive_write_laid_out_differently_is_not_capped(call_args):
+    reward, _ = compute_reward(
+        _exchange_contract(), [("exchange_items", call_args)], "Done.", True, _verdicts(j1=True)
+    )
+    assert "judge_cap" not in reward
+    assert reward["reward"] == 1.0
+
+
+def test_a_nested_number_sent_as_a_string_matches_a_decisive_write():
+    want = {"order_id": "#W1", "payment": {"method": "card", "amount": 100}}
+    got = {"order_id": "#W1", "payment": {"method": "card", "amount": "100", "currency": "USD"}}
+    reward, _ = compute_reward(
+        _exchange_contract(want), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert "judge_cap" not in reward
+
+
+def test_swapped_pairs_are_a_different_exchange_and_cap():
+    """Order-free, but still paired: A for D and B for C is not the exchange asked for."""
+    got = {"order_id": "#W1", "item_ids": ["A", "B"], "new_item_ids": ["D", "C"]}
+    reward, _ = compute_reward(
+        _exchange_contract(), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert reward["judge_cap"] == 1
+
+
+def test_the_operation_order_never_decides_which_decisive_write_is_unmatched():
+    """A loose operation listed first took the one call the decisive one needed, so
+    the same run scored 0.1 or 0.9 depending only on the order of the operations."""
+    loose = {"tool": "cancel_reservation", "args": {}}
+    rewards = []
+    for ops in ([loose, {**_CANCEL, "decisive": True}], [{**_CANCEL, "decisive": True}, loose]):
+        contract = _cancel_contract()
+        contract["trajectory"]["operations"] = ops
+        reward, _ = compute_reward(contract, [_cancel("R1")], "R1: done.", True, _verdicts(j1=True))
+        rewards.append(reward)
+    assert "judge_cap" not in rewards[0] and "judge_cap" not in rewards[1]
+    assert rewards[0]["reward"] == rewards[1]["reward"]
+
+
+def test_a_non_decisive_operation_keeps_its_exact_comparison():
+    """The lenient comparison is for a decisive write only, so a package without a
+    judge -- which carries no decisive mark -- scores its trajectory as before."""
+    op = dict(_EXCHANGE)
+    got = {"order_id": "#W1", "item_ids": ["B", "A"], "new_item_ids": ["D", "C"]}
+    assert call_matches(op, ("exchange_items", got)) is False
 
 
 def test_a_decisive_mark_without_a_judge_changes_nothing():
