@@ -283,9 +283,22 @@ Required: `--run RUN`, `--stage`, one of `survey`, `triage-slices`,
 `reconcile-goals`, `reconcile-gaps`, `reconcile-services`,
 `synthesise-interfaces`, `reconcile-seal`,
 `propose-batches`, `propose`, `propose-seal`, `score`, `score-seal`,
-`instantiate`, `challenge`, `emit`, `smoke` — `paths.STAGES`, in order.
+`instantiate`, `challenge`, `calibrate`, `emit`, `smoke` — `paths.STAGES`, in
+order.
 
-Exits 0 clean, or 1 with one finding per line on stdout.
+Exits 0 clean, or 1 with one finding per line on stdout. A stage that produced
+none of its artifacts is one finding against the run folder. `calibrate` is the
+one exception: it asks for one verdict for each active artifact scenario that
+has an instance directory, and a missing one is a finding on the path where it
+belongs. A run with no artifact scenario owes no verdict, so the gate is clean
+there. The gate reads the world model and the scenario list to know which
+verdicts are owed. When either is missing or is not a JSON object, that is one
+finding against the run folder; when either cannot be read, exit 2.
+`instantiate` reads the same two documents for one question: when every instance
+belongs to an artifact scenario, it asks for no `expected.json`, so the gate is
+clean there. It reads them only when it finds no `expected.json`. When either
+document is missing or is not a JSON object, it asks as before; when either
+cannot be read, exit 2.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
@@ -317,6 +330,21 @@ A `00-pack/target.json`, `task.json` or `reference_*.json` that parses but nests
 too deep for the checks to walk is one finding on that file (`<name> nests
 deeper than the checks can read`), never an exception. `gate-brief` and
 `run-summary` read that `target.json` too, and still exit 0 on such a run.
+
+Once `05-calibration/` exists, each active artifact instance must have a
+calibration verdict that is current and passing. A verdict that is missing,
+malformed or out of date is a finding on the verdict, which
+[`rubrica calibrate --run`](#rubrica-calibrate) writes again. Any other verdict
+that does not parse is a finding on it too. calibrate writes it again only for an
+active artifact scenario that has an instance folder, and never for a stray one
+or a scenario no longer active. A verdict that does not parse stops no other
+check. A verdict or a `05-calibration/` that cannot be read (`chmod 000`) is
+exit 2, as for any file of the run that cannot be read. A
+current verdict that fails is one finding per recorded finding, on the instance
+file the gate blamed. A scenario rejected as `failed_calibration` without a failing verdict
+is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
+The rules are under [`calibration`](artifacts.md#calibration) in the artifact
+reference.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -387,41 +415,101 @@ rubrica check-skills
 
 ### `rubrica calibrate`
 
-The mechanical gate for one artifact task. It scores the task's two reference
-plans and a set of probes with the artifact verifier. Then it holds each score
-to a fixed threshold. The probes and the thresholds are listed under
+The mechanical gate for artifact tasks. It scores a task's two reference plans
+and a set of probes with the artifact verifier. Then it holds each score to a
+fixed threshold. The probes and the thresholds are listed under
 [`calibration`](artifacts.md#calibration) in the artifact reference.
 
-Required: `--pack DIR` and `--task-dir DIR`. `--pack` names the target pack's
-directory (see [The target pack](artifacts.md#the-target-pack)). `--task-dir`
-names the directory that holds the task's four files: `task.json`,
-`seed.json`, `reference_a.json` and `reference_b.json`.
+It has two modes. `--run RUN` runs the gate on every artifact instance of a
+run. `--task-dir DIR` with `--pack DIR` runs it on one task directory. Give one
+of `--run` and `--task-dir`. `--run` cannot be combined with `--pack`,
+`--task-dir`, `--outcome-class` or `--out`, since those name one task directory.
+A call that combines them, a call with neither `--run` nor `--task-dir`, and a
+`--task-dir` with no `--pack` are each exit 2, and nothing is read, written or
+removed.
+
+What the pack's code prints, while `calibrate` imports its modules or calls
+its functions, goes to stderr, so stdout holds only what the tables below say.
+
+A pack module may import a YAML library. PyYAML is not a dependency of
+rubrica, since rubrica's own code never imports it. It is the `packs` extra:
+`pip install 'rubrica[packs]'`. A pack module that imports `yaml` where PyYAML
+is not installed is a pack that does not load, exit 2, in both modes, and the
+message says to install the `packs` extra. A pack function that imports `yaml`
+only when it is called gives the same exit 2 and the same advice, when the gate
+first calls it, and no verdict is written.
+
+**The run mode: `--run RUN`.** It reads the run's world model and scenario
+list. When a capability is artifact-bound, it checks that the run's pack copy,
+`00-pack/`, is usable: still what the manifest records. Then,
+for each active scenario whose capabilities are artifact-bound and that has an
+instance folder, in the order of `02-scenarios.json`, it runs the gate on the
+scenario's instance, `04-instances/<scenario-id>/`, with the pack copy. Those are
+the instances `validate --stage calibrate` and `check-refs` ask a verdict for. An
+active artifact scenario with no instance folder is not read, and gets no
+finding here: `check-refs` names the missing instance. The outcome class comes from
+the cells the scenario names (see [`calibration`](artifacts.md#calibration)).
+It writes one verdict per instance to `05-calibration/<scenario-id>.json`. Each
+verdict records the sha256 of every file it was computed from, and the gate's
+findings. A rejected scenario is not calibrated. A run with no active artifact
+instance writes nothing and creates no `05-calibration/`. This mode is the
+`calibrate` stage, between `challenge` and gate 3: `rb-orchestrate` runs it on a
+run with an artifact scenario, and `validate --stage calibrate` checks the
+verdicts it writes.
+
+| Input | Exit |
+|---|---|
+| Every instance passes the gate, or the run has no active artifact instance | 0. stdout is empty. |
+| Any finding from the gate | 1. stdout holds one finding per line, and nothing else. Each finding has the layer `calibrate` and names the instance file it blames, `04-instances/<scenario-id>/<file>`. The verdict is written, with the same findings in it. |
+| An instance file that is missing, does not parse as JSON, or is not an object, or a `seed.json` that fails the `seed` schema | 1, naming the file. That instance gets no verdict, and every other instance still gets its own. `rb-instantiate` writes these files, so a re-dispatch can repair them. |
+| `--run` that is blank, is not a directory, or is not a run | 2. |
+| A world model or a scenario list that is missing, cannot be read, does not parse, or has the wrong shape (not an object, or a `capabilities` or `scenarios` that is not an array of objects with a string `id`), or a scenario id that is not a safe path segment | 2, naming the file. Both are code output, so no re-dispatch repairs them. |
+| A run pack that is not usable, while a capability is artifact-bound: its record in the manifest is malformed, or `00-pack/` is not what the manifest records (a file changed after intake, for example) | 2, naming `00-pack/`. `rubrica check-refs` names the cause. |
+| A pack that does not load, a pack function that returns what no correct pack returns, or a pack function that raises `ModuleNotFoundError` for `yaml` or for a module the pack itself imports | 2, as in the task directory mode below. No verdict is written. |
+| An instance file that exists but cannot be read (`chmod 000`), or is not a regular file, or an instance directory that cannot be read | 2. |
+| The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
+| A `05-calibration/` that cannot be written | 2. |
+
+Every verdict is computed before any is written. So a run that exits 2 while
+it reads or runs a later instance writes no verdict. Each verdict is written to
+a temporary file beside it and then moved into place, so a reader finds a whole
+verdict or none. The run mode never removes a verdict: a rejected scenario
+keeps its last one, and so does an instance whose files could not be read this
+time. Read the exit code, not the files, to learn whether this run passed.
+`rubrica check-refs` tells whether each verdict on disk is still current. The
+findings are sorted and printed one per line, as in the task directory mode.
+
+```bash
+rubrica calibrate --run runs/run-20261216-101500
+```
+
+**The task directory mode: `--task-dir DIR` with `--pack DIR`.** `--pack` names
+the target pack's directory (see [The target pack](artifacts.md#the-target-pack)).
+`--task-dir` names the directory that holds the task's four files: `task.json`,
+`seed.json`, `reference_a.json` and `reference_b.json`. An artifact instance of
+a run is such a directory.
 
 Optional: `--outcome-class`, one of `success`, `underspecified` or `exempt`
 (default `success`). The `echo` probe is not run for an `exempt` task. Another
 value is a usage error. `--out FILE` names the file the verdict is written to
-(default `<task-dir>/calibration.json`). What the pack's code prints, while
-`calibrate` imports its modules or calls its functions, goes to stderr, so
-stdout holds only what the table below says.
-
-It is not yet a pipeline stage: no stage runs it, and no run holds an artifact
-task yet.
+(default `<task-dir>/calibration.json`).
 
 | Input | Exit |
 |---|---|
 | All checks pass | 0. stdout is the verdict path. |
 | Any finding from the gate | 1. stdout holds one finding per line, and nothing else. Each finding has the layer `calibrate` and names the file it blames in the task directory. The verdict path goes to stderr. |
-| A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. Once `calibrate` is a stage, a model writes these files, so a re-dispatch can repair them. A file nested too deeply for the JSON reader does not parse. |
+| A task file that is missing, does not parse as JSON, or is not an object | 1, naming the file. No verdict is written. In a run, a model writes these files, so a re-dispatch can repair them. A file nested too deeply for the JSON reader does not parse. |
 | `task.json` or a reference that parses but holds a value nested too deeply for the verifier to check | 1, naming the file. A verdict is written, and it has no probes. |
 | `seed.json` that fails the `seed` schema | 1, naming `seed.json`. |
 | The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
 | A schema in the schema directory nested too deeply to read, other than `manifest-0.1.json`, `catalogue-0.1.json` and `triage-0.1.json` (those three are read first, to build the command line) | 2, naming the schema directory. |
 | A task file that exists but cannot be read (`chmod 000`) | 2. No prompt fixes a file permission. |
 | A task file that exists but is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
-| `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load | 2. |
+| `--pack` or `--task-dir` that is blank or not a directory; a pack that does not load (a module that cannot import `yaml` included, which names the `packs` extra) | 2. |
 | A pack file (`target.json` or one of the `.py` modules) that is not a regular file: a FIFO, a directory, or a device | 2, naming the file. It is refused before it is read or imported, and it is never opened for a blocking read, so a FIFO that no process writes to cannot hang the command. |
 | A pack function that returns what no correct pack returns, for any task: the pack errors under [The target pack](artifacts.md#the-target-pack) | 2, naming the module that defines the function, and the place of a value inside the result, such as `records[0].fields.x`. No verdict is written. |
-| A defect that a correct pack can show for some task, such as a pack function that raises or a graph of the right type that the verifier refuses (an empty `{}` included) | 1, a finding (see [The target pack](artifacts.md#the-target-pack)). |
+| A pack function that raises `ModuleNotFoundError` for a module the pack itself imports (one an import statement in its modules names, or `yaml`), such as an `import yaml` inside `parse` where PyYAML is not installed | 2, naming the module that defines the function and the module it could not import, and the `packs` extra when that module is `yaml`. No verdict is written. No repair of a task file installs a library. |
+| A defect that a correct pack can show for some task, such as a pack function that raises (anything but a `ModuleNotFoundError` for `yaml` or for a module the pack itself imports; one for a name built from the task is a finding) or a graph of the right type that the verifier refuses (an empty `{}` included) | 1, a finding (see [The target pack](artifacts.md#the-target-pack)). |
 | An `--out` that names one of the four task files, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the task file. Nothing is written, so the task file stays as it was. |
 | An `--out` that is the `--pack` directory or a path in it, by any path: relative, through `..`, or through a symlink | 2, naming `--out` and the pack directory. Nothing is written or removed, so the pack stays as it was. This holds when `--pack` does not exist, and for the default `--out` when the task directory is in the pack: then name an `--out` outside the pack. |
 | An `--out` that cannot be written, or that is a symlink or not a regular file | 2. |
@@ -446,9 +534,9 @@ directory to exist. Once it passes, an older verdict there is removed, before
 any task file is read. So a run that is refused after that, for example for a
 `--pack` that is not a directory, leaves no verdict. Only a run refused for the
 flags themselves stops before the removal and leaves an older verdict in place:
-any argparse error (such as a missing flag, or an `--outcome-class` that is not
-listed above), a blank flag, or a refused `--out`. So read the exit code, not
-the file, to learn whether this run passed.
+any argparse error (such as an `--outcome-class` that is not listed above), a
+mix of the two modes, a missing `--pack`, a blank flag, or a refused `--out`.
+So read the exit code, not the file, to learn whether this run passed.
 
 The pack is code. `calibrate` runs it in the `calibrate` process, with your
 rights. Name only a pack that a person has reviewed; see
@@ -1099,7 +1187,8 @@ human gates: the objective verdict and grouped declines at gate 0; the reconcile
 sweep, the capabilities the coverage denominator excludes, claim utilisation per
 input, read coverage per reconcile pass, the implied suite size and one block per
 service at gate 1; the coverage matrix and the drivability counts at gate 2; the
-verdict tally at gate 3.
+verdict tally at gate 3, and on a run with an artifact scenario, the calibration
+verdicts.
 
 Gate 2's **drivability** block splits the world model's capabilities into
 classes — drivable (bound to a tool an agent has), bound but not to an agent
@@ -1285,6 +1374,25 @@ narrow from one, so a human who recorded a selection expecting the run to narrow
 would have been misled by a report that showed them services and stayed silent.
 `rubrica decide` is named as the action that does work: it puts the correction on
 the record for whichever run acts on it.
+
+Gate 3's **calibration** block comes after the verdict tally, and only on a run
+with an artifact scenario: a scenario whose capabilities are all bound to
+artifact types. A tool run's gate 3 does not change. The block reads each verdict
+as `check-refs` reads it. A count line gives the number of active artifact
+instances and the number in each state: pass, fail, out of date, missing and
+malformed. Then each instance has one line with its state, and under it the
+findings `check-refs` gives for it. For a failing verdict, that is each finding
+the verdict records, on the instance file to repair. For a verdict that is out of
+date, missing or malformed, they are the findings on the verdict's own path (a
+malformed verdict has one per problem), which
+[`rubrica calibrate --run`](#rubrica-calibrate) fixes. Last come the scenarios
+rejected as `failed_calibration`. They are not active, so they have no instance
+line. While `05-calibration/` is not a directory, the block says "calibration
+not run" in place of the count and instance lines, because `check-refs` asks for
+no verdict until calibrate has run. When a verdict, or a file it records, exists
+and cannot be read, one line says so in place of the count and instance lines.
+It names `rubrica check-refs`, which stops on that file and names it. The brief
+still exits 0.
 
 Gates 1, 2 and 3 lead with **the waivers in force**, on a run that carries any:
 each waiver's id, the check and subject it suppresses, where its remedy lies, and

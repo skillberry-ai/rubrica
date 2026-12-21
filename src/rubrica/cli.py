@@ -62,8 +62,6 @@ import sys
 import traceback
 from pathlib import Path
 
-from referencing.exceptions import Unresolvable
-
 from rubrica import (
     brief,
     interfaces,
@@ -80,7 +78,8 @@ from rubrica import (
     waivers,
 )
 from rubrica.artifacts import ArtifactError, read_json, write_json
-from rubrica.calibrate import OUTCOME_CLASSES, REFERENCES, TASK_FILES, calibrate
+from rubrica.calibrate import OUTCOME_CLASSES, REFERENCES, TASK_FILES, calibrate, read_task
+from rubrica.calibrate_stage import calibrate_run
 from rubrica.dedupe import candidate_pairs
 from rubrica.emit import emit_run
 from rubrica.errors import UsageError
@@ -96,12 +95,9 @@ from rubrica.stability import diff_runs
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import (
     UnknownStage,
-    _pointer,
-    _validator_for,
     catalogue_candidate_kinds,
     manifest_stage_efforts,
     phase_number_minimum,
-    schema_dir,
     validate_stage,
 )
 
@@ -131,7 +127,11 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("propose-seal", "assemble the propose parts and score rulings into the scenario list"),
     ("score-seal", "compute the coverage matrices and compose the round's report"),
     ("dedupe-candidates", "propose candidate duplicate scenario pairs as JSON"),
-    ("calibrate", "hold one artifact task's references and probes to the mechanical gate"),
+    (
+        "calibrate",
+        "hold artifact tasks' references and probes to the mechanical gate: every artifact "
+        "instance of a run, or one task directory",
+    ),
     ("emit", "compile accepted instances into Harbor packages"),
     ("smoke", "run the emitted suite against the agent roster"),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
@@ -355,23 +355,34 @@ def _build_parser() -> argparse.ArgumentParser:
     p_emit = parsers["emit"]
     p_emit.add_argument("--run", required=True)
 
-    # A task directory rather than --run: no run holds an artifact task until
-    # calibrate becomes a stage, so the command reads the four files where a
-    # caller put them.
+    # Two modes. --run is the stage: every active artifact instance of a run,
+    # with the run's pack and each scenario's own outcome class. --pack and
+    # --task-dir name one task directory, where a caller put its four files. No
+    # flag is required or defaulted here, so _calibrate can tell which were given:
+    # it refuses a mix of the two modes, and a call that names neither.
     p_calibrate = parsers["calibrate"]
     p_calibrate.add_argument(
-        "--pack", required=True, metavar="DIR", help="the target pack's directory"
+        "--run",
+        default=None,
+        metavar="RUN",
+        help="calibrate every active artifact instance of this run, and write "
+        "05-calibration/<scenario-id>.json for each; it cannot be combined with the flags below",
+    )
+    p_calibrate.add_argument(
+        "--pack", default=None, metavar="DIR", help="the target pack's directory (with --task-dir)"
     )
     p_calibrate.add_argument(
         "--task-dir",
-        required=True,
+        default=None,
         metavar="DIR",
         help="the directory holding task.json, seed.json, reference_a.json and reference_b.json",
     )
     # calibrate.OUTCOME_CLASSES, not a literal. calibrate() takes any string, so a
     # typo there would run echo on an exempt task and write a verdict that its own
     # schema refuses. Here it is a usage error, exit 2, before any file is read.
-    p_calibrate.add_argument("--outcome-class", choices=list(OUTCOME_CLASSES), default="success")
+    # No default, so a --outcome-class given with --run is refused; --task-dir mode
+    # takes "success" when it is not given.
+    p_calibrate.add_argument("--outcome-class", choices=list(OUTCOME_CLASSES), default=None)
     p_calibrate.add_argument(
         "--out",
         default=None,
@@ -692,10 +703,60 @@ def _backstop_crash(run_arg: str, command: str, exc: BaseException) -> int:
 # The verdict's file name when --out is not given. In the task directory, beside
 # the four files it was computed from, and not one of them.
 CALIBRATION = "calibration.json"
+# --task-dir mode's outcome class when --outcome-class is not given.
+DEFAULT_OUTCOME_CLASS = "success"
 
 
 def _calibrate(args: argparse.Namespace) -> int:
-    """-> the exit code of `rubrica calibrate`, with the verdict path and the findings printed.
+    """-> the exit code of `rubrica calibrate`, in the mode its flags name.
+
+    The mode is resolved first, before any file is read. --run is the stage
+    mode (_calibrate_run), and it cannot be combined with --pack, --task-dir,
+    --outcome-class or --out, which belong to one task directory. Without --run,
+    --task-dir is the mode (_calibrate_task_dir), and it needs --pack. A mix of
+    the two modes, or neither, is a usage error: exit 2, and nothing is read,
+    written or removed.
+    """
+    task_dir_flags = {
+        "--pack": args.pack,
+        "--task-dir": args.task_dir,
+        "--outcome-class": args.outcome_class,
+        "--out": args.out,
+    }
+    if args.run is not None:
+        given = [flag for flag, value in task_dir_flags.items() if value is not None]
+        if given:
+            raise UsageError(
+                f"--run cannot be combined with {' and '.join(given)}: those flags name one "
+                "task directory, and --run calibrates every artifact instance of the run with "
+                "the run's own pack"
+            )
+        return _calibrate_run(args.run)
+    if args.task_dir is None:
+        raise UsageError(
+            "calibrate needs --run RUN, or --task-dir DIR with --pack DIR; it got neither "
+            "--run nor --task-dir"
+        )
+    if args.pack is None:
+        raise UsageError("--task-dir needs --pack DIR, the target pack to run the task with")
+    return _calibrate_task_dir(args)
+
+
+def _calibrate_run(raw: str) -> int:
+    """-> the exit code of `rubrica calibrate --run`, with the findings printed.
+
+    calibrate_stage.calibrate_run writes the verdicts and returns the findings.
+    They print one per line, sorted, as every run command prints them, and each
+    message is folded onto its one line (_one_line). A clean run prints nothing.
+    No catch of its own: the shared except in main() maps what calibrate_run
+    raises (an unreadable world model or scenario list, an unusable pack, a
+    PackError, an instance file that cannot be read) to 2.
+    """
+    return _report([_one_line(f) for f in calibrate_run(_real_run(raw))])
+
+
+def _calibrate_task_dir(args: argparse.Namespace) -> int:
+    """-> the exit code of `rubrica calibrate --task-dir`, with the verdict path and the findings.
 
     Every check that can refuse without running the gate comes first: the
     blank flags, then --out, then the two directories, then the pack, then the
@@ -744,12 +805,14 @@ def _calibrate(args: argparse.Namespace) -> int:
     pack_dir = _directory(args.pack, "--pack")
     task_dir = _directory(args.task_dir, "--task-dir")
     pack = load_pack(pack_dir)
-    docs, problems = _read_task(task_dir)
-    if problems:
-        return _report([_one_line(f) for f in problems])
+    files = read_task(task_dir)
+    if files.problems:
+        return _report([_one_line(f) for f in files.problems])
+    docs = files.docs
     references = {key: docs[f"{key}.json"] for key in REFERENCES}
+    outcome_class = DEFAULT_OUTCOME_CLASS if args.outcome_class is None else args.outcome_class
     verdict, found = calibrate(
-        pack, docs["task.json"], docs["seed.json"], references, args.outcome_class
+        pack, docs["task.json"], docs["seed.json"], references, outcome_class
     )
     # Its own catch, so the error names --out: write_json's OSError names the
     # temporary file beside it, which a reader never asked for.
@@ -877,135 +940,6 @@ def _refuse_irregular(out: Path) -> None:
         raise UsageError(
             f"{out} exists and is not a regular file, so the verdict does not replace it"
         )
-
-
-def _read_task(task_dir: Path) -> tuple[dict[str, dict], list[Finding]]:
-    """-> each of calibrate.TASK_FILES read from `task_dir`, and a finding for each one unusable.
-
-    A file that is missing, does not parse as JSON, or is not an object is a
-    finding against that file, and so is a seed.json that fails the seed
-    schema. Once calibrate is a stage these files are model-written, so a
-    re-dispatch can repair each of them: a 1. Every file is read before any
-    finding is returned, so one repair can fix them all.
-
-    A file that exists and cannot be read raises its OSError out of
-    _read_task_file, which main() maps to 2: no prompt fixes a file permission.
-    So is a path that exists and is not a regular file, for the reason
-    _read_task_file gives.
-
-    The seed is checked against its schema as the document already read, not
-    by validate_artifact, which would open the file a second time with a
-    blocking read: if the path were swapped for a FIFO in between, that read
-    would never return, and the schema would pass a document the gate never saw.
-    """
-    docs: dict[str, dict] = {}
-    problems: list[Finding] = []
-    for name in TASK_FILES:
-        path = task_dir / name
-        try:
-            doc = _read_task_file(path)
-        except ArtifactError as exc:
-            problems.append(Finding(path, "calibrate", "", str(exc)))
-            continue
-        if not isinstance(doc, dict):
-            kind = _JSON_TYPES.get(type(doc), type(doc).__name__)
-            problems.append(
-                Finding(path, "calibrate", "", f"{name} is a JSON {kind}, not an object")
-            )
-            continue
-        docs[name] = doc
-    if "seed.json" in docs:
-        problems += _seed_problems(task_dir / "seed.json", docs["seed.json"])
-    return docs, problems
-
-
-def _read_task_file(path: Path) -> object:
-    """-> the JSON document in `path`, read without ever blocking on the open or the read.
-
-    The pattern of survey.py's .gitignore read: open with O_NONBLOCK, then fstat
-    what was opened, so a FIFO swapped in after any earlier look still cannot
-    block. A blocking open of a FIFO that no process writes to never returns,
-    and a link to /dev/null reads as an empty file, which was a malformed-JSON
-    finding, exit 1, for a file no re-dispatch can repair. A path that exists
-    and is not a regular file (a FIFO, a directory, a device) is therefore a
-    UsageError, exit 2. fstat runs on the bare descriptor, before os.fdopen,
-    because os.fdopen refuses a directory with its own IsADirectoryError, which
-    does not say what was wrong.
-
-    The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
-    malformed file reads the same here as anywhere else. A file nested too
-    deeply for json.loads is malformed JSON here too. The one difference is
-    where a JSON error is placed in a file that holds a CR. read_json decodes
-    with newline translation, and this decodes the bytes as they are.
-    Measured: for CRLF line ends the line and column agree, and the character
-    offset here counts each CR, so it is the true offset in the file, while
-    read_json's is lower. For lone CR line ends the offset agrees, and the line
-    and column here count only LF as a line end.
-    """
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError as exc:
-        raise ArtifactError(f"missing artifact: {path}") from exc
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise UsageError(f"{path} is not a regular file, so it is not read")
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            data = handle.read()
-    finally:
-        os.close(fd)
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ArtifactError(f"not UTF-8 text: {path}: {exc}") from exc
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
-        # RecursionError alongside JSONDecodeError, as in intake._json_or_none:
-        # CPython's json decoder raises it, not JSONDecodeError, for a file nested
-        # past its limit. Measured before this catch: a task file nested 100,000
-        # deep reached the catch-all, an [internal] line naming the task directory.
-        raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
-
-
-def _seed_problems(path: Path, seed: dict) -> list[Finding]:
-    """-> a schema finding against `path` for each way `seed` fails the seed schema.
-
-    validate_artifact's checks, run on the document in hand. A `$ref` the
-    schemas cannot resolve is an ArtifactError naming the schema directory, as
-    there, so a broken schema set is a 2 and not a finding against the seed.
-    So is a schema nested too deeply to read.
-    """
-    root = schema_dir()
-    try:
-        validator = _validator_for("seed", root)
-    except RecursionError as exc:
-        # The validator reads every schema in `root` with read_json, which catches
-        # only JSONDecodeError, and CPython's json decoder raises RecursionError for
-        # a file nested past its limit. Measured before this catch: a seed schema
-        # nested 100,000 deep was an [internal] line, exit 1, where a broken schema
-        # set is a 2.
-        raise ArtifactError(f"a schema in {root} is nested too deeply to read: {exc}") from exc
-    try:
-        return [
-            Finding(path, "schema", _pointer(error.absolute_path), error.message)
-            for error in validator.iter_errors(seed)
-        ]
-    except Unresolvable as exc:
-        raise ArtifactError(
-            f"unresolvable schema reference while validating 'seed' against the schemas "
-            f"in {root}: {exc}"
-        ) from exc
-
-
-# The JSON name of each type json.loads returns, for the finding on a file that is not an object.
-_JSON_TYPES = {
-    list: "array",
-    str: "string",
-    int: "number",
-    float: "number",
-    bool: "boolean",
-    type(None): "null",
-}
 
 
 def _one_line(finding: Finding) -> Finding:
@@ -1384,10 +1318,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(run.task_dir(sid))
             return _report(findings)
 
-        # No catch of its own but the removal's and the write's, on emit's model:
-        # the shared except below maps a blank or missing directory, a refused
-        # --out, a PackError and an unreadable task file to 2, and every finding
-        # is a 1.
+        # No catch of its own but the --task-dir mode's removal and write, on emit's
+        # model: the shared except below maps a mix of the two modes, a blank or
+        # missing directory, a refused --out, a PackError, an unusable run pack and
+        # an unreadable task file to 2, and every finding is a 1.
         if args.command == "calibrate":
             return _calibrate(args)
 
@@ -1769,12 +1703,13 @@ def main(argv: list[str] | None = None) -> int:
         # finding-shaped line so the orchestrator has something to act on
         # instead of a bare 1 and an empty stdout.
         traceback.print_exc(file=sys.stderr)
-        # `args.run` is not universal: diff-runs, check-skills and calibrate have
-        # none, and `Path(args.run)` raised AttributeError *inside this handler* --
-        # exit 1 with an empty stdout, verbatim the failure mode this module's
-        # docstring says it closed, and main() stopped returning an int at all.
-        # diff-runs' run-shaped argument is --a, calibrate's is --task-dir, and
-        # "." is the last resort so this line can never be the thing that fails.
+        # `args.run` is not universal: diff-runs and check-skills have none, and
+        # calibrate's is None in its --task-dir mode. `Path(args.run)` raised
+        # AttributeError *inside this handler* -- exit 1 with an empty stdout,
+        # verbatim the failure mode this module's docstring says it closed, and
+        # main() stopped returning an int at all. diff-runs' run-shaped argument is
+        # --a, calibrate's --task-dir mode has --task-dir, and "." is the last
+        # resort so this line can never be the thing that fails.
         #
         # The layer stays "internal" here, not BACKSTOP_LAYER: every subcommand
         # reaching this handler reads a run a stage wrote, and the tests that

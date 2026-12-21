@@ -68,9 +68,11 @@ One `goals-part-0.1.json`-shaped document, written to `01-goals.json`
 (`goals_part`). It carries `schema_version: "0.1"`, an `actors` array, and a
 `goals` array. Each actor has an `id`, a `name` and its `claims`; each goal has
 an `id`, the `actor_id` that holds it, a `statement`, the
-`expected_hop_depths` it supports, and its `claims`. Actors travel with goals
-in one artifact because every goal needs a real `actor_id` to resolve, and a
-goal list written against actors from another file could not check itself.
+`expected_hop_depths` it supports, and its `claims`. A goal that only
+artifact-bound capabilities serve also has a `hop_unit` (§3 step 2). Actors
+travel with goals in one artifact because every goal needs a real `actor_id`
+to resolve, and a goal list written against actors from another file could not
+check itself.
 
 **This goal list is frozen the moment you write it.** `rb-propose` designs
 scenarios against exactly this list and may only *request* an amendment, which
@@ -164,10 +166,27 @@ that exists.
 2. **Enumerate goals from the actors' perspective, each with the
    `expected_hop_depths` it supports.** A goal is what an actor is trying to
    find out or get done, stated in their terms rather than in the target's:
-   "find out why a job failed", not "call the jobs endpoint twice". The hop
-   depths are how many tool calls a scenario serving this goal would
-   reasonably need -- one for a direct lookup, two or more where the answer
-   requires a result from a previous call.
+   "find out why a job failed", not "call the jobs endpoint twice". For a goal
+   that tool calls serve, the hop depths are how many tool calls a scenario
+   serving this goal would reasonably need -- one for a direct lookup, two or
+   more where the answer requires a result from a previous call.
+
+   **The unit those depths count follows the capabilities that serve the
+   goal.** Read the `binding` of each capability in `01-capabilities.json` that
+   could advance the goal. When every one of them is artifact-bound (its
+   `binding.kind` is `artifact`), write `hop_unit: "rules"`. Such a goal is
+   tested on the files the target writes, not on tool calls, so a hop depth
+   counts the rules of the target that one scenario combines: one for a
+   scenario that checks one rule, two or more where the output must meet
+   several rules together. For every other goal, leave `hop_unit` off; its
+   depths then count `tool_calls`, the default. A goal does not mix the two
+   kinds. When a goal needs an artifact-bound capability and one that is not,
+   split it into two goals, one for each kind, each with its own hop depths and
+   the claims it rests on. A scenario names capabilities of one binding kind
+   only, and a goal counts only the scenarios of its own unit, so the scenarios
+   of the other kind would never count toward a mixed goal. Nothing checks the
+   unit at this pass. After the seal, `check-refs` reports each scenario whose
+   unit is not its goal's, against the scenario and not against this file.
 
 3. **Check each goal against `01-capabilities.json`.** If no declared
    capability could advance it, either the goal rests on a capability nobody
@@ -272,7 +291,7 @@ measured on.
 
 - **`01-contradictions/` is absent, and `manifest.json` carries a `phase`
   block.** That is not the condition below, and it is the only absence in this
-  family that is not. Under a declared phase the orchestrator dispatches neither
+  pass that is not. Under a declared phase the orchestrator dispatches neither
   `rb-reconcile-subjects` nor `rb-reconcile-contradict`, so no sweep ran and
   none is coming: there is nothing to wait for, and a refusal here is one no
   re-dispatch could ever repair -- measured on one real phased run, three

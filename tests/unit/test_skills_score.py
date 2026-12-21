@@ -9,9 +9,11 @@ uncovered cell it will mislabel as closable.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from rubrica.artifacts import read_json
 from rubrica.cli import subcommand_names
+from rubrica.paths import RunPaths
 from rubrica.skills import SECTIONS, load, section_body, skills_dir
 from rubrica.validate import ARTIFACT_SCHEMAS, STAGE_ARTIFACTS, schema_dir
 
@@ -451,6 +453,11 @@ def test_the_capability_rows_are_conditioned_on_the_binding_where_they_are_defin
     predicate that narrows it and the reason the excluded cells are accounted for.
     Reordering or rewording any of the three keeps it green; dropping the
     narrowing, or narrowing without saying where the rest go, fails.
+
+    `binding.tool` is the predicate of a tool binding, and both units keep it as
+    it was. The predicates of an artifact binding and of a system binding sit
+    beside it in the same two units, and the two tests at the end of this module
+    hold them.
     """
     for label, text in (("Method step 4", method_step(4)), ("Invariant 1", invariant(1))):
         assert "outcome_classes" in text, f"{label} no longer names the enumeration source"
@@ -490,12 +497,12 @@ def test_drivable_means_a_tool_listed_under_services_not_any_binding():
     `refs.check_coverage` then reports as undrivable -- a repair round spent on
     prose that was wrong.
 
-    This is the rule for a tool binding only. The same function also counts an
-    artifact binding whose types are all output types of the run's target pack,
-    and never a system binding. rb-score does not state those two rules yet: no
-    skill changes with them, and docs/design/limitations.md records the gap under
-    "`binding` is tool-shaped". On an artifact run score-seal computes the matrix
-    and the `unreachable` holes in code, so the counts do not rest on the prose.
+    This is the rule for a tool binding only, and its text is kept word for word.
+    The same function also counts an artifact binding whose types are all output
+    types of the run's target pack, and never a system binding. The same three
+    units state those two rules too, each after the tool rule, and
+    `test_score_states_the_artifact_drivable_rule` and
+    `test_score_states_that_a_system_binding_is_never_drivable` hold them.
 
     One sentence per unit has to carry all three of `binding.tool`, `services` and
     `exactly`: `services` names where the tool list lives, `exactly` names the
@@ -520,3 +527,445 @@ def test_drivable_means_a_tool_listed_under_services_not_any_binding():
             "under `services`; that, not declaring any `binding.tool`, is what "
             "makes a cell drivable (refs.binding_is_drivable)"
         )
+
+
+# The artifact run. A run made with a target pack has capabilities bound to the
+# pack's artifact types, and `refs.binding_is_drivable` counts such a cell only
+# when every type its binding names is an output type of the pack. The pass reads
+# the types from the run's copy of the pack's target document, and it can be
+# re-dispatched with a calibration notice, which names its reason. Each test below
+# holds one rule in the unit that states it, and holds its condition both ways.
+
+# The run's copy of its pack's target document, by its RunPaths name, so a rename
+# fails here rather than leaving these tests pinning a path nothing writes.
+_RUN = RunPaths(Path("/run"))
+PACK_TARGET = _RUN.pack_target.relative_to(_RUN.root).as_posix()
+
+# A word that turns a sentence around.
+_NEGATION = re.compile(r"\bnot\b|\bnever\b|n't\b")
+
+
+def _negated(words: str, gap: int = 2) -> re.Pattern[str]:
+    """A negation at most `gap` words in front of one of `words`.
+
+    A rule is turned around by a negation of its own verb or term ("do not stop",
+    "is not an output type", "is never drivable"), not by a "not" elsewhere in its
+    sentence ("not an input type"). So each check below ties the negation to the
+    word it would flip, and a rewording that adds an unrelated "not" still passes.
+    """
+    return re.compile(rf"(?:\bnot\b|\bnever\b|n't\b)\s+(?:[\w`]+\s+){{0,{gap}}}(?:{words})", re.I)
+
+
+# "is drivable" flipped to "is not drivable", or "is a row" to "is not a row".
+_NOT_DRIVABLE = _negated(r"drivable\b|rows?\b")
+
+# "is an output type" flipped to "is not an output type".
+_NOT_OUTPUT = _negated(r"output\b")
+
+# A connective that turns a condition around: "drivable unless every type ...".
+_UNLESS = re.compile(r"\bunless\b|\bexcept\s+(?:when|if)\b", re.I)
+
+
+def _sentences(text: str) -> list[str]:
+    """`text` cut after each `.` or `;` that a space follows.
+
+    Not after a colon, which the drivable test above also cuts at: the rules below
+    quote fields such as `rejected_reason: "failed_calibration"`, and a cut inside
+    the quote would part the field from its sentence. A file name such as
+    `00-pack/target.json` has no space after its dot, so it is not cut.
+    """
+    return re.split(r"(?<=[.;])\s+", text)
+
+
+def _inputs_blocks_naming(token: str) -> list[str]:
+    """The Inputs blocks that carry `token`, whitespace-normalised."""
+    return [re.sub(r"\s+", " ", block) for block in blocks(INPUTS) if token in block]
+
+
+def test_score_reads_the_pack_target():
+    """An artifact cell is drivable by the pack's output types, and `target.json` is
+    the one place a run holds those types and their roles. A pass that cannot read
+    it can only guess which artifact cells are rows, and `refs.check_coverage`
+    reports a guess only after `score-seal` has composed the report.
+
+    `reads` is what check-skills holds to RunPaths. §1 is what tells the pass when
+    the file is there at all (only when the manifest has a `pack` field) and what
+    it is for (the output types). Measured both ways in a RUBRICA_SKILLS_DIR copy:
+    deleting `pack_target` from `reads`, or the §1 paragraph about the file, turns
+    this red; rewording that paragraph keeps it green.
+    """
+    assert "pack_target" in load(SKILL).contract["reads"]
+    owning = [
+        block
+        for block in _inputs_blocks_naming(PACK_TARGET)
+        if "`pack`" in block and "manifest.json" in block
+    ]
+    assert owning, f"§1 does not say that {PACK_TARGET} is there only when manifest.json has `pack`"
+    assert any(re.search(r"\boutput\b|\bwrites\b", block) for block in owning), (
+        "§1 does not say what the pass reads the pack's target document for: its output types"
+    )
+
+
+def test_score_needs_no_pack_target_when_the_manifest_has_no_pack():
+    """Adding `pack_target` to `reads` makes a tool run's missing `target.json` an
+    input the contract names and the run does not have. A run whose target is
+    driven through tool calls has no pack, so a pass told that a missing input is a
+    reason to stop would stop on every such run.
+
+    The polarity is held in both halves, in the condition and in what follows
+    from it. One sentence must say that with **no** `pack` field the file is
+    absent and that this is normal: flipped to "has a `pack`", it would tell a run
+    with a broken pack to go on, and "is not absent" or "is not the normal shape"
+    says the opposite of the rule. And one sentence must say that with a `pack`
+    field and the file absent or unreadable, the pass stops: a "not" right before
+    "has" does not count as having the field, and a "not" right before "stop"
+    ("do not stop", "never stop") does not count as stopping.
+
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting either sentence,
+    flipping either one's condition, "is absent" to "is not absent", "is the
+    normal shape" to "is not the normal shape", or "stop: write no part" to "do
+    not stop: write the part as usual" or "never stop", turns this red; rewording
+    either one ("When `manifest.json` carries no `pack` field ... that is
+    expected", "If the manifest does have a `pack` field but the file is missing
+    ... do not go on: stop"), or adding an unrelated "not" to it, keeps it green.
+    """
+    owning = _inputs_blocks_naming(PACK_TARGET)
+    sentences = [s for block in owning for s in _sentences(block)]
+    no_pack = re.compile(
+        r"\bno\s+`pack`|\bwithout\s+an?\s+`pack`|\b(?:not|n't)\s+(?:have|carry)\s+an?\s+`pack`"
+        r"|\blacks\s+an?\s+`pack`"
+    )
+    absent = re.compile(r"\babsent\b|\bmissing\b|\bnot there\b|\bdoes not exist\b")
+    normal = re.compile(
+        r"\bnormal\b|\bexpected\b|\bgo on\b|\bcarry on\b"
+        r"|\bnot a (?:refusal|reason to (?:stop|refuse)|missing input)"
+    )
+    # "is not absent", "is not the normal shape". Not "not a missing input", which
+    # is the rule's own words.
+    not_absent = _negated(r"absent\b|missing\b", 0)
+    not_normal = _negated(r"normal\b|expected\b")
+    assert any(
+        no_pack.search(s)
+        and absent.search(s)
+        and normal.search(s)
+        and not not_absent.search(s)
+        and not not_normal.search(s)
+        for s in sentences
+    ), (
+        "§1 has no sentence saying that with no `pack` field in manifest.json the pack's "
+        "target.json is absent and that this is normal"
+    )
+    has_pack = re.compile(r"(?<!not )(?<!n't )\b(?:has|have|carries|carry)\s+an?\s+`pack`")
+    stops = re.compile(r"\bstop\b|\brefuse|\bwrite no part\b|\bwrite nothing\b")
+    # "do not stop", "never stop", "do not refuse".
+    not_stops = _negated(r"stop\b|refuse|write no part\b|write nothing\b", 1)
+    assert any(
+        has_pack.search(s)
+        and absent.search(s)
+        and stops.search(s)
+        and not not_stops.search(s)
+        and not no_pack.search(s)
+        for s in sentences
+    ), (
+        "§1 has no sentence saying that with a `pack` field and the file absent or "
+        "unreadable the pass stops; without it a broken pack reads as a tool run"
+    )
+
+
+def test_score_states_the_artifact_drivable_rule():
+    """`refs.binding_is_drivable` counts an artifact binding's cells when the
+    binding names at least one type and every type it names is an output type of
+    the run's target pack: a type of `target.json` whose `role` is `output`, or
+    that has no `role`. An input type, or a name the pack does not list, makes the
+    cells undrivable, and `score-seal` writes their `unreachable` holes.
+
+    The tool rule alone says a capability with no `binding.tool` is undrivable,
+    which every artifact binding is, so a score dispatch that follows it marks
+    every artifact cell `unreachable`, `score-seal` copies that hole through as
+    score's own, and the worklist leaves the cell out.
+
+    Held in each of the three units that define the rule. Method step 4 and
+    Invariant 1 need a sentence that names an artifact binding, every type and an
+    output type, with a word for drivable or a row. No negation may stand in
+    front of that word, of "output", or of one of the rule's terms (the kind
+    `artifact`, the quantifier, "names a type", "in its `artifact_types`", "of
+    the run's target pack"). "name" may not be negated with the binding as its
+    subject, the subject may not be "No artifact binding" or "No pair", and the
+    condition may not be turned by "unless". So "any type", "not every type", "is
+    not drivable", "is not an output type", "is not `artifact`", "has no artifact
+    binding", "every type it does not name", "every type not in its
+    `artifact_types`" or "drivable unless" fails. A "not" in front of anything
+    else ("not a tool binding", "a type the pack does not name") does not fail.
+    Step 4 also defines an output type: a type, with no "is not a type" and no
+    "No output type", that the pack lists ("does not list under" fails), then
+    `role` `output` side by side, then "or" and no `role`, with no negation
+    between the two. The `unreachable` bullet needs a sentence that names an
+    artifact binding whose type is *not* an output type, the "not" at most three
+    words before "output", with no negation of the case or of its examples ("it
+    is not a binding that ...", "does not name a type", "not an input type").
+    Each negation is tied to a term with its object, or to its verb, so a clause
+    that only says the same thing again ("a type the pack never names", "never a
+    type the pack does not list", "no artifact type left over") does not fail.
+
+    Not held here, each for a reason:
+    - That the binding names at least one type. A check for that clause would
+      have to know its wordings ("at least one", "one or more", "unless it names
+      none"), and `refs.binding_is_drivable` holds it in code.
+    - The `unreachable` sentence's closing clause, "so no file the agent writes
+      can reach the cell". It explains the case and does not define it, and the
+      wordings of "nothing can reach" are many.
+    - A double negative ("is not not an output type").
+
+    Measured both ways in a RUBRICA_SKILLS_DIR copy. Each of these turns this
+    red: deleting the rule from any one unit; "every" flipped to "any", "no" or
+    "not every"; "is drivable" flipped to "is not drivable" or "is undrivable";
+    "when" flipped to "unless" in step 4 or Invariant 1; "is an output type"
+    flipped to "is not an output type" in either; "is `artifact`" flipped to "is
+    not `artifact`"; "An artifact binding" flipped to "No artifact binding"; "A
+    pair" flipped to "No pair"; "has an artifact binding" flipped to "has not an
+    artifact binding", "has no artifact binding" or "does not have an artifact
+    binding"; "every type it names" flipped to "every type it does not name";
+    "every type in its" flipped to "every type not in its"; "of the run's target
+    pack" flipped to "not of the run's target pack", and the same for
+    `00-pack/target.json`. In the definition: "is a type" flipped to "is not a
+    type", "lists under" flipped to "does not list under", "An output type"
+    flipped to "No output type", `role` `output` flipped to `role` `input`, "or
+    that has no `role`" flipped to "and never one that has no `role`" or "or not
+    one that has no `role`", or the no-`role` clause deleted. In the bullet: "is
+    not an output type" flipped to "is an output type", "it is a binding"
+    flipped to "it is not a binding", "names a type" flipped to "does not name a
+    type", "an input type" flipped to "not an input type", or "or a type the
+    pack" flipped to "or not a type the pack". Rewording each rule ("drivable if
+    ... each of them", "all the types it names", "gives it the `role` `output`
+    ..., or no `role` at all", "`role` set to `output`, or without a `role`",
+    "not one of the output types"), swapping "a type the pack does not list" for
+    "a type the pack does not name", "one the pack does not name", "a type the
+    pack never names" or "a type the pack doesn't name", or adding an unrelated
+    "not" or "no" to it ("not a tool binding", "not of another pack", "(not
+    `input`)", "or a type the pack does not name is undrivable", "never a type
+    the pack does not list", "no artifact type left over"), keeps it green.
+    """
+    universal = re.compile(r"\bevery\b|\ball\b|\beach\b")
+    counts = re.compile(r"\bdrivable\b|\brows?\b")
+    # A "not" right in front of one of the rule's terms turns the rule around:
+    # "not every type", "is not `artifact`", "has not an artifact binding", "does
+    # not have an artifact binding", "does not name a type", "every type not in its
+    # `artifact_types`", "an output type not of the run's target pack". A "not" in
+    # front of anything else ("not a tool binding", "a type the pack does not
+    # name") is not one: "name" counts only with its object, "a type".
+    not_a_term = _negated(
+        r"every\b|all\b|each\b|(?:ha(?:s|ve)\s+)?(?:an?\s+)?`?artifact\b"
+        r"|names?\s+(?:an?|any|one)\s+type\b|in\s+its\b|of\s+(?:the\s+run's|`00-pack/)",
+        0,
+    )
+    # "every type it does not name": "name" negated with the binding as its
+    # subject. Not "a type the pack does not name", whose subject is the pack.
+    binding_does_not_name = re.compile(
+        r"(?:\b(?:it|binding)|`artifact_types`)\s+(?:does\s+not|doesn't|do\s+not|don't|never|not)"
+        r"\s+names?\b",
+        re.I,
+    )
+    # "has no artifact binding", or the subject itself negated: "No artifact
+    # binding ... is drivable", "No pair ... is a row", "Not a pair ...". Not "no
+    # artifact type", which says nothing about the binding.
+    no_subject = re.compile(
+        r"\bno\s+`?artifact`?\s+binding\b"
+        r"|^\W*(?:no|not|never)\s+(?:an?\s+)?(?:artifact\s+binding|pair)\b",
+        re.I,
+    )
+    for label, text in (("Method step 4", method_step(4)), ("Invariant 1", invariant(1))):
+        assert any(
+            "artifact" in s
+            and universal.search(s)
+            and re.search(r"\boutput\b", s)
+            and counts.search(s)
+            and not _NOT_DRIVABLE.search(s)
+            and not _NOT_OUTPUT.search(s)
+            and not not_a_term.search(s)
+            and not binding_does_not_name.search(s)
+            and not no_subject.search(s)
+            and not _UNLESS.search(s)
+            for s in _sentences(text)
+        ), (
+            f"{label} has no sentence saying that an artifact binding is drivable when every "
+            "type it names is an output type of the run's target pack"
+        )
+    step = method_step(4)
+    assert PACK_TARGET in step, f"Method step 4 does not say the types come from {PACK_TARGET}"
+    # `role` and `output` side by side: "whose `role` is `output`", "the `role`
+    # `output`", "`role` set to `output`". `role` `input` is not an output type.
+    role_output = re.compile(r"`role`\s+(?:is\s+|of\s+|set\s+to\s+)?`output`")
+    # "or" and then no `role`, with no negation between them: "or that has no
+    # `role`", "or no `role` at all". Not "and never one that has no `role`".
+    or_no_role = re.compile(
+        r"\bor\b(?P<between>[^.;]{0,40}?)(?:\bno `role`|\bwithout an? `role`|`role` is absent)"
+    )
+
+    # The definition itself turned around: "An output type is not a type that ...",
+    # "a type that `00-pack/target.json` does not list under `artifact_types`", "No
+    # output type is ...". Each is tied to its verb or its object, so an added
+    # "never a type the pack does not list" is not one.
+    not_a_type = re.compile(
+        r"\bis\s+(?:not|never)\s+(?:an?|the)\s+type\b|\bisn't\s+(?:an?|the)\s+type\b"
+        r"|(?:\bnot\b|\bnever\b|n't\b)\s+(?:lists?\s+)?under\b",
+        re.I,
+    )
+    no_output_type = re.compile(r"^\W*(?:no|not|never)\s+(?:an?\s+)?output\s+type\b", re.I)
+
+    def defines_output_type(sentence: str) -> bool:
+        joined = or_no_role.search(sentence)
+        return bool(
+            role_output.search(sentence)
+            and joined
+            and not _NEGATION.search(joined.group("between"))
+            and not not_a_type.search(sentence)
+            and not no_output_type.search(sentence)
+        )
+
+    assert any(defines_output_type(s) for s in _sentences(step)), (
+        "Method step 4 does not define an output type: `role` `output`, or no `role`"
+    )
+    # A "not" at most three words before "output": "is not an output type", "is not
+    # one of the output types", "does not list as output".
+    not_output = _negated(r"output\b", 3)
+    # The case itself turned around: "it is not a binding that names ...", "a
+    # binding that does not name a type ...", or one of its examples: "-- not an
+    # input type", "or not a type the pack does not list". "name" counts only with
+    # its object, so "a type the pack does not name" is not one.
+    not_this_case = _negated(
+        r"(?:a|the|one)\s+(?:binding|case)\b|names?\s+(?:an?|any|one)\s+type\b"
+        r"|(?:an?|the|one)\s+type\b|an?\s+input\b",
+        0,
+    )
+    assert any(
+        "artifact" in s and not_output.search(s) and not not_this_case.search(s)
+        for s in _sentences(_unreachable_bullet())
+    ), (
+        "the `unreachable` reason does not cover an artifact binding that names a type "
+        "that is not an output type of the pack"
+    )
+
+
+def test_score_states_that_a_system_binding_is_never_drivable():
+    """`refs.binding_is_drivable` never counts a system binding: it names an
+    endpoint or a function, and the agent cannot call one. `score-seal` gives each
+    of its cells an `unreachable` hole of its own text.
+
+    Method step 4 and Invariant 1 need a sentence that names a system binding and
+    says it is never drivable, or never a row, with the negation in front of that
+    word. The `unreachable` bullet needs a sentence that names a system binding
+    and says it is always that case, with no negation right before "always".
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the sentence from
+    any one unit, "never" flipped to "always" in step 4 or Invariant 1, "is never
+    drivable" flipped to "is drivable" with a "no" after it, or "always" flipped
+    to "never" or to "not always" in the bullet, turns this red; rewording each
+    sentence, or adding an unrelated "not" to the bullet's, keeps it green.
+    """
+    # The negation comes before the word it turns: "is never drivable", "can never
+    # be driven", "No pair ... is a row". A "no" after it ("is drivable: no agent
+    # can call it") does not count.
+    never = re.compile(
+        r"(?:\bnever\b|\bnot\b|n't\b|\bno\b)[^.;]{0,60}\b(?:drivable|driven|rows?)\b", re.I
+    )
+    for label, text in (("Method step 4", method_step(4)), ("Invariant 1", invariant(1))):
+        assert any("system binding" in s and never.search(s) for s in _sentences(text)), (
+            f"{label} does not say that a system binding is never drivable"
+        )
+    not_always = _negated(r"always\b|every\b", 1)
+    assert any(
+        "system binding" in s
+        and re.search(r"\balways\b|\bevery\b", s, re.I)
+        and not not_always.search(s)
+        for s in _sentences(_unreachable_bullet())
+    ), "the `unreachable` reason does not say that a system binding is always its case"
+
+
+def test_it_lists_every_rejected_reason():
+    """A rejection needs a `rejected_reason`, and the pass can choose only from a
+    list it has been shown. `failed_calibration` joined the enum for the
+    calibration notice, and a list without it leaves that notice's reason
+    unnamed in the one place the reasons are listed.
+
+    Read from the scenarios schema's own enum, so a reason added there fails here
+    until the list names it. Scoped to the §2 block that names `rejected_reason`
+    beside the three statuses a ruling may carry. Measured: deleting
+    `failed_calibration` from the list turns this red.
+    """
+    schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["scenarios"])
+    enum = schema["$defs"]["scenario"]["properties"]["rejected_reason"]["enum"]
+    assert "failed_calibration" in enum
+    owning = [block for block in blocks(OUTPUT) if "`rejected_reason`" in block]
+    assert any(all(f"`{reason}`" in block for reason in enum) for block in owning), (
+        f"no §2 block that names `rejected_reason` lists every reason in {enum}"
+    )
+
+
+def test_score_records_failed_calibration_from_the_notice():
+    """A calibration notice is code's finding, not a judging stage's, and it names
+    its reason: `failed_calibration`, the one reason that describes it. So the
+    pass rules each scenario it names `rejected` with that reason and no other. A
+    challenge notice names no reason, and the pass still derives one from the
+    quoted evidence.
+
+    Before this rule the step said, of every notice, that it "will not name the
+    reason", which a calibration notice now does. Three things are held:
+
+    - Method step 3 has a sentence that rules a calibration notice `rejected`
+      with `failed_calibration` and says no other reason fits ("no other",
+      "only", "never a different").
+    - Each step-3 sentence that says a notice names no reason is about the
+      challenge notice, so it does not contradict the calibration notice.
+    - §1 names the second notice and says the pass never opens
+      `05-calibration/`, as it never opens `05-verdicts/`.
+
+    The ruling is held in its action as well as its reason: the status is the
+    word `rejected` on its own (`rejected_reason` does not count), and no negation
+    stands right before the verb that sets it. The §1 negation is tied to "open".
+
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the ruling
+    sentence, flipping "and no other reason" to "or another reason", `status:
+    "rejected"` to `status: "accepted"`, "set" to "do not set", dropping
+    "challenge" from the no-reason sentence, or "You never open `05-calibration/`"
+    to "You may open `05-calibration/`, but not `05-verdicts/`" turns this red;
+    rewording each, or adding an unrelated "not" to the ruling, keeps it green.
+    """
+    step = method_step(3)
+    exclusive = re.compile(
+        r"\bno other\b|\bonly\b|\bnever (?:a |an )?(?:other|different|another)\b"
+        r"|\bnot (?:a |an )?(?:other|different)\b|\bnothing else\b"
+    )
+    rejected = re.compile(r"\brejected\b")
+    not_set = _negated(r"set\b|rule\b|mark\b|record\b|give\b", 1)
+    # The paragraph of step 3 that rules on the calibration notice. `blocks` keeps
+    # a step's continuation paragraphs apart, where `method_step` merges them, so
+    # a sentence of the challenge paragraph cannot satisfy this one.
+    paragraphs = [re.sub(r"\s+", " ", block).strip() for block in blocks(METHOD)]
+    calibration = [p for p in paragraphs if "calibration notice" in p and p in step]
+    assert any(
+        "failed_calibration" in s
+        and rejected.search(s)
+        and exclusive.search(s)
+        and not not_set.search(s)
+        for block in calibration
+        for s in _sentences(block)
+    ), (
+        "Method step 3 has no paragraph that rules a calibration notice `rejected` with "
+        "`failed_calibration` and no other reason"
+    )
+    no_reason = re.compile(
+        r"\b(?:will not|does not|won't|doesn't|never|cannot)\s+name\s+(?:the |a |its )?reason"
+        r"|\bnames no reason\b"
+    )
+    said = [s for s in _sentences(step) if no_reason.search(s)]
+    assert said, "Method step 3 no longer says that the challenge notice names no reason"
+    assert all("challenge" in s for s in said), (
+        "a step-3 sentence says a notice names no reason without saying it is the challenge "
+        f"notice, which a calibration notice contradicts: {said}"
+    )
+    notice = _inputs_blocks_naming("failed_calibration")
+    never_opens = _negated(r"open\b|opens\b|read\b|reads\b", 1)
+    assert any(
+        "05-calibration/" in s and never_opens.search(s)
+        for block in notice
+        for s in _sentences(block)
+    ), "§1 does not name the calibration notice and say the pass never opens 05-calibration/"

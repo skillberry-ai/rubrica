@@ -298,6 +298,10 @@ def _stage_evidence(run: RunPaths) -> dict[str, tuple[Path, ...]]:
         "score-seal": (run.coverage_dir,),
         "instantiate": (run.instances_dir,),
         "challenge": (run.verdicts_dir,),
+        # One verdict per active artifact instance. A run with no artifact
+        # scenario gets none, so calibrate shows absent there, as
+        # synthesise-interfaces does on a run with no service.
+        "calibrate": (run.calibration_dir,),
         "emit": (run.suite_dir,),
         "smoke": (run.report,),
     }
@@ -1513,8 +1517,8 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
 # them -- CLAUDE.md states their absence there is not a finding.
 #
 # Measured, not assumed: `set(STAGES) - {every skill's declared stage}` is
-# exactly {intake, propose-batches, propose-seal, reconcile-seal, score-seal,
-# smoke, survey, synthesise-interfaces, triage-seal, triage-slices}.
+# exactly {calibrate, intake, propose-batches, propose-seal, reconcile-seal,
+# score-seal, smoke, survey, synthesise-interfaces, triage-seal, triage-slices}.
 # Note `emit` is NOT in it -- rb-emit is a thin wrapper over `rubrica emit`, so
 # emit does get a manifest.stages entry and must stay accusable. Hardcoding the
 # set here got that wrong once;
@@ -1528,6 +1532,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
 # the reader happens to have configured.
 _CODE_STAGES = frozenset(
     {
+        "calibrate",
         "intake",
         "propose-batches",
         "propose-seal",

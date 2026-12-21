@@ -494,15 +494,31 @@ rubrica record-stage --run "$RUN" --stage challenge \
   --model sonnet --effort medium --skill src/rubrica/skills/rb-challenge/SKILL.md
 ```
 
+## Calibrate the artifact instances
+
+`calibrate` is code. On an artifact run — one with an active scenario whose
+capabilities are bound to the pack's artifact types — it runs the pack's gate
+on each active artifact instance and writes one verdict per instance into
+`05-calibration/`. On this toy run there is no artifact scenario, so it writes
+nothing, and both gates exit `0`. Code has no skill, so there is no
+`record-stage` call.
+
+```bash
+rubrica calibrate --run "$RUN"
+rubrica validate --run "$RUN" --stage calibrate
+rubrica check-refs --run "$RUN"
+```
+
 ## Gate 3: the verdicts
 
 ```bash
 rubrica gate-brief --run "$RUN" --gate 3
 ```
 
-The verdict tally. A report again, exiting `0` whatever it says: which rejects
-and which re-seeds to act on is yours to rule on, not something the pipeline
-settles.
+The verdict tally, and on an artifact run a block with each artifact
+instance's calibration verdict. A report again, exiting `0` whatever it says:
+which rejects and which re-seeds to act on is yours to rule on, not something
+the pipeline settles.
 
 ## Emit the suite
 

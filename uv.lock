@@ -328,6 +328,9 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
 ]
+packs = [
+    { name = "pyyaml" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -335,11 +338,12 @@ requires-dist = [
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
+    { name = "pyyaml", marker = "extra == 'packs'", specifier = ">=6.0" },
     { name = "referencing", specifier = ">=0.28.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8,<0.18" },
     { name = "tomli-w", specifier = ">=1.1" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "packs"]
 
 [[package]]
 name = "ruff"

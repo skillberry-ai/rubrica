@@ -27,7 +27,7 @@ moves those numbers, in a document that will agree with itself either way.
 
 ```toml
 stage = "score"
-reads = ["manifest", "world_model", "scenarios", "batches"]
+reads = ["manifest", "world_model", "scenarios", "batches", "pack_target"]
 writes = ["score_part"]
 schemas = ["score-part"]
 invokes = ["dedupe-candidates", "validate"]
@@ -35,10 +35,12 @@ invokes = ["dedupe-candidates", "validate"]
 
 ## 1. Inputs
 
-You read exactly the four artifacts this skill's contract names under
+You read exactly the artifacts this skill's contract names under
 `reads`: `manifest.json` (`manifest`), `01-world-model.json` (`world_model`),
-`02-scenarios.json` (`scenarios`) and this round's batch plan
-`02-batches/round-<N>.json` (`batches`). The world model is frozen input -- its
+`02-scenarios.json` (`scenarios`), this round's batch plan
+`02-batches/round-<N>.json` (`batches`), and, when the run has a target pack,
+the run's copy of its target document, `00-pack/target.json` (`pack_target`).
+The world model is frozen input -- its
 `capabilities` with their `outcome_classes`, its `goals` with their
 `expected_hop_depths`, its
 `gaps`, and its `denominator` are the entire universe the coverage matrices
@@ -62,9 +64,9 @@ outcome class really means, to see whether a scenario's fact is supported --
 stop: either the world model already says it, or it does not say it and that
 absence is a `gaps` entry the world model records, and neither case is a
 reason to open a file your contract does not name. The same holds for
-`04-instances/`, `05-verdicts/`, and `07-report.json`: on an ordinary scoring
-dispatch nothing has been instantiated yet in this round, and a verdict from an
-earlier *run* is not evidence about this one.
+`04-instances/`, `05-verdicts/`, `05-calibration/` and `07-report.json`: on an
+ordinary scoring dispatch nothing has been instantiated yet in this round, and a
+verdict from an earlier *run* is not evidence about this one.
 
 **There is one exception, and it is a whole kind of dispatch rather than an edge
 case.** You can be re-dispatched *after* `rb-challenge` has judged this round's
@@ -79,12 +81,22 @@ what you were given and the rest of that file is not yours to read. If the notic
 names a rejection whose reason you cannot determine from the quoted fields, that
 is a gap in the notice to report back, not a licence to go reading.
 
-The manifest is in your `reads` for one number: `limits.max_rounds`, which
-you need for exactly two purposes -- the `halted_round_cap` verdict in Method
-step 9, and Invariant 8 -- and for nothing else. It is this run's
-configuration, a bound on the loop rather than a fact about the system under
-test, so nothing you write may treat it as evidence about the target the way
-the world model is evidence about the target.
+The same kind of dispatch can carry a second notice, the calibration notice. It
+is for an artifact instance that `rb-challenge` accepted and that fails
+calibration after its one re-dispatch. Code found that failure, not the
+adversary, so this notice names its reason, `failed_calibration`, and quotes the
+findings of the scenario's calibration verdict. Method step 3 says how to rule
+on it. You never open `05-calibration/` either, for the same reason as
+`05-verdicts/`: the quoted findings are what you were given.
+
+The manifest is in your `reads` for one number and one field. The number is
+`limits.max_rounds`, which you need for exactly two purposes -- the
+`halted_round_cap` verdict in Method step 9, and Invariant 8 -- and for nothing
+else. It is this run's configuration, a bound on the loop rather than a fact
+about the system under test, so nothing you write may treat it as evidence about
+the target the way the world model is evidence about the target. The field is
+`pack`, which says whether the run has a target pack; the paragraph on
+`00-pack/target.json` below says what follows from it.
 
 The batch plan is in your `reads` for one thing too, and it is an **address**
 rather than context: which round this dispatch is scoring. It is the same thing
@@ -96,15 +108,30 @@ dispatched against them; you neither work a batch nor check that one was worked,
 and a hole you write is justified from the matrices you derive, never from a
 batch's roster.
 
+The run's copy of its target document, `00-pack/target.json`, is in your
+`reads` for one thing as well: which of its artifact types are output types,
+the types the target writes, for the drivable rule of Method step 4. Read only
+its `artifact_types`; no other file under `00-pack/` is yours to read. The file
+is there only when `manifest.json` has a `pack` field. When the manifest has no
+`pack` field, the file is absent, and that is the normal shape of a run whose
+target is driven through tool calls, not a missing input to report or a reason
+to stop. Such a run has no artifact binding, so nothing in your work needs the
+file. When the manifest does have a `pack` field and the file is absent or
+cannot be read, stop: write no part, and report that the file is missing. The
+run's pack is then not usable, so no artifact cell can be judged. `check-refs`
+names the cause against the manifest or `00-pack/`, and `score-seal` refuses
+such a run with exit 2 while any capability is artifact-bound.
+
 You are dispatched with no memory of any conversation that came before you,
 and nothing you write here carries forward as memory either. Whatever you
-need has to be derivable from the four artifacts you read, from this
+need has to be derivable from the artifacts you read, from this
 document, from the command in Method step 1, or from a notice the orchestrator
 appended to *this* dispatch -- those four and nothing else. On an ordinary
 scoring dispatch the first three are the whole of it. The fourth is there
 because of the one thing you may be asked to do that your artifacts genuinely
-cannot tell you: a `rb-challenge` rejection lives in a file you do not read, so
-it reaches you as appended text or it does not reach you at all. In particular,
+cannot tell you: a rejection lives in a file you do not read, a `rb-challenge`
+verdict or a calibration verdict, so it reaches you as appended text or it does
+not reach you at all. In particular,
 **nobody tells you which round this is**: the round you are scoring is the
 highest-numbered `round-<N>.json` under `02-batches/`, and that document's own
 `round` field states it. That is the rule each `rb-propose` member follows for
@@ -175,9 +202,10 @@ number that could be computed from the artifacts you read.
 `scenario_id`, the `status` you are giving it -- `active`, `duplicate` or
 `rejected`, and those three only -- plus the field that status requires:
 `duplicate_of` on a fold, naming the survivor, and `rejected_reason` (one of
-`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`, `blocked_by_gap`)
-on a rejection. Both are schema-required for their status, so a fold without a
-survivor named is a validation failure rather than a partial ruling.
+`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`, `blocked_by_gap`,
+`failed_calibration`) on a rejection. Both are schema-required for their
+status, so a fold without a survivor named is a validation failure rather than
+a partial ruling.
 
 A scenario you rule on nothing about is absent from `rulings` and keeps the
 status its propose member gave it, which is `proposed`. `proposed` is
@@ -326,9 +354,21 @@ belongs in what you report back to the orchestrator, which records it in
    `derivable_without_guessing: false` is `not_derivable`. The `notes` can point
    somewhere else instead -- an oracle that is simply wrong about its own seed is
    `wrong_label` -- so read them rather than mapping the booleans mechanically.
-   The notice will not name the reason for you, and it must not: the enum is
-   yours, and a notice that had already picked from it would be the
+   A challenge notice will not name the reason for you, and it must not: the
+   enum is yours, and a notice that had already picked from it would be the
    conclusion-passing the orchestrator's own rules forbid.
+
+   **A calibration notice is ruled in the same step, but its reason is already
+   fixed.** The notice says that the scenario failed calibration after its one
+   re-dispatch, names `failed_calibration` as the reason to record, and quotes
+   the findings of its calibration verdict. For each `scenario_id` in it, set
+   `status: "rejected"` with `rejected_reason: "failed_calibration"`, and no
+   other reason. There is nothing to choose here: code found the failure, not a
+   judging stage, and `failed_calibration` is the one reason that describes it,
+   even when a quoted finding reads like an ambiguity or a wrong label.
+   `check-refs` holds the reason to that evidence: it requires that a
+   `failed_calibration` rejection names an artifact scenario whose calibration
+   verdict failed.
 
    Settle the rulings **before** you work out which rows come out uncovered,
    because steps 4 through 7 read the statuses your rulings leave and Invariant
@@ -383,6 +423,22 @@ belongs in what you report back to the orchestrator, which records it in
    Read the capability in front of you and decide; do not try to
    reproduce `denominator.capability_cells`, which is not yours to compute and
    which `check-refs` already recomputes for the human at gate 1.
+
+   That rule is the rule for a tool binding: one whose `binding.kind` is `tool`,
+   or that has no `kind`. The two other kinds have no `binding.tool`, and each
+   has a rule of its own. An artifact binding (`binding.kind` is `artifact`) is
+   drivable when its `artifact_types` names at least one type and every type it
+   names is an output type of the run's target pack. An output type is a type
+   that `00-pack/target.json` lists under `artifact_types` whose `role` is
+   `output`, or that has no `role`. The agent drives such a capability by
+   writing files of those types. An input type is what the target reads, and a
+   name the pack does not list is a type nothing defines, so a binding that
+   names either one is not drivable; on a run with no pack, no artifact binding
+   is. A system binding (`binding.kind` is `system`) is never drivable: it names
+   an endpoint or a function, and the agent cannot call one. The undrivable
+   cells of these two kinds are accounted for as the tool ones are: they are
+   not rows to score, and `score-seal` writes one computed `unreachable` hole
+   for each.
 
    For each cell, `scenario_ids` lists the scenarios claiming it -- the ones
    whose `capability_refs` name that capability and that outcome class --
@@ -440,7 +496,12 @@ belongs in what you report back to the orchestrator, which records it in
      taste: the row's capability declares no `binding.tool`, or -- when the
      world model has `services` -- declares one that is not exactly a tool
      name listed there, so `emit` has no call an agent could make and no
-     shipped test could ever reach the cell.
+     shipped test could ever reach the cell. That is the case for a tool
+     binding. For an artifact binding it is a binding that names a type that is
+     not an output type of `00-pack/target.json` -- an input type, or a type the
+     pack does not list -- so no file the agent writes can reach the cell. A
+     system binding is always this case: no agent can call the endpoint or the
+     function it names.
      `not_yet_attempted` is the one wrong answer on such a row, because it tells
      the next round to work a cell no scenario can close. `rounds.closable_holes`
      filters such a hole out of the worklist, so the cost is not a wasted batch
@@ -541,7 +602,12 @@ belongs in what you report back to the orchestrator, which records it in
    pair of the denominator missing, none naming a capability or outcome class
    the world model does not declare, and none naming a cell no tool call can
    reach. A `binding.tool` that names an HTTP route or a function rather than a
-   listed tool is undrivable. Enumerate them from
+   listed tool is undrivable. Those are the terms for a tool binding. A pair
+   whose capability has an artifact binding is a row when every type in its
+   `artifact_types` is an output type of `00-pack/target.json`. One whose
+   binding names an input type, or a type the pack does not list, is
+   undrivable. A pair whose capability has a system binding is never a row.
+   Enumerate them from
    `capabilities` and their `outcome_classes`, never from the scenario list:
    `score-seal` enumerates that same drivable subset from the same file, so a
    hole set derived from the scenarios instead -- or a row set that scores the

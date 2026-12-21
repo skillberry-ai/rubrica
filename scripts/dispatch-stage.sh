@@ -43,7 +43,10 @@
 #   RUBRICA_RESEED       set to 1 to carry a re-seed verdict's alternative_answers
 #                        and notes into an instantiate re-dispatch, verbatim
 #   RUBRICA_REJECT       space-separated scenario ids whose rejection is being
-#                        carried into a score re-dispatch, verbatim
+#                        carried into a score re-dispatch, verbatim: from the
+#                        challenge verdict when it is reject or re-seed, and from
+#                        the calibration verdict when challenge accepted and that
+#                        verdict is current and failing
 #   RUBRICA_FINDINGS_FILE  path to a file holding a gate's stdout, appended to a
 #                        repair re-dispatch verbatim. Takes a FILE, never a
 #                        string, so the text is a gate's bytes and not the
@@ -686,28 +689,6 @@ if [ "${RUBRICA_RESEED:-0}" = "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# The rejection notice -- the third sanctioned append, and the one CLAUDE.md's
-# "exactly two things" summary omits. rb-score's Inputs section names it as "a
-# whole kind of dispatch rather than an edge case": score may be re-dispatched
-# after rb-challenge has judged, to record a rejection and recompute against it.
-#
-# The payload is fixed at three fields per rejected scenario -- uniquely_determined,
-# derivable_without_guessing, and notes -- quoted from the verdict file. score's
-# `reads` still excludes 05-verdicts/, so this text is the only way a rejection
-# reaches it.
-#
-# What must NOT go in: `rejected_reason`. The enum is score's to choose from the
-# quoted evidence, and rb-score says a notice that had already picked from it
-# "would be the conclusion-passing the orchestrator's own rules forbid". So this
-# block carries no reason, and `verdict` and `flags` stay out for the same reason
-# they stay out of the re-seed block -- they are the adversary's conclusions.
-#
-# A second re-seed is accepted here because rb-orchestrate's table maps it to a
-# rejection ("Verdict re-seed, second time | Treat as a rejection"). The
-# escalation is announced on stderr rather than made silently, because it is the
-# orchestrator's ruling and not something the verdict file says.
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # The repair append -- the first of the two the design sanctions, and the one
 # this script never implemented until a gate finding needed routing back.
 #
@@ -730,7 +711,74 @@ if [ -n "${RUBRICA_FINDINGS_FILE:-}" ]; then
   FINDINGS_BLOCK=$(cat "$RUBRICA_FINDINGS_FILE")
 fi
 
+# ---------------------------------------------------------------------------
+# The rejection notice -- the third sanctioned append, and the one CLAUDE.md's
+# "exactly two things" summary omits. rb-score's Inputs section names it as "a
+# whole kind of dispatch rather than an edge case": score may be re-dispatched
+# after rb-challenge has judged, to record a rejection and recompute against it.
+# Each rejected scenario gets one of two notices: a challenge notice or a
+# calibration notice.
+#
+# The challenge notice. Its payload is fixed at three fields per rejected
+# scenario -- uniquely_determined, derivable_without_guessing, and notes --
+# quoted from the verdict file. score's `reads` still excludes 05-verdicts/, so
+# this text is the only way a rejection reaches it.
+#
+# What must NOT go in: `rejected_reason`. The enum is score's to choose from the
+# quoted evidence, and rb-score says a notice that had already picked from it
+# "would be the conclusion-passing the orchestrator's own rules forbid". So this
+# block carries no reason, and `verdict` and `flags` stay out for the same reason
+# they stay out of the re-seed block -- they are the adversary's conclusions.
+#
+# A second re-seed is accepted here because rb-orchestrate's table maps it to a
+# rejection ("Verdict re-seed, second time | Treat as a rejection"). The
+# escalation is announced on stderr rather than made silently, because it is the
+# orchestrator's ruling and not something the verdict file says.
+#
+# The calibration notice. An artifact instance that still fails calibration
+# after its one re-dispatch is rejected with `failed_calibration`. The challenge
+# verdict decides first:
+#
+#   - `reject` or `re-seed`: the challenge notice, whatever 05-calibration/
+#     holds. The calibration verdict is not moved aside when rb-instantiate is
+#     re-dispatched, so the failing verdict found there may be about an instance
+#     that no longer exists, while the re-challenge's verdict is about this one.
+#   - `accept`: the calibration notice, but only when check-refs would call the
+#     scenario's calibration verdict current and failing. That is
+#     refs.calibration_states' "fail": the verdict still matches every file it
+#     records, and its `ok` is false. Challenge can accept an instance that
+#     calibration fails, so this is the case the notice exists for.
+#   - `accept`, and the verdict is out of date, missing or malformed: exit 2, one
+#     stderr line, and nothing is dispatched. A stale verdict is no evidence for
+#     a rejection, and running `rubrica calibrate --run` writes a current one.
+#     The same goes for a verdict file that check-refs does not hold to anything,
+#     because the scenario is not an active artifact instance.
+#   - `accept`, and calibration says nothing at all about the scenario (no state
+#     and no file, as for every tool scenario): today's "would invent one",
+#     byte for byte, so a run with no pack sees no change.
+#
+# The state comes from refs.calibration_states over the world model and the
+# scenario list, read as check-refs reads them, so this script and check-refs
+# cannot disagree about which verdict is current. The path comes from
+# RunPaths.calibration, which applies safe_segment, so a scenario id from the
+# environment is never joined into a path unchecked.
+#
+# This notice names the reason, and that is not the conclusion-passing above.
+# Code found the failure (`rubrica calibrate`), not a judging stage, and
+# `failed_calibration` is the one reason in the enum that describes it.
+# check-refs also holds that reason to a failing verdict, so score has no
+# choice to make here. The payload is the verdict's `findings`, quoted with jq.
+# Its probes, checks and thresholds stay out: each finding already says, in
+# words, what failed and in which file.
+#
+# This script does not count re-dispatches. The driver keeps the one-re-dispatch
+# budget (rb-orchestrate in decisions.md, the console in its ledger), because a
+# gate repair of rb-instantiate has a budget of its own and this script cannot
+# tell the two apart. So "after its one re-dispatch" is the caller's ruling, and
+# it is announced on stderr, as an escalated re-seed is.
+# ---------------------------------------------------------------------------
 REJECT_BLOCK=""
+CALIBRATION_BLOCK=""
 if [ -n "${RUBRICA_REJECT:-}" ]; then
   if [ "$STAGE" != "score" ]; then
     echo "RUBRICA_REJECT applies only to score; $STAGE takes no rejection notice" >&2
@@ -748,6 +796,61 @@ if [ -n "${RUBRICA_REJECT:-}" ]; then
       re-seed)
         echo "note: $sid's verdict is 're-seed'; carrying it as a rejection per" >&2
         echo "      rb-orchestrate section 3 (re-seed, second time -> treat as a rejection)." >&2
+        ;;
+      accept)
+        # Two lines: the calibration state of this scenario ("none" when
+        # calibration_states has no entry for it), then its verdict's path. Any
+        # failure is one stderr line from Python, not a traceback, and exit 2.
+        CAL_OUT=$("$REPO/.venv/bin/python" -c '
+import sys
+try:
+    from rubrica import refs
+    from rubrica.artifacts import read_json_or_none
+    from rubrica.paths import RunPaths
+    run, sid = RunPaths(sys.argv[1]), sys.argv[2]
+    path = run.calibration(sid)
+    states = refs.calibration_states(
+        run, read_json_or_none(run.world_model), read_json_or_none(run.scenarios)
+    )
+except Exception as exc:
+    print(f"cannot tell whether {sys.argv[2]} failed calibration: {exc}", file=sys.stderr)
+    sys.exit(2)
+print(next((s.state for s in states if s.scenario_id == sid), "none"))
+print(path)
+' "$RUN" "$sid") || exit 2
+        mapfile -t CAL_LINES <<<"$CAL_OUT"
+        cal_state=${CAL_LINES[0]:-}
+        CAL=${CAL_LINES[1]:-}
+        case "$cal_state" in
+          fail)
+            echo "note: $sid's calibration verdict is current and has ok false; carrying it" >&2
+            echo "      as a failed_calibration rejection. This script does not count" >&2
+            echo "      re-dispatches: that the one re-dispatch is spent is the caller's ruling." >&2
+            CALIBRATION_BLOCK="$CALIBRATION_BLOCK
+$sid, quoted verbatim from $CAL:
+
+$(jq '.findings' "$CAL")
+"
+            continue
+            ;;
+          out_of_date | missing | malformed)
+            echo "cannot build a rejection notice for $sid: its calibration verdict $CAL is ${cal_state//_/ }; run \`rubrica calibrate --run $RUN\` first" >&2
+            exit 2
+            ;;
+          none)
+            # A verdict for a scenario that is no active artifact instance: a
+            # stray file, an artifact scenario no longer active, or one with no
+            # instance directory. calibrate never removes a verdict, so the line
+            # does not tell the caller to run it.
+            if [ -e "$CAL" ]; then
+              echo "cannot build a rejection notice for $sid: its calibration verdict $CAL is not about an active artifact instance" >&2
+              exit 2
+            fi
+            ;;
+        esac
+        # "pass", or no calibration verdict at all: as for any other verdict.
+        echo "$sid's verdict is '$actual'; a rejection notice for it would invent one" >&2
+        exit 2
         ;;
       *)
         echo "$sid's verdict is '$actual'; a rejection notice for it would invent one" >&2
@@ -810,6 +913,18 @@ verdict's \`uniquely_determined\`, \`derivable_without_guessing\` and \`notes\`:
 $REJECT_BLOCK"
 fi
 
+# Its own heading, so the heading above never claims that rb-challenge rejected
+# a scenario that calibration failed. Unlike that block, it names the reason; the
+# rejection notice's comment says why.
+if [ -n "$CALIBRATION_BLOCK" ]; then
+  PROMPT="$PROMPT
+
+The following scenarios of this round failed calibration after their one
+re-dispatch. The reason to record for each is \`failed_calibration\`. For each,
+the \`findings\` of its calibration verdict:
+$CALIBRATION_BLOCK"
+fi
+
 # Written out every run, not only in print-settings mode: the prompt is the one
 # input to a dispatch that the transcript does not let you reconstruct exactly,
 # and a re-seed run is precisely when you want to prove what was appended.
@@ -858,10 +973,24 @@ fi
 # skill's `reads`, no refs.py checker and not emit.
 #
 # Only these two stages, because only for them does this script know each
-# member's own output paths exactly: a scenario_id names one verdict file, or one
-# instance's three files. stage-write-scope.py falls back to a whole directory
-# where it cannot pin an id, and moving a directory a sibling also writes into
-# would hide the sibling's output -- so the other stages are left as they were.
+# member's own output paths exactly: a scenario_id names one verdict file, or the
+# files of one instance. A tool instance has seed.json, expected.json and
+# rationale.md. An artifact instance has task.json, reference_a.json and
+# reference_b.json in place of expected.json. The list names all six, and only
+# the files that exist are moved. stage-write-scope.py falls back to a whole
+# directory where it cannot pin an id, and moving a directory a sibling also
+# writes into would hide the sibling's output -- so the other stages are left as
+# they were.
+#
+# An artifact instance's calibration verdict, 05-calibration/<sid>.json, is not
+# moved. Neither reason above applies to it: it is the calibrate stage's output,
+# not an earlier judgment of the member's, and the member does not write it. It
+# stays as evidence. check-refs holds it to the instance files, so once the
+# member rewrites them the verdict is out of date, and that finding names only
+# the verdict's own path, outside the instance directory, which rb-instantiate's
+# own check-refs leaves alone. The rejection notice above will not quote it
+# either until calibrate runs again. And a rejected scenario's last verdict is
+# what a `failed_calibration` rejection cites.
 #
 # After the two print-only modes on purpose: a mode that dispatches nothing must
 # not change the run. Every failure here is a `2` before anything is dispatched,
@@ -882,7 +1011,14 @@ print(run.superseded(stage, sid))
 if stage == "challenge":
     outs = [run.verdict(sid)]
 else:
-    outs = [run.seed(sid), run.expected(sid), run.rationale(sid)]
+    outs = [
+        run.seed(sid),
+        run.expected(sid),
+        run.artifact_task(sid),
+        run.reference_a(sid),
+        run.reference_b(sid),
+        run.rationale(sid),
+    ]
 for p in outs:
     print(p)
 ' "$RUN" "$STAGE" "$SLICE") || {

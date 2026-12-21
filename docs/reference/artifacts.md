@@ -22,9 +22,10 @@ task, and two record graphs as its references. Those are the kinds
 `artifact-task` and `reference`, whose entries follow `expected`.
 
 Two entries follow theirs. The target pack is the code that writes and reads
-those documents for one target. `calibration` is the verdict `rubrica
-calibrate` writes for one artifact task. No stage writes either of them yet,
-though `intake` copies a pack into a run.
+those documents for one target. No stage writes it, though `intake` copies a
+pack into a run. `calibration` is the verdict `rubrica calibrate` writes for
+one artifact task. In a run, `rubrica calibrate --run` writes one per artifact
+instance, under `05-calibration/`.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -985,7 +986,7 @@ shares with a sealed document: `scenarios-part` resolves
 scenario's `rejected_reason` enum, through `validate._schema_registry`. Two of
 those refs point at a *property* subschema rather than a `$defs` entry, which is
 a legal target and the one that was available here — the alternative was a copied
-enum that `score-seal` would carry onto a sealed scenario, so a sixth value added
+enum that `score-seal` would carry onto a sealed scenario, so a new value added
 on one side alone would make the ruling unrecordable or the sealed document
 invalid.
 
@@ -1106,10 +1107,14 @@ the round history stays legible rather than being overwritten.
 Fields worth knowing: `capability_refs[]` (each pairs a `capability_id` with
 an `outcome_class_id` — the coverage cell this scenario is meant to close);
 `duplicate_of` (required when `status` is `duplicate`); `rejected_reason`
-(required when `status` is `rejected` — one of five fixed values, including
-`blocked_by_gap`). `id` must be unique across the document, compared ignoring
-case: each id becomes an `04-instances/` folder, a `05-verdicts/` file and a suite
-task folder, and on a case-insensitive filesystem `sc-001` and `SC-001` are the
+(required when `status` is `rejected` — one of `ambiguous`, `not_derivable`,
+`wrong_label`, `out_of_scope`, `blocked_by_gap` and `failed_calibration`. The
+last is for an artifact scenario whose instance still fails
+[calibration](#calibration) after its one repair). `id` must be unique across
+the document, compared ignoring
+case: each id becomes an `04-instances/` folder, a `05-verdicts/` file, a
+`05-calibration/` file for an artifact scenario, and a suite task folder, and on a
+case-insensitive filesystem `sc-001` and `SC-001` are the
 same one. `propose-seal` refuses such a pair across parts, and `check-refs` reports
 it against this document, worded to say the ids differ only in case.
 
@@ -1183,7 +1188,8 @@ percentages this round reports are meaningless).
 - **Written by:** `instantiate`, run as `rb-instantiate` (fan-out, one per
   active scenario)
 - **Read by:** `rb-challenge`, `emit` (code); `check-refs` (seed conformance,
-  invariant evaluation, the reachability gate)
+  invariant evaluation, the reachability gate); `rubrica calibrate --run` (an
+  artifact scenario's seed)
 - **Path:** `04-instances/<scenario_id>/seed.json`
 
 The concrete world one scenario's test runs against, distractors included.
@@ -1267,14 +1273,18 @@ value counts when it occurs with no letter or digit beside it.
 Only a scenario that is not artifact-bound has an `expected.json`. `check-refs`
 reports an `expected.json` in an artifact scenario's instance, and `validate
 --stage instantiate` looks for an `expected.json` only in an instance without a
-`task.json`.
+`task.json`. On a run whose every instance belongs to an artifact scenario, it
+asks for no `expected.json` at all. It reads the world model and the scenario
+list to know that.
 
 ## `artifact-task`
 
 - **Schema:** `src/rubrica/schema/artifact-task-0.1.json`
-- **Written by:** no stage yet. It is in `validate.ARTIFACT_SCHEMAS` and in no
+- **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
+  scenario. It is in `validate.ARTIFACT_SCHEMAS` and in no
   `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
-- **Read by:** `check-refs`
+- **Read by:** `rb-challenge`, which also knows an artifact instance by it;
+  `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/task.json`
 
 An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
@@ -1310,12 +1320,20 @@ own finding says why. A `task.json` that parses but nests too deep for these
 checks to walk, such as a `reached_by` 1,200 deep, is one finding on it
 (`task.json nests deeper than the checks can read`), not an exception.
 
+`check-refs` also holds `task_id` to the scenario's id. A `task.json` whose
+`task_id` is any other value, or that has none, is one finding on it at
+`/task_id`. This rule needs no pack, so it holds with or without a usable one.
+A `task_id` that is not a non-empty string also fails the verifier's own rule,
+so with a usable pack that task gets that finding too.
+
 ## `reference`
 
 - **Schema:** `src/rubrica/schema/record-graph-0.1.json`
-- **Written by:** no stage yet. Like `artifact-task`, it is in no
-  `validate.STAGE_ARTIFACTS` entry.
-- **Read by:** `check-refs`
+- **Written by:** `instantiate`, run as `rb-instantiate`, for an artifact
+  scenario. Like `artifact-task`, it is in no `validate.STAGE_ARTIFACTS` entry.
+- **Read by:** `rb-challenge`, only after it has answered questions 1, 2 and
+  4 (questions 1 and 2 of each assertion, and question 4 of each forbidden
+  one); `check-refs`; `rubrica calibrate --run`
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
 A reference plan for an artifact scenario's task: a
@@ -1365,6 +1383,39 @@ names a capability the world model does not declare, when it names
 capabilities of two binding kinds, or when it names an artifact-bound
 capability next to one with no binding of a known kind. Then the verdict is not
 held to a unit, and its count is compared with the hop depth in its own unit.
+
+The verdict of an artifact scenario also records `artifact_answers`: the
+adversary's answers to four questions, one entry for each assertion of the
+instance's `task.json`. Each entry has the `assertion_id` and one boolean for
+each question. The good answer is the one that says the assertion is the only
+correct reading of the seed:
+
+1. `seed_implies`: does the seed alone imply the assertion, without knowledge
+   of a reference plan? The good answer is `true`.
+2. `another_correct_output_fails`: is there a different correct output that
+   fails the assertion? The good answer is `false`.
+3. `holds_with_other_traceability`: does the assertion still hold if the output
+   lists traceability more widely, or more narrowly, than the reference plans
+   do? The good answer is `true`.
+4. `forbidden_wrong_in_every_reading`, for an assertion in `forbidden` only: is
+   the forbidden structure wrong in every reading of the seed, and not only
+   unusual? The good answer is `true`.
+
+The schema closes each entry and holds each answer to a boolean. `check-refs`
+holds the verdict of each active artifact scenario to the rest: one entry for
+each assertion, no entry for an id that `task.json` does not have, no id
+twice, and the fourth key on exactly the forbidden assertions. A verdict of
+`accept` needs every answer to be the good one. A bad answer shows that the
+assertion is not the only correct reading, so the verdict is `re-seed` or
+`reject`. A `re-seed` or `reject` may have any answers, since the adversary
+may re-seed or reject for a reason the four questions do not ask about. Each
+finding is on the verdict, at `/artifact_answers` or `/artifact_answers/<i>`,
+so `rb-challenge` is the stage that repairs it. The rule gives no finding when
+`task.json` cannot be parsed or has no usable list of assertions, since
+`check-refs` names `task.json` then or, while the run's pack is not usable,
+the pack; nor for a scenario that is not active, as a rejected scenario keeps
+its last verdict as evidence. The verdict of a tool scenario has no
+`artifact_answers`, and one that has the field is one finding at it.
 
 Fields worth knowing: `flags` (`difficulty_overstated` and
 `difficulty_understated` — the two directions of one comparison, the
@@ -1513,11 +1564,12 @@ run's files. An interrupt (`KeyboardInterrupt`, `SystemExit`) is not caught.
 - **Read by:** `src/rubrica/suite/verify_artifacts.py`, the verifier for tasks
   whose capability shows in the files an agent writes rather than in its tool
   calls — not itself a pipeline stage
-- **Written by:** no stage yet. A target's parser writes the record graph; the
-  target and task documents are written by hand for now. In a run, the target
-  is the pack copy's `00-pack/target.json`, and an artifact instance holds a
+- **Written by:** a target's parser writes the record graph, and a person
+  writes the target document. In a run, the target is the pack copy's
+  `00-pack/target.json`, and `rb-instantiate` writes an artifact instance's
   task (`artifact-task`) and two record graphs (`reference`), which `check-refs`
-  checks with the verifier's `task_problems` and `graph_problems`.
+  checks with the verifier's `task_problems` and `graph_problems`. Outside a
+  run, a task document is written by hand.
 
 Three JSON documents, each carrying its own `contract` string, which the
 verifier checks before it trusts anything else in the file:
@@ -1607,7 +1659,14 @@ NaN equals nothing, itself included, and would be scored wrongly.
 ## The target pack
 
 - **Read by:** `rubrica calibrate --pack DIR`, through `pack.load_pack`;
-  `intake --pack DIR`, through `pack.read_pack_target`
+  `rubrica calibrate --run`, which loads the run's copy the same way;
+  `intake --pack DIR`, through `pack.read_pack_target`;
+  `rb-reconcile-capabilities` and `rb-score`, which read only the run's copy of
+  `target.json` (`00-pack/target.json`), for the names and roles of its
+  artifact types; `rb-instantiate`, which reads the same copy for an artifact
+  scenario, for the input types its seed holds and the output types and values
+  its task and references use; `rb-challenge`, which reads it for an artifact
+  instance, for the output types and values a correct output is made of
 - **Written by:** a person. No stage writes it.
 - **Path:** anywhere outside a run; a run's copy is `00-pack/`
 
@@ -1659,15 +1718,34 @@ pack errors:
   depth, such as a dict subclass whose `__deepcopy__` raises. It gives
   `<pack>/parse_output.py: parse() returned a value that could not be copied:
   TypeError: ...`.
+- A pack function that raises `ModuleNotFoundError` for `yaml` or for a module
+  the pack itself imports: a library the pack needs is not installed where
+  `calibrate` runs. A `parse` that runs `import yaml` there gives
+  `<pack>/parse_output.py: parse() raised ModuleNotFoundError: No module named
+  'yaml'; install the packs extra: pip install 'rubrica[packs]'`. The advice is
+  for `yaml` alone, as at import. A module the pack itself imports is one that
+  an `import` or `from ... import` statement in one of its modules names, with
+  each parent package (`Pack.imports`). `yaml` is checked apart from those, so
+  it counts however it is imported, `importlib.import_module` included. Two
+  kinds of missing library other than `yaml` are not caught here and are
+  findings instead, on every task: one the pack imports only through
+  `importlib.import_module` with a fixed name, and one that a library the pack
+  imports needs in turn. Import the first with an import statement, so that it
+  stops the run.
 
 No task file is read into one of these values, so only the pack's code can
-make one. Every other defect is a finding:
+make one, and no repair of a task file installs a library. Every other defect
+is a finding:
 
-- A pack function that raises. A correct `render` can raise on a value that a
-  probe wrote, as one that writes a number field with `int()` did on a string.
-  A raise is any exception, `SystemExit` and `asyncio.CancelledError`
-  included. Only `KeyboardInterrupt` is let through, so Ctrl-C still stops
-  the run.
+- A pack function that raises anything else. A correct `render` can raise on
+  a value that a probe wrote, as one that writes a number field with `int()`
+  did on a string. A raise is any exception, `SystemExit` and
+  `asyncio.CancelledError` included, and an `ImportError` that is not a
+  `ModuleNotFoundError`, such as a name a module lacks. So is a
+  `ModuleNotFoundError` for any other module. A repair of the task can fix one
+  that `importlib.import_module` looks up by a name built from the task. It
+  cannot fix the two cases the list above names. Only `KeyboardInterrupt` is let
+  through, so Ctrl-C still stops the run.
 - A graph of the right type that the verifier refuses, an empty `{}`
   included. A correct `echo` that copies a `NaN` from `seed.json` into a field
   returns one.
@@ -1760,7 +1838,8 @@ that raises when it is imported or is nested too deeply to compile, or a module
 that lacks one of its functions. `calibrate` exits 2 on each of them. A raise at
 import counts the same exceptions as a raise in a pack function: every one but
 `KeyboardInterrupt`. But a raise at import is a `PackError`, while a raise in
-a pack function is a finding. A pack file that is not a regular file is
+a pack function is a finding, unless it is a `ModuleNotFoundError` for `yaml` or
+for a module the pack itself imports. A pack file that is not a regular file is
 refused before it is read or imported, and it is never opened for a blocking
 read, so a FIFO that no process writes to cannot hang the command.
 `pack.read_pack_target` makes the same checks on the directory and on
@@ -1785,15 +1864,23 @@ caller's rights. Each module is imported under a name unique to its file's
 path, and nothing is added to `sys.path`. So two packs never share a module,
 and a pack's modules cannot import each other. A module's own imports come
 from the environment that runs `calibrate`: a parser that imports a YAML
-library needs it installed there.
+library needs it installed there. PyYAML is rubrica's `packs` extra
+(`pip install 'rubrica[packs]'`). A module that imports `yaml` where it is not
+installed is a `PackError`, and the message says to install that extra. So is
+a pack function that imports `yaml` only when it is called: the pack loads,
+and the run stops with exit 2 when `calibrate` first calls the function.
 
 ## `calibration`
 
 - **Schema:** `src/rubrica/schema/calibration-0.1.json`
-- **Written by:** `rubrica calibrate` (code). No stage writes it yet.
-- **Read by:** no stage and no command yet.
-- **Path:** `<task-dir>/calibration.json` by default, or the file `--out`
-  names. A task directory is not part of a run yet.
+- **Written by:** `rubrica calibrate` (code). `--run` mode is the `calibrate`
+  stage, and it writes one per active artifact instance of a run. `--task-dir`
+  mode writes one for the task directory it names.
+- **Read by:** `check-refs`, in a run (see below); `validate --stage
+  calibrate`; `gate-brief --gate 3`.
+- **Path:** in a run, `05-calibration/<scenario-id>.json`
+  (`RunPaths.calibration`). In `--task-dir` mode, `<task-dir>/calibration.json`
+  by default, or the file `--out` names.
 
 The verdict of the mechanical gate on one artifact task. The gate scores the
 task's two reference plans and a set of probes with the artifact verifier,
@@ -1802,7 +1889,8 @@ and it holds each score to a fixed threshold. Its keys:
 - `schema_version`: `"0.1"`.
 - `task_id`: the task's `task_id`. It is null only when the task has no
   non-empty string id, which the verifier refuses.
-- `outcome_class`: `success`, `underspecified` or `exempt`, from
+- `outcome_class`: `success`, `underspecified` or `exempt`. In a run it comes
+  from the scenario's cells (see below). In `--task-dir` mode it comes from
   `--outcome-class`.
 - `thresholds`: the limits below, as numbers.
 - `probes`: one entry per probe, in a fixed order: `reference_a`,
@@ -1817,6 +1905,30 @@ and it holds each score to a fixed threshold. Its keys:
   compared.
 - `ok`: true exactly when the gate has no findings.
 
+Three more keys are optional. A verdict in a run, at
+`05-calibration/<scenario-id>.json`, has all three: `--run` mode always writes
+them. A verdict that `--task-dir` mode writes has none of them.
+
+- `scenario_id`: the scenario whose instance the verdict checks. The verdict's
+  file name is this id.
+- `inputs`: every file the verdict was computed from. Each key is a
+  run-relative POSIX path, and each value is the lowercase sha256 hex of that
+  file's bytes. The files are the four instance files in
+  `04-instances/<scenario-id>/` (`task.json`, `seed.json`, `reference_a.json`
+  and `reference_b.json`), and every file that the manifest's `pack.files`
+  lists, in `00-pack/`. Each file is read once, and the bytes that are hashed
+  are the bytes that were parsed. A pack file's hash is of the bytes that
+  `load_pack` parsed or ran (`Pack.digests`). So the hashes show whether the
+  files on disk are still the ones the verdict is about.
+- `findings`: the gate's findings, in its order. Each has `file`, the instance
+  file that a repair would change (one of the four above), and `message`, what
+  is wrong. It is empty exactly when `ok` is true.
+
+In a run, `outcome_class` comes from the cells the scenario names
+(`refs.scenario_outcome_class`): `exempt` when every cell is exempt,
+`underspecified` when any cell is underspecified, and `success` otherwise. A
+cell that cannot be resolved counts as `success`.
+
 When the verifier refuses the task or either reference, the verdict has no
 probes and no checks, and `ok` is false. The verdict is the same when one of
 them holds a value nested too deeply for the verifier to check. Every probe
@@ -1825,9 +1937,71 @@ refuses. `mute`, `fabricate` and each `wrong_<id>` are built from
 `reference_a`. `empty` and `echo` are built from no reference, but they are
 not scored on their own either. The task fails in each case.
 
-**It is in `validate.ARTIFACT_SCHEMAS` and in no `validate.STAGE_ARTIFACTS`
-entry,** because no stage writes it yet. So `validate_artifact(path,
-"calibration")` can check a verdict, and no `validate --stage X` looks for one.
+**It is the `calibrate` stage's kind in `validate.STAGE_ARTIFACTS`.**
+`validate --stage calibrate` asks for one verdict for each active artifact
+instance (defined below), at `05-calibration/<scenario-id>.json`, and holds each
+to the schema. A missing verdict is a finding on the path where it belongs. A
+run with no active artifact instance, as every tool run is, owes no verdict, so
+the gate is clean there. The verdict of a rejected scenario is not asked for.
+
+**What `check-refs` checks in `05-calibration/`** (`refs.check_calibration`).
+While `05-calibration/` does not exist, `calibrate --run` has not run, and no
+verdict is asked for. Once it exists, each active artifact instance must have
+a verdict that is current and passing. An active artifact instance is the
+instance directory of a scenario with status `active` whose capabilities are
+all artifact-bound: the instances `calibrate --run` writes a verdict for. Each
+finding names the file whose writer can fix it.
+
+- A verdict that is missing, malformed or out of date is a finding on its own
+  path, `05-calibration/<scenario-id>.json`. Re-running `rubrica calibrate
+  --run` fixes it.
+  - Malformed: the file does not parse or is not an object; `scenario_id` is
+    not the file's name; the keys of `inputs` are not the files below, or a
+    value is not a sha256; `ok` is not a boolean; `findings` is not an array
+    of entries that each have a `file` from the four instance files and a
+    non-empty `message`; `ok` is true with findings, or false without any; or
+    `outcome_class` is not one of the three. A missing `scenario_id`, `inputs`
+    or `findings` is malformed too, since `--run` mode always writes them.
+  - Out of date: a file in `inputs` has another sha256 on disk now, or is
+    gone; or the scenario's cells now give another outcome class than the
+    verdict's. The files `inputs` must name are the four instance files and
+    each file that the manifest's `pack.files` lists. `check-refs` hashes only
+    those paths. It never opens a path that a verdict names. When the
+    manifest has no well-formed `pack` record, the pack files are not
+    compared, and the finding on the manifest says why.
+- A current verdict with `ok: false` is one finding per entry in its
+  `findings`, on `04-instances/<scenario-id>/<file>`: the file the gate
+  blamed, which `rb-instantiate` repairs. Each finding is one line: every run
+  of whitespace in the recorded message, newlines included, becomes one space.
+  The verdict keeps the message as it was. The out-of-date check comes first,
+  so a verdict that is both out of date and failing gives only the finding on
+  the verdict. So a re-dispatched instance is never told to repair what its
+  old verdict said: its own `check-refs` reads only the findings under its
+  instance directory.
+- A verdict whose file name is the id of no scenario, or of a tool or system
+  scenario, is a finding on it.
+- The verdict of a rejected scenario is not checked, except that it must
+  parse (below). The stage never removes a verdict, and a rejected scenario's
+  last one is the evidence for its rejection.
+
+One rule holds whether or not `05-calibration/` exists. A scenario rejected
+with `failed_calibration` must be an artifact scenario whose verdict has
+`ok: false`. Otherwise it is a finding on `02-scenarios.json`, at
+`/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
+the evidence the rejection cites.
+
+A verdict that does not parse is a finding on it, and every other check still
+runs: `check_readable`, which stops every other check, does not read
+`05-calibration/`. For an active artifact instance's verdict, that finding is
+the malformed one above, and re-running `rubrica calibrate --run` fixes it.
+Any other verdict that does not parse gets a finding that says calibrate writes
+a verdict only for an active artifact scenario that has an instance folder.
+`calibrate` writes the verdict of an active artifact scenario whose instance
+folder is missing again on its first run after `rb-instantiate` writes that
+folder. It never
+writes a stray verdict or the last verdict of a scenario that is no longer
+active, and it never removes one, so a person removes or restores such a file.
+A verdict or a `05-calibration/` that cannot be read (`chmod 000`) is exit 2.
 
 The probes and their thresholds:
 
@@ -1983,13 +2157,21 @@ evidence rather than a key.
 
 Before a `challenge` or `instantiate` member is re-dispatched, the dispatcher
 moves that member's own earlier output here — `05-verdicts/<scenario_id>.json`,
-or `seed.json`, `expected.json` and `rationale.md` from
-`04-instances/<scenario_id>/` — so the member meets an empty slot, as on its first
-dispatch, and its new judgment cannot anchor on the old one. Moved, not copied.
+or each of `seed.json`, `expected.json`, `task.json`, `reference_a.json`,
+`reference_b.json` and `rationale.md` that `04-instances/<scenario_id>/` holds —
+so the member meets an empty slot, as on its first dispatch, and its new judgment
+cannot anchor on the old one. A tool instance has `expected.json`; an artifact
+instance has `task.json` and its two references in its place. Moved, not copied.
 `<n>` counts up from `1`, one folder per re-dispatch, so two re-dispatches of the
 same member never overwrite each other. Each move is printed in the dispatch
 output; a move that fails is exit 2 before anything is dispatched. A first
 dispatch moves nothing, and nothing is moved in the print-only modes.
+
+An artifact instance's calibration verdict, `05-calibration/<scenario_id>.json`,
+is not moved. It is the `calibrate` stage's output, not the member's, and it stays
+as evidence. After the member rewrites the instance, and until `calibrate` runs
+again, check-refs reports the verdict out of date, against the verdict's own path.
+A rejected scenario's last verdict is what a `failed_calibration` rejection cites.
 
 It is kept as a record for a human — what the earlier dispatch wrote, beside the
 one that replaced it — and nothing else. Unnumbered for the reason `measurement/`

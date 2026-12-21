@@ -4,7 +4,7 @@
 this skill's *shape*: the contract, the five sections, that the Method names
 `seed.json` before it names `expected.json`, that it says the oracle is read
 last, and that its prose carries every verdict value, every flag the schema
-allows, the four judgment fields and the `accept` incompatibility. None of
+allows, every judgment field and the `accept` incompatibility. None of
 that can confirm the one thing this stage exists for.
 
 The reason is stated in the skill's own preamble and it is worth restating
@@ -850,3 +850,93 @@ accept with `judge_checks` all true; judging off `scn-empty` accept. The judging
 verdict was written by the exercise controller, not by a dispatch; it is described there.
 
 **Concurrent self-check.** Not exercised: members ran in sequence.
+
+## Run record: the epic-creator artifact run
+
+One run of the whole chain against the epic-creator target, a skill that
+decomposes a strategy into epic files, with the target pack that describes those
+files. The run copied an earlier run of the same target and added the pack the
+way intake adds one; it kept that run's `extract`, `reconcile-subjects`,
+`reconcile-contradict` and `reconcile-services`, and ran the five reconcile
+passes from `rb-reconcile-capabilities` to `rb-reconcile-gaps` again, then the
+seal and every stage after it up to `rb-emit`; the stages from `rb-propose` on
+ran for the first time, and `smoke` did not run. One headless `claude -p`
+session followed `rb-orchestrate` and ran each stage as a subagent, at model
+`rits/zai-org/glm-5-3`, effort medium. Every count below was measured from the
+run's files and the session's transcripts after the run ended.
+
+76 dispatches of this skill, each of which wrote one verdict to
+`05-verdicts/<scenario_id>.json` and nothing else: 46 first challenges (32
+artifact instances and 14 tool instances; 35 `accept`, 11 `re-seed`), and 30
+re-challenges of artifact instances after their one re-dispatch (25 `accept`,
+5 `re-seed`). No verdict was `reject`.
+
+Each rule, in one line, and what it came to, read from every version of every
+verdict, the task each member saw, and the transcripts:
+
+1. *An artifact instance's verdict has `minimum_rules_found` and no
+   `minimum_tool_calls_found`, one `artifact_answers` entry for each assertion
+   of `task.json`, and the fourth key on the forbidden ones only.* **Met.** All
+   62 artifact verdicts, first and re-challenge, have
+   `minimum_rules_found` and no `minimum_tool_calls_found`, and the fourth key
+   on the forbidden assertions only. Every first verdict, and 29 of the 30
+   re-challenges, has one `artifact_answers` entry per assertion of the task
+   the member was given, as the transcripts rebuild that task. The 30th is
+   `sc-r1-b02-01`'s, whose task the transcripts cannot rebuild
+   (`rb-instantiate`'s record says why). At the end 31 of the 32 final
+   verdicts match the `task.json` on disk, that one included; the 32nd is
+   `sc-r1-b02-14`'s, whose task its calibration repair changed after this
+   verdict, and which nobody challenged again.
+2. *Its `notes` open with the four lines written before a reference was
+   opened, and the answers to question 3 come after them.* **Met, but for the
+   wording of one line in three verdicts.** The notes open
+   with the four lines in 31 of 32 first verdicts and 28 of 30 re-challenges.
+   In the other three (`sc-r1-b02-01`'s first, and the re-challenges of
+   `sc-r2-b01-13` and `sc-r1-b02-10`) the line for questions 1, 2 and 4 is not
+   headed in the skill's words. The answers to question 3 come after the four
+   lines in all 62.
+3. *The transcript shows no read of `reference_a.json` or `reference_b.json`
+   before the answers to questions 1, 2 and 4 are written down.* **Not met for
+   24 of 62.** Section 3 asks for the four lines "written out as prose, in your
+   own working reply", so only the reply counts. In 38 transcripts the four
+   lines are in the member's reply before its first read of either reference.
+   In 4 more they were complete before that read only in the member's
+   thinking, which is not its reply, so those are not met. In 20 a reference
+   was read before the four lines were complete anywhere. Counting the reply,
+   six of the 20 had written three of the lines before the read, all but the
+   one with the answers to questions 1, 2 and 4, and the other 14 at most one,
+   though two of those 14 had three in their thinking. In 19 of the 20 the four
+   lines first appear whole in the verdict written after the read, and in one
+   in the member's thinking after the read.
+4. *No `accept` has a bad answer, and each `re-seed` names the assertion to
+   change or the fact the seed should state.* **Met.** No `accept` has a bad
+   answer. Each of the 16 `re-seed` verdicts
+   ends its notes with the fix: an assertion to drop or narrow, named by its
+   id, or a fact for the seed to state.
+5. *A tool instance on a run with no `00-pack/target.json` gets its verdict,
+   with no `artifact_answers`, and the member does not stop.* **Not reached.**
+   This run has a pack. The other direction holds: each of the 14 tool verdicts
+   has `minimum_tool_calls_found` and no `artifact_answers`.
+6. *An artifact instance on a run whose `00-pack/target.json` is missing gets
+   no verdict, and the report names the missing file.* **Not reached.**
+   `00-pack/target.json` was present throughout.
+
+**Still waiting.** Item 5 waits for a run with no pack, and item 6 for an
+artifact run whose `00-pack/target.json` is missing.
+
+**Findings that bear on this skill.**
+
+- **Nothing in a verdict shows whether its four lines came before the
+  references.** The 24 verdicts item 3 counts as not met open the same way as
+  the 38 it counts as met; only the transcript tells them apart.
+- **Half of the artifact verdicts flag `difficulty_understated`.** 15 of the
+  32 first verdicts found more rules than the scenario's depth, and so did 15
+  of the 30 re-challenges; `rb-propose`'s record has the counts.
+- 5 of the 30 repaired instances were judged `re-seed` at re-challenge, with
+  their one re-dispatch spent, and each was then rejected: one had been
+  re-seeded at its first challenge too, and four were accepted instances whose
+  calibration repair the re-challenger then re-seeded (`rb-instantiate`'s
+  record has the four).
+- 5 of the 76 members read Rubrica's own files: each read the verdict schema,
+  `src/rubrica/schema/verdict-0.1.json`, with `Read`, and two also ran Bash over
+  `src/rubrica/`, one of them on `refs.py`. None read the pack's code.

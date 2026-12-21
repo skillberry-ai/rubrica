@@ -34,10 +34,10 @@ contract, not a diagram convention.
 | `01a` | `extract` | `rb-extract` — fan-out, one per input | the manifest, and its own one file under `00-inputs/` — never a sibling's | `01-claims/<artifact-id>.json` | validate · check-refs |
 | `01b` | `reconcile-subjects` | `rb-reconcile-subjects` — barrier; **not dispatched under a declared phase** | the manifest and every claims file | `01-subjects.json` | validate · check-refs |
 | `01c` | `reconcile-contradict` | `rb-reconcile-contradict` — fan-out, one per subject; **not dispatched under a declared phase** | the manifest, every claims file, `01-subjects.json` | `01-contradictions/<subject-id>.json` | validate · check-refs |
-| `01d` | `reconcile-capabilities` | `rb-reconcile-capabilities` | the manifest, every claims file, `01-contradictions/` | `01-capabilities.json` | validate · check-refs |
-| `01e` | `reconcile-outcomes` | `rb-reconcile-outcomes` | `01d`'s reads, plus `01-capabilities.json` | `01-outcomes.json` | validate · check-refs |
-| `01f` | `reconcile-entities` | `rb-reconcile-entities` | `01d`'s reads, plus `01-capabilities.json` — **not** `01-outcomes.json` | `01-entities.json` | validate · check-refs |
-| `01g` | `reconcile-goals` | `rb-reconcile-goals` | `01d`'s reads, plus `01-capabilities.json` and `01-entities.json` | `01-goals.json` | validate · check-refs |
+| `01d` | `reconcile-capabilities` | `rb-reconcile-capabilities` | the manifest, every claims file, `01-contradictions/`, and `00-pack/target.json` when the run has a target pack | `01-capabilities.json` | validate · check-refs |
+| `01e` | `reconcile-outcomes` | `rb-reconcile-outcomes` | the manifest, every claims file, `01-contradictions/` and `01-capabilities.json` | `01-outcomes.json` | validate · check-refs |
+| `01f` | `reconcile-entities` | `rb-reconcile-entities` | the manifest, every claims file, `01-contradictions/` and `01-capabilities.json` — **not** `01-outcomes.json` | `01-entities.json` | validate · check-refs |
+| `01g` | `reconcile-goals` | `rb-reconcile-goals` | the manifest, every claims file, `01-contradictions/`, `01-capabilities.json` and `01-entities.json` | `01-goals.json` | validate · check-refs |
 | `01h` | `reconcile-gaps` | `rb-reconcile-gaps` | the manifest, every claims file, and every partial above | `01-gaps.json` | validate · check-refs |
 | `01i` | `reconcile-services` | `rb-reconcile-services` — barrier | the manifest, every claims file, `01-contradictions/` | `01-services.json` | validate · check-refs |
 | `01j` | `synthesise-interfaces` | code — `rubrica synthesise-interfaces` | `01-services.json`, and every claims file, for the payload each `schema_claim` names | `01-interfaces/<service_id>.json` | validate · check-refs |
@@ -45,10 +45,11 @@ contract, not a diagram convention.
 | `02a` | `propose-batches` | code — `rubrica propose-batches`, partitions this round's closable holes | `manifest.json`, `01-world-model.json`, `03-coverage/latest.json` | `02-batches/round-N.json`, or **nothing at all** when no hole is closable | validate |
 | `02b` | `propose` | `rb-propose` — fan-out, one per batch | `manifest.json`, `01-world-model.json`, `02-batches/round-N.json`, `03-coverage/latest.json` — never `02-scenarios.json` | `02-scenarios/round-N/<batch-id>.json` | validate · check-refs |
 | `02c` | `propose-seal` | code — `rubrica propose-seal`, assembles the parts | every `02-scenarios/round-N/<batch-id>.json`, every `03-score/round-N.json` for its rulings, `01-world-model.json` | `02-scenarios.json` | validate |
-| `03a` | `score` | `rb-score` — barrier | `manifest.json`, `01-world-model.json`, `02-scenarios.json`, `02-batches/round-N.json` | `03-score/round-N.json` — the rulings, the holes and the verdict | validate |
+| `03a` | `score` | `rb-score` — barrier | `manifest.json`, `01-world-model.json`, `02-scenarios.json`, `02-batches/round-N.json`, and `00-pack/target.json` when the run has a target pack | `03-score/round-N.json` — the rulings, the holes and the verdict | validate |
 | `03b` | `score-seal` | code — `rubrica score-seal`, computes both matrices | `03-score/round-N.json`, `01-world-model.json`, `02-scenarios.json`, `03-coverage/round-(N-1).json` | `03-coverage/round-N.json`, `03-coverage/latest.json` | validate · check-refs · human gate 2 |
-| `04` | `instantiate` | `rb-instantiate` — fan-out, one per active scenario | `01-world-model.json`, `02-scenarios.json` | `04-instances/<sid>/{seed.json,expected.json,rationale.md}` for a tool scenario. An artifact scenario's instance holds `seed.json`, `task.json`, `reference_a.json` and `reference_b.json` instead, and no stage writes one yet | validate · check-refs |
-| `05` | `challenge` | `rb-challenge` — fan-out, one per instance | the scenario and the seed — then `expected.json` last | `05-verdicts/<sid>.json` | validate · check-refs · human gate 3 |
+| `04` | `instantiate` | `rb-instantiate` — fan-out, one per active scenario | `01-world-model.json`, `02-scenarios.json`, and `00-pack/target.json` for an artifact scenario | `04-instances/<sid>/{seed.json,expected.json,rationale.md}` for a tool scenario. An artifact scenario's instance holds `seed.json`, `task.json`, `reference_a.json`, `reference_b.json` and `rationale.md` instead | validate · check-refs |
+| `05a` | `challenge` | `rb-challenge` — fan-out, one per instance | the scenario and the seed — then `expected.json` last. For an artifact instance: the scenario, the seed, `task.json` and `00-pack/target.json` — then `reference_a.json` and `reference_b.json` | `05-verdicts/<sid>.json` | validate · check-refs |
+| `05b` | `calibrate` | code — `rubrica calibrate --run`, runs the target pack's gate on each active artifact instance | `01-world-model.json`, `02-scenarios.json`, each artifact instance's four files, `00-pack/` | `05-calibration/<sid>.json`, or **nothing at all** on a run with no artifact scenario | validate · check-refs · human gate 3 |
 | `06` | `emit` | `rb-emit` — wraps code | `02-scenarios.json`, `05-verdicts/`, `04-instances/*/expected.json`, `01-world-model.json` | `06-suite/<sid>/` task packages | validate · check-refs |
 | `07` | `smoke` | code | the emitted suite and the agent roster | `07-report.json` | validate · check-refs |
 
@@ -149,7 +150,8 @@ written in one dispatch.
   small enough to read carefully.
 - **Gate 2, after the coverage loop** — the cost gate, reviewing the scenario
   list and coverage report before per-scenario fan-out is paid for.
-- **Gate 3, after challenge** — skim rejects and re-seeds; mostly
+- **Gate 3, after challenge and calibrate** — skim rejects and re-seeds, and
+  on an artifact run each instance's calibration verdict; mostly
   informational.
 
 **Gate 0 is different in kind from gates 1 through 3.** Gates 1–3 review a
@@ -192,6 +194,25 @@ The verdict is still `score`'s — `continue`, `converged`,
 on it. The loop is bounded by `max_rounds` in the manifest, and how finely each
 round is partitioned by `max_scenario_part_bytes`.
 
+## `calibrate`, the gate the target's own code holds
+
+`calibrate` is code, for `score-seal`'s reason: two runs over the same instances
+and the same pack write the same verdicts. It has work only on an artifact run.
+For each active scenario whose capabilities are artifact-bound and that has an
+instance, it runs the target pack's gate on the instance — its task, its seed
+and its two reference plans — and writes one verdict,
+`05-calibration/<sid>.json`, with the sha256 of
+every file it read. On a run with no artifact scenario it writes nothing.
+
+`check-refs` holds each verdict current and passing. A verdict whose files have
+changed since it was written is out of date, and running `calibrate` again
+fixes it. A failing verdict is a finding on the instance file the gate blamed,
+so the instance gets one more `rb-instantiate` dispatch, then `rb-challenge`
+and `calibrate` again. That one re-dispatch is shared with a `re-seed`. If the
+instance fails again, `rb-score` rejects the scenario with the reason
+`failed_calibration`, and its cell becomes a hole, as after a challenge
+rejection.
+
 ## Fan-out means isolation, not just parallelism
 
 An extract subagent sees one input file, so it cannot smuggle a sibling's
@@ -221,7 +242,7 @@ artifacts.
 | `rb-reconcile-subjects` | Cuts the claim set into subjects — every claim assigned to one or more of them — so the contradiction sweep has a slice to fan out over. A cover, not a partition: over-assignment is instructed, because a claim in no subject is never compared against anything. |
 | `rb-reconcile-contradict` | One member per subject. Compares claim against claim inside its own subject, across every input file, and records what disagrees — `unresolved` where nothing in the claims breaks the tie. Every resolution binds the passes below it. |
 | `rb-reconcile-capabilities` | Declares the capabilities, each with its params, its `binding` and the claims it rests on. No outcome classes: they are the next pass's output, quantified over this list. |
-| `rb-reconcile-outcomes` | For every capability in `01-capabilities.json`, enumerates its outcome classes — success, empty, not_found, error, underspecified, and exempt for an artifact-bound capability only — harvested from claims of every `kind`, not only the ones already tagged `outcome_class`. |
+| `rb-reconcile-outcomes` | For every capability in `01-capabilities.json`, enumerates the outcome classes its binding allows — success, empty, not_found, error and underspecified, or for an artifact-bound capability success, exempt and underspecified — harvested from claims of every `kind`, not only the ones already tagged `outcome_class`. |
 | `rb-reconcile-entities` | Models what the declared capabilities return, with `machine:` invariants only where a statement fits one of the four implemented forms and `prose:` everywhere else — a `machine:` invariant promoted from an inference fails every seed that is actually correct. |
 | `rb-reconcile-goals` | Names the actors and enumerates their goals: half the frozen denominator. A later stage may only *request* an amendment, so a goal left out costs an explicit decision and a `denominator_version` bump to put back. |
 | `rb-reconcile-gaps` | Records what no input says and reasoning cannot supply, naming honestly every stage each gap `blocks` — and audits every partial above it for what was modelled without evidence, which no gate can check because support is semantic. |
@@ -234,6 +255,6 @@ artifacts.
 | `rb-orchestrate` | The loop itself: dispatch each stage, validate, allow one bounded repair, hold gates 1 through 3, record each stage's model and skill hash, append every decision to the run's lab notebook. **Not a stage** — it declares no `stage` and no `schemas`. It dispatches `extract` through `emit` only: it never runs `survey`, never dispatches any pass of the triage family, and never holds gate 0. |
 
 `intake`, `smoke`, `survey`, `triage-slices`, `triage-seal`, `reconcile-seal`,
-`synthesise-interfaces`, `propose-batches`, `propose-seal` and `score-seal` are
-code, not skills. They have no `SKILL.md` and no entry in `manifest.stages` —
-their absence there is not a defect.
+`synthesise-interfaces`, `propose-batches`, `propose-seal`, `score-seal` and
+`calibrate` are code, not skills. They have no `SKILL.md` and no entry in
+`manifest.stages` — their absence there is not a defect.

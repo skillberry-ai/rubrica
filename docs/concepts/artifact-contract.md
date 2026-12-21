@@ -116,6 +116,7 @@ runs/run-20260810-051723/
 │   ├── reference_b.json
 │   └── rationale.md         # which near-misses exist, and why
 ├── 05-verdicts/<scenario-id>.json
+├── 05-calibration/<scenario-id>.json  # the calibration verdict of an artifact instance
 ├── 06-suite/<scenario-id>/   # the emitted task package
 ├── 07-report.json
 ├── superseded/<stage>/<slice-id>/<n>/  # a re-dispatched member's earlier output,
