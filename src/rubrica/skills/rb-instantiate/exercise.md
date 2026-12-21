@@ -1100,3 +1100,19 @@ it, or a member dispatched by hand on such a scenario.
   judged `re-seed`, and with the one re-dispatch spent the scenario was
   rejected: `sc-r1-b01-03`, `sc-r1-b01-04`, `sc-r1-b01-07` and `sc-r1-b03-02`.
 - **Members tried `printenv` 13 times**, all denied.
+
+## Dated note, 2026-12-21: skill changed after round 7, no live dispatch made
+
+`SKILL.md` now differs from the text round 7 measured (digest `2a45b015...`) and from the
+text the epic-creator artifact run above measured, which was `main`'s. Its sha256 is now
+`f245a52276c0f1bd9b802a0acd44d2ceea0cb73029ff3446a2feeb64172f505b`. Three changes came after round 7:
+- the `decisive` rule: with judging on, the trajectory operation of each write the
+  oracle carries out is marked `"decisive": true`, and no lookup is;
+- the args rule for a decisive operation: it lists only the args that pick the record
+  and the values the question fixes;
+- the merge with `main`, which brought in the artifact branch. This file's
+  Invariants 9 and 10 keep their numbers, and `main`'s artifact invariant is now 11.
+
+No dispatch measured any of them. The toy world has no write capability, so a toy
+dispatch has no operation to mark, and neither decisive rule has a recorded dispatch.
+The text that results from the merge has not been dispatched in either mode.

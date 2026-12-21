@@ -340,9 +340,9 @@ case `rb-challenge` prescribes `re-seed` for except a second answer" in place of
 and `notes` from the verdict file, never paraphrased, and re-dispatch
 `rb-instantiate` once.
 
-**No orchestrator dispatch was made for this change.** This exercise's own
-protocol does not oblige one for a list-text change, and nothing in it could
-observe the change: it is a whole-pipeline run on the toy world, and the only
+**No orchestrator dispatch was made for this change.** This exercise's protocol
+says nothing about a change to list text, and nothing in it could observe this
+one: it is a whole-pipeline run on the toy world, and the only
 way it reaches a re-seed is if a challenge returns one. Whether the orchestrator
 carries `notes` with an empty `alternative_answers` is read from a re-seed
 actually happening, and this file records no run that reached one. This note therefore claims nothing about orchestrator behaviour. The
@@ -350,6 +350,11 @@ two new causes were seen only at the `rb-challenge` and `rb-instantiate` level
 (see their exercise records, round 3); a verdict with a re-seed and an empty
 `alternative_answers` did occur there once (`scn-empty`, fan-out A), but it was
 not fed to an orchestrator.
+
+The same re-seed list changed twice more after this note, again with no orchestrator
+dispatch made: it gained row 8's causes (a fragile fact held by a text check, an asked
+fact no assertion checks, a judge holding two asked facts), and then a wrong `decisive`
+mark.
 
 ## Run record: the epic-creator artifact run
 

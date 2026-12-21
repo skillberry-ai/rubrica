@@ -940,3 +940,18 @@ artifact run whose `00-pack/target.json` is missing.
 - 5 of the 76 members read Rubrica's own files: each read the verdict schema,
   `src/rubrica/schema/verdict-0.1.json`, with `Read`, and two also ran Bash over
   `src/rubrica/`, one of them on `refs.py`. None read the pack's code.
+
+## Dated note, 2026-12-21: skill changed after round 6, no live dispatch made
+
+`SKILL.md` now differs from the text round 6 measured (digest `62051c1b...`) and from the
+text the epic-creator artifact run above measured, which was `main`'s. Its sha256 is now
+`c2e6eae467d542381eb5cfcc701fd1c3cf4cc5532755449254a0bba81ac4855e`. Three changes came after round 6:
+- row 8 checks the trajectory's `decisive` marks;
+- with judging off, a `decisive` mark is a `re-seed` too, in the judging-off paragraph
+  and its refusal condition;
+- the merge with `main`, which brought in the artifact instance. Its Output now lists
+  four conditional fields.
+
+No dispatch measured any of them. The toy world has no write capability, so no toy
+instance carries a decisive mark to check. The text that results from the merge has not
+been dispatched in either mode.
