@@ -38,7 +38,14 @@ from rubrica_console.jobs import (
 )
 
 from rubrica import skills
+from rubrica.calibrate_stage import calibrate_run
 from tests.toy import build_toy_run
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    build_toy_artifact_run,
+    reference_b_below_1,
+    render_raises_over_two_lines,
+)
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
 
@@ -1998,6 +2005,8 @@ def test_followup_reseeds_once_and_carries_rejects_to_score(tmp_path, fake):
     # Once is the budget: the ledger remembers the re-seed.
     assert reseed in console.ledger_view(name)["reseeded"]
     assert job.status in (SUCCEEDED, FAILED)
+    # A tool run has no 05-calibration/, so the followup does not run calibrate.
+    assert not [e.label for e in job.entries if "calibrate" in e.label]
 
 
 def _verdicts_to(run, marks: dict[str, str]) -> None:
@@ -2054,11 +2063,18 @@ def test_sends_members_is_the_one_test_for_a_fanout_or_a_followup():
     def follow(reseed, reject):
         return step({"op": "followup", "reseed": reseed, "reject": reject, "round": 1})
 
+    def recalibrate(ids, reject):
+        op = {"op": "calibrate-followup", "recalibrate": ids, "reject": reject, "round": 1}
+        return step(op)
+
     assert jobs_mod._sends_members(step({"op": "fanout", "stage": "x", "ids": ["a"]}))
     assert jobs_mod._sends_members(follow(["s1"], []))
     assert jobs_mod._sends_members(follow([], ["s1"]))
+    assert jobs_mod._sends_members(recalibrate(["s1"], []))
+    assert jobs_mod._sends_members(recalibrate([], ["s1"]))
     assert not jobs_mod._sends_members(step({"op": "fanout", "stage": "x", "ids": []}))
     assert not jobs_mod._sends_members(follow([], []))
+    assert not jobs_mod._sends_members(recalibrate([], []))
 
 
 def test_a_followup_reseed_with_another_model_is_refused_before_any_dispatch(tmp_path, fake):
@@ -2424,6 +2440,553 @@ def test_a_followup_reseeds_refusal_names_the_stage_step_to_run_from_scratch(tmp
     assert "re-dispatching challenge" in message
     assert f'Run "{chal}" from scratch' in message and "05-verdicts/" in message
     assert _calls(fake) == []
+
+
+# -- calibrate and its repair, on a run with an artifact scenario (B9a) ---------------
+
+
+@pytest.fixture(scope="module")
+def artifact_reference(tmp_path_factory) -> Path:
+    """A complete toy artifact run whose instances pass calibrate: what the fake
+    copies when a test needs a rebuilt instance that passes."""
+    return build_toy_artifact_run(tmp_path_factory.mktemp("artifact-ref")).root
+
+
+@pytest.fixture(scope="module")
+def failing_reference(tmp_path_factory) -> Path:
+    """The same run, with scn-plan's reference_b failing calibrate: what the fake
+    copies when a test needs a rebuilt instance that fails again."""
+    run = build_toy_artifact_run(tmp_path_factory.mktemp("failing-ref"))
+    reference_b_below_1(run)
+    return run.root
+
+
+# The steps the toy artifact run writes no output for (the builder writes only the
+# reconcile parts the seal reads), accepted so the steps after them can run.
+_ARTIFACT_RUN_SKIPS = (
+    "reconcile-subjects",
+    "reconcile-contradict",
+    "reconcile-services",
+    "synthesise-interfaces",
+)
+# calibrate and its layer-1 gate, as B9a runs them before a check-refs.
+_CALIBRATE = ["calibrate", "validate calibrate"]
+# The rejection, as B9 runs it: score with the notice, then both seals.
+_REJECTION = [
+    "dispatch score",
+    "validate score",
+    "propose-seal",
+    "validate propose-seal",
+    "score-seal 1",
+    "validate score-seal",
+]
+
+
+def _artifact_console(tmp_path, fake, monkeypatch, ref: Path, *, upto=None, fail=True):
+    """The toy artifact run, built to `upto`, and a console whose fake copies from `ref`.
+
+    With `fail`, scn-plan's reference_b fails calibrate; on a run built past
+    calibrate, calibrate runs again, so its verdict is current and failing.
+    instantiate, challenge and score are saved as dispatched with OPTS.
+    """
+    monkeypatch.setenv("FAKE_REF", str(ref))
+    run = build_toy_artifact_run(tmp_path / "runs", upto=upto)
+    if fail:
+        reference_b_below_1(run)
+        if upto is None:
+            assert calibrate_run(run), "fixture-cannot-reach: scn-plan must fail calibrate"
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    state = console._state(name)
+    with console._lock:
+        state.data["accepted"] = list(_ARTIFACT_RUN_SKIPS)
+        state.save()
+    for stage in _THREE:
+        _record_as(console, run, name, stage, OPTS)
+    return run, console, name
+
+
+def _record_order(console, monkeypatch) -> list[str]:
+    """Each command a job runs, by its label, and each dispatch, as `dispatch <stage>`,
+    in the order they start."""
+    order: list[str] = []
+    cli, members = console._cli, console._dispatch_members
+
+    def record_cli(job, args, label):
+        order.append(label)
+        return cli(job, args, label)
+
+    def record_members(job, run, stage, ids, opts, **kw):
+        if ids:
+            order.append(f"dispatch {stage}")
+        return members(job, run, stage, ids, opts, **kw)
+
+    monkeypatch.setattr(console, "_cli", record_cli)
+    monkeypatch.setattr(console, "_dispatch_members", record_members)
+    return order
+
+
+def _calibration_followup(console, name) -> dict:
+    return pipeline.find(console.steps(name), "calibrate-followup").recipe[0]
+
+
+def test_the_calibrate_step_leaves_a_failing_instance_to_its_followup(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """calibrate's exit 1, and check-refs' lines for the failing verdict, are the
+    follow-up's to act on (B9a), so the code step is done, not failed."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, upto="challenge"
+    )
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.READY
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert [(e.label, e.exit) for e in job.entries] == [
+        ("calibrate", 1),
+        ("validate calibrate", 0),
+        ("check-refs", 1),
+    ]
+    assert run.calibration("scn-plan").is_file()
+    steps = console.steps(name)
+    assert pipeline.find(steps, "calibrate").status == pipeline.DONE
+    follow = pipeline.find(steps, "calibrate-followup")
+    assert follow.status == pipeline.READY
+    assert (follow.recipe[0]["recalibrate"], follow.recipe[0]["reject"]) == (["scn-plan"], [])
+    assert _calls(fake) == []
+
+
+def test_a_stray_verdict_fails_the_calibrate_step_and_no_instance_is_repaired(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A verdict for no scenario is not calibrate's to clear: check-refs names it,
+    the code step shows it as findings, and the follow-up lists no instance for it."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    shutil.copyfile(run.calibration("scn-quiet"), run.calibration("scn-stray"))
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert job.status == FAILED, job.message
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    assert "05-calibration/scn-stray.json" in findings
+    steps = console.steps(name)
+    assert pipeline.find(steps, "calibrate").status == pipeline.FAILED
+    follow = pipeline.find(steps, "calibrate-followup").recipe[0]
+    assert (follow["recalibrate"], follow["reject"]) == ([], [])
+
+
+def test_the_followup_runs_calibrate_before_check_refs(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """The one re-dispatch: instantiate with calibrate's lines, challenge, then
+    calibrate before check-refs, so check-refs never reads an out-of-date verdict.
+    The first calibrate reads the lines the re-dispatch carries."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert order == [
+        "check-skills",
+        "calibrate",
+        "dispatch instantiate",
+        "dispatch challenge",
+        "validate challenge",
+        *_CALIBRATE,
+        "check-refs",
+    ]
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan" and inst["reseed"] is None
+    # calibrate's own line, verbatim: the file it blamed and why.
+    line = f"[calibrate] {run.reference_b('scn-plan')}: reference_b scores 0.667, below 1.0"
+    assert inst["findings_text"] == line + "\n"
+    assert [c["member"] for c in _calls(fake) if c["stage"] == "challenge"] == ["scn-plan"]
+    # The re-dispatch is spent, in the one set a re-seed spends too.
+    assert console.ledger_view(name)["reseeded"] == ["scn-plan"]
+    # The rebuilt instance passes, so nothing is left to do.
+    assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
+
+
+def test_an_instance_that_fails_again_is_rejected_after_calibrate_runs(
+    tmp_path, fake, monkeypatch, failing_reference
+):
+    """A second failure is a rejection through score. calibrate runs between the
+    re-dispatch and the rejection: dispatch-stage.sh refuses (exit 2) to reject an
+    accepted instance whose verdict is out of date. Then calibrate and check-refs."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=120)
+    assert order == [
+        "check-skills",
+        "calibrate",
+        "dispatch instantiate",
+        "dispatch challenge",
+        "validate challenge",
+        *_CALIBRATE,
+        *_REJECTION,
+        *_CALIBRATE,
+        "check-refs",
+    ]
+    [score] = [c for c in _calls(fake) if c["stage"] == "score"]
+    assert score["reject"] == "scn-plan" and score["model"] == "test-model"
+    # The fake's score rules nothing, so scn-plan is still active and failing: the
+    # step ends with that line as its finding rather than reading as done, so a
+    # chain stops instead of paying for score again.
+    assert job.status == FAILED, job.message
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    assert str(run.reference_b("scn-plan")) in findings
+
+
+def test_a_spent_instance_goes_straight_to_its_rejection(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """Already re-dispatched once (a re-seed spends the same budget), so its first
+    calibration failure is rejected, with no rebuild first."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    state = console._state(name)
+    with console._lock:
+        state.data["reseeded"] = ["scn-plan"]
+        state.save()
+    assert _calibration_followup(console, name)["reject"] == ["scn-plan"]
+    order = _record_order(console, monkeypatch)
+    console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=120)
+    assert order == ["check-skills", *_REJECTION, *_CALIBRATE, "check-refs"]
+    assert [c["stage"] for c in _calls(fake)] == ["score"]
+
+
+def test_the_challenge_followup_calibrates_before_its_check_refs(
+    tmp_path, fake, monkeypatch, failing_reference
+):
+    """With 05-calibration/ on disk, a re-seed makes the instance's verdict out of
+    date, so calibrate runs before check-refs. A failing verdict of an accepted
+    instance is the calibration follow-up's, and the re-seed spent the instance's
+    one re-dispatch, so that follow-up lists it under reject at its first failure."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, failing_reference, fail=False
+    )
+    _verdicts_to(run, {"scn-plan": "re-seed"})
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert order == [
+        "check-skills",
+        "dispatch instantiate",
+        "dispatch challenge",
+        "validate challenge",
+        *_CALIBRATE,
+        "check-refs",
+    ]
+    assert console.ledger_view(name)["reseeded"] == ["scn-plan"]
+    follow = _calibration_followup(console, name)
+    assert (follow["recalibrate"], follow["reject"]) == ([], ["scn-plan"])
+
+
+def test_a_calibration_repair_with_another_model_is_refused_before_any_dispatch(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """It re-dispatches instantiate and challenge, then score, so each is held to
+    the model its earlier members ran with, as the challenge follow-up is (T-232)."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "calibrate-followup", OTHER)
+    message = str(refused.value)
+    assert "re-dispatching instantiate" in message and "other-model" in message
+    state = console._state(name)
+    with console._lock:
+        state.data["reseeded"] = ["scn-plan"]
+        state.save()
+    with pytest.raises(ConsoleError) as second:
+        console.run_step(name, "calibrate-followup", OTHER)
+    assert "re-dispatching score" in str(second.value)
+    assert _calls(fake) == []
+
+
+def test_a_repair_with_no_line_from_calibrate_dispatches_nothing(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """The re-dispatch carries calibrate's lines for the instance. With none, it
+    would arrive as a first dispatch, so the job halts before anything is spent."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    cli = console._cli
+
+    def silent_calibrate(job, args, label):
+        code, out = cli(job, args, label)
+        return (code, "") if label == "calibrate" else (code, out)
+
+    monkeypatch.setattr(console, "_cli", silent_calibrate)
+    job = console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=60)
+    assert job.status == HALTED
+    assert "scn-plan" in job.message and "nothing was dispatched" in job.message
+    assert _calls(fake) == []
+    assert console.ledger_view(name)["reseeded"] == []
+
+
+def test_an_instance_that_passes_by_the_time_calibrate_runs_is_dropped(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """The step listed scn-plan under recalibrate from a current, failing verdict, but
+    its files pass when calibrate runs (here the verdict was edited to fail). calibrate
+    then prints no line for it, and its verdict passes, so there is nothing to redo:
+    it is dropped, nothing is dispatched, and its one re-dispatch is unspent. Measured
+    before: the job halted on "calibrate printed no line for scn-plan", with no
+    next action."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+
+    def fail(verdict):
+        finding = {"file": "reference_b.json", "message": "reference_b scores 0.667, below 1.0"}
+        verdict.update(ok=False, findings=[finding])
+
+    doc = json.loads(run.calibration("scn-plan").read_text())
+    fail(doc)
+    run.calibration("scn-plan").write_text(json.dumps(doc), encoding="utf-8")
+    assert _calibration_followup(console, name)["recalibrate"] == ["scn-plan"], (
+        "fixture-cannot-reach: scn-plan must be listed under recalibrate"
+    )
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=60)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert "scn-plan" in job.message and "no re-dispatch was spent" in job.message
+    assert order == ["check-skills", "calibrate", "check-refs"]
+    assert _calls(fake) == []
+    assert console.ledger_view(name)["reseeded"] == []
+    assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
+
+
+# -- a re-dispatch of instantiate or challenge, once calibrate has run (B9a) ----------
+
+
+def test_a_repaired_instantiate_step_calibrates_before_check_refs(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """Once 05-calibration/ exists, check-refs holds each verdict to its instance's
+    files. So the instantiate step runs calibrate before its check-refs, in the
+    repair's re-check and after its re-dispatch. Without that, the re-check reads a
+    verdict older than the edited task.json, a line that names no member, and the
+    repair cannot start."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    # A finding on scn-plan's own slice. calibrate can still read the instance, so
+    # the verdict it writes for it is current.
+    task = json.loads(run.artifact_task("scn-plan").read_text())
+    task["task_id"] = "scn-other"
+    run.artifact_task("scn-plan").write_text(json.dumps(task), encoding="utf-8")
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    checks = ["validate instantiate", *_CALIBRATE, "check-refs"]
+    assert order == [*checks, "dispatch instantiate", *checks, "record-stage instantiate"]
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan" and "task_id" in inst["findings_text"]
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.DONE
+
+
+def test_a_repaired_challenge_step_calibrates_before_check_refs(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """The same for challenge. scn-plan fails calibrate and challenge accepted it, so
+    its lines are the calibration follow-up's, and the repaired step is done."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    run.verdict("scn-quiet").unlink()
+    monkeypatch.setenv("FAKE_BAD", "challenge:scn-quiet")
+    first = console.wait(console.run_step(name, "challenge", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "challenge", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert order == [
+        "validate challenge",
+        "dispatch challenge",
+        "validate challenge",
+        *_CALIBRATE,
+        "check-refs",
+        "record-stage challenge",
+    ]
+    calls = [c["member"] for c in _calls(fake) if c["stage"] == "challenge"]
+    assert calls == ["scn-quiet", "scn-quiet"]
+    follow = _calibration_followup(console, name)
+    assert (follow["recalibrate"], follow["reject"]) == (["scn-plan"], [])
+
+
+@pytest.mark.parametrize(("verdict", "key"), [("re-seed", "reseed"), ("reject", "reject")])
+@pytest.mark.parametrize("stage", ["instantiate", "challenge"])
+def test_a_failing_instance_challenge_did_not_accept_does_not_fail_the_step(
+    tmp_path, fake, monkeypatch, failing_reference, stage, verdict, key
+):
+    """scn-plan fails calibrate, and challenge judged it re-seed or reject, so its lines
+    are B9's follow-up's, not a finding of the step that calibrates before its
+    check-refs. As a finding they would route to scn-plan: a challenge repair spent on
+    files challenge cannot change, or a re-instantiation outside the B9a budget with
+    nothing in `reseeded`. The step runs for scn-quiet alone."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
+    _verdicts_to(run, {"scn-plan": verdict})
+    if stage == "instantiate":
+        shutil.rmtree(run.instance_dir("scn-quiet"))
+    else:
+        run.verdict("scn-quiet").unlink()
+    job = console.wait(console.run_step(name, stage, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert [(c["stage"], c["member"]) for c in _calls(fake)] == [(stage, "scn-quiet")]
+    assert console.ledger_view(name)["reseeded"] == []
+    follow = pipeline.find(console.steps(name), "followup").recipe[0]
+    assert follow[key] == ["scn-plan"]
+
+
+def test_a_rejection_that_did_not_take_is_the_b9_followups_own_finding(
+    tmp_path, fake, monkeypatch, failing_reference
+):
+    """scn-plan fails calibrate, and challenge judged it reject, so B9's follow-up
+    rejects it through score. The fake's score rules nothing, so after the step
+    scn-plan is still active and failing. Its line is that step's own finding: left
+    alone, the step would read as done, and running it again would pay for score
+    again with nothing changed."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
+    _verdicts_to(run, {"scn-plan": "reject"})
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
+    assert order == ["check-skills", *_REJECTION, *_CALIBRATE, "check-refs"]
+    [score] = [c for c in _calls(fake) if c["stage"] == "score"]
+    assert score["reject"] == "scn-plan"
+    assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    assert str(run.reference_b("scn-plan")) in findings
+
+
+@pytest.mark.parametrize("stage", ["instantiate", "challenge"])
+@pytest.mark.parametrize("target", ["artifact-before-calibrate", "tool"])
+def test_with_no_calibration_the_step_runs_no_calibrate(
+    tmp_path, fake, monkeypatch, artifact_reference, stage, target
+):
+    """Before calibrate has run, and on a tool run, there is no calibration verdict
+    to hold current, so the step runs as it did before: no calibrate."""
+    if target == "tool":
+        run = build_toy_run(tmp_path / "runs")
+        console = _console(tmp_path, run.root.parent, fake)
+        name = run.root.name
+        for done in _THREE:
+            _record_as(console, run, name, done, OPTS)
+    else:
+        run, console, name = _artifact_console(
+            tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
+        )
+    sid = run.scenario_ids_with_instances()[0]
+    if stage == "instantiate":
+        shutil.rmtree(run.instance_dir(sid))
+    else:
+        run.verdict(sid).unlink()
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, stage, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert order == [
+        "check-skills",
+        f"dispatch {stage}",
+        f"validate {stage}",
+        "check-refs",
+        f"record-stage {stage}",
+    ]
+    assert not run.calibration_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "verdict_line"),
+    [("reference_b-gone", True), ("reference_b-and-verdict-gone", True), ("task-gone", False)],
+)
+def test_an_instance_calibrate_cannot_read_is_repaired_with_its_verdict_line(
+    tmp_path, fake, monkeypatch, artifact_reference, case, verdict_line
+):
+    """After calibrate, a verdict still out of date or missing means calibrate could
+    not read that instance. In the instantiate step's repair, that line goes to the
+    instance's member with the lines on its files, so the repair starts rather than
+    stopping on a line that names no member. With task.json gone, layer 1 stops the
+    re-check first, on the expected.json it then asks for, and that line routes as
+    any instance file's does."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    if case == "task-gone":
+        run.artifact_task("scn-plan").unlink()
+    else:
+        run.reference_b("scn-plan").unlink()
+    if case == "reference_b-and-verdict-gone":
+        run.calibration("scn-plan").unlink()
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan"
+    sent = inst["findings_text"]
+    assert "04-instances/scn-plan/" in sent
+    assert ("05-calibration/scn-plan.json" in sent) is verdict_line
+    # Rebuilt and calibrated again: the verdict is current, and passes.
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.DONE
+    assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
+
+
+def test_a_stray_verdict_stops_an_instantiate_repair_unspent(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A verdict for no scenario is no instance's to repair: its line names no
+    member, so the repair does not start, nothing is dispatched, and the step keeps
+    its one repair."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    shutil.copyfile(run.calibration("scn-quiet"), run.calibration("scn-stray"))
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=60)
+    assert job.status == FAILED
+    assert "name no member" in job.message and "05-calibration/scn-stray.json" in job.message
+    assert _calls(fake) == []
+    assert console._state(name).data["attempts"]["instantiate"] == 1
+
+
+def test_only_the_instantiate_step_takes_an_unread_instances_verdict_line(tmp_path):
+    """instantiate rebuilds the instance, so only its repair takes the line on a
+    verdict calibrate could not write, and only once its recipe calibrates.
+    Challenge's members write verdicts of their own, not instance files."""
+    ledger = pipeline.Ledger(accepted=set(_ARTIFACT_RUN_SKIPS))
+    run = build_toy_artifact_run(tmp_path / "after")
+    run.reference_b("scn-plan").unlink()
+    assert calibrate_run(run), "fixture-cannot-reach: calibrate must fail to read scn-plan"
+    steps = pipeline.steps(run, ledger)
+    assert jobs_mod._unread_instances(run, pipeline.find(steps, "instantiate")) == {"scn-plan"}
+    assert jobs_mod._unread_instances(run, pipeline.find(steps, "challenge")) == frozenset()
+    before = build_toy_artifact_run(tmp_path / "before", upto="challenge")
+    step = pipeline.find(pipeline.steps(before, ledger), "instantiate")
+    assert jobs_mod._unread_instances(before, step) == frozenset()
+
+
+@pytest.mark.parametrize("unreadable", ["seed-schema", "reference_b-gone"])
+def test_a_calibrate_step_that_can_read_no_instance_fails_on_each_verdict(
+    tmp_path, fake, monkeypatch, artifact_reference, unreadable
+):
+    """calibrate writes no verdict, and so no 05-calibration/, when it can read no
+    instance. check-refs then reports no verdict at all, so validate's lines are
+    the only report of the verdicts calibrate owes: they fail the step and are in
+    its findings. Were they left, a seed that fails its schema would pass every
+    gate, the step would read as succeeded and still be ready, and "Run to next
+    gate" would run it again with no end."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
+    )
+    for sid in ARTIFACT_SIDS:
+        if unreadable == "seed-schema":
+            seed = json.loads(run.seed(sid).read_text(encoding="utf-8"))
+            seed["extra"] = True
+            run.seed(sid).write_text(json.dumps(seed), encoding="utf-8")
+        else:
+            run.reference_b(sid).unlink()
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert not run.calibration_dir.exists()
+    assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    for sid in ARTIFACT_SIDS:
+        assert str(run.calibration(sid)) in findings
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.FAILED
 
 
 # -- the console's own credentials ---------------------------------------------------
@@ -2878,6 +3441,44 @@ def test_a_missing_slice_reported_on_the_directory_still_reaches_its_member(tmp_
         "registered input needs one"
     )
     assert _split(tmp_path, root, ["api", "notes", "trace"], [line]) == {"trace": [line]}
+
+
+def test_a_finding_on_a_calibration_verdict_names_no_member():
+    """05-calibration/ is the calibrate code stage's: running calibrate again fixes an
+    active instance's verdict there, and an instantiate repair cannot. A failing
+    verdict's own finding names the instance file under 04-instances/, so it still
+    reaches its member."""
+    root = "/runs/r1"
+    stale = (
+        f"[refs] {root}/05-calibration/scn-plan.json: the calibration verdict is out of "
+        "date: task.json changed; re-run `rubrica calibrate --run`, which writes the verdict "
+        "again"
+    )
+    failing = (
+        f"[refs] {root}/04-instances/scn-plan/reference_b.json: calibration failed on this "
+        "file (05-calibration/scn-plan.json): reference_b scores 0.667, below 1.0"
+    )
+    assert jobs_mod._finding_owners(stale, Path(root), ["scn-plan"]) == []
+    assert jobs_mod._finding_owners(failing, Path(root), ["scn-plan"]) == ["scn-plan"]
+
+
+def test_each_check_refs_line_of_a_message_over_two_lines_reaches_its_member(tmp_path, capsys):
+    """A pack's exception text can hold a newline, and the verdict keeps it. Each
+    line check-refs prints for it still names the instance file, so a repair
+    routes every line to its member, and the follow-up's lines are check-refs'
+    lines. Measured before: the second half of each message was a line of its
+    own, which named no member and stopped the repair."""
+    from rubrica.cli import main
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    render_raises_over_two_lines(run)
+    calibrate_run(run)
+    assert main(["check-refs", "--run", str(run.root)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines, "fixture-cannot-reach: check-refs printed nothing"
+    split = _split(tmp_path, str(run.root), list(ARTIFACT_SIDS), lines)
+    assert sorted(line for routed in split.values() for line in routed) == sorted(lines)
+    assert pipeline.failing_calibration_lines(run, accepted=True) == frozenset(lines)
 
 
 def test_findings_naming_no_member_still_stop_the_repair(tmp_path):

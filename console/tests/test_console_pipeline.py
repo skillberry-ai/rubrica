@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+from pathlib import Path
 
 import pytest
 from rubrica_console import pipeline
 from rubrica_console.pipeline import DONE, FAILED, READY, WAITING, Ledger
 
+from rubrica.calibrate_stage import calibrate_run
 from tests.toy import build_toy_run
+from tests.toy_artifact import build_toy_artifact_run, reference_b_below_1
 
 # The step a run stopped after each checkpoint should offer next. The toy run's
 # own checkpoints, so a stage added to the walk without a checkpoint here is the
@@ -75,10 +80,12 @@ def test_the_survey_path_has_triage_steps_and_the_intake_path_does_not(tmp_path)
 
 
 def test_every_step_carries_a_one_line_summary(tmp_path):
-    # Both paths, so the triage steps and the late steps are all reached; a step
-    # added to the walk without a line in SUMMARIES fails here, not in the UI.
+    # Both paths, so the triage steps and the late steps are all reached, and an
+    # artifact run for its calibrate steps; a step added to the walk without a
+    # line in SUMMARIES fails here, not in the UI.
     seen = pipeline.steps(build_toy_run(tmp_path / "a", upto="triage-seal"))
     seen += pipeline.steps(build_toy_run(tmp_path / "b"))
+    seen += pipeline.steps(build_toy_artifact_run(tmp_path / "c"))
     missing = sorted({s.id for s in seen if not s.summary})
     assert not missing
     assert all("\n" not in s.summary for s in seen)
@@ -264,3 +271,175 @@ def test_followup_counts_re_seeds_once_and_rejects(tmp_path):
     # b gets its one re-seed; a already had it, so its second re-seed is a reject.
     assert op["reseed"] == [b]
     assert op["reject"] == [a]
+
+
+# -- calibrate, on a run with an artifact scenario (B9a) ---------------------------
+
+# The steps the toy artifact run writes no output for: the builder writes only the
+# reconcile parts the seal reads. A human accepts them here, so the steps after
+# them can be ready.
+_ARTIFACT_RUN_SKIPS = (
+    "reconcile-subjects",
+    "reconcile-contradict",
+    "reconcile-services",
+    "synthesise-interfaces",
+)
+# The suite steps of a run with no artifact scenario, as they were before calibrate.
+_TOOL_SUITE = ["gate-2", "instantiate", "challenge", "followup", "gate-3", "emit", "smoke"]
+
+
+def _artifact_ledger(**kw) -> Ledger:
+    return Ledger(accepted=set(_ARTIFACT_RUN_SKIPS), **kw)
+
+
+def _calibration_followup(run, ledger: Ledger) -> dict:
+    return pipeline.find(pipeline.steps(run, ledger), "calibrate-followup").recipe[0]
+
+
+def _set_verdict(run, sid: str, verdict: str) -> None:
+    doc = json.loads(run.verdict(sid).read_text())
+    doc["verdict"] = verdict
+    run.verdict(sid).write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_calibrate_step_follows_challenge_on_an_artifact_run(tmp_path):
+    run = build_toy_artifact_run(tmp_path / "artifact", upto="challenge")
+    steps = pipeline.steps(run, _artifact_ledger())
+    ids = [s.id for s in steps]
+    assert ids[ids.index("followup") + 1 : ids.index("gate-3")] == [
+        "calibrate",
+        "calibrate-followup",
+    ]
+    calibrate = pipeline.find(steps, "calibrate")
+    assert calibrate.kind == pipeline.CODE and not calibrate.calls_model
+    assert calibrate.recipe == [{"op": "calibrate"}]
+    assert pipeline.next_step(steps) is calibrate
+    # Once calibrate has written a passing verdict for each instance, both steps
+    # are done and gate 3 is next.
+    calibrated = pipeline.steps(build_toy_artifact_run(tmp_path / "calibrated"), _artifact_ledger())
+    assert pipeline.find(calibrated, "calibrate").status == DONE
+    assert pipeline.find(calibrated, "calibrate-followup").status == DONE
+    assert pipeline.next_step(calibrated).id == "gate-3"
+    # A tool run has no artifact scenario: no such step, and its steps are the ones
+    # it had before.
+    tool = pipeline.steps(build_toy_run(tmp_path / "tool"))
+    assert [s.id for s in tool if s.phase == "Suite"] == _TOOL_SUITE
+    assert not [op for s in tool for op in s.recipe if op["op"].startswith("calibrate")]
+
+
+def test_a_failing_instance_is_recalibrated_once_then_rejected(tmp_path):
+    run = build_toy_artifact_run(tmp_path)
+    reference_b_below_1(run)
+    assert calibrate_run(run), "fixture-cannot-reach: scn-plan must fail calibrate"
+    # Its first failure: its one re-dispatch is not spent.
+    first = _calibration_followup(run, _artifact_ledger())
+    assert (first["recalibrate"], first["reject"]) == (["scn-plan"], [])
+    step = pipeline.find(pipeline.steps(run, _artifact_ledger()), "calibrate-followup")
+    assert step.status == READY and step.members_todo == ["scn-plan"]
+    assert pipeline.find(pipeline.steps(run, _artifact_ledger()), "calibrate").status == DONE
+    # The re-dispatch is spent: in the console's ledger it is the set a re-seed
+    # spends too, so a failure after a calibration repair, and a first failure
+    # after a re-seed by challenge, are both a rejection.
+    spent = _calibration_followup(run, _artifact_ledger(reseeded={"scn-plan"}))
+    assert (spent["recalibrate"], spent["reject"]) == ([], ["scn-plan"])
+
+
+@pytest.mark.parametrize("verdict", ["reject", "re-seed"])
+def test_the_challenge_verdict_decides_first(tmp_path, verdict):
+    """B9a: an instance whose challenge verdict is not accept is B9's, so the
+    challenge follow-up acts on it and the calibration follow-up lists it for nothing."""
+    run = build_toy_artifact_run(tmp_path)
+    reference_b_below_1(run)
+    calibrate_run(run)
+    _set_verdict(run, "scn-plan", verdict)
+    steps = pipeline.steps(run, _artifact_ledger())
+    follow = pipeline.find(steps, "calibrate-followup").recipe[0]
+    assert (follow["recalibrate"], follow["reject"]) == ([], [])
+    assert "scn-plan" in pipeline.find(steps, "followup").members_todo
+
+
+def test_a_verdict_calibrate_rewrites_or_never_writes_is_listed_for_no_repair(tmp_path):
+    """Only a current, failing verdict is an instance to repair. An out-of-date or
+    missing one is fixed by running calibrate again, so the calibrate step is the
+    one to run; a stray one (no such scenario) is neither, and no instance is
+    re-dispatched or rejected for it."""
+    run = build_toy_artifact_run(tmp_path)
+    # After calibrate: scn-plan's verdict no longer matches its reference_b.
+    reference_b_below_1(run)
+    shutil.copyfile(run.calibration("scn-quiet"), run.calibration("scn-stray"))
+    run.calibration("scn-quiet").unlink()
+    for ledger in (_artifact_ledger(), _artifact_ledger(reseeded={"scn-plan", "scn-quiet"})):
+        follow = _calibration_followup(run, ledger)
+        assert (follow["recalibrate"], follow["reject"]) == ([], [])
+    steps = pipeline.steps(run, _artifact_ledger())
+    assert pipeline.find(steps, "calibrate").status == READY
+    assert pipeline.find(steps, "calibrate-followup").status == WAITING
+
+
+def test_the_instance_fanouts_calibrate_before_check_refs_once_calibrate_has_run(tmp_path):
+    """Once 05-calibration/ exists, check-refs holds each verdict to its instance's
+    files, so a re-dispatch of instantiate or challenge is calibrated before
+    check-refs reads it: the two fan-outs end with the calibrate op, which runs
+    calibrate, its layer-1 gate and check-refs. Before that, and on a tool run,
+    their recipes are as they were."""
+
+    def recipes(run, ledger):
+        steps = pipeline.steps(run, ledger)
+        return [pipeline.find(steps, sid).recipe for sid in ("instantiate", "challenge")]
+
+    plain = ["fanout", "validate", "check-refs", "record"]
+    tool = recipes(build_toy_run(tmp_path / "tool"), Ledger())
+    before = recipes(build_toy_artifact_run(tmp_path / "b", upto="challenge"), _artifact_ledger())
+    after = recipes(build_toy_artifact_run(tmp_path / "a"), _artifact_ledger())
+    for recipe in tool + before:
+        assert [op["op"] for op in recipe] == plain
+    for was, now in zip(before, after, strict=True):
+        assert now[2] == {"op": "calibrate"}
+        assert now[:2] + now[3:] == was[:2] + was[3:]
+
+
+@pytest.mark.parametrize("verdict", ["out-of-date", "missing"])
+def test_only_an_active_artifact_instance_has_an_unwritten_verdict(tmp_path, verdict):
+    """After calibrate, scn-plan's verdict is out of date or missing: calibrate could
+    not read its instance. A stray verdict sits beside it, and that is no instance's.
+    A failing verdict is the calibration follow-up's, so it is not unwritten either."""
+    run = build_toy_artifact_run(tmp_path / "run")
+    run.reference_b("scn-plan").unlink()
+    if verdict == "missing":
+        run.calibration("scn-plan").unlink()
+    shutil.copyfile(run.calibration("scn-quiet"), run.calibration("scn-stray"))
+    assert calibrate_run(run), "fixture-cannot-reach: calibrate must fail to read scn-plan"
+    assert pipeline.unwritten_calibrations(run) == {"scn-plan"}
+    failing = build_toy_artifact_run(tmp_path / "failing")
+    reference_b_below_1(failing)
+    calibrate_run(failing)
+    assert pipeline.unwritten_calibrations(failing) == frozenset()
+
+
+def test_no_verdict_is_unwritten_while_there_is_no_calibration_directory(tmp_path):
+    """check-refs reports a verdict only once 05-calibration/ exists. A calibrate
+    that could read no instance writes no verdict and no directory, so no verdict
+    counts as unwritten then: validate's lines on them are the only report."""
+    run = build_toy_artifact_run(tmp_path, upto="challenge")
+    for sid in ("scn-plan", "scn-quiet"):
+        run.reference_b(sid).unlink()
+    assert calibrate_run(run), "fixture-cannot-reach: calibrate must fail to read both"
+    assert not run.calibration_dir.exists()
+    assert pipeline.unwritten_calibrations(run) == frozenset()
+
+
+def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
+    """app.js shows each op as the commands it runs (OP_TEXT), before anything runs.
+
+    An op with no line there shows only its name, so the page would not say what
+    a click executes.
+    """
+    seen = pipeline.steps(build_toy_run(tmp_path / "a", upto="triage-seal"))
+    seen += pipeline.steps(build_toy_run(tmp_path / "b"))
+    seen += pipeline.steps(build_toy_artifact_run(tmp_path / "c"))
+    ops = {op["op"] for step in seen for op in step.recipe}
+    app = Path(pipeline.__file__).parent / "static" / "app.js"
+    block = re.search(r"^const OP_TEXT = \{\n(.*?)^\};", app.read_text(), re.M | re.S)
+    assert block, "fixture-cannot-reach: no OP_TEXT block in app.js"
+    keys = set(re.findall(r'^  "?([\w-]+)"?:', block.group(1), re.M))
+    assert ops <= keys, sorted(ops - keys)

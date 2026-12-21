@@ -32,11 +32,12 @@ reword rather than a finding about it.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
 from rubrica.artifacts import read_json
-from rubrica.paths import STAGES
+from rubrica.paths import STAGES, RunPaths
 from rubrica.skills import SECTIONS, SKILL_PREFIX, load, section_body, skills_dir
 from rubrica.validate import ARTIFACT_SCHEMAS, STAGE_ARTIFACTS, schema_dir
 
@@ -995,3 +996,274 @@ def test_capabilities_binds_only_tools_the_agent_calls():
         "the route-or-function refusal condition has no stated action, which makes it "
         "decorative by CLAUDE.md's rule for section 5"
     )
+
+
+# The artifact run. A run made with a target pack binds a capability that writes
+# the target's output to the pack's artifact types, its outcome classes follow the
+# binding, and a goal those capabilities serve counts rules. Each condition below is
+# one the pass can see in its own `reads`: the manifest's `pack` field, the pack's
+# `target.json`, and each capability's `binding.kind` in `01-capabilities.json`.
+# check-refs holds the binding, outcome-kind and hop-unit rules only after the
+# seal, against `01-world-model.json` or `02-scenarios.json`, so at each pass the
+# prose is the only instrument.
+
+# The run's copy of its pack's target document, by its RunPaths name, so a rename
+# fails here rather than leaving these tests pinning a path nothing writes.
+_RUN = RunPaths(Path("/run"))
+PACK_TARGET = _RUN.pack_target.relative_to(_RUN.root).as_posix()
+
+
+def _step(stage: str, heading: str, n: int) -> str:
+    """Numbered step `n` of a section, its continuation paragraphs included, flattened.
+
+    A step's rule can live in a continuation paragraph or in the step's own first
+    paragraph, and a Method's steps are the procedure a pass executes, so this is
+    the scope for a rule that must hold inside one step.
+    """
+    body = section_body(_skill(stage), heading)
+    match = re.search(rf"^{n}\. .*?(?=^{n + 1}\. |\Z)", body, re.S | re.M)
+    assert match, f"{stage}'s {heading} has no step {n}"
+    return " ".join(match.group(0).lower().split())
+
+
+def _sentences(text: str) -> list[str]:
+    """`text` cut after each `.` or `;` that a space follows.
+
+    The scope for a rule whose words must stand together. A file name such as
+    `01-capabilities.json` has no space after its dot, so it is not cut.
+    """
+    return re.split(r"(?<=[.;])\s+", text)
+
+
+def _trigger(bullet: str) -> str:
+    """A flattened §5 bullet's bold lead -- the trigger a model matches -- or ''."""
+    match = re.match(r"- \*\*(.*?)\*\*", bullet)
+    return match.group(1) if match else ""
+
+
+def test_capabilities_reads_the_pack_target():
+    """An artifact binding names the types of the run's pack, and `target.json` is
+    the one place those names and their roles are. A pass that cannot read it can
+    only guess the names, and check-refs reports a guessed one only after the seal.
+
+    `reads` is what check-skills holds to RunPaths. §1 is what tells the pass when
+    the file is there at all: only when the manifest has a `pack` field. Measured:
+    deleting `pack_target` from `reads`, or the §1 paragraph about the file, turns
+    this red; rewording that paragraph ("is present only if the manifest carries
+    a `pack` field") keeps it green.
+    """
+    assert "pack_target" in _skill("reconcile-capabilities").contract["reads"]
+    paragraphs = _paragraphs("reconcile-capabilities", "1. Inputs")
+    assert any(PACK_TARGET in p and "`pack`" in p and "manifest.json" in p for p in paragraphs), (
+        "§1 does not say that the pack's target.json is there only when the manifest has `pack`"
+    )
+
+
+def test_capabilities_binds_an_artifact_only_when_the_manifest_names_a_pack():
+    """The binding rule of an artifact run, both directions in one paragraph.
+
+    The shape is the world model's `$defs/binding` for the artifact kind, so it is
+    asserted as data, not as prose. The types are the pack's output types: an input
+    type is what the target reads, and check-refs reports one at gate 1 against the
+    world model. With no `pack` field the run has no pack, and every artifact
+    binding is a finding there too -- so a tool run must get none, and its tool
+    bindings stay as they were.
+
+    Located by `artifact_types`, which only this paragraph of the Method carries.
+    What check-refs reports is §4's, not this paragraph's: a gate sentence here
+    that named "an input type" and "a run with no pack" kept the two halves below
+    green with their instructions deleted, measured, so it moved to §4.
+    Measured both ways in a RUBRICA_SKILLS_DIR copy: deleting the paragraph turns
+    this red (the locator finds no paragraph), and so does deleting the sentence
+    that forbids an input type, or the one about a run with no `pack`; rewording
+    those two ("Do not put an input type in it", "in a run without a `pack`
+    field, leave out every artifact binding") keeps it green.
+    """
+    para = _paragraph_carrying("reconcile-capabilities", "3. Method", "artifact_types")
+    assert '"artifact"' in para and "kind" in para, para
+    # The condition, read off manifest.json.
+    assert "`pack`" in para and "manifest" in para, para
+    # Which types: what the target writes, never what it reads.
+    assert re.search(r"\boutput\b", para), para
+    assert any(
+        re.search(r"\binput\b", s) and re.search(r"\b(?:never|not|no)\b", s)
+        for s in _sentences(para)
+    ), para
+    # The other direction: no pack, so no artifact binding.
+    assert re.search(r"\b(?:no|without an?)\s+(?:target\s+)?`?pack\b", para), para
+
+
+def test_capabilities_does_not_leave_an_artifact_capability_unbound_for_want_of_a_tool():
+    """§5's no-tool-name condition, read in an artifact run.
+
+    An artifact-bound capability has no tool name by design. Without a pointer to
+    §3's artifact binding, this condition matches it and says to leave `binding`
+    off, so a model that reads §5 top to bottom would leave unbound every
+    capability that §3 binds. A tool run never meets the pointer: it has no pack.
+
+    Located by the condition's own action, which only this bullet carries.
+    Measured: deleting the pointer sentence turns this red; rewording it ("If the
+    run has a pack and the operation writes the target's output, bind it to
+    artifact types as §3 step 3 says") keeps it green.
+    """
+    bullet = _bullet_carrying(
+        "reconcile-capabilities", "5. Refusal conditions", "guessing a tool name"
+    )
+    assert "artifact" in bullet and "pack" in bullet, bullet
+
+
+def test_capabilities_reads_past_an_absent_pack_target_when_the_manifest_has_no_pack():
+    """Adding `pack_target` to `reads` makes a tool run's missing `target.json` an
+    absent input, and the shared absent-input condition says refuse.
+
+    That is the failure `test_skills_reconcile_phase` records for an absent
+    `01-contradictions/`: three dispatches, three refusals, and no phased run could
+    reach gate 1. A run with no pack is every tool run, so the exception has to be
+    a condition of its own, and it has to come first, because a model acts on the
+    first condition that matches. The absent-input condition itself is held
+    byte-identical across the family, so the exception cannot live inside it.
+
+    The polarity is held too, in both halves. The trigger must say the manifest has
+    **no** `pack` field: flipped to "has a `pack`", it would tell a run with a pack
+    but no `target.json` to write a partial with no artifact binding, when that run
+    must refuse. And the body must send that case, a `pack` field with the file
+    absent or unreadable, to the absent-input condition, so the exception stays as
+    narrow as it is meant to be.
+
+    Measured: deleting the bullet, moving it below the absent-input condition,
+    flipping the trigger to "has a `pack`", or deleting or flipping the sentence
+    that sends the pack-present case on, turns this red; rewording the trigger
+    ("carries no `pack`", "does not have a `pack`") or that sentence ("If the
+    manifest does have a `pack` field but the file is missing ..., refuse as the
+    last condition below says") keeps it green.
+    """
+    bullets = _bullets("reconcile-capabilities", "5. Refusal conditions")
+    triggers = [_trigger(bullet) for bullet in bullets]
+    found = [i for i, trigger in enumerate(triggers) if PACK_TARGET in trigger]
+    assert len(found) == 1, triggers
+    (i,) = found
+    assert "manifest.json" in triggers[i], triggers[i]
+    # The manifest has no `pack` field: the negation is the rule, not decoration.
+    assert re.search(
+        r"\bno\s+`pack`|\bwithout\s+an?\s+`pack`|\b(?:not|n't)\s+(?:have|carry)\s+an?\s+`pack`"
+        r"|\blacks\s+an?\s+`pack`",
+        triggers[i],
+    ), triggers[i]
+    assert any(k in triggers[i] for k in ("absent", "missing", "does not exist")), triggers[i]
+    absent_input = [j for j, t in enumerate(triggers) if "absent from the run directory" in t]
+    assert absent_input and i < min(absent_input), triggers
+    # The action: write the partial, with no artifact binding, rather than refuse.
+    assert re.search(r"\bwrite\b", bullets[i]) and "artifact" in bullets[i], bullets[i]
+    # And the other side: with a `pack` field, the missing file is the absent-input
+    # condition's. One sentence must name a manifest that does have `pack` (a
+    # "not" right before the verb does not count) and send it to that condition.
+    body = bullets[i].split("**", 2)[-1]
+    has_pack = re.compile(r"(?<!not )(?<!n't )\b(?:has|have|carries|carry)\s+an?\s+`pack`")
+    assert any(
+        has_pack.search(s) and any(k in s for k in ("condition below", "refuse", "refusal"))
+        for s in _sentences(body)
+    ), body
+
+
+def test_routes_still_get_no_binding():
+    """A route keeps the rule it had: leave `binding` off. System bindings for
+    routes are left out on purpose, because writing them changes what a tool run
+    writes, and the two committed reconcile recordings would no longer show what
+    the skill does.
+
+    `test_capabilities_binds_only_tools_the_agent_calls` above holds the rule, and
+    it is unchanged. This test holds the other side: the paragraph and the §5
+    condition that name a route name no binding kind, so the artifact binding
+    added beside them is not read as a binding for a route. It asserts on the
+    kind literals and on the binding names, not on words a reword could add.
+    Measured: adding "give it a `system` binding" or "give it an artifact
+    binding" to the route paragraph or to the route condition turns this red.
+    """
+    method = _paragraph_carrying("reconcile-capabilities", "3. Method", "post /api/sessions")
+    refusal = _bullet_carrying("reconcile-capabilities", "5. Refusal conditions", "/api/sessions")
+    kinds = ('"kind"', "`system`", "system binding", "artifact binding", "artifact_types")
+    for unit in (method, refusal):
+        assert not any(k in unit for k in kinds), unit
+
+
+def test_outcomes_names_exempt_for_artifact_capabilities_only():
+    """Which outcome kinds fit a capability depends on its binding kind, and §2 is
+    where the output's kinds are listed.
+
+    check-refs reports an `exempt` class on a capability that is not
+    artifact-bound, and an `empty`, `not_found` or `error` class on one that is,
+    each against the world model after the seal. Layer 1 accepts every kind,
+    because a class does not sit beside its binding in `01-outcomes.json`. So
+    this pass learns the rule from the prose or not at all.
+
+    Located by "artifact-bound", which only this paragraph of §2 carries. The
+    kinds are enum values, read from the schema; they are not prose. The kind
+    list is checked in the paragraph that lists the output's fields, not over
+    all of §2: measured, the rule paragraph names `exempt` too, so a check over
+    the section stayed green with `exempt` dropped from the list. Measured:
+    deleting the rule paragraph, its `exempt` sentence or its tool-kinds
+    sentence, or dropping `exempt` from the list, turns this red; rewording the
+    `exempt` sentence ("Only a capability bound to artifact types may have
+    `exempt`") keeps it green.
+    """
+    enum = _world_schema()["$defs"]["outcome_class"]["properties"]["kind"]["enum"]
+    fields = _paragraph_carrying("reconcile-outcomes", "2. Output", "outcomes-part-0.1.json")
+    missing = [kind for kind in enum if f"`{kind}`" not in fields]
+    assert not missing, f"§2's list of the output's fields never names kind(s) {missing}"
+
+    para = _paragraph_carrying("reconcile-outcomes", "2. Output", "artifact-bound")
+    assert any(
+        "exempt" in s and "artifact" in s and re.search(r"\b(?:only|never)\b", s)
+        for s in _sentences(para)
+    ), para
+    # The three kinds that are results of a tool call, and so not an artifact's.
+    assert all(f"`{kind}`" in para for kind in ("empty", "not_found", "error")), para
+    # The condition, read off 01-capabilities.json.
+    assert "`binding" in para, para
+
+
+def test_outcomes_asks_an_artifact_bound_capability_only_its_own_kinds():
+    """§3 step 1 is the procedure the pass executes, and it asks five questions of
+    every capability. Left as it was, it would have the pass ask an artifact-bound
+    capability for `empty`, `not_found` and `error` classes, which §2 says it has
+    none of. So the step names an artifact-bound capability's own kinds itself.
+
+    Measured: deleting the step's artifact sentence turns this red; rewording it
+    ("an artifact-bound capability has three kinds only: `success`, `exempt` and
+    `underspecified`") keeps it green.
+    """
+    step = _step("reconcile-outcomes", "3. Method", 1)
+    assert any(
+        "artifact" in s and all(f"`{k}`" in s for k in ("success", "underspecified", "exempt"))
+        for s in _sentences(step)
+    ), step
+
+
+def test_goals_sets_hop_unit_rules_for_artifact_goals():
+    """A goal's `hop_unit` says what its hop depths count, and a goal's coverage
+    row counts only the scenarios of its own unit. A goal that only artifact-bound
+    capabilities serve gets `"rules"`; every other goal keeps `tool_calls`, the
+    default when the key is absent, so a tool run writes what it wrote before.
+
+    A goal that both kinds would serve has no single unit: a scenario names
+    capabilities of one binding kind only, so the scenarios of the other kind would
+    never count toward it. The method splits such a goal in two. Nothing checks
+    the unit at this pass; after the seal, check-refs reports each scenario whose
+    unit is not its goal's, against the scenario.
+
+    Located by `hop_unit`, which only this paragraph of the Method carries.
+    Measured: deleting the paragraph turns this red (the locator), and so does
+    deleting its two sentences about a goal that mixes the kinds, its `"rules"`
+    sentence or its `tool_calls` sentence; rewording the split sentence ("divide
+    it into two goals, one per kind") or the `"rules"` one ("set the goal's
+    `hop_unit` to `rules`") keeps it green.
+    """
+    para = _paragraph_carrying("reconcile-goals", "3. Method", "hop_unit")
+    assert re.search(r'["`]rules["`]', para), para
+    # The condition, read off the capabilities' bindings.
+    assert "artifact" in para and "binding" in para, para
+    # Every other goal: tool calls.
+    assert "tool_calls" in para, para
+    # A goal does not mix the two kinds, and such a goal is split.
+    assert any(k in para for k in ("mix", "both kinds", "two kinds")), para
+    assert any(k in para for k in ("split", "two goals", "separate goals", "divide")), para

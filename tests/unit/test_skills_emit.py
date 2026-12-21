@@ -82,3 +82,22 @@ def test_it_states_that_a_pruned_package_is_information_not_an_error():
     assert re.search(r"rejected.{0,100}supposed.{0,4}to be pruned", method, re.I | re.S), (
         "step 4 must say a rejected scenario's package is supposed to be pruned"
     )
+
+
+def test_it_names_the_refusal_of_an_artifact_run_as_a_known_exit_2():
+    """emit writes tool tests only, and refuses a run with an active artifact
+    scenario with exit 2. That is a known refusal, not a broken harness, and the
+    exit-code list in the Method says so, so the report says what happened.
+    """
+    method = re.sub(r"\s+", " ", section_body(load(SKILL), "3. Method").lower())
+    assert re.search(r"\*\*2\*\*.{0,600}known refusal.{0,300}artifact scenario", method), (
+        "the Method's exit 2 must name emit's refusal of an artifact run"
+    )
+
+
+def test_the_exit_2_refusal_names_the_refusal_of_an_artifact_run():
+    """The refusal condition for exit 2 says the same, in its own words."""
+    refusals = re.sub(r"\s+", " ", section_body(load(SKILL), "5. Refusal conditions").lower())
+    assert re.search(r"exits 2.{0,900}known refusal.{0,300}artifact scenario", refusals), (
+        "the exit-2 refusal condition must name emit's refusal of an artifact run"
+    )

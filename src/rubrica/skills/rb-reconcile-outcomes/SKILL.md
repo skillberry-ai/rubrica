@@ -1,6 +1,6 @@
 ---
 name: rb-reconcile-outcomes
-description: For every capability already declared, enumerate its outcome classes -- success, empty, not_found, error, underspecified -- harvested from claims of every kind, not only the ones labelled outcome_class.
+description: For every capability already declared, enumerate the outcome classes its binding allows -- success, empty, not_found, error and underspecified, or for an artifact-bound one success, exempt and underspecified -- harvested from claims of every kind, not only the ones labelled outcome_class.
 ---
 
 # rb-reconcile-outcomes
@@ -100,8 +100,20 @@ refusal condition this paragraph is the reasoning behind.
 One `outcomes-part-0.1.json`-shaped document, written to `01-outcomes.json`
 (`outcomes_part`). It carries `schema_version: "0.1"` and an `outcomes` array;
 each entry is one `capability_id` and the `outcome_classes` for it, each class
-with an `id`, a `kind` from `success`, `empty`, `not_found`, `error` and
-`underspecified`, a `description`, and its own `claims`.
+with an `id`, a `kind` from `success`, `empty`, `not_found`, `error`,
+`underspecified` and `exempt`, a `description`, and its own `claims`.
+
+**Which kinds fit a capability depends on its `binding` in
+`01-capabilities.json`.** `exempt` is for an artifact-bound capability only,
+one whose `binding.kind` is `artifact`: an exception in the target's rule
+applies, so the rule must not be applied. For example, an input below the
+target's threshold gets one small output instead of a full plan. `empty`,
+`not_found` and `error` are results of a tool call, so an artifact-bound
+capability has none of them; its classes are `success`, `underspecified` and
+`exempt`. A capability with any other binding, or with none, never gets
+`exempt`. Layer 1 accepts every kind on every entry, because a class does not
+sit beside its binding in this file. After the seal, `check-refs` reports each
+class that breaks these rules, against `01-world-model.json` at gate 1.
 
 **An `underspecified` class carries `claims` like every other one, and what it
 cites is the operation, not the outcome.** Layer 1 requires at least one entry
@@ -195,16 +207,19 @@ own artifact, twelve such attempts across those dispatches were denied by the
 permission layer, and `Edit` on the file you have already opened is the path
 that exists.
 
-1. **For each capability in `01-capabilities.json`, enumerate its outcome
-   classes: `success`, `empty`, `not_found`, `error`, `underspecified`.** Ask,
-   for every capability in that file, what happens on the success path, what
-   happens when the result set is legitimately empty, what happens when the
-   target of a lookup does not exist, what happens on a bad or missing
+1. **For each capability in `01-capabilities.json`, enumerate the outcome
+   classes its binding allows.** For a capability that is not artifact-bound,
+   they are `success`, `empty`, `not_found`, `error` and `underspecified`. Ask,
+   for every such capability in that file, what happens on the success path,
+   what happens when the result set is legitimately empty, what happens when
+   the target of a lookup does not exist, what happens on a bad or missing
    argument, and whether any of those is simply never addressed by anything
-   you read (`underspecified`, not silence). `exempt` is for an artifact-bound
-   capability only: an exception in the rule applies, so the rule must not be
-   applied (for example, an input below the target's threshold gets one small
-   output instead of a full plan). Never use it on a tool-bound capability.
+   you read (`underspecified`, not silence). For a capability whose `binding.kind`
+   is `artifact`, ask instead what it writes on the normal path (`success`),
+   whether an exception in the rule applies, so the rule must not be applied
+   (`exempt`), and whether nothing you read addresses one of those
+   (`underspecified`). §2 says why those three are its only kinds, and why
+   `exempt` is never for any other capability.
 
    The quantification is over the capability list, deliberately, and not over
    claims. Measured: "for every capability" produced every outcome-class cell
@@ -298,14 +313,16 @@ most exposed to is the opposite of a missing cell: a full five-class
 enumeration for a capability the claims describe in one sentence, every
 description plausible and none of it stated anywhere.
 
-- **A capability's error or empty behaviour is described nowhere.** Write the
-  class with `kind: underspecified` and say in the `description` that no input
-  addresses it. Do not invent the behaviour, and do not silently omit the
-  class: the first is a fact nobody stated, the second is a claim that the
-  case does not exist. If the missing semantics would stop `rb-propose` from
-  designing a meaningful scenario against that capability, that is a gap for
-  `rb-reconcile-gaps` to record with `propose` in its `blocks` list -- you
-  read the same claims it does, but you have nowhere to write a gap.
+- **A capability that is not artifact-bound has error or empty behaviour that
+  is described nowhere.** Write the class with `kind: underspecified` and say
+  in the `description` that no input addresses it. Do not invent the
+  behaviour, and do not silently omit the class: the first is a fact nobody
+  stated, the second is a claim that the case does not exist. If the missing
+  semantics would stop `rb-propose` from designing a meaningful scenario
+  against that capability, that is a gap for `rb-reconcile-gaps` to record
+  with `propose` in its `blocks` list -- you read the same claims it does, but
+  you have nowhere to write a gap. An artifact-bound capability has no `error`
+  or `empty` class (§2), so this condition gives it no class.
 
 - **Two claims disagree about what a class of input returns, and
   `01-contradictions/` records the disagreement `unresolved`.** Enumerate both
@@ -339,7 +356,7 @@ description plausible and none of it stated anywhere.
 
 - **`01-contradictions/` is absent, and `manifest.json` carries a `phase`
   block.** That is not the condition below, and it is the only absence in this
-  family that is not. Under a declared phase the orchestrator dispatches neither
+  pass that is not. Under a declared phase the orchestrator dispatches neither
   `rb-reconcile-subjects` nor `rb-reconcile-contradict`, so no sweep ran and
   none is coming: there is nothing to wait for, and a refusal here is one no
   re-dispatch could ever repair -- measured on one real phased run, three

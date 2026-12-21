@@ -329,7 +329,7 @@ ROWS: list[dict] = [
     ),
     dict(
         kind="stage",
-        dir="05",
+        dir="05a",
         name="challenge",
         runs="rb-challenge",
         art=["05-verdicts/<sid>.json"],
@@ -338,11 +338,20 @@ ROWS: list[dict] = [
         note="check-refs only once every member has finished",
     ),
     dict(
+        kind="stage",
+        dir="05b",
+        name="calibrate",
+        runs="code · the pack's gate, on each instance",
+        art=["05-calibration/<sid>.json"],
+        gates=["validate", "check-refs"],
+        note="artifact runs only; a failing instance gets one more instantiate",
+    ),
+    dict(
         kind="band",
         n="3",
         title="Human gate 3 — rejects and re-seeds",
-        sub="The verdict tally: accept · re-seed · reject. A re-seed buys one more "
-        "instantiate dispatch; a reject sends the scenario back to be scored again.",
+        sub="The verdict tally, and each artifact instance's calibration verdict. A "
+        "re-seed buys one more instantiate dispatch; a reject is scored again.",
     ),
     dict(
         kind="stage",
@@ -442,7 +451,7 @@ def hero() -> str:
         'aria-label="Every stage of a Rubrica run in order, each with what it runs as, '
         "the artifact it writes into the run directory, and the deterministic gates that "
         "follow it. The human gates sit as full-width bands after triage, the seal, score "
-        'and challenge.">'
+        'and calibrate.">'
     )
     a(
         '<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
@@ -1169,8 +1178,10 @@ skill file path. If a stage needs a fact, it reads it from an artifact, or it do
         loop</td><td>rb-orchestrate</td>
         <td>The coverage matrix, and the bill. Every scenario past here is paid for twice — once to
         instantiate, once to challenge — so this is the cost gate.</td></tr>
-<tr><td><span class="n">3</span> rejects and re-seeds</td><td>challenge</td><td>rb-orchestrate</td>
-        <td>The verdict tally. A re-seed buys one more <code>instantiate</code> dispatch with the
+<tr><td><span class="n">3</span> rejects and re-seeds</td><td>challenge and
+        calibrate</td><td>rb-orchestrate</td>
+        <td>The verdict tally, and each artifact instance's calibration verdict. A re-seed buys
+        one more <code>instantiate</code> dispatch with the
         adversary's alternatives appended verbatim; a reject goes back to <code>score</code> to be
         marked and recounted.</td></tr>
     </tbody>

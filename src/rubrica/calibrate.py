@@ -27,12 +27,25 @@ that shows only on some graphs is still reported. In the echo probe it goes
 against seed.json, as every finding from building echo does: echo(seed) has
 only one input, the seed. A seed that cannot be copied to pass to a pack
 function is a finding against seed.json that says so, since no pack code ran.
+One exception does stop the run: a ModuleNotFoundError for yaml, or for a
+module the pack itself imports, a library the pack needs that is not installed
+here. It is a PackError, exit 2, that names the module, and the `packs` extra
+when the module is yaml. As findings, it would send every task to a repair
+that cannot install a library. A ModuleNotFoundError for any other module is a
+finding like any other raise. That module can be one a task's data chose, which
+a repair of the task can fix. It can also be one no such repair fixes: a
+library the pack imports only through importlib.import_module with a fixed
+name, or a module that a library the pack imports needs in turn.
 
 A defect is a finding or a PackError by its kind, not by its value: a kind
 that a correct pack can show for some task is a finding, and a kind that no
 correct pack shows for any task is a PackError, exit 2, as a pack that does
 not load is. docs/reference/artifacts.md, under "The target pack", lists the
 kinds.
+
+read_task reads the four task files of one directory, for both modes of
+`rubrica calibrate`: a task directory a caller names (--task-dir), and each
+artifact instance of a run (--run, calibrate_stage.py).
 """
 
 from __future__ import annotations
@@ -40,14 +53,25 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import hashlib
+import json
+import os
+import stat
 import sys
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
+
+from referencing.exceptions import Unresolvable
 
 from rubrica import probes
-from rubrica.pack import FUNCTIONS, Pack, PackError
+from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError
+from rubrica.errors import UsageError
+from rubrica.findings import Finding as FileFinding
+from rubrica.pack import FUNCTIONS, PACKS_EXTRA_MODULE, Pack, PackError, packs_extra_advice
 from rubrica.suite import verify_artifacts as va
+from rubrica.validate import _pointer, _validator_for, schema_dir
 
 THRESHOLDS = {"reference": 1.0, "empty": 0.25, "mute": 0.50, "echo": 0.35, "fabricate": 0.35}
 TOLERANCE = 1e-9
@@ -247,8 +271,8 @@ class _Gate:
         input, the seed. Measured before: a NaN in the seed, which the echo
         copies into its graph, and a seed nested just deep enough for a copy
         of echo's graph to fail, were findings against task.json. A PackError
-        from the guard, for a defect only the pack can cause, is not caught
-        here: it stops the run.
+        from the guard, for a defect only the pack can cause or a library the
+        pack cannot import, is not caught here: it stops the run.
         """
         name = entry["name"]
         built_from = SEED if entry["role"] == "echo" else TASK
@@ -483,6 +507,24 @@ def _guarded(pack: Pack) -> Pack:
     raises ProbeError itself is a pack bug too, and it is reported as one, not
     as a probe that cannot be built.
 
+    A ModuleNotFoundError from the function, for yaml or for a module the pack
+    itself imports, is no _PackRaised but a PackError that names the function's
+    module and the missing module, with the `packs` extra for yaml
+    (pack.packs_extra_advice, the same text load_pack gives for a module that
+    imports yaml at its top). A pack that imports a library only inside a
+    function loads fine, and the import fails only here. Measured before: a
+    parse that ran `import yaml` where yaml could not be imported gave exit 1
+    and one finding per probe, against task.json and seed.json. A module the
+    pack itself imports is one an import statement in its modules names
+    (Pack.imports). yaml is checked apart, however it is imported. Any other
+    missing module stays a _PackRaised. A repair of the task can clear one that
+    importlib.import_module looks up by a name built from a task's data, but not
+    a library imported only through import_module with a fixed name, or a module
+    that a library the pack imports needs: those are findings on every task.
+    Measured before: a name built from a task's data was a PackError, exit 2 for
+    the whole run. An ImportError that is not a ModuleNotFoundError, such as a
+    name the module lacks, stays a _PackRaised, as every other raise does.
+
     Each call runs with stdout sent to stderr, so what the pack's code prints
     does not mix with the findings or the verdict path on stdout. Measured
     before: a render that printed a line gave exit 0 with 22 such lines on
@@ -523,6 +565,19 @@ def _guarded(pack: Pack) -> Pack:
                 result = function(*own)
             except KeyboardInterrupt:
                 raise
+            except ModuleNotFoundError as exc:
+                if exc.name not in pack.imports and exc.name != PACKS_EXTRA_MODULE:
+                    # No import statement of the pack names it, so a task's data may
+                    # have chosen it: a finding, as any other raise is.
+                    raise _PackRaised(
+                        f"the pack's {name} raised {type(exc).__name__}: {exc}"
+                    ) from exc
+                # A library the pack needs is missing here: a PackError, not a
+                # finding, since no repair of a task file installs it.
+                raise PackError(
+                    f"{pack.root / MODULES[name]}: {name}() raised ModuleNotFoundError: {exc}"
+                    + packs_extra_advice(exc)
+                ) from exc
             except BaseException as exc:
                 raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
             wrong = _not_json(result) or _wrong_type(name, result)
@@ -714,3 +769,166 @@ def _task_id(task: object) -> str | None:
     """-> the task's id, or None when it has no non-empty string id (the verifier refuses it)."""
     tid = task.get("task_id") if isinstance(task, dict) else None
     return tid if isinstance(tid, str) and tid else None
+
+
+# -- reading a task directory -------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class TaskFiles:
+    """What read_task read from one task directory.
+
+    `docs` holds each of TASK_FILES that is a JSON object, by name. `digests`
+    holds the lowercase sha256 hex of each file that parsed as JSON, by name,
+    so the bytes hashed are the bytes that were parsed. `problems` holds a
+    finding for each file that cannot be used. The gate runs only when it is
+    empty.
+    """
+
+    docs: dict[str, dict]
+    digests: dict[str, str]
+    problems: list[FileFinding]
+
+
+def read_task(task_dir: Path) -> TaskFiles:
+    """-> each of TASK_FILES read once from `task_dir`, and a finding for each one unusable.
+
+    A file that is missing, does not parse as JSON, or is not an object is a
+    finding against that file, and so is a seed.json that fails the seed
+    schema. A model writes these files in a run, so a re-dispatch can repair
+    each of them: a 1. Every file is read before any finding is returned, so
+    one repair can fix them all.
+
+    A file that exists and cannot be read raises its OSError out of
+    _read_task_file, which cli.main() maps to 2: no prompt fixes a file
+    permission. So is a path that exists and is not a regular file, for the
+    reason _read_task_file gives.
+
+    The seed is checked against its schema as the document already read, not
+    by validate_artifact, which would open the file a second time with a
+    blocking read: if the path were swapped for a FIFO in between, that read
+    would never return, and the schema would pass a document the gate never saw.
+    """
+    docs: dict[str, dict] = {}
+    digests: dict[str, str] = {}
+    problems: list[FileFinding] = []
+    for name in TASK_FILES:
+        path = task_dir / name
+        try:
+            doc, data = _read_task_file(path)
+        except ArtifactError as exc:
+            problems.append(FileFinding(path, "calibrate", "", str(exc)))
+            continue
+        digests[name] = hashlib.sha256(data).hexdigest()
+        if not isinstance(doc, dict):
+            kind = _JSON_TYPES.get(type(doc), type(doc).__name__)
+            problems.append(
+                FileFinding(path, "calibrate", "", f"{name} is a JSON {kind}, not an object")
+            )
+            continue
+        docs[name] = doc
+    if SEED in docs:
+        problems += _seed_problems(task_dir / SEED, docs[SEED])
+    return TaskFiles(docs=docs, digests=digests, problems=problems)
+
+
+def _read_task_file(path: Path) -> tuple[object, bytes]:
+    """-> the JSON document in `path`, and the bytes it was parsed from.
+
+    It never blocks on the open or the read. The pattern of survey.py's
+    .gitignore read: open with O_NONBLOCK, then fstat what was opened, so a
+    FIFO swapped in after any earlier look still cannot block. A blocking open
+    of a FIFO that no process writes to never returns, and a link to /dev/null
+    reads as an empty file, which was a malformed-JSON finding, exit 1, for a
+    file no re-dispatch can repair. A path that exists and is not a regular
+    file (a FIFO, a directory, a device) is therefore a UsageError, exit 2.
+    fstat runs on the bare descriptor, before os.fdopen, because os.fdopen
+    refuses a directory with its own IsADirectoryError, which does not say
+    what was wrong.
+
+    The ArtifactError messages are read_json's, so a missing, non-UTF-8 or
+    malformed file reads the same here as anywhere else. A file nested too
+    deeply for json.loads is malformed JSON here too, and so is a file with an
+    integer too long for it (artifacts.NOT_JSON_ERRORS). The one difference is
+    where a JSON error is placed in a file that holds a CR. read_json decodes
+    with newline translation, and this decodes the bytes as they are.
+    Measured: for CRLF line ends the line and column agree, and the character
+    offset here counts each CR, so it is the true offset in the file, while
+    read_json's is lower. For lone CR line ends the offset agrees, and the line
+    and column here count only LF as a line end.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError as exc:
+        raise ArtifactError(f"missing artifact: {path}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UsageError(f"{path} is not a regular file, so it is not read")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read()
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArtifactError(f"not UTF-8 text: {path}: {exc}") from exc
+    try:
+        return json.loads(text), data
+    except (json.JSONDecodeError, RecursionError) as exc:
+        # RecursionError alongside JSONDecodeError, as in intake._json_or_none:
+        # CPython's json decoder raises it, not JSONDecodeError, for a file nested
+        # past its limit. Measured before this catch: a task file nested 100,000
+        # deep reached the catch-all, an [internal] line naming the task directory.
+        raise ArtifactError(f"malformed JSON in {path}: {exc}") from exc
+    except NOT_JSON_ERRORS as exc:
+        # After the branch above, which NOT_JSON_ERRORS also covers, as in
+        # read_json. What is left is the plain ValueError json.loads raises for
+        # an integer over 4300 digits, with read_json's message for it. Measured
+        # before this catch: '{"x": ' + '1' * 5000 + '}' as an instance's
+        # task.json gave `calibrate --run` one [internal] line naming the run
+        # root, and no instance got a verdict; in --task-dir mode the line named
+        # the task directory.
+        raise ArtifactError(
+            f"malformed JSON in {path}: a number has too many digits to decode"
+        ) from exc
+
+
+def _seed_problems(path: Path, seed: dict) -> list[FileFinding]:
+    """-> a schema finding against `path` for each way `seed` fails the seed schema.
+
+    validate_artifact's checks, run on the document in hand. A `$ref` the
+    schemas cannot resolve is an ArtifactError naming the schema directory, as
+    there, so a broken schema set is a 2 and not a finding against the seed.
+    So is a schema nested too deeply to read.
+    """
+    root = schema_dir()
+    try:
+        validator = _validator_for("seed", root)
+    except RecursionError as exc:
+        # The validator reads every schema in `root` with read_json, which catches
+        # only JSONDecodeError, and CPython's json decoder raises RecursionError for
+        # a file nested past its limit. Measured before this catch: a seed schema
+        # nested 100,000 deep was an [internal] line, exit 1, where a broken schema
+        # set is a 2.
+        raise ArtifactError(f"a schema in {root} is nested too deeply to read: {exc}") from exc
+    try:
+        return [
+            FileFinding(path, "schema", _pointer(error.absolute_path), error.message)
+            for error in validator.iter_errors(seed)
+        ]
+    except Unresolvable as exc:
+        raise ArtifactError(
+            f"unresolvable schema reference while validating 'seed' against the schemas "
+            f"in {root}: {exc}"
+        ) from exc
+
+
+# The JSON name of each type json.loads returns, for the finding on a file that is not an object.
+_JSON_TYPES = {
+    list: "array",
+    str: "string",
+    int: "number",
+    float: "number",
+    bool: "boolean",
+    type(None): "null",
+}

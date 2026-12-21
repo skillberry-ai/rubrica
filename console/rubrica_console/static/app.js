@@ -668,6 +668,13 @@ const OP_TEXT = {
   "propose-batches": (op) => `rubrica propose-batches --run RUN --round ${op.round}  (then validate, or record “no closable holes”)`,
   "score-seal": (op) => `rubrica score-seal --run RUN --round ${op.round}; validate; check-refs; decide "round ${op.round}: <verdict>"`,
   followup: (op) => `re-seed once: ${op.reseed.length} × (instantiate with RUBRICA_RESEED=1, then challenge); rejects: ${op.reject.length} → score with RUBRICA_REJECT, propose-seal, score-seal`,
+  calibrate: () => "rubrica calibrate --run RUN  (an exit 1 names failing instances, for “Act on failed calibrations”); validate --stage calibrate; check-refs",
+  // One calibrate before the re-dispatches and one after them, not one per instance.
+  "calibrate-followup": (op) => {
+    const n = op.recalibrate.length;
+    const redo = n ? `calibrate, then ${n} × instantiate with its lines in RUBRICA_FINDINGS_FILE, then ${n} × challenge, then calibrate` : "none";
+    return `redo once: ${redo}; rejects: ${op.reject.length} → score with RUBRICA_REJECT, propose-seal, score-seal, calibrate; check-refs`;
+  },
   smoke: () => "rubrica smoke --run RUN --agents ROSTER",
   "approve-gate": () => 'rubrica decide --note "human gate N (console): YOUR NOTE"',
   "approve-gate-0": () => 'rubrica intake --run RUN; record-stage for the triage passes; rubrica decide --note "human gate 0 (console): YOUR NOTE"',
@@ -676,7 +683,8 @@ const OP_TEXT = {
 function dispatchCount(step) {
   if (!step.calls_model) return 0;
   return step.recipe.reduce((n, op) => n + (op.op === "fanout" ? op.ids.length : op.op === "dispatch" ? 1
-    : op.op === "followup" ? 2 * op.reseed.length + (op.reject.length ? 1 : 0) : 0), 0);
+    : op.op === "followup" ? 2 * op.reseed.length + (op.reject.length ? 1 : 0)
+    : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0) : 0), 0);
 }
 
 function averageCost() {

@@ -46,6 +46,7 @@ from pathlib import Path
 import pytest
 
 from rubrica import cli
+from rubrica.calibrate_stage import calibrate_run
 from rubrica.emit import emit_run
 from rubrica.refs import UNSET, resolve_pointer
 from tests.toy import build_toy_run
@@ -94,9 +95,11 @@ ARTIFACTS: dict[str, tuple[str, ...]] = {
     ),
     # The smoke report, which only the state table's last state carries.
     "smoke": ("07-report.json",),
-    # build_toy_artifact_run through challenge: the files only an artifact run
-    # has, and the manifest, whose `pack` field only this run carries. The kinds
-    # a tool-only run has too are fuzzed on the full run.
+    # build_toy_artifact_run through challenge, then the calibrate stage: the
+    # files only an artifact run has; the manifest, whose `pack` field only this
+    # run carries; and a verdict, whose `minimum_rules_found` and
+    # `artifact_answers` only an artifact verdict has. The other kinds a
+    # tool-only run has too are fuzzed on the full run.
     "artifact": (
         "manifest.json",
         "00-pack/target.json",
@@ -104,6 +107,8 @@ ARTIFACTS: dict[str, tuple[str, ...]] = {
         "04-instances/scn-plan/task.json",
         "04-instances/scn-plan/reference_a.json",
         "04-instances/scn-plan/reference_b.json",
+        "05-verdicts/scn-plan.json",
+        "05-calibration/scn-plan.json",
     ),
 }
 
@@ -131,19 +136,26 @@ NOT_WALKED: dict[str, frozenset[str]] = {
     "03-score/*.json": frozenset({"schema_version", "holes", "verdict"}),
     "03-coverage/latest.json": frozenset({"schema_version", "progress", "verdict"}),
     "04-instances/*/seed.json": frozenset({"schema_version"}),
-    # The verifier holds task_id to a non-empty string, and nothing ties it to
-    # the scenario id, so "x" is a task_id layer 2 accepts.
-    "04-instances/*/task.json": frozenset({"task_id"}),
     "04-instances/*/expected.json": frozenset({"schema_version", "answer_reference", "completion"}),
+    # The two counts are compared with the hop depth only behind an isinstance
+    # test, so a wrong shape of either is layer 1's finding. artifact_answers is
+    # walked, so it is not here.
     "05-verdicts/*.json": frozenset(
         {
             "schema_version",
             "notes",
             "verdict",
             "minimum_tool_calls_found",
+            "minimum_rules_found",
             "derivable_without_guessing",
             "uniquely_determined",
         }
+    ),
+    # check_calibration reads scenario_id, ok, findings, inputs and outcome_class.
+    # The rest is calibrate's record of what it scored, which layer 1 holds to
+    # the schema.
+    "05-calibration/*.json": frozenset(
+        {"schema_version", "task_id", "thresholds", "probes", "checks"}
     ),
     # check_suite reads only scenario_id from the contract.
     "06-suite/*/tests/expected.json": frozenset(
@@ -174,6 +186,7 @@ def runs(tmp_path_factory) -> dict[str, Path]:
     triage = build_toy_run(tmp_path_factory.mktemp("triage") / "runs", upto="triage-seal")
     smoke = build_state(tmp_path_factory.mktemp("smoke") / "run", "smoke")
     artifact = build_toy_artifact_run(tmp_path_factory.mktemp("artifact") / "runs")
+    assert calibrate_run(artifact) == []
     return {
         "full": full.root,
         "triage": triage.root,
@@ -197,23 +210,48 @@ def _check_refs(root: Path) -> tuple[int, str, str]:
 REHASHED: tuple[str, ...] = ("00-pack/target.json",)
 _HASH_LINE = "the copy hashes to"
 
+# For the same reason, a calibration verdict records the sha256 of each file it
+# was computed from (its `inputs`), so a written instance or pack file would be
+# named by the out-of-date line on each verdict alone, and a field that layer 2
+# never walks would no longer exit 0. So each write to a file that a verdict
+# records also records its new sha256 in that verdict, and the verdict is
+# restored with it. test_refs_calibration.py tests the out-of-date line.
+_OUT_OF_DATE = "out of date"
+
+
+def _citing_verdicts(root: Path, rel: str) -> list[Path]:
+    """-> each verdict under 05-calibration/ whose `inputs` records `rel`."""
+    return [
+        path
+        for path in sorted((root / "05-calibration").glob("*.json"))
+        if rel in json.loads(path.read_bytes()).get("inputs", {})
+    ]
+
 
 @contextlib.contextmanager
 def _fuzzing(root: Path, rel: str):
-    """-> a write(document) for `root`/`rel`. Restores the file, and the manifest
-    when `rel` is rehashed, however the block ends."""
+    """-> a write(document) for `root`/`rel`. Restores the file, the manifest when
+    `rel` is rehashed, and each verdict that records `rel`, however the block ends."""
     path = root / rel
     saved = {path: path.read_bytes()}
     if rel in REHASHED:
         saved[root / "manifest.json"] = (root / "manifest.json").read_bytes()
+    citing = _citing_verdicts(root, rel)
+    for verdict in citing:
+        saved[verdict] = verdict.read_bytes()
 
     def write(document: object) -> None:
         path.write_text(json.dumps(document), encoding="utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if rel in REHASHED:
             manifest = json.loads(saved[root / "manifest.json"])
             name = rel.split("/", 1)[1]
-            manifest["pack"]["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest["pack"]["files"][name] = digest
             (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        for verdict in citing:
+            recorded = json.loads(saved[verdict])
+            recorded["inputs"][rel] = digest
+            verdict.write_text(json.dumps(recorded), encoding="utf-8")
 
     try:
         yield write
@@ -312,6 +350,7 @@ def test_no_wrong_shape_raises_and_each_one_is_named(runs, base, rel):
     if isinstance(original, dict):
         cases += [(key, original[key], s) for key in original for s in SHAPES]
     accepted_fields = _not_walked(rel)
+    cited = bool(_citing_verdicts(root, rel))
 
     failures: list[str] = []
     with _fuzzing(root, rel) as write:
@@ -325,6 +364,8 @@ def test_no_wrong_shape_raises_and_each_one_is_named(runs, base, rel):
                 failures.append(f"{label} raised\n{out}{err.strip().splitlines()[-1:]}")
             elif rel in REHASHED and _HASH_LINE in out:
                 failures.append(f"{label}: the hash line named it, not the checks\n{out}")
+            elif cited and _OUT_OF_DATE in out:
+                failures.append(f"{label}: the out-of-date line named it, not the checks\n{out}")
             elif _empty_of_its_type(before, shape):
                 continue
             elif code == 1 and not _names(out, path):
@@ -366,8 +407,13 @@ NESTED: tuple[tuple[str, str], ...] = (
 )
 
 
+def _token(raw: str) -> int | str:
+    """-> one RFC 6901 token of a pointer: an array index, or a key with ~1 and ~0 undone."""
+    return int(raw) if raw.isdigit() else raw.replace("~1", "/").replace("~0", "~")
+
+
 def _set(document: object, pointer: str, value: object) -> None:
-    *parents, last = (int(t) if t.isdigit() else t for t in pointer.split("/")[1:])
+    *parents, last = (_token(t) for t in pointer.split("/")[1:])
     for token in parents:
         document = document[token]  # type: ignore[index]
     document[last] = value  # type: ignore[index]
@@ -394,11 +440,15 @@ def test_a_wrong_shape_below_the_top_level_is_a_finding_naming_the_artifact(runs
 # files that a checker walks. The manifest's pack record; an artifact seed's
 # collection and record, which _check_artifact_seed_conformance walks; the
 # copy's target.json, which pack.target_problems walks once the manifest is
-# rehashed (REHASHED); and the task and a reference, which the verifier's
-# va.task_problems and va.graph_problems walk.
+# rehashed (REHASHED); the task and a reference, which the verifier's
+# va.task_problems and va.graph_problems walk; a calibration verdict's
+# inputs and findings, which check_calibration walks; and a challenge verdict's
+# artifact_answers, which check_verdicts walks.
 _TARGET = "00-pack/target.json"
 _TASK = "04-instances/scn-plan/task.json"
 _REFERENCE = "04-instances/scn-plan/reference_a.json"
+_VERDICT = "05-calibration/scn-plan.json"
+_ANSWERS = "05-verdicts/scn-plan.json"
 NESTED_ARTIFACT: tuple[tuple[str, str], ...] = (
     ("manifest.json", "/pack/files"),
     ("04-instances/scn-plan/seed.json", "/collections/areas"),
@@ -434,6 +484,21 @@ NESTED_ARTIFACT: tuple[tuple[str, str], ...] = (
     (_REFERENCE, "/records/0/type"),
     (_REFERENCE, "/edges"),
     (_REFERENCE, "/problems"),
+    # A verdict's inputs and findings below the top level: one recorded sha256 of
+    # an instance file and of a pack file, and the findings list, which [5] and
+    # {"k": 5} reach.
+    (_VERDICT, "/inputs"),
+    (_VERDICT, "/inputs/04-instances~1scn-plan~1task.json"),
+    (_VERDICT, "/inputs/00-pack~1target.json"),
+    (_VERDICT, "/findings"),
+    # One answer, its id, and each of the four answers. Entry 3 is the answer for
+    # f-elsewhere, the forbidden assertion, so it has the fourth.
+    (_ANSWERS, "/artifact_answers/0"),
+    (_ANSWERS, "/artifact_answers/0/assertion_id"),
+    (_ANSWERS, "/artifact_answers/0/seed_implies"),
+    (_ANSWERS, "/artifact_answers/0/another_correct_output_fails"),
+    (_ANSWERS, "/artifact_answers/0/holds_with_other_traceability"),
+    (_ANSWERS, "/artifact_answers/3/forbidden_wrong_in_every_reading"),
 )
 
 # Shapes at a nested pointer that are legal, measured. For target.json the
@@ -483,6 +548,7 @@ def _nested_failures(
     original_bytes = path.read_bytes()
     before = resolve_pointer(json.loads(original_bytes), pointer)
     assert before is not UNSET, f"{pointer} is not in the built run's {rel}"
+    cited = bool(_citing_verdicts(root, rel))
     failures: list[str] = []
     with _fuzzing(root, rel) as write:
         for shape in (*SHAPES, [5], {"k": 5}):
@@ -497,6 +563,8 @@ def _nested_failures(
                 failures.append(f"{label} raised\n{out}")
             elif rel in REHASHED and _HASH_LINE in out:
                 failures.append(f"{label}: the hash line named it, not the checks\n{out}")
+            elif cited and _OUT_OF_DATE in out:
+                failures.append(f"{label}: the out-of-date line named it, not the checks\n{out}")
             elif shape in legal:
                 if code not in (0, 1) or not all(
                     line.split("] ", 1)[-1].startswith(str(root)) for line in out.splitlines()

@@ -1,8 +1,10 @@
-"""`rubrica calibrate`: the mechanical gate for one task directory, and its exit codes.
+"""`rubrica calibrate`: the mechanical gate, in its two modes, and its exit codes.
 
-Each test writes a task directory -- task.json, seed.json, reference_a.json and
-reference_b.json -- from the toy task in test_calibrate.py, and runs the command
-over the toy pack (tests/fixtures/toy-artifact-pack/) or an edited copy of it.
+Most tests are of the --task-dir mode. Each writes a task directory --
+task.json, seed.json, reference_a.json and reference_b.json -- from the toy
+task in test_calibrate.py, and runs the command over the toy pack
+(tests/fixtures/toy-artifact-pack/) or an edited copy of it. The tests at the
+end are of the --run mode, the stage, over the toy artifact run.
 
 The split under test is the exit-code contract's. A task that fails the gate,
 and a task file a re-dispatch could repair, is a 1 with one finding per line on
@@ -32,6 +34,12 @@ from rubrica.cli import main
 from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import TOY_PACK, copy_toy_pack, fact, task
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    build_toy_artifact_run,
+    edit_pack_copy,
+    reference_b_below_1,
+)
 from tests.unit.test_calibrate import (
     F1,
     R1,
@@ -180,6 +188,36 @@ def test_unparseable_task_json_is_1_naming_it(tmp_path, capsys):
     assert code == 1, captured
     (line,) = _lines(captured.out)
     assert line.startswith(_finding(d, "task.json", f"malformed JSON in {d / 'task.json'}: "))
+    assert not (d / "calibration.json").exists()
+
+
+# An integer literal over 4300 digits: json.loads raises a plain ValueError for it,
+# "Exceeds the limit (4300 digits) for integer string conversion", not a
+# JSONDecodeError. read_json calls that malformed JSON (artifacts.NOT_JSON_ERRORS).
+TOO_MANY_DIGITS = '{"x": ' + "1" * 5000 + "}"
+DIGITS_SAID = "a number has too many digits to decode"
+
+
+def _too_many_digits(name):
+    """-> a case whose task file `name` holds an integer too long for json.loads."""
+
+    def build(tmp_path):
+        d = _task_dir(tmp_path)
+        (d / name).write_text(TOO_MANY_DIGITS, encoding="utf-8")
+        return TOY_PACK, d
+
+    return build
+
+
+@pytest.mark.parametrize("name", TASK_FILES)
+def test_an_integer_too_long_to_decode_is_1_naming_the_file(tmp_path, capsys, name):
+    """Measured before: an [internal] line naming the task directory, "raised ValueError"."""
+    pack, d = _too_many_digits(name)(tmp_path)
+    code = _run(pack, d)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    path = d / name
+    assert _lines(captured.out) == [_finding(d, name, f"malformed JSON in {path}: {DIGITS_SAID}")]
     assert not (d / "calibration.json").exists()
 
 
@@ -890,6 +928,7 @@ _EXIT_1_CASES = {
     "a missing reference": _missing_reference,
     "an unparseable task.json": _unparseable_task,
     **{f"{name} too deep to parse": _too_deep_to_parse(name) for name in TASK_FILES},
+    **{f"{name} with too many digits": _too_many_digits(name) for name in TASK_FILES},
     **{
         f"{name} too deep to check": _too_deep_to_check(name)
         for name in ("task.json", "reference_a.json", "reference_b.json")
@@ -2092,3 +2131,267 @@ def test_an_out_under_a_regular_file_runs_the_gate_then_is_2(tmp_path, capsys, m
     assert parent.read_text(encoding="utf-8") == "keep\n"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["a-file", "task"]
     assert not (d / "calibration.json").exists()
+
+
+# --- --run: the stage mode ------------------------------------------------------
+# `rubrica calibrate --run RUN` runs calibrate_stage.calibrate_run over the toy
+# artifact run (tests/toy_artifact.py), built up to challenge.
+
+
+def _artifact_run(tmp_path, name="runs"):
+    return build_toy_artifact_run(tmp_path / name, upto="challenge")
+
+
+def _run_mode(run, *extra):
+    return main(["calibrate", "--run", str(run.root), *extra])
+
+
+def test_run_mode_exit_codes(tmp_path, capsys):
+    """0 with an empty stdout on the clean run; 1 with one line per finding on the failing one."""
+    clean = _artifact_run(tmp_path, "clean")
+    code = _run_mode(clean)
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert captured.out == ""
+    for sid in ARTIFACT_SIDS:
+        assert validate_artifact(clean.calibration(sid), "calibration") == []
+
+    failing = _artifact_run(tmp_path, "failing")
+    reference_b_below_1(failing)
+    code = _run_mode(failing)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    recorded = read_json(failing.calibration("scn-plan"))["findings"]
+    assert recorded
+    assert _lines(captured.out) == [
+        f"[calibrate] {failing.reference_b('scn-plan')}: {f['message']}" for f in recorded
+    ]
+
+
+def test_run_mode_an_integer_too_long_to_decode_is_1_naming_the_file(tmp_path, capsys):
+    """One finding on that instance's task.json, and the other instance still gets its verdict.
+
+    Measured before: exit 1 with one [internal] line naming the run root,
+    "calibrate raised ValueError: Exceeds the limit (4300 digits)", and no verdict.
+    """
+    run = _artifact_run(tmp_path)
+    path = run.artifact_task("scn-plan")
+    path.write_text(TOO_MANY_DIGITS, encoding="utf-8")
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    assert _lines(captured.out) == [f"[calibrate] {path}: malformed JSON in {path}: {DIGITS_SAID}"]
+    assert not run.calibration("scn-plan").exists()
+    assert read_json(run.calibration("scn-quiet"))["ok"] is True
+
+
+def test_run_mode_prints_a_message_with_a_newline_on_one_line(tmp_path, capsys):
+    """The run's pack copy raises with a newline in its message; the verdict keeps the text."""
+    run = _artifact_run(tmp_path)
+    raises = _render_raises('"area" not in record["fields"]', "has no area\\n  and no tags")
+    edit_pack_copy(run, "render_output.py", *raises)
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    lines = _lines(captured.out)
+    assert lines
+    said = "the pack's render raised ValueError: i1 has no area and no tags"
+    assert f"[calibrate] {run.artifact_task('scn-plan')}: mute: {said}" in lines
+    for line in lines:
+        assert line.startswith("[calibrate] "), line
+    mute = next(p for p in read_json(run.calibration("scn-plan"))["probes"] if p["name"] == "mute")
+    assert mute["reason"] == "the pack's render raised ValueError: i1 has no area\n  and no tags"
+
+
+@pytest.mark.parametrize(
+    "flag", ["--pack", "--task-dir", "--outcome-class", "--out"], ids=lambda f: f[2:]
+)
+def test_run_cannot_be_combined_with_task_dir_options(tmp_path, capsys, flag):
+    run = _artifact_run(tmp_path)
+    out = tmp_path / "verdict.json"
+    value = {
+        "--pack": str(run.pack_dir),
+        "--task-dir": str(run.instance_dir("scn-plan")),
+        "--outcome-class": "success",
+        "--out": str(out),
+    }[flag]
+    code = _run_mode(run, flag, value)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"--run cannot be combined with {flag}" in captured.err
+    assert not run.calibration_dir.exists()
+    assert not out.exists()
+    assert not (run.instance_dir("scn-plan") / "calibration.json").exists()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["calibrate"],
+        ["calibrate", "--pack", str(TOY_PACK)],
+        ["calibrate", "--outcome-class", "exempt"],
+        ["calibrate", "--out", "verdict.json"],
+    ],
+    ids=["nothing", "pack-only", "outcome-class-only", "out-only"],
+)
+def test_neither_run_nor_task_dir_is_2(tmp_path, capsys, monkeypatch, argv):
+    monkeypatch.chdir(tmp_path)
+    code = main(argv)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "--run" in captured.err
+    assert "--task-dir" in captured.err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_task_dir_without_pack_is_2(tmp_path, capsys):
+    """--pack stopped being required by argparse, so _calibrate requires it for --task-dir."""
+    d = _task_dir(tmp_path)
+    code = main(["calibrate", "--task-dir", str(d)])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "--pack" in captured.err
+    assert not (d / "calibration.json").exists()
+
+
+def test_run_mode_on_an_unusable_pack_is_2(tmp_path, capsys):
+    run = _artifact_run(tmp_path)
+    target = read_json(run.pack_target)
+    target["note"] = "edited after intake"
+    write_json(run.pack_target, target)
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "the run's target pack is not usable, so calibrate" in captured.err
+    assert not run.calibration_dir.exists()
+
+
+def test_run_mode_on_a_run_with_no_world_model_is_2(tmp_path, capsys):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="intake")
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"missing artifact: {run.world_model}" in captured.err
+
+
+def test_run_mode_on_a_folder_that_is_not_a_run_is_2(tmp_path, capsys):
+    code = main(["calibrate", "--run", str(tmp_path)])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "is not a run directory" in captured.err
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_run_mode_on_an_unreadable_world_model_or_scenario_list_is_2(tmp_path, capsys, which):
+    run = _artifact_run(tmp_path)
+    path = getattr(run, which)
+    path.chmod(0)
+    try:
+        code = _run_mode(run)
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert str(path) in captured.err
+    assert not run.calibration_dir.exists()
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_run_mode_on_an_unreadable_instance_file_is_2_and_writes_nothing(tmp_path, capsys):
+    """scn-quiet comes second, so scn-plan's verdict is computed and still not written."""
+    run = _artifact_run(tmp_path)
+    path = run.artifact_task("scn-quiet")
+    path.chmod(0)
+    try:
+        code = _run_mode(run)
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "Permission denied" in captured.err
+    assert not run.calibration_dir.exists()
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_run_mode_on_an_unreadable_instance_dir_is_2(tmp_path, capsys):
+    run = _artifact_run(tmp_path)
+    folder = run.instance_dir("scn-plan")
+    folder.chmod(0)
+    try:
+        code = _run_mode(run)
+    finally:
+        folder.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert "Permission denied" in captured.err
+    assert not run.calibration_dir.exists()
+
+
+def test_run_mode_on_an_instance_file_that_is_a_fifo_is_2(tmp_path, capsys):
+    run = _artifact_run(tmp_path)
+    path = run.reference_a("scn-quiet")
+    with _as_fifo(path) as blocked:
+        code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert blocked == [], "the reader blocked on the FIFO"
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert f"{path} is not a regular file" in captured.err
+    assert not run.calibration_dir.exists()
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_run_mode_with_a_read_only_calibration_dir_is_2(tmp_path, capsys):
+    """A verdict that cannot be written is no stage's defect: no re-dispatch fixes a mode."""
+    run = _artifact_run(tmp_path)
+    assert _run_mode(run) == 0
+    before = {sid: run.calibration(sid).read_bytes() for sid in ARTIFACT_SIDS}
+    reference_b_below_1(run)
+    capsys.readouterr()
+    run.calibration_dir.chmod(0o555)
+    try:
+        code = _run_mode(run)
+    finally:
+        run.calibration_dir.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert {sid: run.calibration(sid).read_bytes() for sid in ARTIFACT_SIDS} == before
+
+
+@pytest.mark.parametrize("how", ["missing", "unresolvable-ref"])
+def test_run_mode_with_an_unusable_seed_schema_is_2(tmp_path, capsys, monkeypatch, how):
+    """The reader is --task-dir mode's, so a broken schema set is a 2 here too."""
+    run = _artifact_run(tmp_path)
+    root = tmp_path / f"schemas-{how}"
+    shutil.copytree(schema_dir(), root)
+    path = root / ARTIFACT_SCHEMAS["seed"]
+    if how == "missing":
+        path.unlink()
+    else:
+        text = path.read_text("utf-8")
+        assert '"schema_version": { "const": "0.1" }' in text
+        path.write_text(
+            text.replace(
+                '"schema_version": { "const": "0.1" }',
+                '"schema_version": { "$ref": "absent-0.1.json#/x" }',
+            ),
+            "utf-8",
+        )
+    monkeypatch.setenv("RUBRICA_SCHEMA_DIR", str(root))
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    _usage_error(captured)
+    assert str(root) in captured.err
+    assert not run.calibration_dir.exists()

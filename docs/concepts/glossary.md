@@ -17,7 +17,8 @@ agent cannot call, as the claims name it. It is recorded, and it is never
 drivable. A scenario has the kind that every capability it names shares, and a
 scenario that names two kinds is a `check-refs` finding. The kind decides what
 the scenario's **instance** holds, and what its hop depth counts: tool calls,
-or rules for an artifact scenario. No skill writes an artifact or a system
+or rules for an artifact scenario. `rb-reconcile-capabilities` writes an
+artifact binding when the run has a target pack. No skill writes a system
 binding yet.
 
 ## candidate
@@ -304,15 +305,14 @@ finding, since each of those is about what the target writes.
 One instantiated scenario: the directory `04-instances/<scenario_id>/`
 (`src/rubrica/paths.py`'s `instance_dir`, and one method for each file in it).
 What it holds depends on the scenario's **binding kind**. A tool scenario's
-instance holds `seed.json` and `expected.json`, written by a single
-`rb-instantiate` fan-out member. An artifact scenario's instance holds
-`seed.json`, `task.json`, `reference_a.json` and `reference_b.json` instead,
-and no `expected.json`. These are the names `calibrate` reads, so an artifact
-instance is a task directory for `calibrate`. `rationale.md` may be in either.
-`check-refs` reports each file that belongs to the other kind, and each of the
-three artifact files that an artifact instance lacks. `rb-instantiate` writes
-tool instances only, so no stage writes an artifact instance yet. A scenario
-becomes an instance only if
+instance holds `seed.json` and `expected.json`. An artifact scenario's
+instance holds `seed.json`, `task.json`, `reference_a.json` and
+`reference_b.json` instead, and no `expected.json`. Either kind is written by a
+single `rb-instantiate` fan-out member. These are the names `calibrate` reads,
+so an artifact instance is a task directory for `calibrate`. `rationale.md` may
+be in either. `check-refs` reports each file that belongs to the other kind,
+and each of the three artifact files that an artifact instance lacks. A
+scenario becomes an instance only if
 `rb-score` left it `active`, and from there the run's later stages address
 instances rather than scenarios: `rb-challenge` writes one verdict per instance,
 and `emit` compiles one Harbor package per tool instance whose verdict accepted
@@ -348,7 +348,8 @@ when the gate has no finding: both reference plans score 1.0, and every probe
 it runs is built and stays within its limit. The verdict is the `calibration`
 artifact. The gate is code, not a prompt, and it calls no model. It is not a
 third check layer: it checks one task, not how a run's artifacts refer to each
-other. It is not yet a pipeline stage.
+other. The `calibrate` stage runs it on every active artifact instance of a
+run, after `challenge`, and writes each verdict to `05-calibration/`.
 
 ## objective
 
@@ -441,7 +442,7 @@ score 1.0 after a round trip through the **target pack**: rendered to files,
 then parsed back. Both must pass. So when the two differ, a task whose
 assertions accept only one of the two shapes fails the gate. The probes
 `mute`, `fabricate` and each `wrong_<id>` start from `reference_a`.
-No stage writes a reference plan yet.
+`rb-instantiate` writes both reference plans, for each artifact scenario.
 
 ## round
 
@@ -520,7 +521,7 @@ what is already there.
 ## seed
 
 The concrete world one scenario's test runs against, including its
-distractors. A tool scenario's seed is written by `rb-instantiate`. The seed
+distractors. A seed is written by `rb-instantiate`. The seed
 schema constrains only the envelope — `schema_version` and a `collections`
 object of arrays — because a seed's real shape comes from the world model's
 entities, which `refs.py` checks it against
@@ -674,7 +675,11 @@ adversary needed: `minimum_tool_calls_found` for a tool scenario, or
 (`src/rubrica/schema/verdict-0.1.json`); a `false` `uniquely_determined`
 requires at least one `alternative_answers` entry with its own
 `world_consistent_reason`, so a verdict that says the scenario is ambiguous
-must also show the ambiguity it found rather than merely asserting it.
+must also show the ambiguity it found rather than merely asserting it. The
+verdict of an artifact scenario also records `artifact_answers`: the
+adversary's answers to four questions for each assertion of its task, and an
+`accept` needs every answer to be the good one (see `verdict` in
+`docs/reference/artifacts.md`).
 
 ## world model
 

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ from tests.builders import (
     minimal_outcomes_part,
     minimal_record_graph,
     minimal_report,
+    minimal_rules_verdict,
     minimal_scenarios,
     minimal_scenarios_part,
     minimal_score_part,
@@ -1136,7 +1138,78 @@ def test_a_scenarios_part_holds_its_scenarios_to_the_shared_definition(tmp_path)
 
 @pytest.mark.parametrize(
     "reason,expected_findings",
-    [("out_of_scope", False), ("because_i_said_so", True)],
+    [("failed_calibration", False), ("failed_calibratoin", True)],
+)
+def test_failed_calibration_is_a_rejected_reason(tmp_path, reason, expected_findings):
+    """A scenario whose instance still fails calibration after its one repair is
+    rejected with this reason. The misspelling fails, because the enum is closed."""
+    payload = minimal_scenarios()
+    payload["scenarios"][0].update(status="rejected", rejected_reason=reason)
+    path = tmp_path / "scenarios.json"
+    write_json(path, payload)
+    assert bool(validate_artifact(path, "scenarios")) is expected_findings
+
+
+# One entry of a verdict's artifact_answers: challenge's good answers to the three
+# questions every assertion of an artifact task gets.
+_ANSWER = {
+    "assertion_id": "r-north",
+    "seed_implies": True,
+    "another_correct_output_fails": False,
+    "holds_with_other_traceability": True,
+}
+
+
+def _verdict_findings(tmp_path, answers):
+    path = tmp_path / "verdict.json"
+    write_json(path, minimal_rules_verdict(artifact_answers=answers))
+    return validate_artifact(path, "verdict")
+
+
+def test_the_schema_accepts_artifact_answers_with_and_without_the_fourth_key(tmp_path):
+    """The fourth key is for a forbidden assertion only. Which assertions are
+    forbidden is in task.json, so check-refs holds the key to them, not the schema."""
+    forbidden = {**_ANSWER, "assertion_id": "f-elsewhere", "forbidden_wrong_in_every_reading": True}
+    assert _verdict_findings(tmp_path, [_ANSWER, forbidden]) == []
+    assert _verdict_findings(tmp_path, []) == []
+
+
+def test_the_schema_refuses_an_extra_answer_key(tmp_path):
+    """Each answer is closed: a key the four questions do not name is an answer to
+    no question, and a reader that does not know it would skip it."""
+    findings = _verdict_findings(tmp_path, [{**_ANSWER, "seed_implies_maybe": True}])
+    assert [f.pointer for f in findings] == ["/artifact_answers/0"]
+    assert "seed_implies_maybe" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    ("change", "pointer"),
+    [
+        ({"seed_implies": None}, "/artifact_answers/0"),
+        ({"assertion_id": None}, "/artifact_answers/0"),
+        (
+            {"another_correct_output_fails": "no"},
+            "/artifact_answers/0/another_correct_output_fails",
+        ),
+        (
+            {"forbidden_wrong_in_every_reading": 1},
+            "/artifact_answers/0/forbidden_wrong_in_every_reading",
+        ),
+        ({"assertion_id": ""}, "/artifact_answers/0/assertion_id"),
+    ],
+    ids=["question-missing", "id-missing", "answer-a-string", "answer-a-number", "id-empty"],
+)
+def test_the_schema_holds_each_answer_to_a_boolean_and_an_id(tmp_path, change, pointer):
+    """A value of None removes the key. Each answer needs its id and the three
+    answers, each a boolean."""
+    answer = {**_ANSWER, **change}
+    answer = {key: value for key, value in answer.items() if value is not None}
+    assert [f.pointer for f in _verdict_findings(tmp_path, [answer])] == [pointer]
+
+
+@pytest.mark.parametrize(
+    "reason,expected_findings",
+    [("out_of_scope", False), ("failed_calibration", False), ("because_i_said_so", True)],
 )
 def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, expected_findings):
     """score-part's rejected_reason $refs the sealed scenario's own enum.
@@ -1146,11 +1219,12 @@ def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, exp
     out of iter_errors rather than returning findings), and the invalid case shows
     it constrains. Before this predicate existed nothing reached the enum at all
     -- every other score-part case here rules `active`, and minimal_score_part
-    carries no rejected_reason -- so the five values could have been a copy that
-    had silently fallen behind scenarios-0.1.json.
+    carries no rejected_reason -- so the values could have been a copy that
+    had silently fallen behind scenarios-0.1.json. `failed_calibration` is the
+    newest value, so it shows the part follows an edit to the scenario's enum.
 
     The drift this closes is concrete: score-seal writes a ruling's
-    rejected_reason straight onto the scenario it names, so a sixth value on one
+    rejected_reason straight onto the scenario it names, so a new value on one
     side alone would either make the ruling unrecordable in a part or make the
     assembled 02-scenarios.json schema-invalid -- a finding against an artifact
     code wrote, and no repair prompt fixes one of those.
@@ -1344,3 +1418,287 @@ def test_an_interface_document_validates_and_a_missing_request_body_does_not(tmp
     assert validate_artifact(path, "interface"), (
         "an operationId the harness would rewrite must be rejected by layer 1 too"
     )
+
+
+# --- the calibrate stage ------------------------------------------------------------
+# validate --stage calibrate asks for one verdict for each active artifact scenario
+# with an instance directory: the verdicts `rubrica calibrate --run` writes. A tool
+# run has no such scenario, so it owes no verdict, and the gate is clean there.
+
+_running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
+_ROOT_SKIP = "root reads a chmod-000 file, so it is not unreadable"
+
+
+def _calibrated_run(tmp_path):
+    from tests.toy_artifact import build_toy_artifact_run
+
+    return build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+
+
+def test_the_calibrate_stage_gates_the_calibration_verdicts():
+    assert STAGE_ARTIFACTS["calibrate"] == ("calibration",)
+
+
+def test_validate_calibrate_is_clean_on_the_toy_artifact_run(tmp_path):
+    assert validate_stage(_calibrated_run(tmp_path), "calibrate") == []
+
+
+def test_validate_calibrate_needs_a_verdict_per_instance(tmp_path):
+    """One verdict deleted is one finding, on the path where that verdict belongs."""
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _calibrated_run(tmp_path)
+    gone = run.calibration(ARTIFACT_SIDS[1])
+    gone.unlink()
+    findings = validate_stage(run, "calibrate")
+    assert [f.artifact for f in findings] == [gone]
+    assert "missing artifact" in findings[0].message
+
+
+def test_validate_calibrate_before_calibrate_ran_names_each_verdict(tmp_path):
+    """On an artifact run where calibrate never ran, each instance's verdict is missing."""
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    findings = validate_stage(run, "calibrate")
+    assert sorted(f.artifact for f in findings) == sorted(
+        run.calibration(sid) for sid in ARTIFACT_SIDS
+    )
+
+
+def test_validate_calibrate_holds_each_verdict_to_its_schema(tmp_path):
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _calibrated_run(tmp_path)
+    path = run.calibration(ARTIFACT_SIDS[0])
+    verdict = json.loads(path.read_text(encoding="utf-8"))
+    verdict["ok"] = "yes"
+    write_json(path, verdict)
+    findings = validate_stage(run, "calibrate")
+    assert [(f.artifact, f.pointer) for f in findings] == [(path, "/ok")]
+
+
+def test_a_rejected_artifact_scenario_owes_no_verdict(tmp_path):
+    """calibrate writes a verdict only for an active scenario, so a rejected one owes none."""
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
+    doc = json.loads(run.scenarios.read_text(encoding="utf-8"))
+    for scenario in doc["scenarios"]:
+        if scenario["id"] == ARTIFACT_SIDS[1]:
+            scenario.update(status="rejected", rejected_reason="ambiguous")
+    write_json(run.scenarios, doc)
+    findings = validate_stage(run, "calibrate")
+    assert [f.artifact for f in findings] == [run.calibration(ARTIFACT_SIDS[0])]
+
+
+def test_validate_calibrate_is_clean_on_a_tool_run(tmp_path, capsys):
+    """tests/toy.py's run has no artifact scenario, so calibrate owes it no verdict.
+
+    Unlike `synthesise-interfaces` on a run with no service (see
+    test_the_interface_gate_over_a_run_with_no_services_names_the_run_root), this
+    gate does not say "produced no calibration artifact" here: the world model and
+    the scenario list say that no verdict is owed, so an empty list is the right
+    answer. A run with no pack gets the same exit code and the same bytes as before
+    calibrate became a stage.
+    """
+    from rubrica.cli import main
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs")
+    assert validate_stage(run, "calibrate") == []
+    assert main(["validate", "--run", str(run.root), "--stage", "calibrate"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_validate_calibrate_with_no_scenario_list_names_the_run_root(tmp_path):
+    """With no scenario list, which verdicts are owed is not known: a finding, as on a bare run."""
+    run = _calibrated_run(tmp_path)
+    run.scenarios.unlink()
+    findings = validate_stage(run, "calibrate")
+    assert [f.artifact for f in findings] == [run.root]
+    assert "produced no calibration artifact" in findings[0].message
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_validate_calibrate_on_an_unreadable_input_is_2(tmp_path, capsys, which):
+    """The world model and the scenario list decide which verdicts are owed."""
+    from rubrica.cli import main
+
+    run = _calibrated_run(tmp_path)
+    path = getattr(run, which)
+    path.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert str(path) in captured.err
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_validate_calibrate_on_an_unreadable_verdict_is_2(tmp_path, capsys):
+    from rubrica.cli import main
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _calibrated_run(tmp_path)
+    path = run.calibration(ARTIFACT_SIDS[0])
+    path.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+
+
+def test_validate_calibrate_reads_a_read_only_run(tmp_path, capsys):
+    from rubrica.cli import main
+
+    run = _calibrated_run(tmp_path)
+    paths = [run.world_model, run.scenarios, *run.calibration_dir.iterdir()]
+    for path in paths:
+        path.chmod(0o444)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    finally:
+        for path in paths:
+            path.chmod(0o644)
+    assert code == 0, capsys.readouterr().out
+
+
+def test_validate_calibrate_with_a_bad_schema_dir_is_2(tmp_path, capsys, monkeypatch):
+    from rubrica.cli import main
+
+    run = _calibrated_run(tmp_path)
+    monkeypatch.setenv("RUBRICA_SCHEMA_DIR", str(tmp_path / "no-schemas"))
+    code = main(["validate", "--run", str(run.root), "--stage", "calibrate"])
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+
+
+# --- the instantiate stage on a run with artifact scenarios -------------------------
+# An artifact instance holds task.json and two references, never an expected.json.
+# So a run whose every instance directory belongs to an artifact scenario owes no
+# expected.json, and finding none there is clean. Which scenarios are artifact ones
+# is read from the world model and the scenario list, never from an instance's files.
+
+_NO_EXPECTED = "stage 'instantiate' produced no expected artifact"
+
+
+def test_validate_instantiate_is_clean_on_an_artifact_run(tmp_path, capsys):
+    from rubrica.cli import main
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    assert validate_stage(run, "instantiate") == []
+    assert main(["validate", "--run", str(run.root), "--stage", "instantiate"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def _with_a_tool_scenario(run: RunPaths, sid: str) -> None:
+    """Add `sid`, a scenario on a tool-bound capability, with an instance that has
+    a seed and no expected.json."""
+    world = json.loads(run.world_model.read_text(encoding="utf-8"))
+    tool = {**world["capabilities"][0], "id": "cap-tool", "binding": {"kind": "tool"}}
+    world["capabilities"].append(tool)
+    write_json(run.world_model, world)
+    doc = json.loads(run.scenarios.read_text(encoding="utf-8"))
+    first = doc["scenarios"][0]
+    ref = {**first["capability_refs"][0], "capability_id": "cap-tool"}
+    doc["scenarios"].append({**first, "id": sid, "capability_refs": [ref]})
+    write_json(run.scenarios, doc)
+    write_json(run.seed(sid), minimal_seed())
+
+
+@pytest.mark.parametrize("stray_task", [False, True], ids=["no-task", "stray-task"])
+def test_a_tool_instance_beside_artifact_ones_still_owes_its_expected_json(tmp_path, stray_task):
+    """A mixed run. Without a task.json, the tool instance's expected.json is listed
+    and reported missing by its own path. With a stray task.json no expected.json is
+    listed, and the stage still owes one: the scenario is a tool scenario, whatever
+    files its instance holds."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    _with_a_tool_scenario(run, "scn-tool")
+    if stray_task:
+        write_json(run.artifact_task("scn-tool"), minimal_artifact_task())
+    findings = validate_stage(run, "instantiate")
+    if stray_task:
+        assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]
+    else:
+        assert [f.artifact for f in findings] == [run.expected("scn-tool")]
+        assert "missing artifact" in findings[0].message
+
+
+def test_a_tool_run_whose_instances_hold_task_files_still_owes_expected_json(tmp_path):
+    """On the tool toy run, a task.json in place of each expected.json leaves no
+    expected.json listed, and the stage still owes them."""
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs")
+    for sid in run.scenario_ids_with_instances():
+        run.expected(sid).unlink()
+        write_json(run.artifact_task(sid), minimal_artifact_task())
+    findings = validate_stage(run, "instantiate")
+    assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]
+
+
+@pytest.mark.parametrize("upto", [None, "score-seal"], ids=["bare", "artifact-no-instance"])
+def test_validate_instantiate_with_no_instance_still_names_both_kinds(tmp_path, upto):
+    """With no instance directory the stage produced nothing, on a bare run and on
+    an artifact run before instantiate: both kinds are findings, as before."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = RunPaths(tmp_path) if upto is None else build_toy_artifact_run(tmp_path, upto=upto)
+    assert [(f.artifact, f.message) for f in validate_stage(run, "instantiate")] == [
+        (run.root, "stage 'instantiate' produced no seed artifact"),
+        (run.root, _NO_EXPECTED),
+    ]
+
+
+@pytest.mark.parametrize("how", ["absent", "not-json"])
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_validate_instantiate_owes_as_before_when_the_scenarios_are_not_known(tmp_path, which, how):
+    """Without both documents, which scenarios are artifact ones is not known. The
+    stage owes as before, so the finding stays, and nothing raises: each
+    document's own gate reports its defect."""
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    path = getattr(run, which)
+    if how == "absent":
+        path.unlink()
+    else:
+        path.write_text("{", encoding="utf-8")
+    findings = validate_stage(run, "instantiate")
+    assert [(f.artifact, f.message) for f in findings] == [(run.root, _NO_EXPECTED)]
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+@pytest.mark.parametrize("which", ["world_model", "scenarios"])
+def test_validate_instantiate_on_an_unreadable_input_is_2(tmp_path, capsys, which):
+    """An all-artifact run owes no expected.json, and the world model and the
+    scenario list say so. When one of them exists and cannot be read, the run is
+    unreadable input, exit 2, as `validate --stage calibrate` says of the same
+    run. Measured before: exit 1, with "stage 'instantiate' produced no expected
+    artifact", which blamed the stage."""
+    from rubrica.cli import main
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="instantiate")
+    path = getattr(run, which)
+    path.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "instantiate"])
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert str(path) in captured.err

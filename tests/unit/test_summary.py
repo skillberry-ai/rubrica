@@ -144,6 +144,24 @@ def test_stage_spine_marks_every_stage_from_intake_through_challenge_produced(tm
     assert _produced(run) == _INTAKE_THROUGH_CHALLENGE
 
 
+def test_run_summary_shows_calibrate_evidence(tmp_path):
+    """calibrate is done when 05-calibration/ holds the verdicts it writes.
+
+    The toy artifact run at "calibrate" has a verdict for each active artifact
+    instance, and the same run one checkpoint earlier has none. On the tool run
+    above, calibrate writes nothing, so its stage stays absent there, as
+    synthesise-interfaces does on a run with no service.
+    """
+    from tests.toy_artifact import build_toy_artifact_run
+
+    before = build_toy_artifact_run(tmp_path / "before", upto="challenge")
+    assert "challenge" in _produced(before)
+    assert "calibrate" not in _produced(before)
+    after = build_toy_artifact_run(tmp_path / "after", upto="calibrate")
+    assert "calibrate" in _produced(after)
+    assert '<li class="yes">calibrate</li>' in summary.run_summary(after)
+
+
 @pytest.mark.parametrize("mode", [0o000, 0o444])
 def test_stage_spine_does_not_raise_on_an_unreadable_run_root(tmp_path, mode):
     """`_exists`'s `except OSError` is load-bearing on this interpreter, not defensive.

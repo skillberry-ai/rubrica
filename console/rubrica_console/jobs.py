@@ -37,6 +37,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Container
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -99,12 +100,25 @@ _ACTIVE = (QUEUED, RUNNING)
 # finding line starts with the artifact's full path, run folder included, so a lab
 # folder called `notes-app` once sent the findings on both 01-claims/notes.json and
 # 01-claims/trace.json to `notes`, and `trace` was never repaired.
+# 05-calibration/ is not one of them, on purpose. The calibrate code stage writes it,
+# never a member, so a finding on a verdict there (malformed, or a stray one) names no
+# member. Running calibrate again rewrites an active artifact instance's verdict. It
+# never removes a verdict, and it never writes a stray one or a rejected scenario's,
+# so a human removes or restores that file. An active artifact scenario with no
+# instance folder gets its verdict again once instantiate writes the folder. A failing
+# verdict's own findings name the instance file calibrate blamed, under
+# 04-instances/<id>/, so they route as usual. One exception, in the instantiate step's
+# repair once its recipe calibrates: a verdict still out of date or missing after
+# calibrate is one calibrate could not write, because it could not read that instance,
+# so its line goes to that instance's member (_unread_instances).
 _SLICE_DIR = re.compile(
     r"(?P<dir>00-dispositions|01-claims|01-contradictions|02-scenarios/round-\d+"
     r"|04-instances|05-verdicts)(?:/(?P<slice>[^/#:\s]+))?(?=[/#]|: )"
 )
 # findings.Finding.__str__: `[waived] ` (optional), then `[<layer>] `, then the path.
 _FINDING_HEAD = re.compile(r"^(?:\[waived\] )?\[[^\]\s]*\] ")
+# A calibration verdict's path, relative to the run root: 05-calibration/<id>.json.
+_VERDICT_PATH = re.compile(r"05-calibration/(?P<id>[^/#:\s]+)\.json(?=#|: )")
 # How many finding lines that name no member a stopped repair quotes in its message;
 # the rest are counted, and all of them are in repair/<job id>/unrouted.txt.
 _UNROUTED_SHOWN = 3
@@ -157,6 +171,48 @@ def _finding_owners(line: str, root: Path, members: list[str]) -> list[str]:
     return [m for m in members if _named_in(message, m)]
 
 
+def _calibration_verdict_id(line: str, root: Path) -> str | None:
+    """The scenario id of the calibration verdict a finding line is on, or None.
+
+    Read from the line's path, as _finding_owners reads a slice: a line on
+    `<root>/05-calibration/<id>.json` gives `<id>`, any other line None.
+    """
+    head = _FINDING_HEAD.match(line)
+    if head is None:
+        return None
+    prefix = f"{root}/"
+    rest = line[head.end() :]
+    if not rest.startswith(prefix):
+        return None
+    found = _VERDICT_PATH.match(rest, len(prefix))
+    return found["id"] if found else None
+
+
+class _VerdictLines:
+    """A `leave` for _gate: every finding line on the calibration verdict of one of `ids`."""
+
+    def __init__(self, root: Path, ids: frozenset[str]) -> None:
+        self._root, self._ids = root, ids
+
+    def __contains__(self, line: object) -> bool:
+        return isinstance(line, str) and _calibration_verdict_id(line, self._root) in self._ids
+
+
+def _unread_instances(run: RunPaths, step: pipeline.Step) -> frozenset[str]:
+    """B9a: the instantiate members calibrate could not read, so their verdict lines are theirs.
+
+    Only for the instantiate step, once its recipe has the calibrate op, which
+    runs calibrate before check-refs: a verdict out of date or missing after that
+    is one calibrate could not write (pipeline.unwritten_calibrations). The line
+    goes to that instance's re-dispatch, with the lines on its files. Any other
+    step gets none. A stray verdict, for an unknown or a tool scenario's id, is
+    never one, so its line still names no member and the repair does not start.
+    """
+    if step.stage != "instantiate" or not any(op["op"] == "calibrate" for op in step.recipe):
+        return frozenset()
+    return pipeline.unwritten_calibrations(run) & {*step.members_done, *step.members_todo}
+
+
 def _skill_from_log(log: Path) -> str | None:
     """The last `skill` summary line in a dispatch log, or None if it has none."""
     try:
@@ -204,26 +260,32 @@ _UNKNOWN_MODEL = (
 )
 
 
+# The recipe ops of the two follow-up steps: B9's acts on the challenge verdicts
+# (`reseed`, `reject`), B9a's on the calibration verdicts (`recalibrate`, `reject`).
+_FOLLOWUP_OPS = ("followup", "calibrate-followup")
+
+
 def _dispatches_nothing(step: pipeline.Step) -> bool:
     """True when every model op of `step` is a fan-out with no member left to send."""
     fanouts = [op for op in step.recipe if op["op"] == "fanout"]
-    others = any(op["op"] in ("dispatch", "followup") for op in step.recipe)
+    others = any(op["op"] in ("dispatch", *_FOLLOWUP_OPS) for op in step.recipe)
     return bool(fanouts) and not others and all(not op["ids"] for op in fanouts)
 
 
 def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
-    """The scenario ids a followup step's recipe lists under `key` (reseed or reject)."""
-    return [sid for op in step.recipe if op["op"] == "followup" for sid in op.get(key) or []]
+    """The scenario ids a follow-up step's recipe lists under `key`
+    (reseed, recalibrate or reject)."""
+    return [sid for op in step.recipe if op["op"] in _FOLLOWUP_OPS for sid in op.get(key) or []]
 
 
 def _sends_members(step: pipeline.Step) -> bool:
     """True when `step` will dispatch members: a fan-out with members left, a
-    round's score (T-234), or a followup's re-seed or reject. The one test every
-    model-mix check uses, so the plain-Run check and the chained-step check cannot
-    drift apart."""
+    round's score (T-234), or a follow-up's re-seed, calibration repair or reject.
+    The one test every model-mix check uses, so the plain-Run check and the
+    chained-step check cannot drift apart."""
     if any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _sends_score(step):
         return True
-    return bool(_followup_ids(step, "reseed") or _followup_ids(step, "reject"))
+    return any(_followup_ids(step, key) for key in ("reseed", "recalibrate", "reject"))
 
 
 def _sends_score(step: pipeline.Step) -> bool:
@@ -1083,7 +1145,9 @@ class Console:
         steps, and a later Run of either records one model for all of them (T-232).
         A reject re-dispatches `score`, whose earlier rounds' parts, and the round's
         own part it revises, ran with what `score` was saved with. So the followup is
-        held to the same rule, once per stage it re-dispatches.
+        held to the same rule, once per stage it re-dispatches. The calibration
+        follow-up re-dispatches the same three stages, its `recalibrate` as a
+        re-seed does, so it is held to the rule the same way.
         """
         if any(op["op"] == "fanout" for op in step.recipe) or _sends_score(step):
             title = f"{step.title} (round {step.round})" if step.round else step.title
@@ -1101,7 +1165,7 @@ class Console:
             conflict = self._score_conflict(name, step.title, opts)
             if conflict:
                 return conflict
-        reseed = set(_followup_ids(step, "reseed"))
+        reseed = set(_followup_ids(step, "reseed")) | set(_followup_ids(step, "recalibrate"))
         if not reseed:
             return None
         all_steps = self.steps(name)
@@ -1518,7 +1582,9 @@ class Console:
             ids = op["ids"]
             per_member: dict[str, Path] = {}
             if findings_from:
-                ids, per_member = self._split_findings(job, Path(findings_from), step, run.root)
+                ids, per_member = self._split_findings(
+                    job, Path(findings_from), step, run.root, unread=_unread_instances(run, step)
+                )
             self._dispatch_members(job, run, op["stage"], ids, opts, per_member=per_member)
         elif kind == "cli":
             self._gate(job, [*op["args"], *rid], op["args"][0])
@@ -1595,6 +1661,12 @@ class Console:
             self._decide(job, run, f"round {r}: {verdict} (console)")
         elif kind == "followup":
             self._followup(job, run, op, opts)
+        elif kind == "calibrate":
+            # The calibrate step, and the instantiate and challenge fan-outs once
+            # 05-calibration/ exists (pipeline._fanout).
+            self._calibrated_check_refs(job, run, always=True)
+        elif kind == "calibrate-followup":
+            self._calibrate_followup(job, run, step, op, opts)
         elif kind == "smoke":
             self._gate(
                 job, ["smoke", *rid, "--agents", str(opts.agents)], "smoke", repairable=False
@@ -1625,17 +1697,188 @@ class Console:
             conflict = self._score_conflict(job.run, "Act on re-seed and reject verdicts", opts)
             if conflict:
                 raise _Stop(HALTED, conflict)
-            r = str(op.get("round") or 1)
-            self._dispatch_members(job, run, "score", [None], opts, reject=reject)
-            self._gate(job, ["validate", "--stage", "score", *rid], "validate score")
-            self._gate(job, ["propose-seal", *rid], "propose-seal")
-            self._gate(job, ["validate", "--stage", "propose-seal", *rid], "validate propose-seal")
-            self._gate(job, ["score-seal", *rid, "--round", r], f"score-seal {r}")
-            self._gate(job, ["validate", "--stage", "score-seal", *rid], "validate score-seal")
-        self._gate(job, ["check-refs", *rid], "check-refs")
+            self._reject_via_score(job, run, reject, op, opts)
+        # A re-seeded instance is calibrated again before check-refs reads its verdict.
+        # The failing instances that challenge did not accept stay this step's findings.
+        self._calibrated_check_refs(job, run, own_unaccepted=True)
+
+    def _calibrated_check_refs(
+        self, job, run, *, always: bool = False, own_unaccepted: bool = False
+    ) -> None:
+        """check-refs, with calibrate before it once 05-calibration/ exists (B9a).
+
+        From then on check-refs holds each calibration verdict to its instance's
+        files, so after a re-dispatch of instantiate or challenge calibrate runs
+        first, and check-refs never reads a verdict older than the instance. With
+        `always`, calibrate runs even before then: the calibrate step writes the
+        first verdicts. With no 05-calibration/ and no `always`, as on every tool
+        run, this is a plain check-refs.
+
+        A failing verdict is a follow-up's to act on, not a finding of the step
+        that runs this. An instance challenge accepted is the calibration
+        follow-up's. Any other one, judged re-seed or reject or not judged yet, is
+        B9's follow-up's once challenge has judged it: the half _calibrate_followup
+        leaves too. So neither half fails the instantiate, challenge or calibrate
+        step. In the instantiate and challenge fan-outs, the line as a finding
+        would go to that instance's member (_split_findings): a challenge repair
+        spent on files challenge cannot change, or a re-instantiation outside the
+        B9a budget, with nothing recorded in `reseeded`.
+
+        With `own_unaccepted`, for B9's follow-up itself, only the accepted half
+        is left. A failing instance that challenge did not accept, and that is
+        still active after B9's follow-up, is one whose rejection did not take:
+        that step's own finding, as the accepted half is _calibrate_followup's.
+        """
+        if always or pipeline.calibration_ran(run):
+            self._calibrate(job, run, unwritten_to_check_refs=True)
+        leave = pipeline.failing_calibration_lines(run, accepted=True)
+        if not own_unaccepted:
+            leave |= pipeline.failing_calibration_lines(run, accepted=False)
+        self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
+
+    def _calibrate_followup(self, job, run, step, op, opts) -> None:
+        """B9a: an accepted instance that fails calibration is redone once, then rejected.
+
+        `recalibrate` lists the instances whose one re-dispatch is unspent. calibrate
+        runs first, and its own lines for each instance go with that instance's
+        instantiate re-dispatch, verbatim, in RUBRICA_FINDINGS_FILE. The spend is
+        recorded in the ledger's `reseeded`, the set a re-seed spends too. Then
+        challenge, and calibrate again, so that nothing reads a verdict older than
+        the new files: dispatch-stage.sh refuses to reject an accepted instance whose
+        verdict is out of date. An instance that passes by the time calibrate runs
+        has nothing to redo, so it is dropped (_calibration_findings): nothing is
+        dispatched for it, and its re-dispatch stays unspent.
+
+        `reject` lists the instances whose re-dispatch was spent already, and an
+        instance that fails again joins it. score rules each one rejected from
+        RUBRICA_REJECT's notice, which quotes the verdict's findings and names
+        failed_calibration. Then both seals, and calibrate once more before
+        check-refs.
+        """
+        rid = ["--run", str(run.root)]
+        recalibrate = list(op.get("recalibrate") or [])
+        if recalibrate:
+            out = self._gate(job, ["calibrate", *rid], "calibrate", go_on=True)
+            lines = self._calibration_findings(job, out, run, recalibrate)
+            passed = [sid for sid in recalibrate if sid not in lines]
+            if passed:
+                job.message = (
+                    f"calibrate now passes {', '.join(passed)}: nothing was re-dispatched "
+                    "for it, and no re-dispatch was spent"
+                )
+            recalibrate = [sid for sid in recalibrate if sid in lines]
+        if recalibrate:
+            self._dispatch_members(job, run, "instantiate", recalibrate, opts, per_member=lines)
+            with self._lock:
+                state = self._state(job.run)
+                state.data["reseeded"] = sorted(set(state.data["reseeded"]) | set(recalibrate))
+                state.save()
+            self._dispatch_members(job, run, "challenge", recalibrate, opts)
+            self._gate(job, ["validate", "--stage", "challenge", *rid], "validate challenge")
+            self._calibrate(job, run)
+        # Recomputed after the re-dispatch: a second failure is now a rejection. An
+        # instance challenge no longer accepts is B9's follow-up's instead.
+        steps_now = pipeline.steps(run, self._state(job.run).ledger())
+        follow = pipeline.find(steps_now, "calibrate-followup")
+        reject = _followup_ids(follow, "reject") if follow else []
+        if reject:
+            # Checked again here, for `_followup`'s reason: a rejection that the
+            # re-dispatch produced was not known up front.
+            conflict = self._score_conflict(job.run, step.title, opts)
+            if conflict:
+                raise _Stop(HALTED, conflict)
+            self._reject_via_score(job, run, reject, op, opts)
+            self._calibrate(job, run)
+        # Only the lines of instances challenge did not accept are left, to B9's
+        # follow-up. A failing accepted instance still here is this step's finding:
+        # its rejection did not take, and running the step again would pay for score
+        # again with nothing changed.
+        leave = pipeline.failing_calibration_lines(run, accepted=False)
+        self._gate(job, ["check-refs", *rid], "check-refs", leave=leave)
+
+    def _reject_via_score(self, job, run, reject: list[str], op: dict, opts) -> None:
+        """B9: score rules each scenario in `reject` rejected, then both seals publish it.
+
+        The rejection reaches score through RUBRICA_REJECT's notice, never an edit.
+        The seals run in this order, for the round being re-scored: propose-seal
+        folds the ruling into 02-scenarios.json, then score-seal recomputes coverage.
+        """
+        rid = ["--run", str(run.root)]
+        r = str(op.get("round") or 1)
+        self._dispatch_members(job, run, "score", [None], opts, reject=reject)
+        self._gate(job, ["validate", "--stage", "score", *rid], "validate score")
+        self._gate(job, ["propose-seal", *rid], "propose-seal")
+        self._gate(job, ["validate", "--stage", "propose-seal", *rid], "validate propose-seal")
+        self._gate(job, ["score-seal", *rid, "--round", r], f"score-seal {r}")
+        self._gate(job, ["validate", "--stage", "score-seal", *rid], "validate score-seal")
+
+    def _calibrate(self, job, run, *, unwritten_to_check_refs: bool = False) -> str:
+        """B9a: `rubrica calibrate --run`, then `validate --stage calibrate`. -> calibrate's stdout.
+
+        An exit 1 is not a defect of the step that runs it. Each line names an
+        instance file the target's own gate blamed, and a follow-up acts on it, so
+        the job goes on and the lines stay in the log. An exit 2 halts, as for any
+        command: an unusable pack, say, which no re-dispatch fixes.
+
+        With `unwritten_to_check_refs`, for a check-refs that runs next: validate's
+        lines on a verdict calibrate could not write (its instance could not be
+        read, pipeline.unwritten_calibrations) do not fail this gate. check-refs
+        reports that verdict too, beside the lines on the instance's own files, so
+        a repair gets both. That holds only once 05-calibration/ exists, so with
+        none (calibrate could read no instance) no line is left: validate's are
+        then the only report, and they fail the step.
+        """
+        rid = ["--run", str(run.root)]
+        out = self._gate(job, ["calibrate", *rid], "calibrate", go_on=True)
+        leave = (
+            _VerdictLines(run.root, pipeline.unwritten_calibrations(run))
+            if unwritten_to_check_refs
+            else frozenset()
+        )
+        self._gate(
+            job, ["validate", "--stage", "calibrate", *rid], "validate calibrate", leave=leave
+        )
+        return out
+
+    def _calibration_findings(
+        self, job, out: str, run: RunPaths, members: list[str]
+    ) -> dict[str, Path]:
+        """calibrate's lines for each instance in `members`, each instance in its own file.
+
+        A line belongs to the instance whose file it names (_finding_owners), so an
+        instance never receives a sibling's lines. An instance with no line whose
+        verdict now passes (pipeline.passing_calibrations) has nothing to redo, so
+        it gets no file and the caller drops it. Halting on it left the step failing
+        with no next action. Any other instance with no line would be re-dispatched
+        as if for the first time, so the job halts first, with nothing dispatched
+        and no re-dispatch spent.
+        """
+        routed: dict[str, list[str]] = {}
+        for line in out.splitlines():
+            for owner in _finding_owners(line, run.root, members):
+                routed.setdefault(owner, []).append(line)
+        missing = [m for m in members if m not in routed]
+        if missing:
+            passing = pipeline.passing_calibrations(run)
+            missing = [m for m in missing if m not in passing]
+        if missing:
+            raise _Stop(
+                HALTED,
+                f"calibrate printed no line for {', '.join(missing)}, so a re-dispatch "
+                "would carry nothing to repair; nothing was dispatched and no "
+                "re-dispatch was spent",
+            )
+        repair_dir = self._state(job.run).home / "repair" / job.id
+        repair_dir.mkdir(parents=True, exist_ok=True)
+        files: dict[str, Path] = {}
+        for member, member_lines in routed.items():
+            path = repair_dir / f"{member}.txt"
+            path.write_text("\n".join(member_lines) + "\n", encoding="utf-8")
+            files[member] = path
+        return files
 
     def _split_findings(
-        self, job, findings: Path, step, root: Path
+        self, job, findings: Path, step, root: Path, *, unread: frozenset[str] = frozenset()
     ) -> tuple[list[str], dict[str, Path]]:
         """A fan-out repair goes to the members its findings name, each with its own lines.
 
@@ -1651,6 +1894,10 @@ class Console:
         line does not count toward the exit code, so it never blocks the repair.
         `findings` is the file _recheck just wrote, not the first failure's, so a fix
         or waiver made after an earlier stop is already reflected in it.
+
+        `unread` names the members whose calibration verdict calibrate could not
+        write (_unread_instances): a line on such a verdict goes to that member,
+        beside the lines on its own files.
         """
         try:
             lines = findings.read_text(encoding="utf-8").splitlines()
@@ -1663,6 +1910,8 @@ class Console:
             if not line.strip() or line.startswith("[waived] "):
                 continue
             owners = _finding_owners(line, root, members)
+            if not owners and (verdict := _calibration_verdict_id(line, root)) in unread:
+                owners = [verdict]
             if not owners:
                 unrouted.append(line)
             for owner in owners:
@@ -1723,14 +1972,30 @@ class Console:
         entry.status = {CLEAN: SUCCEEDED, FINDINGS: FAILED}.get(proc.returncode, HALTED)
         return proc.returncode, out
 
-    def _gate(self, job: Job, args: list[str], label: str, *, repairable: bool = True) -> str:
-        """Run one CLI command; turn its exit code into continue / findings / halt."""
+    def _gate(
+        self,
+        job: Job,
+        args: list[str],
+        label: str,
+        *,
+        repairable: bool = True,
+        leave: Container[str] = frozenset(),
+        go_on: bool = False,
+    ) -> str:
+        """Run one CLI command; turn its exit code into continue / findings / halt.
+
+        `leave` holds finding lines a later step acts on, so they do not fail this
+        one (pipeline.failing_calibration_lines), or that a later command reports
+        with more context (_VerdictLines). With `go_on`, an exit 1 is no
+        failure at all: calibrate's lines are a follow-up's (B9a). Either way the
+        lines stay in the command's log.
+        """
         code, out = self._cli(job, args, label)
         entry = job.entries[-1]
         if job.id in self._cancel:
             entry.status = CANCELLED
             raise _Stop(CANCELLED, "cancelled")
-        if code == CLEAN:
+        if code == CLEAN or (code == FINDINGS and go_on):
             entry.status = SUCCEEDED
             self._persist(job)
             return out
@@ -1738,7 +2003,9 @@ class Console:
             lines = [ln for ln in out.splitlines() if ln.strip()]
             accepted = set(self._state(job.run).data["accepted_findings"])
             open_lines = [
-                ln for ln in lines if ln not in accepted and not ln.startswith("[waived] ")
+                ln
+                for ln in lines
+                if ln not in accepted and ln not in leave and not ln.startswith("[waived] ")
             ]
             if not open_lines:
                 # Every finding is one a human already accepted (or waived): the gate
