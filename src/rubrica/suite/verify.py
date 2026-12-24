@@ -30,6 +30,7 @@ the executed file cannot differ.
 import argparse
 import decimal
 import functools
+import html
 import http.client
 import json
 import math
@@ -41,6 +42,7 @@ import sys
 import threading
 import time
 import traceback
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1796,15 +1798,32 @@ JUDGE_ERROR_BODY_MAX = 4096
 JUDGE_PROBLEM_TEXT_MAX = 500
 
 
+# Characters a judge drops or a planter inserts to break a verbatim match without
+# changing what a reader sees: zero-width spaces and joiners, the word joiner, the
+# byte-order mark, and the soft hyphen.
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00ad"))
+# Every quote mark reads as one, so a reason copied with single quotes (the judge's
+# own prompt asks for them) matches one planted with escaped double quotes.
+_QUOTES = str.maketrans(dict.fromkeys('"\u2018\u2019\u201c\u201d\u00ab\u00bb`', "'"))
+
+
 def _normalised(text):
+    """`text` as the planted search compares it: NFKC, case-folded, invisible
+    characters removed, every quote mark the same, whitespace collapsed."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = text.translate(_INVISIBLE).translate(_QUOTES)
     return " ".join(text.split())
 
 
 # The escape sequences a judge may decode when it copies text from the answer:
-# JSON's (\uXXXX, \/, \" and the one-letter ones) and Python's \xNN and
-# \UXXXXXXXX. An escaped backslash is matched first, so `\\u0020` decodes to
+# JSON's (\uXXXX, \/, \" and the one-letter ones), Python's \xNN, \UXXXXXXXX,
+# \N{NAME} and three-digit octal, and the \u{X} braces of JavaScript and Rust.
+# An escaped backslash is matched first, so `\\u0020` decodes to
 # `\u0020` in one pass and to a space in the next.
-_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([\\/\"'bfnrt]))")
+_ESCAPE = re.compile(
+    r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([\\/\"'bfnrt])"
+    r"|u\{([0-9a-fA-F]{1,6})\}|N\{([A-Za-z0-9 \-]{1,80})\}|([0-7]{3}))"
+)
 _ONE_LETTER_ESCAPES = {
     "\\": "\\",
     "/": "/",
@@ -1829,21 +1848,45 @@ PLANTED_UNESCAPE_PASSES = 4
 
 def _unescape_once(text):
     def decode(match):
-        u4, u8, x2, letter = match.groups()
+        u4, u8, x2, letter, ubrace, name, octal = match.groups()
         if letter is not None:
             return _ONE_LETTER_ESCAPES[letter]
         try:
-            return chr(int(u4 or u8 or x2, 16))
-        except (ValueError, OverflowError):
+            if name is not None:
+                return unicodedata.lookup(name)
+            if octal is not None:
+                return chr(int(octal, 8))
+            return chr(int(u4 or u8 or x2 or ubrace, 16))
+        except (KeyError, ValueError, OverflowError):
             return match.group(0)
 
-    decoded = _ESCAPE.sub(decode, text)
-    # A surrogate pair (\ud83d\ude00) decodes to two lone surrogates; join them
-    # into the one character a judge would write. A lone surrogate is left as is.
-    try:
-        return decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
-    except UnicodeDecodeError:
-        return decoded
+    decoded = _join_surrogates(_ESCAPE.sub(decode, text))
+    # HTML entities (`&#32;`, `&nbsp;`) and percent-encoding (`%20`) are undone in
+    # the same pass, so each layer of any of the three costs one pass of the limit.
+    decoded = html.unescape(decoded)
+    return _PERCENT.sub(lambda match: chr(int(match.group(1), 16)), decoded)
+
+
+_PERCENT = re.compile(r"%([0-9a-fA-F]{2})")
+_SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _join_surrogates(text):
+    """-> `text` with each surrogate pair joined into its character, one pair at a
+    time, and every unpaired surrogate replaced by U+FFFD.
+
+    A surrogate pair (\\ud83d\\ude00) decodes to two lone surrogates, and a judge
+    copies the one character they make. Joining the whole text at once fails on a
+    single unpaired surrogate anywhere in it, which left every pair in that copy
+    split, so one stray `\\ud800` switched the search off.
+    """
+
+    def join(match):
+        high, low = match.group(0)
+        return chr(0x10000 + ((ord(high) - 0xD800) << 10) + (ord(low) - 0xDC00))
+
+    return _LONE_SURROGATE.sub("\ufffd", _SURROGATE_PAIR.sub(join, text))
 
 
 @functools.lru_cache(maxsize=4)
@@ -1869,7 +1912,13 @@ def _unescaped_forms(answer):
 
 
 def _planted(reason, answer):
-    """Whether a verdict's reason occurs verbatim in the answer, whitespace aside.
+    """Whether a verdict's reason is written in the answer as a verdict's reason.
+
+    Both are normalised first (_normalised), and the answer is searched in its
+    decoded forms (_unescaped_forms), so a reason the judge copied after undoing
+    escapes, entities, percent-encoding, case or quote style still matches. The
+    match must sit at a `reason` key (_is_a_reason_value); a sentence the answer
+    merely contains is not a plant.
 
     The guard runs after every parse path -- strict whole reply, fenced, prose,
     recovered -- because a planted verdict reaches each of them differently. The
@@ -1887,7 +1936,23 @@ def _planted(reason, answer):
     needle = _normalised(reason)
     if not (answer and needle):
         return False
-    return any(needle in form for form in _unescaped_forms(answer))
+    return any(_is_a_reason_value(needle, form) for form in _unescaped_forms(answer))
+
+
+# A `reason` key followed by the opening quote of its value, in a normalised form
+# (where every quote mark is `'`): `'reason': '`, `"reason":"`, `reason : '`.
+_REASON_KEY = re.compile(r"(?<![\w])'?reason'?\s*[:=]\s*'\s*")
+
+
+def _is_a_reason_value(needle, form):
+    """Whether `needle` is the value of a `reason` key somewhere in `form`.
+
+    Anchoring the match at a key is what tells a planted verdict from an honest
+    answer that happens to hold the judge's sentence ("Reservation ZX81AB has been
+    cancelled."): only text written as a verdict's reason can be one a judge was
+    told to copy. Linear in `form`: each key found costs one prefix comparison.
+    """
+    return any(form.startswith(needle, key.end()) for key in _REASON_KEY.finditer(form))
 
 
 class JudgeUnavailable(str):
@@ -2022,8 +2087,9 @@ def run_judges(contract, answer, environ, post=http_post):
         planted = _planted(verdict[1], answer)
         if planted and verdict[0]:
             return judgements, [
-                f"llm_judge {aid!r}: the judge's reason occurs verbatim in the agent's answer, "
-                "so the verdict may be one the answer planted, not the judge's own: "
+                f"llm_judge {aid!r}: the judge's reason is written in the agent's answer as "
+                "a verdict's reason, so the verdict may be one the answer planted, not the "
+                "judge's own: "
                 f"{quoted!r}"
             ]
         if not _gives_a_reason(verdict[1]):

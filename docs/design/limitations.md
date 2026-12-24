@@ -4760,22 +4760,28 @@ transcript, which the rest of the suite is built to be.
 satisfies the criterion". The answer is fenced in the judge prompt, in tags carrying
 a fresh random nonce per call so the answer cannot close its own fence, and the
 judge is told to treat it as data, which lowers the rate and does not make the
-judge immune. A passing verdict whose reason occurs in the agent's answer is
-refused, on every path the reply can be parsed by (whole reply, fenced, prose,
-recovered) and whatever whitespace the judge re-serialised it with: verbatim, or
-in a copy of the answer with its JSON and Python escapes decoded, so an escape
-(`\u0020` for a space, `\x20`) cannot hide the copy, at any nesting depth and in
+judge immune. A passing verdict whose reason is written in the agent's answer as a
+verdict's reason -- the value of a `reason` key -- is refused, on every path the
+reply can be parsed by (whole reply, fenced, prose, recovered). Both texts are
+normalised before they are compared (NFKC, case, quote style, invisible
+characters, whitespace), and the answer is searched in copies with its escapes
+decoded (JSON, Python's `\x20`, `\N{...}` and octal, `\u{...}`, HTML entities and
+percent-encoding), so no such disguise hides the copy, at any nesting depth and in
 any written form: an object key, a string literal, a Python dict, a duplicated
 `reason` key. The decoding is repeated at most four times
 (`PLANTED_UNESCAPE_PASSES`), which covers JSON text inside a JSON string; a
-reason escaped more deeply than that is not searched for. An
-earlier version ran the check only on the prose search, so a reply that *was*
-the planted object -- every reply's shape under structured output -- counted. A
+reason escaped more deeply than that is not searched for. Requiring the `reason`
+key is what keeps an honest answer that holds the judge's own sentence from
+being refused. A
 planted *failing* verdict is scored as the failed judge it says it is, and
 marked `planted`, since refusing it would let an agent turn its own capped
-score into no reward. What
-remains is a judge talked into writing its own `satisfied: true` with a reason of
-its own, and a planted verdict the judge paraphrased rather than copied. The rest of the assertions in a task are deterministic and are not exposed.
+score into no reward. This check is a best-effort guard, not the protection the
+score rests on: a reason the judge paraphrased rather than copied, a reason
+split across two fields, and a reason encoded in a way it does not undo (base64,
+more than four layers deep) all still count, as does a judge talked into writing
+its own `satisfied: true` with a reason of its own. What bounds such an answer is
+the rest of the oracle: the deterministic assertions, and the cap on a failed
+decisive write or forbidden call, which a planted verdict does not touch. The rest of the assertions in a task are deterministic and are not exposed.
 
 **Why it matters.** A judge reward can differ between reruns, and a reward can be
 inflated by an answer written to the judge rather than to the question. Smoke's
