@@ -1196,27 +1196,47 @@ def _key_forms(key):
     """-> every form in which `key` can be echoed back, longest first.
 
     The key as given and stripped, and each as a gateway may echo it inside a
-    JSON body or a URL: JSON-escaped (with and without non-ASCII escapes, and
-    with `/` written `\\/`, PHP's default) and percent-encoded. A gateway that
-    echoes the key escaped put the whole key in reward-detail.json, since only
-    its literal form was matched. Longest first, so a form is never left half
-    redacted by a shorter one cut inside it; ordered, so the output is the same
-    on every run. Forms shorter than JUDGE_KEY_REDACT_MIN are skipped.
+    JSON body or a URL:
+    - JSON-escaped, with and without non-ASCII escapes, with `/` written `\\/`
+      (PHP's default), `\\u002f` or `\\u002F`, and with every character escaped
+      as `\\uXXXX`, in lower- and upper-case hex;
+    - percent-encoded, in upper- and lower-case hex, with and without `/` kept,
+      and form-encoded keeping `+`.
+    A gateway that echoed the key in any of these forms put the whole key in
+    reward-detail.json, since only its literal form was matched. Not covered,
+    and said so in docs/reference/cli.md: base64, a key split by a line break,
+    and a key in another letter case. Longest first, so a form is never left
+    half redacted by a shorter one cut inside it; ordered, so the output is the
+    same on every run. Forms shorter than JUDGE_KEY_REDACT_MIN are skipped.
     """
     forms = []
     for raw in dict.fromkeys((key, key.strip())):
         if len(raw) < JUDGE_KEY_REDACT_MIN:
             continue
         escaped = json.dumps(raw)[1:-1]
+        percent = [
+            urllib.parse.quote(raw, safe=""),
+            urllib.parse.quote(raw),
+            urllib.parse.quote(raw, safe="+"),
+            urllib.parse.quote(raw, safe="/+"),
+        ]
         forms += [
             raw,
             escaped,
             json.dumps(raw, ensure_ascii=False)[1:-1],
             escaped.replace("/", "\\/"),
-            urllib.parse.quote(raw, safe=""),
-            urllib.parse.quote(raw),
+            escaped.replace("/", "\\u002f"),
+            escaped.replace("/", "\\u002F"),
+            "".join(f"\\u{ord(c):04x}" for c in raw),
+            "".join(f"\\u{ord(c):04X}" for c in raw),
+            *percent,
+            *(_lower_hex_percent(form) for form in percent),
         ]
     return sorted(dict.fromkeys(forms), key=len, reverse=True)
+
+
+def _lower_hex_percent(text):
+    return re.sub(r"%[0-9A-F]{2}", lambda match: match.group(0).lower(), text)
 
 
 # The shortest key redaction looks for (redact_judge_output). Real provider keys
@@ -1260,16 +1280,45 @@ def _redact_agent_keys(detail, environ):
     """
     trajectory = detail.get("trajectory") if isinstance(detail, dict) else None
     for call in (trajectory or {}).get("actual") or []:
-        if isinstance(call, dict) and isinstance(call.get("args"), dict):
-            call["args"] = _rekey(call["args"], environ)
+        if not isinstance(call, dict):
+            continue
+        # The tool name too: a transcript can name a tool with an object, and it
+        # is copied here as it came.
+        for field in ("tool", "args"):
+            if isinstance(call.get(field), (dict, list)):
+                call[field] = _rekey(call[field], environ)
 
 
 def _rekey(value, environ):
     if isinstance(value, dict):
-        return {redact_judge_output(k, environ): _rekey(v, environ) for k, v in value.items()}
+        out = {}
+        for key, item in value.items():
+            out[_unused_key(redact_judge_output(key, environ), out)] = _rekey(item, environ)
+        return out
     if isinstance(value, list):
         return [_rekey(v, environ) for v in value]
     return value
+
+
+def _unused_key(key, taken):
+    """`key`, or a numbered variant of it not yet in `taken`.
+
+    Two field names that both redact to `<redacted>` (the key and its escaped
+    form) would otherwise collapse into one, and one value would be lost:
+    `<redacted>`, then `<redacted-2>`, `<redacted-3>`.
+    """
+    if key not in taken:
+        return key
+    number = 2
+    while (candidate := _numbered(key, number)) in taken:
+        number += 1
+    return candidate
+
+
+def _numbered(key, number):
+    if key.endswith("<redacted>"):
+        return f"{key[:-1]}-{number}>"
+    return f"{key}-{number}"
 
 
 def _cut_out(text, needle):

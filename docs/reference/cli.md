@@ -1820,7 +1820,14 @@ whitespace or a control character, and a URL holding whitespace, a control
 character or userinfo, are refused before any call, naming the variable but not its
 value; a failed call is described by a fixed sentence per error type, never by the
 error's own text, which can quote a header or the URL; and every occurrence of the
-key is replaced by `<redacted>` in `reward-detail.json` and on stderr. That
+key is replaced by `<redacted>` in `reward-detail.json` and on stderr. The key is
+matched as given and stripped, JSON-escaped (with `/` written as itself, `\/`,
+`\u002f` or `\u002F`, or with every character `\uXXXX`-escaped), and
+percent-encoded (upper- or lower-case hex, with or without `/` and `+` kept), and
+also where it appears as a field name or an object-valued tool name in the agent's
+tool calls, two such names keeping both values (`<redacted>`, `<redacted-2>`). A key
+echoed base64-encoded, split by a line break, or in another letter case is not
+matched. That
 redaction comes before any text is cut for display, so a key echoed across a cut
 leaves nothing behind; it rewrites string values, never the JSON's own syntax, so the
 file stays valid whatever the key is; it skips a key under 8 characters, a

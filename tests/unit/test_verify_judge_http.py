@@ -353,6 +353,71 @@ def test_a_key_echoed_escaped_is_redacted(stub, echo):
     assert "XYZ9876" not in text
 
 
+# More echoed forms of a key holding "/" and "+": lower-hex percent-encoding, "/"
+# escaped as / or /, every character \u-escaped, and form encoding
+# that keeps "+". Each stayed whole in the output.
+_ALL_U_ESCAPED = "".join(f"\\u{ord(c):04x}" for c in ESCAPABLE_KEY)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "AKfake%2f0123%2babcd%2fXYZ9876",
+        "AKfake\\u002f0123+abcd\\u002fXYZ9876",
+        "AKfake\\u002F0123+abcd\\u002FXYZ9876",
+        _ALL_U_ESCAPED,
+        "AKfake%2F0123+abcd%2FXYZ9876",
+    ],
+    ids=["lower-hex-percent", "u002f", "u002F", "all-u-escaped", "form-keeps-plus"],
+)
+def test_a_key_echoed_in_another_encoded_form_is_redacted(stub, form):
+    base, handler = stub
+    handler.status = 401
+    handler.body = ('{"error": "invalid key ' + form + '"}').encode()
+    env = {"RUBRICA_JUDGE_API_KEY": ESCAPABLE_KEY, "RUBRICA_JUDGE_URL": f"{base}/judge"}
+    from tests.unit.test_verify_judge import ANSWER, _contract
+
+    _, problems = verify.run_judges(_contract(), ANSWER, env, post=http_post)
+    text = "; ".join(problems)
+    assert problems and "<redacted>" in text
+    assert form not in text
+
+
+def test_a_key_as_a_field_name_of_an_object_valued_tool_name_is_redacted(tmp_path, monkeypatch):
+    """A transcript's tool name can be an object, and it is copied into
+    trajectory.actual as it came."""
+    from tests.unit.test_verify_judge import SATISFIED, FakePost, _contract, _write_package
+
+    monkeypatch.setattr(verify, "http_post", FakePost(SATISFIED))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", SECRET)
+    argv, out = _write_package(tmp_path, _contract())
+    logs = tmp_path / "agent" / "t.jsonl"
+    lines = [json.loads(line) for line in logs.read_text().splitlines()]
+    lines[0]["message"]["content"][0]["name"] = {SECRET: "x"}
+    logs.write_text("\n".join(json.dumps(line) for line in lines), "utf-8")
+    verify.main(argv)
+    assert SECRET not in (out / "reward-detail.json").read_text()
+
+
+def test_two_field_names_that_redact_alike_keep_both_values(tmp_path, monkeypatch):
+    """Two arg names that both become <redacted> used to keep only one value."""
+    from tests.unit.test_verify_judge import SATISFIED, FakePost, _contract, _write_package
+
+    monkeypatch.setattr(verify, "http_post", FakePost(SATISFIED))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", ESCAPABLE_KEY)
+    argv, out = _write_package(tmp_path, _contract())
+    logs = tmp_path / "agent" / "t.jsonl"
+    lines = [json.loads(line) for line in logs.read_text().splitlines()]
+    escaped = ESCAPABLE_KEY.replace("/", "\\/")
+    lines[0]["message"]["content"][0]["input"] = {ESCAPABLE_KEY: "first", escaped: "second"}
+    logs.write_text("\n".join(json.dumps(line) for line in lines), "utf-8")
+    assert verify.main(argv) == 0
+    detail = json.loads((out / "reward-detail.json").read_text())
+    args = detail["trajectory"]["actual"][0]["args"]
+    assert sorted(args.values()) == ["first", "second"]
+    assert "XYZ9876" not in json.dumps(args)
+
+
 def test_a_key_used_as_a_field_name_in_the_agents_tool_args_is_redacted(tmp_path, monkeypatch):
     """trajectory.actual copies the agent's own arg objects, keys included, so an
     agent holding the key could write it as a field name, which value redaction
