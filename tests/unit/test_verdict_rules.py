@@ -16,9 +16,8 @@ import copy
 
 import pytest
 
-from rubrica import emit_harbor, refs, review, summary
+from rubrica import emit_aeh, emit_harbor, refs, review, summary
 from rubrica.artifacts import read_json, write_json
-from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.refs import check_all, check_verdicts
 from rubrica.validate import validate_artifact, validate_stage
@@ -430,8 +429,9 @@ def test_the_html_glossary_counts_rules_only_when_a_scenario_does(tmp_path):
 
 
 def test_readers_use_minimum_found_in_review(tmp_path):
-    """emit writes no package for an artifact scenario yet, so the package review
-    samples from is written by hand here. Review reads the verdict beside it."""
+    """emit writes an artifact scenario into 06-dataset/, not as a package in
+    06-suite/, and review samples 06-suite/, so the package review samples from
+    is written by hand here. Review reads the verdict beside it."""
     run = _artifact_run(tmp_path)
     run.task_dir("scn-plan").mkdir(parents=True)
     (run.task_dir("scn-plan") / "instruction.md").write_text("Plan the brief.\n", encoding="utf-8")
@@ -448,15 +448,19 @@ def test_readers_use_minimum_found_in_review(tmp_path):
 
 
 def test_readers_use_minimum_found_in_emit(tmp_path):
-    """emit still refuses an artifact run, exit 2 and before it reads any
-    verdict, so a rules verdict cannot raise there. Its provenance for a tool
-    scenario is unchanged."""
-    run = _artifact_run(tmp_path)
-    with pytest.raises(UsageError) as raised:
-        emit_harbor.emit_run(run)
-    assert "emit does not write artifact tests yet" in str(raised.value)
+    """The Harbor format carries no artifact scenario and reads none of its
+    verdicts, so a rules verdict cannot raise there. The aeh format reads only a
+    verdict's `verdict` and copies no hop count into a case. Harbor's provenance
+    for a tool scenario is unchanged."""
+    assert emit_harbor.emit_run(_artifact_run(tmp_path)) == ([], [])
+
+    run = build_toy_artifact_run(tmp_path / "calibrated", upto="calibrate")
+    _edit_verdict(run, "scn-plan", minimum_rules_found=3, flags=["difficulty_understated"])
+    emitted, findings = emit_aeh.emit_dataset(run)
+    assert findings == [] and emitted == list(ARTIFACT_SIDS)
     for sid in ARTIFACT_SIDS:
-        assert f"{sid} (cap-plan)" in str(raised.value)
+        text = (run.dataset_case(sid) / "annotations.yaml").read_text(encoding="utf-8")
+        assert "minimum_" not in text
 
     tool = _tool_run(tmp_path / "tool")
     emitted, findings = emit_harbor.emit_run(tool)

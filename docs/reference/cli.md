@@ -1708,7 +1708,8 @@ rubrica waive --run runs/run-20260806-123005 \
 ## Emitting and smoke-testing
 
 The two commands below are **pipeline stages, not measurement tools.** `emit`
-*creates* `06-suite/` and `smoke` writes `07-report.json` at the run root, and
+*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` at
+the run root, and
 `validate.STAGE_ARTIFACTS` names an artifact
 kind for each (`suite-expected` for `emit`, `report` for `smoke`) — so the
 artifact contract does expect their output, and `validate --stage emit` and
@@ -1721,30 +1722,64 @@ list names both commands — it runs `rubrica smoke` itself, since there is no
 ### `rubrica emit`
 
 Compiles accepted instances into [Harbor](../concepts/glossary.md#harbor)
-packages, one `06-suite/<sid>/` directory per accepted scenario.
+packages, one `06-suite/<sid>/` directory per accepted tool scenario, or into
+an agent-eval-harness dataset, one `06-dataset/cases/<sid>/` folder per
+accepted artifact scenario.
 
-Required: `--run RUN`.
+Required: `--run RUN`. Optional: `--format FORMAT`, `harbor` (the default) or
+`aeh`.
 
 Code rather than a prompt, deliberately: two runs with identical stage-4 and
 stage-5 artifacts must produce byte-identical suites, or variance can no
 longer be attributed to a stage.
 
-Prints one task directory per emitted scenario, then findings (if any) on
-exit 1.
-A missing or unreadable suite template (`verify.py` or `test.sh` in the
-folder `RUBRICA_SUITE_DIR` names, or in the installed package data) is exit 2,
-and emit checks it before touching anything, so nothing in `06-suite/` changes.
-`emit` writes tool tests only, so a run in which an active scenario names an
-artifact-bound capability is exit 2 too. Its one line on stderr names
-`02-scenarios.json` and each such scenario, with the first artifact-bound
-capability it names ("emit does not write artifact tests yet, and no
-re-dispatch fixes this"). emit checks this right after it reads the world model
-and the scenario list, before it reads any instance file or a template, so
-nothing in `06-suite/` changes. It is not exit 1, because no stage can repair
-it until the artifact emitter exists.
+Each format carries one kind of scenario, and neither touches the other's
+folder, so a run with both kinds needs both commands. `--format harbor` writes
+a package for each active scenario that names no artifact-bound capability,
+and removes every other package under `06-suite/`. `--format aeh` writes a case
+for each active scenario whose capabilities are all artifact-bound, and
+rewrites `06-dataset/` as a whole; the layout is under
+[The agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
+
+Prints one task directory or case folder per emitted scenario, then findings
+(if any) on exit 1. A scenario the format does not carry is not a finding.
+emit names it in a note on stderr, and the exit code does not change:
+
+```
+note: --format harbor does not carry 1 artifact scenario(s): scn-plan; emit them with --format aeh
+note: --format aeh does not carry 4 tool scenario(s): scn-001, scn-002, scn-003, scn-004; emit them with --format harbor
+note: no format carries 1 scenario(s) that mix binding kinds: scn-005
+```
+
+The last note names a scenario with both a tool-bound and an artifact-bound
+capability, which neither format can test.
+
+Exit 2, with nothing in `06-suite/` or `06-dataset/` changed, when emit cannot
+use what it copies or runs. emit checks each before it writes anything:
+
+- a missing or unreadable suite template in the folder `RUBRICA_SUITE_DIR`
+  names, or in the installed package data: `verify.py` or `test.sh` for
+  `harbor`, `rubrica_judge.py` or `verify_artifacts.py` for `aeh`;
+- with `--format aeh`, a target pack that is not usable (`rubrica check-refs`
+  names why, against the manifest or `00-pack/`), pack code that fails to load,
+  a `render_input` that returns a value of the wrong type, or a context file
+  over the size limit;
+- with `--format aeh`, a pack with no `render_input.py`, since each case's
+  input comes from it;
+- with `--format aeh`, a file emit reads that cannot be read, such as a
+  calibration verdict or a seed.
 
 Each finding names the upstream artifact to change, and an instance with any
-finding gets no package. Against `04-instances/<sid>/expected.json`, a
+finding gets no package and no case. With `--format aeh`, an instance with no
+verdict or a `re-seed` verdict is a finding, as it is for `harbor`, and so is
+one with no current, passing calibration verdict: the finding names its
+`05-calibration/` verdict and says to run `rubrica calibrate`. A seed on which
+`render_input` raises, or gives a field or a path that breaks its rules (under
+[The target pack](artifacts.md#the-target-pack)), is a finding on `seed.json`.
+So is a value in the seed or in `render_input`'s fields that YAML cannot read
+back the same way; one in the task is a finding on `task.json`.
+
+For `harbor`, against `04-instances/<sid>/expected.json`, a
 `tool_called` or `tool_not_called` assertion, or a trajectory operation, is
 refused when its capability declares no binding (`declares no binding`), or when
 it is bound to an artifact type or a system (`bound to an artifact type`, `bound
@@ -1764,6 +1799,7 @@ Each is exit `1`, a repairable stage defect.
 
 ```bash
 rubrica emit --run runs/run-20260806-123005
+rubrica emit --run runs/run-20260806-123005 --format aeh
 ```
 
 ### `rubrica smoke`

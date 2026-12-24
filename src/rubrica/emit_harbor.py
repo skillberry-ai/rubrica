@@ -2,7 +2,10 @@
 
 This is the only Harbor-aware module in the project. Everything upstream is
 platform-neutral, so retargeting a second evaluation platform means writing a
-second emitter, not re-running the pipeline.
+second emitter, not re-running the pipeline. emit_aeh.py is that second
+emitter: `--format aeh` writes the artifact scenarios as an agent-eval-harness
+dataset, and this module writes the tool scenarios, `--format harbor`, the
+default.
 
 It is code rather than a skill because of the reproducibility criterion: if emit
 were a prompt, two runs with identical stage-4 and stage-5 artifacts could still
@@ -30,7 +33,7 @@ from typing import Any
 
 import tomli_w
 
-from rubrica.artifacts import read_json_or_none, write_json
+from rubrica.artifacts import dict_members, read_json_or_none, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
@@ -170,9 +173,9 @@ def to_contract(
     def unbound(pointer: str, capability_id: str) -> None:
         # A capability bound to an artifact type or a system is not unbound, and
         # telling the user to add binding.tool would replace a binding of the
-        # right kind. emit_run refuses a scenario whose capability_refs name an
-        # artifact-bound capability, but an oracle can still name one, or a
-        # system-bound one, that its scenario does not list: check-refs lets
+        # right kind. emit_run does not carry a scenario whose capability_refs name
+        # an artifact-bound capability (carries), but an oracle can still name one,
+        # or a system-bound one, that its scenario does not list: check-refs lets
         # tool_not_called name any declared capability. Every trajectory assertion
         # and every trajectory operation whose capability has no tool binding
         # comes here, whatever its kind, so none of them reaches call_spec.
@@ -330,9 +333,9 @@ def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dic
         f"{ref['capability_id']}/{ref['outcome_class_id']}"
         for ref in scenario.get("capability_refs", [])
     ]
-    # The count the verdict has, named by its own field, as review names it. emit
-    # refuses a run with an artifact test before it reads any verdict, so this is
-    # the tool count on every package emit writes today.
+    # The count the verdict has, named by its own field, as review names it.
+    # emit_run carries no scenario that names an artifact-bound capability
+    # (carries), so this is the tool count on every package it writes.
     found_field = MINIMUM_FOUND_FIELDS[minimum_found_unit(verdict) or "tool_calls"]
     lines = [
         "# Provenance",
@@ -401,53 +404,105 @@ def _unreadable_instance(run: RunPaths, sid: str, seed: Any | None, expected: An
     return f"instance {sid} " + " and ".join(clauses)
 
 
-def _refuse_artifact_tests(run: RunPaths, world: dict[str, Any], scenarios: Any) -> None:
-    """Raise UsageError if an active scenario names an artifact-bound capability.
+def artifact_capabilities(world: Any) -> frozenset[str]:
+    """-> the ids of the world model's artifact-bound capabilities. It never raises.
 
-    emit writes tool tests only: an artifact instance has no expected.json, and
-    call_spec reads binding["tool"], which an artifact binding does not have. No
-    stage can repair that, so it is exit 2, as a setup problem is, and not a
-    per-instance finding (exit 1), which the orchestrator re-dispatches a stage
-    for. Any artifact-bound capability is enough, so a scenario that mixes kinds
-    (check-refs' finding) is refused too, rather than half translated. Every
-    active scenario in 02-scenarios.json counts, in its order there, whether or
-    not its instance exists yet. The one line names each with the first
-    artifact-bound capability it names.
+    `world` is 01-world-model.json as read, any JSON value. One that is not an
+    object, and a capability that is not an object or has no string id, add
+    nothing.
     """
-    artifact_bound = {
+    if not isinstance(world, dict):
+        return frozenset()
+    return frozenset(
         cap["id"]
-        for cap in world.get("capabilities", [])
-        if isinstance(cap, dict)
-        and isinstance(cap.get("id"), str)
-        and binding_kind(cap) == "artifact"
-    }
-    named: list[str] = []
-    for scenario in scenarios:
-        if not isinstance(scenario, dict) or scenario.get("status") != "active":
-            continue
-        refs = scenario.get("capability_refs", [])
-        artifact_cap = next(
-            (
-                ref["capability_id"]
-                for ref in (refs if isinstance(refs, list) else [])
-                if isinstance(ref, dict)
-                and isinstance(ref.get("capability_id"), str)
-                and ref["capability_id"] in artifact_bound
-            ),
+        for cap in dict_members(world.get("capabilities"))
+        if isinstance(cap.get("id"), str) and binding_kind(cap) == "artifact"
+    )
+
+
+def carries(scenario: dict[str, Any], artifact_ids: frozenset[str]) -> bool:
+    """Whether --format harbor carries `scenario`: it names no artifact-bound capability.
+
+    `artifact_ids` is artifact_capabilities(world). A Harbor package is a tool
+    test: an artifact instance has no expected.json, and call_spec reads
+    binding["tool"], which an artifact binding does not have. One artifact-bound
+    capability is enough to leave a scenario out, so a scenario that mixes kinds
+    (check-refs' finding) is not half translated: no format carries it
+    (emit_aeh.carried_by). A scenario whose capability_refs is not a list, or a
+    ref that names no capability, names no artifact-bound capability, so it is
+    carried, and to_contract reports what is wrong with it, as before.
+    """
+    refs = scenario.get("capability_refs")
+    return not any(
+        isinstance(ref, dict) and ref.get("capability_id") in artifact_ids
+        for ref in (refs if isinstance(refs, list) else [])
+    )
+
+
+def read_inputs(run: RunPaths) -> tuple[Any, Any, list[Finding]]:
+    """-> (world model, scenario list, []) as read, or (None, None, [finding]) when one is absent.
+
+    Both formats start here, so a run that lacks one of the two gives the same
+    finding whichever format is asked for. Symmetric: both are required inputs,
+    so a missing scenario list is a finding rather than a silent degradation to
+    an empty suite. Degrading exited 0 having written nothing, which told the
+    orchestrator an empty suite was a successful emit.
+    """
+    world = _load(run.world_model)
+    if world is None:
+        return (
             None,
+            None,
+            [Finding(run.root, "emit", "", "no world model: emit needs 01-world-model.json")],
         )
-        if artifact_cap is not None:
-            named.append(f"{scenario.get('id')} ({artifact_cap})")
-    if named:
-        raise UsageError(
-            f"{run.scenarios} names an artifact-bound capability in active scenario(s) "
-            f"{', '.join(named)}; emit does not write artifact tests yet, and no re-dispatch "
-            "fixes this. Nothing in 06-suite was changed"
+    scenarios_doc = _load(run.scenarios)
+    if scenarios_doc is None:
+        return (
+            None,
+            None,
+            [Finding(run.root, "emit", "", "no scenario list: emit needs 02-scenarios.json")],
         )
+    return world, scenarios_doc, []
+
+
+def accepted_verdict(run: RunPaths, sid: str) -> tuple[dict[str, Any] | None, list[Finding]]:
+    """-> (the challenge verdict, []) when it is `accept`, else (None, its findings).
+
+    The challenge rule both formats hold an instance to. No verdict, or one that
+    does not parse, is a finding on the instance directory: challenge must judge
+    every instance before emit runs. `re-seed` is a finding on the verdict: the
+    adversary asked for one re-instantiation and it has not happened. Any other
+    verdict (`reject`) gives no package and no finding: the adversary threw the
+    test out, which is information, not a defect.
+    """
+    verdict = _load(run.verdict(sid))
+    if verdict is None:
+        return None, [
+            Finding(
+                run.instance_dir(sid),
+                "emit",
+                "",
+                f"instance {sid} has no verdict; challenge must judge every instance before "
+                "emit runs",
+            )
+        ]
+    if verdict.get("verdict") == "re-seed":
+        return None, [
+            Finding(
+                run.verdict(sid),
+                "emit",
+                "/verdict",
+                f"instance {sid} is marked re-seed; the adversary asked for one "
+                "re-instantiation and it has not happened",
+            )
+        ]
+    if verdict.get("verdict") != "accept":
+        return None, []
+    return verdict, []
 
 
 def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
-    """Write a Harbor package for every accepted instance, and prune the rest.
+    """Write a Harbor package for every accepted tool instance, and prune the rest.
 
     Returns (emitted scenario ids, findings). A findings list means the suite is
     incomplete and the caller exits 1; packages for the instances that did
@@ -464,9 +519,10 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     somebody accepted. Nobody did.
 
     Pruning runs only after the emit loop actually ran. The two early returns
-    below report a missing *input*, where the emitted set is empty for want of
-    information rather than because nothing qualifies; deleting the whole suite
-    on a mistyped run directory would destroy work in response to a typo.
+    (read_inputs) report a missing *input*, where the emitted set is empty for
+    want of information rather than because nothing qualifies; deleting the
+    whole suite on a mistyped run directory would destroy work in response to a
+    typo.
 
     A *per-instance* defect -- no verdict, an unbound capability, an oracle that
     no longer parses -- prunes that scenario's package rather than sparing it,
@@ -477,25 +533,21 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
     the cost is bounded to one re-run, which is the right trade against shipping
     a test that looks accepted and is not.
 
-    A run with an artifact test -- an active scenario that names an
-    artifact-bound capability -- is refused with a UsageError (exit 2) as soon as
-    the world model and the scenario list are read, and before anything else is
-    read or written: emit writes tool tests only, the artifact emitter is not
-    built yet, and no re-dispatch of a stage can change that. An exit-1 finding
-    would tell the orchestrator that one re-dispatch can repair it.
+    Only the scenarios this format carries are emitted: those that name no
+    artifact-bound capability (carries). An artifact scenario is
+    emit_aeh.emit_dataset's, and a scenario that mixes kinds is no format's.
+    Neither is a finding: no re-dispatch of a stage changes which format a
+    scenario needs, and an exit-1 finding would tell the orchestrator that one
+    can. The CLI prints a note on stderr for each (emit_aeh.not_carried_notes).
+    Such a scenario's instance files are never read here, so an artifact
+    instance's missing expected.json is not this format's concern. A tool-only
+    run is emitted exactly as before.
     """
-    world = _load(run.world_model)
-    if world is None:
-        return [], [Finding(run.root, "emit", "", "no world model: emit needs 01-world-model.json")]
-    # Symmetric with the world model: both are required inputs, so a missing
-    # scenario list is a finding rather than a silent degradation to an empty
-    # suite. Degrading exited 0 having written nothing, which told the
-    # orchestrator an empty suite was a successful emit.
-    scenarios_doc = _load(run.scenarios)
-    if scenarios_doc is None:
-        return [], [Finding(run.root, "emit", "", "no scenario list: emit needs 02-scenarios.json")]
+    world, scenarios_doc, missing = read_inputs(run)
+    if missing:
+        return [], missing
     by_id = {s["id"]: s for s in scenarios_doc.get("scenarios", [])}
-    _refuse_artifact_tests(run, world, scenarios_doc.get("scenarios", []))
+    artifact_ids = artifact_capabilities(world)
     # Before the loop below deletes or writes anything: a bad template folder is
     # a setup error (exit 2), and it must leave 06-suite exactly as it was.
     templates = _read_templates()
@@ -507,31 +559,12 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
         scenario = by_id.get(sid)
         if scenario is None or scenario.get("status") != "active":
             continue
+        if not carries(scenario, artifact_ids):
+            continue
 
-        verdict = _load(run.verdict(sid))
+        verdict, refused = accepted_verdict(run, sid)
         if verdict is None:
-            findings.append(
-                Finding(
-                    run.instance_dir(sid),
-                    "emit",
-                    "",
-                    f"instance {sid} has no verdict; challenge must judge every instance before "
-                    "emit runs",
-                )
-            )
-            continue
-        if verdict.get("verdict") == "re-seed":
-            findings.append(
-                Finding(
-                    run.verdict(sid),
-                    "emit",
-                    "/verdict",
-                    f"instance {sid} is marked re-seed; the adversary asked for one "
-                    "re-instantiation and it has not happened",
-                )
-            )
-            continue
-        if verdict.get("verdict") != "accept":
+            findings.extend(refused)
             continue
 
         expected = _load(run.expected(sid))

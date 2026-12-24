@@ -890,19 +890,26 @@ def test_b9a_does_not_repair_the_same_failure_twice():
     )
 
 
-def test_a3_names_the_known_exit_2_refusals_of_an_artifact_run():
-    """Exit 2 is not always a misconfigured harness. calibrate, two of the seals,
-    propose-batches and emit refuse an artifact run they cannot carry, each with
-    one stderr line.
-    The step names them, so the report says what happened, and they halt like any
-    other 2, with no repair spent.
+def test_a3_names_the_known_exit_2_refusals():
+    """Exit 2 is not always a misconfigured harness. calibrate, two of the seals
+    and propose-batches refuse an artifact run they cannot carry; emit refuses an
+    unusable pack or one without render_input.py (`--format aeh`), and a suite
+    template folder missing a file it copies (either format). Each prints one
+    stderr line. The step names them, so the report says what happened, and they
+    halt like any other 2, with no repair spent.
     """
     a3 = _norm(step_body(method_body(), "A3"))
     assert "known refusal" in a3, "A3 must call these exit 2s known refusals"
     assert "`rubrica calibrate" in a3 and "`packerror`" in a3 and "`packs`" in a3
     for seal in ("`reconcile-seal`", "`propose-batches`", "`score-seal`"):
         assert seal in a3, f"A3 must name {seal}'s refusal of an unusable pack"
-    assert re.search(r"`emit`.{0,200}artifact scenario", a3, re.S), "A3 must name emit's refusal"
+    # One sentence, not a window: the paragraph's last sentence says no
+    # re-dispatch "puts a suite template in place", which a window reaches.
+    emit = [s for s in _sentences(a3) if "`emit --format aeh` exits 2" in s]
+    assert emit, "A3 must name the exit 2s of emit --format aeh"
+    assert re.search(r"not usable|unusable", emit[0]), "A3 must name an unusable pack"
+    assert "`render_input.py`" in emit[0], "A3 must name a pack without render_input.py"
+    assert "suite template" in emit[0], "A3 must name missing suite templates"
     assert re.search(r"known refusal.{0,600}halt.{0,200}no repair", a3, re.S), (
         "A3 must say a known refusal halts with no repair spent"
     )
@@ -916,14 +923,53 @@ def test_the_exit_2_refusal_names_the_known_refusals():
     )
 
 
-def test_b11_says_emit_refuses_an_artifact_run():
-    """On a run with an active artifact scenario, emit exits 2: it writes tool
-    tests only. B11 is where the orchestrator meets that, and smoke has nothing
-    to run after it.
+def _b11() -> str:
+    """B11 up to the branch table, which follows it in the Method section.
+
+    step_body stops at the next step marker, and B11 is the last step, so its
+    slice runs on through every row of the table. A row such as "`smoke` verdict
+    is not `healthy`" would then satisfy a B11 predicate with the step's own
+    prose deleted.
     """
-    b11 = _norm(step_body(method_body(), "B11"))
-    refusal = r"artifact scenario.{0,300}exits 2|exits 2.{0,300}artifact scenario"
-    assert re.search(refusal, b11, re.S), "B11 must say emit exits 2 on an artifact run"
+    return _norm(step_body(method_body(), "B11").split("### The branch table")[0])
+
+
+def test_b11_runs_emit_in_the_format_each_kind_of_scenario_needs():
+    """The default format carries tool scenarios only. An orchestrator that
+    re-emits in that format alone, on a run with artifact scenarios, ships no
+    artifact test and sees only a note on stderr.
+    """
+    assert re.search(r"tool scenarios.{0,40}`--format aeh` for artifact scenarios", _b11()), (
+        "B11 must say rb-emit runs --format aeh for the artifact scenarios"
+    )
+
+
+def test_b11_halts_on_an_emit_exit_2_without_smoke():
+    """An exit 2 from emit, in either format, halts with no smoke run."""
+    assert re.search(r"exits 2.{0,200}halt.{0,40}do not run `smoke`", _b11(), re.S), (
+        "B11 must say an emit exit 2 halts without running smoke"
+    )
+
+
+def test_b11_runs_no_smoke_when_the_suite_has_no_package():
+    """A run with no tool scenario has no package for smoke to run; smoke would
+    report that as a finding, and the run did nothing wrong.
+    """
+    assert re.search(r"no tool scenario.{0,80}no package.{0,80}`smoke`", _b11(), re.S), (
+        "B11 must say a run with no tool scenario runs no smoke"
+    )
+
+
+def test_the_whole_run_block_runs_smoke_only_when_the_suite_has_a_package():
+    """The block is framed as "every `rubrica` command shown is one you actually
+    run", so an unconditional smoke line would tell the orchestrator to run smoke
+    on a run with no tool scenario, against the B11 prose.
+    """
+    lines = [line for line in whole_run_block().splitlines() if "rubrica smoke" in line]
+    assert lines, "the whole-run block no longer shows smoke"
+    assert all(re.match(r"\s*if 06-suite/ has a package", line) for line in lines), (
+        "the block's smoke line must carry its condition"
+    )
 
 
 def test_gate_3_presents_the_calibration_verdicts():

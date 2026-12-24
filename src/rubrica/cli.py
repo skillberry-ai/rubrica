@@ -77,10 +77,11 @@ from rubrica import (
     triage,
     waivers,
 )
-from rubrica.artifacts import ArtifactError, read_json, write_json
+from rubrica.artifacts import ArtifactError, read_json, read_json_or_none, write_json
 from rubrica.calibrate import OUTCOME_CLASSES, REFERENCES, TASK_FILES, calibrate, read_task
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.dedupe import candidate_pairs
+from rubrica.emit_aeh import FORMATS, carried_by, emit_dataset, not_carried_notes
 from rubrica.emit_harbor import emit_run
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
@@ -132,7 +133,10 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
         "hold artifact tasks' references and probes to the mechanical gate: every artifact "
         "instance of a run, or one task directory",
     ),
-    ("emit", "compile accepted instances into Harbor packages"),
+    (
+        "emit",
+        "compile accepted instances into Harbor packages or an agent-eval-harness dataset",
+    ),
     ("smoke", "run the emitted suite against the agent roster"),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
     ("diff-runs", "per-stage stability across two runs"),
@@ -347,6 +351,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_emit = parsers["emit"]
     p_emit.add_argument("--run", required=True)
+    # One format per call, so each writes one folder and neither touches the
+    # other's: harbor, the default, writes the tool scenarios into 06-suite/, and
+    # aeh the artifact scenarios into 06-dataset/. A run with both is emitted
+    # once in each.
+    p_emit.add_argument(
+        "--format",
+        choices=list(FORMATS),
+        default=FORMATS[0],
+        help="harbor: a Harbor package per tool scenario, in 06-suite/ (the default); aeh: an "
+        "agent-eval-harness case per artifact scenario, in 06-dataset/",
+    )
 
     # Two modes. --run is the stage: every active artifact instance of a run,
     # with the run's pack and each scenario's own outcome class. --pack and
@@ -1301,11 +1316,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             return CLEAN
 
+        # A scenario the chosen format does not carry is a note on stderr, not a
+        # finding: no re-dispatch of a stage changes which format a scenario needs,
+        # and a 1 would tell the orchestrator that one can. Each format's own
+        # finding paths are its writer's (emit_harbor.py, emit_aeh.py).
         if args.command == "emit":
             run = _real_run(args.run)
-            emitted, findings = emit_run(run)
-            for sid in emitted:
-                print(run.task_dir(sid))
+            if args.format == "aeh":
+                emitted, findings = emit_dataset(run)
+                written = [run.dataset_case(sid) for sid in emitted]
+            else:
+                emitted, findings = emit_run(run)
+                written = [run.task_dir(sid) for sid in emitted]
+            for path in written:
+                print(path)
+            split = carried_by(
+                run, read_json_or_none(run.world_model), read_json_or_none(run.scenarios)
+            )
+            for note in not_carried_notes(split, args.format):
+                print(note, file=sys.stderr)
             return _report(findings)
 
         # No catch of its own but the --task-dir mode's removal and write, on emit's

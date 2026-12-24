@@ -1597,8 +1597,8 @@ same shape. `parse` must not read the disk: `files` is all it may use.
 new record: its `type` and its `fields`, with no id yet. `calibrate` gives
 each call its own copy of every argument, so a function that changes what it
 is given changes nothing that another call reads. It also copies what each
-call returns. `render_input` is guarded the same way, though no probe calls
-it.
+call returns. `render_input` is guarded the same way. No probe calls it, but
+`emit --format aeh` does, once for each case it writes.
 
 Each function must return the type its row names. `parse` and `echo` return
 a record graph, a JSON object. `render` returns its files, an object whose
@@ -2018,6 +2018,68 @@ the seed cannot be copied. A seed that cannot be copied blames `seed.json`. So
 does every finding from building `echo`, such as a refused `echo` graph or a
 failed copy of it: `echo` has only one input, the seed. Every other finding
 blames `task.json`.
+
+## The agent-eval-harness dataset
+
+- **Written by:** `emit --format aeh`, run as `rb-emit` (the code is in
+  `emit_aeh.py`)
+- **Read by:** agent-eval-harness
+- **Path:** `06-dataset/`
+
+The artifact scenarios' tests, as one agent-eval-harness dataset. It holds a
+case for each active artifact scenario whose instance has an `accept` verdict
+and a current, passing calibration verdict. emit builds every case in memory,
+writes the dataset into a staging folder in the run, and only then replaces
+`06-dataset/` with it. So a case that no longer qualifies is gone, and a write
+that fails part way leaves the old dataset as it was. When no case qualifies,
+emit removes `06-dataset/`. The same inputs give the same bytes.
+
+```
+06-dataset/
+  cases/<scenario_id>/
+    input.yaml            render_input's fields, name to text
+    <path>                each of render_input's files, at its path
+    <name>                each context file of the pack, at its path without context/
+    annotations.yaml      what rubrica records about the case, below
+  judge/
+    rubrica_judge.py      from the suite template folder
+    verify_artifacts.py   from the suite template folder
+    parse_output.py       the run's pack file, byte for byte
+    target.json           the run's pack file, byte for byte
+  groups.json
+  index.json
+```
+
+`render_input` (under [The target pack](#the-target-pack)) gets the
+instance's `seed.json` and gives the case's input. Its result must keep the
+rules listed there. A result that breaks one is a finding on `seed.json`, and
+the case is not written. The judge files come from the folder
+`RUBRICA_SUITE_DIR` names, or from the installed package data when it is
+unset.
+
+`input.yaml` and `annotations.yaml` are written as JSON text, which YAML reads
+too, so the harness loads them with a YAML loader and gets the same values. A
+value that YAML cannot read back the same way -- a lone surrogate, a key too
+long for a YAML loader, NaN or Infinity -- is a finding on the file it came
+from, and the case is not written.
+
+`annotations.yaml` holds one key, `rubrica`, with these keys:
+
+| Key | What it holds |
+|---|---|
+| `contract` | Always the string `rubrica-aeh/v1`. |
+| `run_id` | The manifest's `run_id`. |
+| `scenario_id` | The scenario's id. |
+| `capability_refs` | The scenario's `capability_refs`, as listed in `02-scenarios.json`. |
+| `task` | The instance's `task.json`, as it is. |
+| `seed` | The instance's `seed.json`, as it is. |
+| `calibration` | `{"scores": {probe: score}}`: each probe's score in the calibration verdict under `05-calibration/`, or `null` for a probe with no score. |
+
+`groups.json` is `{"schema_version": "0.1", "cases": {scenario_id:
+{"capability_refs": [...]}}}`, so the harness can group its results by
+capability. `index.json` is `{"schema_version": "0.1", "files": {path:
+sha256}}`: the sha256 of each file emit wrote, by its path under
+`06-dataset/`. It lists every file but itself, and no other.
 
 ## `report`
 

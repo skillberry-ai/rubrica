@@ -101,7 +101,8 @@ What you need is the state of the run, and no slice of it will do.
 `writes` names exactly one thing: `decisions.md`, appended through
 `rubrica decide`. You never edit an artifact a stage owns -- not the world
 model, not a scenario's `status`, not a coverage document, not a seed, not a
-verdict, and not a package under `06-suite/`. Every one of those has an owning
+verdict, and not a package under `06-suite/` or a case under `06-dataset/`.
+Every one of those has an owning
 stage, and the reason to re-dispatch that stage instead of editing its output
 by hand is not etiquette: an artifact you edited is an artifact no run can
 reproduce, and the stage-level attribution that makes this whole pipeline
@@ -120,7 +121,7 @@ has removed the check while leaving every artifact valid.
 
 **What you never read**, no matter how convenient: `00-inputs/`, `01-claims/`,
 the instance directories' `seed.json`, `expected.json` and `rationale.md`, and
-`06-suite/`'s contents. Not because they would contaminate you -- you judge
+the contents of `06-suite/` and `06-dataset/`. Not because they would contaminate you -- you judge
 nothing -- but because reading them is how their content ends up pasted into a
 dispatch. You cannot leak what you have not read, and the discipline is
 cheaper than the vigilance.
@@ -273,8 +274,8 @@ if the run has an artifact scenario          → rubrica calibrate --run → val
     an instance fails → its one re-dispatch: rb-instantiate, calibrate's lines appended, then rb-challenge
     it fails again, or its re-dispatch is spent → rb-score rules it rejected, then both seals again
                                              → HUMAN GATE 3: rejects, re-seeds and calibration verdicts
-rb-emit                                      → 06-suite/, via the rubrica emit it runs
-rubrica smoke --agents <roster>              → 07-report.json
+rb-emit                                      → 06-suite/ and 06-dataset/, via rubrica emit
+if 06-suite/ has a package                   → rubrica smoke --agents <roster> → 07-report.json
 ```
 
 **If `manifest.json` carries a `phase` block**, do not dispatch
@@ -411,19 +412,19 @@ second failure. And a **`1` always comes with lines on stdout**: if you ever
 see an exit 1 with nothing printed, that is a bug in the tool, not a stage
 defect to guess at -- report it and halt rather than re-dispatching blind.
 
-**Some exit 2s are known refusals of an artifact run.** `rubrica calibrate
+**Some exit 2s are known refusals.** `rubrica calibrate
 --run` exits 2 when the run's target pack is not usable, or when the pack's
 own code fails to load (a `PackError`; when PyYAML is missing, it names the
 `packs` extra to install). `reconcile-seal`, `propose-batches` and `score-seal`
 exit 2 when the run's target pack is not usable and a capability is
 artifact-bound: they cannot tell which artifact cells are drivable, so they
-write nothing. `emit` exits 2 on a
-run with an active artifact scenario, because it writes tool tests only. Each
-prints one line on stderr that names the cause. None of them is a mistyped path
-or a broken file: each is the code saying that this run, as it is, cannot go
-on. So report the line as the known refusal it is, and halt, with no repair
-spent. No re-dispatch of a stage changes the pack, installs a library, or
-teaches `emit` to write an artifact test.
+write nothing. `emit --format aeh` exits 2 when the target pack is not usable
+or has no `render_input.py`, and `emit` in either format exits 2 when the suite
+template folder lacks a file it copies. Each prints one line on stderr that
+names the cause. None of them is a mistyped path or a broken file: each is the
+code saying that this run, as it is, cannot go on. So report the line as the
+known refusal it is, and halt, with no repair spent. No re-dispatch of a stage
+changes the pack, installs a library, or puts a suite template in place.
 
 **A4. One bounded repair, then halt.** On a gate failure at exit 1,
 re-dispatch **the same stage, once**, with the validator's findings appended
@@ -1056,18 +1057,26 @@ it is where a pattern of rejections gets noticed by somebody who can act on
 it.
 
 **B11. `rb-emit`, then `smoke`.** Dispatch `rb-emit` like any other stage: it
-runs `rubrica emit`, writes nothing itself, and reports what was emitted and
-what was pruned. Gate with `validate --stage emit` and `check-refs`, and
-`record-stage --stage emit`. Yes, `rb-emit` runs both of those itself, and you
-run them again anyway: a stage's account of its own gate is a report, not
-evidence, and this is the last artifact before the suite ships. (`emit` is in your own `invokes` because a
-re-emit after an upstream repair is yours to run; the first emit of a run goes
-through the skill.)
+runs `rubrica emit` once for each format the run needs -- the default for tool
+scenarios, `--format aeh` for artifact scenarios -- writes nothing itself, and
+reports what was emitted and what was pruned. Gate with `validate --stage emit`
+and `check-refs`, and `record-stage --stage emit`. Yes, `rb-emit` runs both of
+those itself, and you run them again anyway: a stage's account of its own gate
+is a report, not evidence, and this is the last artifact before the suite
+ships. (`emit` is in your own `invokes` because a re-emit after an upstream
+repair is yours to run, in the format of the output it repairs; the first emit
+of a run goes through the skill.)
 
-On a run with an active artifact scenario, `rubrica emit` exits 2: it writes
-tool tests only, and says so in one line on stderr. That is one of A3's known
-refusals. Report it, halt, and do not run `smoke`, since there is no suite for
-it to run.
+A line on emit's stderr that starts with `note:` names scenarios that format
+does not carry. It is not a finding and does not change the exit code; pass it
+on in your report. When it says no format carries a scenario that mixes tool
+and artifact capabilities, that scenario ships in neither folder. When `rubrica
+emit` exits 2, in either format, that is one of A3's known refusals or a
+harness problem: report it, halt, and do not run `smoke`.
+
+On a run with no tool scenario, `06-suite/` has no package, so there is no
+suite for `smoke` to run: report what emit wrote into `06-dataset/`, and stop
+there.
 
 Then:
 
@@ -1123,7 +1132,8 @@ points at:
 | `calibrate` names that instance again, or its one re-dispatch is spent | Re-dispatch `rb-score` with a `failed_calibration` notice, then `propose-seal` and `score-seal` | B9a |
 | `check-refs` says to re-run calibrate, on a verdict under `05-calibration/` | Run `rubrica calibrate --run`, with no repair spent; if the finding comes back, halt | B9a |
 | Any other finding on a file under `05-calibration/` | Halt; report it as a harness problem | B9a |
-| `calibrate`, `reconcile-seal`, `propose-batches`, `score-seal` or `emit` refuses an artifact run with exit 2 | Halt; report its stderr line as a known refusal | A3 |
+| `calibrate`, `reconcile-seal`, `propose-batches` or `score-seal` refuses an artifact run with exit 2, or `emit` refuses the pack or a suite template | Halt; report its stderr line as a known refusal | A3 |
+| `06-suite/` has no package after emit's gates | Do not run `smoke`; report `06-dataset/` and stop | B11 |
 | A human gate reached, no `--no-gate` | Stop and present the artifact | A7, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
 
@@ -1221,9 +1231,10 @@ exactly like the run you wanted.
   means the harness is misconfigured -- a path that does not exist, an
   artifact that cannot be read at all, a malformed human-authored file -- and
   re-running the stage cannot change any of that. Report the command, its
-  stderr, and stop. The known refusals of A3 -- `calibrate`, two of the seals,
-  `propose-batches` or `emit` refusing an artifact run -- halt the same way;
-  report each as the known refusal it is, not as a misconfigured harness.
+  stderr, and stop. The known refusals of A3 -- `calibrate`, two of the seals
+  or `propose-batches` refusing an artifact run, and `emit` refusing the pack
+  or a suite template -- halt the same way; report each as the known refusal
+  it is, not as a misconfigured harness.
 
 - **A gap blocks a stage still to come.** Halt and name the gap and the input
   artifact that would close it. Do not ask a later stage to work around it,
@@ -1257,9 +1268,10 @@ exactly like the run you wanted.
 
 - **You are about to edit an artifact a stage owns.** Stop. A scenario's
   `status`, a coverage number, a gap's `blocks`, a verdict, a seed, a package
-  under `06-suite/` -- each has an owning stage, and the repair is always a
-  re-dispatch of that stage, never a keystroke of yours. This is the same
-  refusal `rb-emit` carries about the suite, one level up, and it has the same
-  reason: an artifact you edited by hand belongs to no stage, so nothing about
-  it can be attributed, reproduced, or compared against another run -- and
-  attribution is the only reason this pipeline is built in stages at all.
+  under `06-suite/`, a case under `06-dataset/` -- each has an owning stage,
+  and the repair is always a re-dispatch of that stage, never a keystroke of
+  yours. This is the same refusal `rb-emit` carries about the suite, one level
+  up, and it has the same reason: an artifact you edited by hand belongs to no
+  stage, so nothing about it can be attributed, reproduced, or compared
+  against another run -- and attribution is the only reason this pipeline is
+  built in stages at all.
