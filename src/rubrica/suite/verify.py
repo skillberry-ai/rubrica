@@ -362,6 +362,11 @@ def _decisive_args_match(want_args, got_args):
     - Every other arg -- a scalar, an object, or a list with no partner of its
       length -- goes through _deep_equal.
     """
+    # Pairing by length is a heuristic, not a declared relation: two unrelated
+    # lists of one length are paired too (docs/design/limitations.md, "A decisive
+    # write's list arguments are paired by length"). rb-instantiate keeps a
+    # decisive operation to the args that pick the record, which keeps such lists
+    # out of it.
     lists = {k: v for k, v in want_args.items() if isinstance(v, list)}
     by_length = {}
     for key, value in lists.items():

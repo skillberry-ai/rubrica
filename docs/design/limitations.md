@@ -4933,6 +4933,23 @@ what counts as done, and that a reply of raw tool-call text or tool output satis
 nothing. None of them has been re-measured yet. Nothing mechanical can compare a criterion with the
 question, since whether a clause was asked for is a semantic judgment.
 
+### A decisive write's list arguments are paired by length, not by a declared relation
+
+A decisive operation's args are compared for what they mean, so a correct write laid
+out another way still matches. Lists of equal length in one operation are read as
+paired rows -- `item_ids` ["A", "B"] with `new_item_ids` ["C", "D"] is A becomes C and
+B becomes D -- and the rows are compared order-free, each row element by element. Two
+lists that only happen to share a length are paired too: an operation with
+`item_ids` ["A", "B"] and `tags` ["x", "y"] matches a call that reorders one list and
+not the other only if the rows still line up, so a correct write that lists its tags
+in another order is capped.
+
+**Why it is parked.** Nothing in the oracle says which lists are related, and guessing
+from names would be worse than guessing from lengths. The remedy is authorial:
+`rb-instantiate` gives a decisive operation only the args that pick the record and the
+values the question fixes, which keeps unrelated lists out of it. A declared pairing
+on the operation is the mechanical fix, and it is a contract change.
+
 ### `rb-challenge` checks a rule-made number's arithmetic, never its rule
 
 A fee, an allowance, a refund or a compensation amount in an oracle is a policy rule

@@ -1791,8 +1791,9 @@ A run carries `llm_judge` assertions only when it was minted with
 run whose world model has judging off is one finding per judge against that
 `expected.json`, and the package is not written, since a hand edit at gate 3 comes
 after `check-refs`. **Packages with an `llm_judge` assertion** also get a `[verifier]` table in
-`task.toml`; a package without one has the same `task.toml` and `expected.json` as
-before, and its verifier gives the same output and makes no network call. (Its
+`task.toml`; a package without one has the same `task.toml` as before, and its
+verifier gives the same output and makes no network call: a `decisive` mark in its
+`expected.json`, which `rb-instantiate` writes only beside a judge, is ignored. (Its
 `tests/verify.py` and `tests/test.sh` are the new ones every package ships.) The
 verifier calls an LLM once per judge assertion, so the table carries what that call
 needs:
