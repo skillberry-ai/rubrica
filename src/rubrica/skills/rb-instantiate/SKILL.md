@@ -285,7 +285,11 @@ reservation, order or item ids -- and the values the question itself fixes, such
 as the new date the user asked for. Leave out every value a correct agent may
 choose or write another way: a payment method the user did not name, an optional
 note, a field the tool fills in. Each listed arg must match, so one the question
-did not fix caps a correct write that chose differently. A
+did not fix caps a correct write that chose differently. Lists of one length in a
+decisive operation are compared as pairs, row by row, so two that are not paired --
+a booking's flights and its passengers -- cap a correct call that orders only one of
+them differently; when the question fixes two such lists, list only the one that
+picks the record. A
 refusal, a clarification or a confirmation request carries out no write, so its
 oracle has no decisive operation; its `tool_not_called` on the write is what caps.
 With judging off, write no `decisive` marks, and none in an instance without a

@@ -264,20 +264,30 @@ def call_matches(spec, call, lenient=False):
     return True
 
 
-def _deep_equal(want, got):
-    """`values_equal` at every depth, with an object a subset match and a list order-free.
+def _deep_equal(want, got, in_list=False):
+    """`values_equal` at every depth, for a decisive write's args.
 
-    A nested object needs only the keys the oracle listed, as the top-level args
-    do; a list is the same multiset of elements in any order. Both because a
-    correct write that sent `"100"` for `100` inside a nested object, or listed
-    its items in another order, was capped to 0.0.
+    - An object is compared as the top-level args are (_decisive_args_match): a
+      subset match, with its equal-length lists paired. So an exchange nested
+      inside an object keeps its pairs, as one at the top level does.
+    - A list is order-free -- the same multiset of elements in any order --
+      unless it sits inside a list. A list inside a list is compared in order, as
+      a tuple: `[["A","C"],["B","D"]]` is most likely a list of pairs, so
+      `[["C","A"],["D","B"]]` (the reverse exchange) is a different write.
+    Both because a correct write that sent `"100"` for `100` inside a nested
+    object, or listed its items in another order, was capped to 0.0, and a
+    different write must still not match.
     """
     if isinstance(want, dict):
-        return isinstance(got, dict) and all(
-            key in got and _deep_equal(value, got[key]) for key, value in want.items()
-        )
+        return isinstance(got, dict) and _decisive_args_match(want, got)
     if isinstance(want, list):
-        return isinstance(got, list) and _same_multiset(want, got)
+        if not isinstance(got, list):
+            return False
+        if in_list:
+            return len(want) == len(got) and all(
+                _deep_equal(w, g, in_list=True) for w, g in zip(want, got, strict=True)
+            )
+        return _same_multiset(want, got)
     return not isinstance(got, (dict, list)) and values_equal(want, got)
 
 
@@ -313,7 +323,10 @@ def _same_multiset(want, got, equal=None):
     if len(want) != len(got):
         return False
     if equal is None:
-        equal = _deep_equal
+
+        def equal(w, g):
+            return _deep_equal(w, g, in_list=True)
+
         scalars = not any(isinstance(v, (dict, list)) for v in [*want, *got])
         if scalars:
             try:
@@ -346,7 +359,7 @@ def _same_row(want_row, got_row):
     (C, A) -- the reverse exchange -- equal to it.
     """
     return len(want_row) == len(got_row) and all(
-        _deep_equal(w, g) for w, g in zip(want_row, got_row, strict=True)
+        _deep_equal(w, g, in_list=True) for w, g in zip(want_row, got_row, strict=True)
     )
 
 
@@ -364,10 +377,13 @@ def _decisive_args_match(want_args, got_args):
       length -- goes through _deep_equal.
     """
     # Pairing by length is a heuristic, not a declared relation: two unrelated
-    # lists of one length are paired too (docs/design/limitations.md, "A decisive
-    # write's list arguments are paired by length"). rb-instantiate keeps a
-    # decisive operation to the args that pick the record, which keeps such lists
-    # out of it.
+    # lists of one length are paired too, at every depth (docs/design/
+    # limitations.md, "A decisive write's list arguments are paired by length").
+    # rb-instantiate keeps a decisive operation to the args that pick the record
+    # and the values the question fixes, but that does not keep two such lists
+    # apart when the question fixes both: a booking with two flights and two
+    # passengers pairs them, and a correct call that lists only the passengers in
+    # another order is capped.
     lists = {k: v for k, v in want_args.items() if isinstance(v, list)}
     by_length = {}
     for key, value in lists.items():

@@ -1478,9 +1478,12 @@ airline evaluation, because its tool checks and trajectory passed. The forbidden
 and said the right thing cannot outscore a correct one the judge misread; a lookup is
 never decisive, since a correct answer may skip one. A decisive operation's args are
 compared for what they mean: nested objects as a subset, numeric strings as numbers
-at every depth, lists order-free, and equal-length lists together as pairs, so a
-correct exchange listed in another order matches and one with its pairs swapped does
-not; every other operation keeps the exact comparison. Decisive operations are
+at every depth, lists order-free except a list inside a list, which is compared in
+order as a tuple, and equal-length lists of one object together as pairs, at every
+depth, so a correct exchange listed in another order matches and one with its pairs
+swapped does not. Two unrelated lists of one length are paired too (see
+[`limitations.md`](../design/limitations.md#a-decisive-writes-list-arguments-are-paired-by-length-not-by-a-declared-relation)).
+Every other operation keeps the exact comparison. Decisive operations are
 matched first, so the order the operations are listed in never decides which one
 goes unmatched. A failed text check
 (`answer_contains`, `answer_excludes`, `value_equals`) or `tool_called` never caps, and a package without a judge is never

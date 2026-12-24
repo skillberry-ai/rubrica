@@ -4942,17 +4942,21 @@ question, since whether a clause was asked for is a semantic judgment.
 A decisive operation's args are compared for what they mean, so a correct write laid
 out another way still matches. Lists of equal length in one operation are read as
 paired rows -- `item_ids` ["A", "B"] with `new_item_ids` ["C", "D"] is A becomes C and
-B becomes D -- and the rows are compared order-free, each row element by element. Two
-lists that only happen to share a length are paired too: an operation with
-`item_ids` ["A", "B"] and `tags` ["x", "y"] matches a call that reorders one list and
-not the other only if the rows still line up, so a correct write that lists its tags
-in another order is capped.
+B becomes D -- and the rows are compared order-free, each row element by element. The
+same rule applies inside a nested object, and a list inside a list is compared in
+order, as a tuple. Two lists that only happen to share a length are paired too: an
+operation with `item_ids` ["A", "B"] and `tags` ["x", "y"] matches a call that
+reorders one list and not the other only if the rows still line up, so a correct
+write that lists its tags in another order is capped. A booking with two flights and
+two passengers is the same case: a correct call that lists only the passengers in
+another order is capped.
 
 **Why it is parked.** Nothing in the oracle says which lists are related, and guessing
 from names would be worse than guessing from lengths. The remedy is authorial:
 `rb-instantiate` gives a decisive operation only the args that pick the record and the
-values the question fixes, which keeps unrelated lists out of it. A declared pairing
-on the operation is the mechanical fix, and it is a contract change.
+values the question fixes. That keeps most unrelated lists out of it, but not two the
+question fixes both of, such as a booking's flights and passengers. A declared
+pairing on the operation is the mechanical fix, and it is a contract change.
 
 ### `rb-challenge` checks a rule-made number's arithmetic, never its rule
 

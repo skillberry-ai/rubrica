@@ -501,6 +501,51 @@ def test_a_nested_number_sent_as_a_string_matches_a_decisive_write():
     assert "judge_cap" not in reward
 
 
+# The pairing rule holds at every depth, and a list inside a list is compared in
+# order: below the top level every list used to be order-free, so a swapped
+# exchange inside an object, or pairs written as two-element lists, matched.
+@pytest.mark.parametrize(
+    ("want", "got"),
+    [
+        (
+            {"order_id": "#W1", "exchange": {"item_ids": ["A", "B"], "new_item_ids": ["C", "D"]}},
+            {"order_id": "#W1", "exchange": {"item_ids": ["A", "B"], "new_item_ids": ["D", "C"]}},
+        ),
+        (
+            {"order_id": "#W1", "pairs": [["A", "C"], ["B", "D"]]},
+            {"order_id": "#W1", "pairs": [["C", "A"], ["D", "B"]]},
+        ),
+    ],
+    ids=["nested-swapped-exchange", "pairs-as-lists-reversed"],
+)
+def test_a_different_nested_exchange_is_capped(want, got):
+    reward, _ = compute_reward(
+        _exchange_contract(want), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert reward["judge_cap"] == 1
+
+
+@pytest.mark.parametrize(
+    ("want", "got"),
+    [
+        (
+            {"order_id": "#W1", "exchange": {"item_ids": ["A", "B"], "new_item_ids": ["C", "D"]}},
+            {"order_id": "#W1", "exchange": {"item_ids": ["B", "A"], "new_item_ids": ["D", "C"]}},
+        ),
+        (
+            {"order_id": "#W1", "pairs": [["A", "C"], ["B", "D"]]},
+            {"order_id": "#W1", "pairs": [["B", "D"], ["A", "C"]]},
+        ),
+    ],
+    ids=["nested-exchange-reordered", "pairs-as-lists-reordered"],
+)
+def test_the_same_nested_exchange_reordered_still_matches(want, got):
+    reward, _ = compute_reward(
+        _exchange_contract(want), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert "judge_cap" not in reward
+
+
 def test_swapped_pairs_are_a_different_exchange_and_cap():
     """Order-free, but still paired: A for D and B for C is not the exchange asked for."""
     got = {"order_id": "#W1", "item_ids": ["A", "B"], "new_item_ids": ["D", "C"]}

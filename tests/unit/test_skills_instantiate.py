@@ -1991,3 +1991,20 @@ def test_a_re_seed_can_add_or_remove_a_decisive_mark():
     p = owning[0].lower()
     assert "decisive" in p and re.search(r"judging off", p)
     assert re.search(r"(stray|any|a) `?decisive`? mark", p)
+
+
+def test_a_decisive_write_keeps_two_unpaired_lists_apart():
+    """Lists of one length in a decisive operation are compared as pairs, so two the
+    question fixes that are not paired -- a booking's flights and passengers -- cap a
+    correct call that orders one differently. The rule says to list only the one
+    that picks the record. Measured: red with the sentence deleted; green reworded as
+    "If the question fixes two such lists, keep just the one that identifies the
+    record" and "Of two unpaired lists the question fixes, list only the record's"."""
+    owning = [p.lower() for p in _flat_paragraphs(SECTIONS[1]) if "decisive" in p and "pairs" in p]
+    assert owning, "no Output paragraph says a decisive operation's lists are paired"
+    assert any(
+        re.search(r"\b(only|just)\b[^.]*\b(one|record'?s?)\b[^.]*\b(picks|identifies)?", p)
+        and re.search(r"\b(two|both)\b[^.]*\blists?\b", p)
+        and re.search(r"\bfix(es|ed)?\b", p)
+        for p in owning
+    ), "the decisive rule does not say to keep only one of two unpaired fixed lists"
