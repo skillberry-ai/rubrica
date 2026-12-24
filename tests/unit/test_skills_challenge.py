@@ -597,7 +597,10 @@ def test_the_method_turns_a_failed_judge_check_into_a_re_seed():
     "the check it failed" -> "which check failed", "the rewording" -> "a reworded
     criterion", "makes the verdict `re-seed`" -> "the verdict becomes `re-seed`",
     and "the failing criterion" -> "the criterion"; red with the paragraph
-    deleted.
+    deleted. Narrowed from "reword|rewrit|new wording", which "you never rewrite
+    it" in the same paragraph satisfied: green with only "and the rewording that
+    would fix it" deleted. Measured: red with that clause deleted; green with it
+    as "and a wording that would fix it" and "and a better wording".
     """
     flat = [" ".join(block.split()) for block in paragraphs(_method_body())]
     owning = [
@@ -609,7 +612,9 @@ def test_the_method_turns_a_failed_judge_check_into_a_re_seed():
             r"(makes the verdict|the verdict is|the verdict becomes|verdict must be) `re-seed`", b
         )
         and re.search(r"(the|which) (check|one) (it )?failed|fail(ed|ing) check", b)
-        and re.search(r"reword|rewrit|new wording", b)
+        # Not "rewrit": "you never rewrite it" elsewhere in the paragraph matched
+        # it, so the test stayed green with the rewording clause deleted.
+        and re.search(r"reword|wording", b)
     ]
     assert owning, (
         "no Method block says one false judge check makes the verdict re-seed and names "

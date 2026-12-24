@@ -542,17 +542,31 @@ def test_it_requires_the_reference_answer_to_satisfy_the_criterion():
     not the rule. Re-measured: green with "Fix ...", "Rewrite the criterion, not
     the reference answer", "Change the criterion rather than the reference
     answer" and "Edit the criterion, never the reference answer"; red with the
-    sentence deleted.
+    sentence deleted. Split into two parts when "Reword the criterion; leave the
+    reference answer as it is" and "Keep the reference answer and reword the
+    criterion" turned it red. Re-measured: both green, "Fix the criterion, never
+    the reference answer" green, red with the sentence deleted.
     """
+    # Two parts, looked for on their own within one sentence: a verb on the
+    # criterion, and the reference answer kept. One combined pattern pinned the
+    # order and the joining word, so "Reword the criterion; leave the reference
+    # answer as it is" failed it.
+    verb_on_criterion = (
+        r"\b(reword|change|fix|rewrite|edit|revise|amend|adjust)\b[^.]*\bcriterion\b"
+    )
+    reference_kept = (
+        r"\b(never|not|rather than|instead of)\b[^.]*\breference answer\b"
+        r"|\b(leave|keep)\b[^.]*\breference answer\b"
+        r"|\breference answer\b[^.]*\b(as it is|unchanged|alone)\b"
+    )
     owning = [
         para
         for para in judge_paragraphs()
         if "`answer_reference`" in para
         and re.search(r"(satisf|meet|pass)", para.lower())
-        and re.search(
-            r"(reword|change|fix|rewrite|edit|revise|amend|adjust) the criterion,? "
-            r"(never|not|rather than|instead of)( (change|edit|touch))? the reference",
-            para.lower(),
+        and any(
+            re.search(verb_on_criterion, sentence) and re.search(reference_kept, sentence)
+            for sentence in re.split(r"(?<=[.!?])\s+", para.lower())
         )
     ]
     assert owning, (
