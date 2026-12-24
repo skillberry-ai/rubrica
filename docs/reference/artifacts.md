@@ -404,6 +404,15 @@ manifest's top level and not under `target`, because `reconcile-seal` copies
 `target` into the world model's closed `target` object. A run with neither the
 field nor `00-pack/` has no pack, and that is not a finding.
 
+[`rubrica repack`](cli.md#rubrica-repack) replaces a run's pack after intake.
+It rewrites `00-pack/` and this field together. The field then has the form
+intake writes: one entry per file of the new pack, with the sha256 of its copy.
+The change is recorded in `decisions.md`, in one line `- <UTC stamp> repack:
+<names> changed -- <reason>`. Only a run that has a pack can be repacked. A
+calibration verdict records the sha256 of each pack file that is not under
+`context/`, so after a repack that changed one of those, `check-refs` names
+each verdict as out of date until `calibrate` runs again.
+
 `refs.check_pack` holds the copy to the field, as `check_inputs` holds
 `00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
 missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a

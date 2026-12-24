@@ -470,6 +470,18 @@ instance writes nothing and creates no `05-calibration/`. This mode is the
 run with an artifact scenario, and `validate --stage calibrate` checks the
 verdicts it writes.
 
+**Change notes.** When a verdict replaces an earlier one, the run mode prints
+on stderr `note: calibration of <scenario-id> changed: <probe> <old> -> <new>`
+for each probe whose score moved by more than `1e-9` (`calibrate.TOLERANCE`),
+and `note: calibration of <scenario-id> now passes`, or `now fails`, when the
+verdict's `ok` changed. A probe that one of the two verdicts lacks, or does not
+score, is `none` on that side. The notes come in the order of the scenarios,
+and within one in the order of the new verdict's probes, then any probe that
+only the earlier verdict has. An instance with no earlier verdict, or one that
+does not parse, gets no note. A note is not a finding: it changes neither
+stdout nor the exit code. After [`rubrica repack`](#rubrica-repack), the notes
+say which scores the new pack moved.
+
 | Input | Exit |
 |---|---|
 | Every instance passes the gate, or the run has no active artifact instance | 0. stdout is empty. |
@@ -1186,10 +1198,11 @@ rubrica decide --run runs/run-20260806-123005 \
 
 A few subcommands serve the human holding a gate rather than a stage. Most of
 them — `gate-brief`, `claim-utilisation`, `run-summary` and `target-brief` —
-only compose or report what the run already contains; `set-limit` and `waive`
-*write*, the first changing a manifest limit and the second recording a ruling
-about one finding, and both appending their reason to `decisions.md`. None of
-them is itself a gate: none can turn a readable run into a defect finding.
+only compose or report what the run already contains; `set-limit`, `repack`
+and `waive` *write*: the first changes a manifest limit, the second replaces
+the run's target pack, and the third records a ruling about one finding. All
+three append their reason to `decisions.md`. None of them is itself a gate:
+none can turn a readable run into a defect finding.
 
 ### `rubrica gate-brief`
 
@@ -1643,6 +1656,94 @@ is append-only, asserting a change that never happened.
 ```bash
 rubrica set-limit --run runs/run-20260806-123005 --max-scenarios 200 \
   --reason "breadth objective under-covered the tool surface at 128"
+```
+
+### `rubrica repack`
+
+Replaces a run's copy of its target pack, `00-pack/`, after intake: for example
+after a fix to the pack's parser. It rewrites the manifest's
+[`pack` field](artifacts.md#the-manifests-pack-field) and appends the reason to
+`decisions.md`. It is the one way to change a pack after intake: `check-refs`
+reports a copy that differs from the field, and `intake --run` refuses a run
+that already has `00-pack/`.
+
+Required: `--run RUN`, `--pack DIR` (the new pack's directory) and `--reason
+REASON`.
+
+It works in this order. Every check comes before any change to `00-pack/`,
+the manifest or `decisions.md`, so a refusal leaves the run as it was:
+
+1. `--reason` follows `set-limit`'s rule: empty, whitespace only, holding a
+   line break, or not valid UTF-8 is refused.
+2. The new pack is read and checked as `intake --pack` reads and checks a pack,
+   its `context/` folder included, with the same skips: a `__pycache__`, and a
+   `.DS_Store` under `context/`, are neither copied nor compared.
+3. The run must have a pack to replace: a manifest with a `pack` field, and a
+   `00-pack/` folder.
+4. The new copy is written into a temporary folder in the run, and its modules
+   must import: it is loaded there as `calibrate` loads a pack, which writes no
+   `__pycache__` into it.
+5. A new pack that changes no file changes nothing: the temporary folder is
+   removed.
+6. The temporary folder is swapped with `00-pack/`, and the manifest's `pack`
+   field is rewritten.
+7. One line is appended to `decisions.md`: `- <UTC stamp> repack: <names>
+   changed -- <reason>`, where the names are joined with `, `. Then the old
+   copy is removed.
+
+A name is a file's path in the pack, such as `parse_output.py` or
+`context/notes/area-guide.txt`. A name changed when the new pack's file differs
+from the file in `00-pack/` now, or from what the manifest records for it, and
+so a file added or removed is a changed name too. A repack with the same files
+as a `00-pack/` that was edited in place still records them, since the
+manifest recorded the files from before the edit. A name that is not
+printable, which only a hand edit gives, is written as a JSON string, so the
+`decisions.md` entry stays on one line.
+
+| Input | Exit |
+|---|---|
+| A new pack that changes a file | 0. stdout holds each changed name, one per line, sorted, and stderr the notes below. |
+| A new pack with the same files as the run's pack | 0. stdout is empty, stderr holds `note: the new pack is identical; nothing changed`, and nothing is written. |
+| A `--reason` that step 1 refuses | 2. Nothing is written. |
+| A new pack that `intake --pack` refuses, such as one with no `target.json`, or a module that does not import | 2, naming the file. The run is as it was. |
+| A run with no pack: no `pack` field in the manifest, or no `00-pack/` folder | 2: `the run has no pack; repack replaces one`. |
+| `--run` that is blank, is not a directory, or is not a run; a blank `--pack` | 2. |
+| A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. |
+| A `decisions.md` that cannot be appended to | 2. As for `set-limit`, the manifest is written first, so the new pack **is** in place. The message says the pack was replaced, and gives the line to add by hand. |
+
+After a change, stderr holds up to two notes:
+
+- `note: the calibration verdicts may be out of date; run rubrica calibrate
+  --run <run>`, when `target.json` or a module changed: those are the files a
+  calibration verdict records. No verdict records a context file, so a change
+  to `context/` alone leaves each verdict current and gives no note.
+- `note: target.json changed; run rubrica check-refs --run <run> and repair
+  what it reports`, when `target.json` changed, since every check of the run's
+  artifacts against the pack reads its types.
+
+The swap never leaves the run without a whole pack. `00-pack/` is renamed
+aside, and the new copy is renamed in, both in the run folder. If either rename
+or the manifest write fails, the old copy goes back. The old copy is removed
+only after the manifest records the new one. Each temporary folder is named as
+a temporary file is (`.00-pack.<...>.tmp`), so one that a killed `repack`
+leaves is listed by `run-summary`.
+
+After a repack that changed `target.json` or a module, `check-refs` names each
+calibration verdict as out of date, and
+[`rubrica calibrate --run`](#rubrica-calibrate) writes them again, with a note
+for each score that moved. A dataset that `emit --format aeh` wrote before the
+repack was written with the old pack: `check-refs` names a judge file that "was
+emitted with an older pack", and each case whose verdict is now out of date.
+Run `emit` again after `calibrate`.
+
+The new pack is code, as for `intake --pack` and `calibrate`: `repack` imports
+its modules in its own process, with your rights. Name only a pack that a
+person has reviewed.
+
+```bash
+rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
+  --reason "the parser keeps an empty tags line"
+# parse_output.py
 ```
 
 ### `rubrica waive`

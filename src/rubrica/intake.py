@@ -511,7 +511,7 @@ def copy_pack(pack: Path, run: RunPaths) -> dict:
     file, with no error, and a FIFO or a directory raised shutil's own OSError,
     not a PackError.
     """
-    return _write_pack(_read_pack(pack), run)
+    return _write_pack(_read_pack(pack), run.pack_dir)
 
 
 def _read_pack(pack: Path) -> dict[str, bytes]:
@@ -524,12 +524,16 @@ def _read_pack(pack: Path) -> dict[str, bytes]:
     return {name: read_pack_file(pack / name) for name in _pack_files(pack)}
 
 
-def _write_pack(contents: dict[str, bytes], run: RunPaths) -> dict:
-    """Write the bytes _read_pack read into run.pack_dir -> the manifest's pack field."""
-    run.pack_dir.mkdir()
+def _write_pack(contents: dict[str, bytes], folder: Path) -> dict:
+    """Write the bytes _read_pack read into `folder`, which it makes -> the manifest's pack field.
+
+    intake writes into run.pack_dir. repack writes into a temporary folder of
+    the run, and then moves that folder to run.pack_dir.
+    """
+    folder.mkdir()
     files = {}
     for name, data in contents.items():
-        path = run.pack_dir / name
+        path = folder / name
         # A context file's name holds its folders, which are made as needed.
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -956,7 +960,7 @@ def intake(
         max_rounds=max_rounds,
         max_scenarios=max_scenarios,
         created=stamp,
-        pack=_write_pack(pack_contents, run) if pack_contents is not None else None,
+        pack=_write_pack(pack_contents, run.pack_dir) if pack_contents is not None else None,
     )
     return run
 

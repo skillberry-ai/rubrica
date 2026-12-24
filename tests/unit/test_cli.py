@@ -1546,6 +1546,7 @@ def _not_a_run_argv(command, r, tmp_path):
         ],
         "gate-brief": ["--gate", "1"],
         "set-limit": ["--max-scenarios", "9", "--reason", "r"],
+        "repack": ["--pack", str(tmp_path / "pack"), "--reason", "r"],
     }
     if command == "diff-runs":
         return ["diff-runs", "--a", r, "--b", r]
@@ -1579,6 +1580,7 @@ _NOT_A_RUN_COMMANDS = [
     "gate-brief",
     "target-brief",
     "set-limit",
+    "repack",
 ]
 
 

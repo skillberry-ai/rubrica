@@ -67,6 +67,7 @@ from rubrica import (
     interfaces,
     reconcile,
     refs,
+    repack,
     rounds,
     seal,
     skills,
@@ -155,6 +156,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("run-summary", "render one run as a single self-contained HTML page"),
     ("target-brief", "render one run's description of the target for its owners"),
     ("set-limit", "change a manifest limit, with the reason recorded in decisions.md"),
+    ("repack", "replace a run's target pack, with the reason recorded in decisions.md"),
 )
 
 
@@ -542,6 +544,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_set_limit.add_argument("--max-scenarios", type=int, default=None)
     p_set_limit.add_argument("--max-scenario-part-bytes", type=int, default=None)
     p_set_limit.add_argument("--reason", required=True)
+
+    p_repack = parsers["repack"]
+    p_repack.add_argument("--run", required=True)
+    p_repack.add_argument(
+        "--pack",
+        required=True,
+        metavar="DIR",
+        help="the new target pack's directory, which replaces the run's 00-pack/",
+    )
+    p_repack.add_argument("--reason", required=True)
     return parser
 
 
@@ -779,11 +791,17 @@ def _calibrate_run(raw: str) -> int:
     calibrate_stage.calibrate_run writes the verdicts and returns the findings.
     They print one per line, sorted, as every run command prints them, and each
     message is folded onto its one line (_one_line). A clean run prints nothing.
-    No catch of its own: the shared except in main() maps what calibrate_run
-    raises (an unreadable world model or scenario list, an unusable pack, a
-    PackError, an instance file that cannot be read) to 2.
+    Its change notes, what moved since the verdicts it replaced, go to stderr
+    first: they are not findings. No catch of its own: the shared except in
+    main() maps what calibrate_run raises (an unreadable world model or
+    scenario list, an unusable pack, a PackError, an instance file that cannot
+    be read) to 2.
     """
-    return _report([_one_line(f) for f in calibrate_run(_real_run(raw))])
+    notes: list[str] = []
+    findings = calibrate_run(_real_run(raw), notes=notes)
+    for note in notes:
+        print(note, file=sys.stderr)
+    return _report([_one_line(f) for f in findings])
 
 
 def _calibrate_task_dir(args: argparse.Namespace) -> int:
@@ -1587,6 +1605,23 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
             print(run.manifest)
+            return CLEAN
+
+        # Not a stage, and no finding: the new pack is a person's input. Every
+        # refusal is a UsageError (a PackError among them), an OSError, or an
+        # ArtifactError for a manifest that does not parse: exit 2 through the
+        # shared except below. Each leaves the run as it was, but for a
+        # decisions.md that cannot be appended to, whose UsageError says so.
+        if args.command == "repack":
+            _refuse_blank("--pack", args.pack)
+            run = _real_run(args.run)
+            changed = repack.repack(run, Path(args.pack), args.reason)
+            if not changed:
+                print(repack.IDENTICAL, file=sys.stderr)
+            for name in changed:
+                print(name)
+            for note in repack.notes(run, changed):
+                print(note, file=sys.stderr)
             return CLEAN
 
         if args.command == "diff-runs":

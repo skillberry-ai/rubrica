@@ -30,6 +30,7 @@ import pytest
 import rubrica.cli
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
+from rubrica.calibrate_stage import calibrate_run
 from rubrica.cli import main
 from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
@@ -2395,3 +2396,91 @@ def test_run_mode_with_an_unusable_seed_schema_is_2(tmp_path, capsys, monkeypatc
     _usage_error(captured)
     assert str(root) in captured.err
     assert not run.calibration_dir.exists()
+
+
+# --- --run: the change notes ---------------------------------------------------------
+# When a verdict replaces an earlier one, `calibrate --run` prints on stderr one
+# note for each probe whose score moved, and one when the verdict now passes or
+# now fails. A note is not a finding: the exit code and stdout are as before.
+
+# An edit to the toy parser that drops the summary's note, so scores move.
+_DROP_NOTE = ('fields = {"note": lines["note"]} if "note" in lines else {}', "fields = {}")
+
+
+def test_run_mode_notes_each_score_that_moved_on_stderr(tmp_path, capsys):
+    """The first verdicts replace none, so they give no note."""
+    run = _artifact_run(tmp_path)
+    assert _run_mode(run) == 0
+    assert capsys.readouterr().err == ""
+    edit_pack_copy(run, "parse_output.py", *_DROP_NOTE)
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 1, captured
+    assert captured.out
+    assert captured.err.splitlines() == [
+        "note: calibration of scn-plan now fails",
+        "note: calibration of scn-quiet changed: reference_a 1.0 -> 0.666667",
+        "note: calibration of scn-quiet changed: reference_b 1.0 -> 0.666667",
+        "note: calibration of scn-quiet changed: wrong_q-one 0.333333 -> 0.0",
+        "note: calibration of scn-quiet changed: wrong_q-area 0.6 -> 0.3",
+        "note: calibration of scn-quiet now fails",
+    ]
+
+
+def test_run_mode_a_probe_in_one_verdict_only_is_none_on_the_other_side(tmp_path, capsys):
+    """The earlier verdicts are edited by hand; the pack is the same, so the new
+    verdicts are the ones the builder's calibrate wrote. A probe the earlier
+    verdict lacks is `none` before, and so is one whose score is not a finite
+    number, an integer too large for a float included. A probe the new one
+    lacks or does not score is `none` after, and one it lacks comes after the
+    new verdict's probes. A move within calibrate.TOLERANCE is no change."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+    plan = read_json(run.calibration("scn-plan"))
+    plan["ok"] = False
+    write_json(run.calibration("scn-plan"), plan)
+    quiet = read_json(run.calibration("scn-quiet"))
+    by_name = {probe["name"]: probe for probe in quiet["probes"]}
+    by_name["mute"]["score"] += 1e-12
+    by_name["echo"]["score"] = 0.2
+    quiet["probes"] = [p for p in quiet["probes"] if p["name"] != "wrong_q-note"]
+    quiet["probes"].append({**by_name["fabricate"], "name": "wrong_gone", "score": 0.5})
+    by_name["fabricate"]["score"] = 10**400
+    write_json(run.calibration("scn-quiet"), quiet)
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "note: calibration of scn-plan now passes",
+        "note: calibration of scn-quiet changed: echo 0.2 -> none",
+        "note: calibration of scn-quiet changed: fabricate none -> 0.0",
+        "note: calibration of scn-quiet changed: wrong_q-note none -> 0.666667",
+        "note: calibration of scn-quiet changed: wrong_gone 0.5 -> none",
+    ]
+
+
+def test_run_mode_an_earlier_verdict_that_does_not_parse_gives_no_note(tmp_path, capsys):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+    run.calibration("scn-plan").write_text("{not json", encoding="utf-8")
+    write_json(run.calibration("scn-quiet"), ["not", "an", "object"])
+    code = _run_mode(run)
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    assert captured.err == ""
+    for sid in ARTIFACT_SIDS:
+        assert read_json(run.calibration(sid))["ok"] is True
+
+
+def test_calibrate_run_with_notes_writes_what_it_writes_without(tmp_path):
+    """notes=None is calibrate_run as it was: the same findings and the same verdicts."""
+    runs = [build_toy_artifact_run(tmp_path / name, upto="calibrate") for name in ("a", "b")]
+    for run in runs:
+        edit_pack_copy(run, "parse_output.py", *_DROP_NOTE)
+    notes: list[str] = []
+    without, with_notes = calibrate_run(runs[0]), calibrate_run(runs[1], notes=notes)
+    assert notes
+    assert [(f.artifact.relative_to(runs[0].root), f.message) for f in without] == [
+        (f.artifact.relative_to(runs[1].root), f.message) for f in with_notes
+    ]
+    for sid in ARTIFACT_SIDS:
+        assert runs[0].calibration(sid).read_bytes() == runs[1].calibration(sid).read_bytes()
