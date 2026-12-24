@@ -1777,7 +1777,9 @@ one with no current, passing calibration verdict: the finding names its
 `render_input` raises, or gives a field or a path that breaks its rules (under
 [The target pack](artifacts.md#the-target-pack)), is a finding on `seed.json`.
 So is a value in the seed or in `render_input`'s fields that YAML cannot read
-back the same way; one in the task is a finding on `task.json`.
+back the same way; one in the task is a finding on `task.json`, and so is an
+assertion id that makes its calibration probe's name, `wrong_<id>`, too long
+to be a key in `annotations.yaml`.
 
 For `harbor`, against `04-instances/<sid>/expected.json`, a
 `tool_called` or `tool_not_called` assertion, or a trajectory operation, is

@@ -2061,7 +2061,12 @@ unset.
 too, so the harness loads them with a YAML loader and gets the same values. A
 value that YAML cannot read back the same way -- a lone surrogate, a key too
 long for a YAML loader, NaN or Infinity -- is a finding on the file it came
-from, and the case is not written.
+from, and the case is not written; the other cases are. A value in
+`render_input`'s fields comes from the seed. A probe name is a key of
+`calibration.scores`, and a wrong probe is named `wrong_<id>` after one of the
+task's required assertions, so a probe name too long for a key is a finding on
+`task.json` at that assertion's id. Any other probe name comes from the
+calibration verdict.
 
 `annotations.yaml` holds one key, `rubrica`, with these keys:
 

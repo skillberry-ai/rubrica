@@ -74,7 +74,7 @@ from rubrica.pack import (
     read_pack_file,
 )
 from rubrica.paths import RunPaths
-from rubrica.yamltext import yaml_text
+from rubrica.yamltext import _cut, yaml_text
 
 # emit's two output formats, as `--format` takes them. The first is the default.
 FORMATS: tuple[str, ...] = ("harbor", "aeh")
@@ -369,7 +369,8 @@ def _case(
                 )
             )
     # Each document the annotations copy is held to the YAML writer on its own,
-    # so a finding names the instance file that holds the value.
+    # so a finding names the instance file that holds the value. The run id and
+    # the capability_refs are ids, which their schemas keep short and plain.
     for path, doc in ((run.artifact_task(sid), task), (on_seed, seed)):
         try:
             yaml_text(doc)
@@ -379,6 +380,7 @@ def _case(
                     path, "emit", "", f"{path.name} cannot be written into {ANNOTATIONS}: {exc}"
                 )
             )
+    found.extend(_score_key_problems(run, sid, task, scores))
     if found:
         return None, found
 
@@ -393,9 +395,68 @@ def _case(
             "calibration": {"scores": scores},
         }
     }
-    files[ANNOTATIONS] = yaml_text(annotations).encode("utf-8")
+    try:
+        files[ANNOTATIONS] = yaml_text(annotations).encode("utf-8")
+    except (ValueError, RecursionError) as exc:
+        # Not reached by any value the checks above passed, but a finding and
+        # not a crash if it is, so the other cases are still written.
+        return None, [
+            Finding(
+                run.instance_dir(sid),
+                "emit",
+                "",
+                f"{sid}'s {ANNOTATIONS} cannot be written: {exc}",
+            )
+        ]
     files.update(source.context)
     return files, []
+
+
+def _score_key_problems(
+    run: RunPaths, sid: str, task: dict[str, Any], scores: dict[str, float | None]
+) -> list[Finding]:
+    """Findings for the probe names that YAML cannot hold as keys of the annotations' scores.
+
+    A key is limited where a value is not (yaml_text). calibrate names each
+    wrong probe after a required assertion, `wrong_<id>`, and an id has no length
+    limit, so that finding is on task.json at the id, where the repair is a
+    shorter id. Any other name came from the calibration verdict itself.
+    """
+    wrong = {
+        f"wrong_{assertion['id']}": (index, assertion["id"])
+        for index, assertion in enumerate(dict_members(task.get("required")))
+        if isinstance(assertion.get("id"), str)
+    }
+    found: list[Finding] = []
+    for name in scores:
+        try:
+            yaml_text({name: None})
+        except (ValueError, RecursionError) as exc:
+            if name in wrong:
+                index, assertion_id = wrong[name]
+                found.append(
+                    Finding(
+                        run.artifact_task(sid),
+                        "emit",
+                        f"/required/{index}/id",
+                        f"assertion id {_cut(assertion_id)} gives the calibration probe name "
+                        f"wrong_<id>, too long to be a key in {sid}'s {ANNOTATIONS}: {exc}; "
+                        f"shorten the id, then run rubrica calibrate --run {run.root} and emit "
+                        "again",
+                    )
+                )
+            else:
+                found.append(
+                    Finding(
+                        run.calibration(sid),
+                        "emit",
+                        "/probes",
+                        f"{sid}'s calibration verdict names a probe that cannot be a key in "
+                        f"{ANNOTATIONS}: {exc}; run rubrica calibrate --run {run.root}, then "
+                        "emit again",
+                    )
+                )
+    return found
 
 
 def _probe_scores(verdict: Any) -> dict[str, float | None] | None:

@@ -414,6 +414,57 @@ def test_a_task_that_yaml_cannot_hold_is_a_finding_on_the_task(run, cli):
     assert run.scenario_ids_with_cases() == ["scn-quiet"]
 
 
+def test_an_assertion_id_too_long_for_a_probe_key_is_a_finding_on_the_task(run, cli):
+    """calibrate names a wrong probe `wrong_<assertion id>`, and annotations.yaml
+    keys its scores by probe name. An id has no length limit, so the key can be
+    longer than YAML reads: a finding on the task, where the repair is a shorter
+    id, and not a crash that writes no case at all.
+    """
+    long_id = "a" * 1100
+    task = read_json(run.artifact_task("scn-plan"))
+    task["required"][0]["id"] = long_id
+    run.artifact_task("scn-plan").write_text(json.dumps(task), encoding="utf-8")
+    assert calibrate_run(run) == []
+    result = cli("emit", "--run", run.root, "--format", "aeh")
+    assert result.exit_code == 1, result
+    assert result.stdout.splitlines() == [
+        str(run.dataset_case("scn-quiet")),
+        _emit_line(
+            run.artifact_task("scn-plan"),
+            f"assertion id {long_id[:40]!r}... gives the calibration probe name "
+            "wrong_<id>, too long to be a key in scn-plan's annotations.yaml: mapping key "
+            f"{('wrong_' + long_id)[:40]!r}... is 1108 characters when written as YAML; "
+            "PyYAML reads a key of at most 1024; shorten the id, then run rubrica calibrate "
+            f"--run {run.root} and emit again",
+            "/required/0/id",
+        ),
+    ]
+    assert "[internal]" not in result.stdout and "Traceback" not in result.stderr
+    assert run.scenario_ids_with_cases() == ["scn-quiet"]
+
+
+def test_a_probe_name_too_long_for_a_key_is_a_finding_on_the_calibration_verdict(run, cli):
+    """A probe name that is not a task assertion's came from the verdict itself.
+    refs does not hash the probes, so a hand edit leaves the verdict current.
+    """
+    verdict = read_json(run.calibration("scn-plan"))
+    verdict["probes"].append({"name": "p" * 1100, "score": 1.0})
+    write_json(run.calibration("scn-plan"), verdict)
+    result = cli("emit", "--run", run.root, "--format", "aeh")
+    assert result.exit_code == 1, result
+    assert result.stdout.splitlines()[1:] == [
+        _emit_line(
+            run.calibration("scn-plan"),
+            "scn-plan's calibration verdict names a probe that cannot be a key in "
+            f"annotations.yaml: mapping key {('p' * 1100)[:40]!r}... is 1102 characters when "
+            "written as YAML; PyYAML reads a key of at most 1024; run rubrica calibrate --run "
+            f"{run.root}, then emit again",
+            "/probes",
+        )
+    ]
+    assert run.scenario_ids_with_cases() == ["scn-quiet"]
+
+
 def test_a_render_input_text_that_utf8_cannot_hold_is_a_finding_on_the_seed(run, cli):
     _edit_render_input(run, '"brief.md":', '"brief.md": "\\ud800" + ')
     result = cli("emit", "--run", run.root, "--format", "aeh")
