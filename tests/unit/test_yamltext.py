@@ -190,3 +190,63 @@ def test_a_number_json_has_no_form_for_is_refused(number):
     assert isinstance(yaml.safe_load(json.dumps({"k": number}))["k"], str)
     with pytest.raises(ValueError, match="not JSON compliant"):
         yaml_text({"outer": [{"inner": number}]})
+
+
+# Python writes the first five floats with an exponent and no ".", such as 1e-05,
+# which YAML reads as a string. The rest are scalars that must keep their type.
+SCALARS = [
+    1e-05,
+    2e-07,
+    1e16,
+    -3e20,
+    5e-324,
+    1.5e-05,
+    0.1,
+    1e15,
+    -0.0,
+    1.7976931348623157e308,
+    True,
+    False,
+    None,
+    10**30,
+]
+
+
+@pytest.mark.parametrize("value", SCALARS, ids=repr)
+def test_a_scalar_loads_back_as_the_same_value_and_type(value):
+    doc = {"k": value, "list": [value, [value]], "nested": {"v": {"w": value}}}
+    back = load(yaml_text(doc))
+    assert back == doc
+    for got in (back["k"], back["list"][0], back["list"][1][0], back["nested"]["v"]["w"]):
+        assert type(got) is type(value)
+        # repr tells -0.0 from 0.0, and a float's every digit.
+        assert repr(got) == repr(value)
+
+
+def test_a_float_with_an_exponent_and_no_dot_gets_a_dot():
+    assert yaml_text({"k": 1e-05}) == '{\n  "k": 1.0e-05\n}\n'
+    assert yaml_text([1e16, -3e20, 5e-324]) == "[\n  1.0e+16,\n  -3.0e+20,\n  5.0e-324\n]\n"
+    assert yaml_text(2e-07) == "2.0e-07\n"
+
+
+def test_only_float_values_change_not_strings_or_keys():
+    """A string that reads like such a float stays as it is, and so does a float key,
+    which json writes as a string key either way."""
+    doc = {"1e-05": 1e-05, "s": "1e-05", "t": 'x "1e-05" \\ 1e+16'}
+    assert yaml_text(doc) == (
+        '{\n  "1e-05": 1.0e-05,\n  "s": "1e-05",\n  "t": "x \\"1e-05\\" \\\\ 1e+16"\n}\n'
+    )
+    assert load(yaml_text(doc)) == doc
+    assert yaml_text({1e-05: 1}) == json.dumps({1e-05: 1}, indent=2) + "\n"
+
+
+def test_a_doc_with_such_floats_is_json_and_byte_stable():
+    doc = {"a": [1e-05, 1e16], "b": {"c": -3e20, "d": 5e-324}, "e": 0.5}
+    assert json.loads(yaml_text(doc)) == doc
+    assert yaml_text(json.loads(yaml_text(doc))) == yaml_text(doc)
+
+
+def test_a_doc_with_no_such_float_is_written_as_json_dumps_writes_it():
+    assert yaml_text({"b": 1, "a": ["x"]}) == '{\n  "a": [\n    "x"\n  ],\n  "b": 1\n}\n'
+    doc = {"b": 1, "a": ["x", 0.1, 1.5e-05, 1e15, -0.0, None, True], "c": {"d": 10**30}}
+    assert yaml_text(doc) == json.dumps(doc, indent=2, sort_keys=True) + "\n"
