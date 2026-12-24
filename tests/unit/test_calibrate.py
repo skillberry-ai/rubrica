@@ -20,8 +20,16 @@ import pytest
 
 from rubrica import probes
 from rubrica.artifacts import read_json, write_json
-from rubrica.calibrate import REFERENCES, TASK_FILES, THRESHOLDS, TOLERANCE, calibrate
-from rubrica.pack import load_pack
+from rubrica.calibrate import (
+    REFERENCES,
+    TASK_FILES,
+    THRESHOLDS,
+    TOLERANCE,
+    _guarded,
+    _PackRaised,
+    calibrate,
+)
+from rubrica.pack import PackError, input_problems, load_pack
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import copy_toy_pack, fact, task
 from tests.toy_artifact import build_toy_artifact_run
@@ -702,6 +710,86 @@ def test_a_pack_that_changes_its_arguments_changes_no_verdict(toy_pack, tmp_path
     pack = _edited_pack(tmp_path, *edit())
     assert calibrate(pack, _task(), seed, _references(), "success") == expected
     assert seed == SEED
+
+
+def _with_render_input(tmp_path, source):
+    """A loaded copy of the toy pack whose render_input.py is `source`."""
+    root = copy_toy_pack(tmp_path / "pack")
+    (root / "render_input.py").write_text(source, encoding="utf-8")
+    return load_pack(root)
+
+
+def test_the_guard_copies_render_input_s_seed_and_result(tmp_path, capsys):
+    """No probe calls render_input, but the guard wraps it as it wraps the other functions.
+
+    This copy's render_input pops a seed collection, prints a line and returns
+    one dict that it keeps. The caller's seed is unchanged, a change to what
+    one call returned is not in the next, and the line is on stderr.
+    """
+    source = (
+        "_KEPT = {'fields': {'title': 'kept'}, 'files': {'brief.md': ''}}\n\n\n"
+        "def render_input(seed):\n"
+        "    seed['collections'].pop('areas')\n"
+        "    print('rendering the input')\n"
+        "    return _KEPT\n"
+    )
+    guarded = _guarded(_with_render_input(tmp_path, source))
+    seed = copy.deepcopy(SEED)
+    out = guarded.render_input(seed)
+    assert out == {"fields": {"title": "kept"}, "files": {"brief.md": ""}}
+    assert seed == SEED
+    out["fields"]["title"] = "changed"
+    assert guarded.render_input(seed)["fields"] == {"title": "kept"}
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "rendering the input\n" * 2
+
+
+@pytest.mark.parametrize(
+    "raised, said",
+    [("ValueError('no title')", "ValueError: no title"), ("SystemExit(0)", "SystemExit: 0")],
+)
+def test_a_render_input_that_raises_is_a_pack_raise(tmp_path, raised, said):
+    source = f"def render_input(seed):\n    raise {raised}\n"
+    with pytest.raises(_PackRaised) as caught:
+        _guarded(_with_render_input(tmp_path, source)).render_input(SEED)
+    assert str(caught.value) == f"the pack's render_input raised {said}"
+
+
+@pytest.mark.parametrize(
+    "returned, said",
+    [
+        ("['brief.md']", "a value of type list, not a dict with fields and files"),
+        ("{'files': {}}", "no fields"),
+        ("{'fields': {'t': 3}, 'files': {}}", "a value of type int for fields['t'], not a string"),
+        (
+            "{'fields': {}, 'files': {'x.md': b'a'}}",
+            "a value of type bytes at files['x.md'], not a JSON value",
+        ),
+    ],
+)
+def test_a_render_input_result_of_the_wrong_type_is_a_pack_error(tmp_path, returned, said):
+    """No correct pack returns one for any seed, so it is a PackError that names the module."""
+    pack = _with_render_input(tmp_path, f"def render_input(seed):\n    return {returned}\n")
+    with pytest.raises(PackError) as raised:
+        _guarded(pack).render_input(SEED)
+    assert str(raised.value) == f"{pack.root / 'render_input.py'}: render_input() returned {said}"
+
+
+def test_the_guard_leaves_a_bad_path_to_input_problems(tmp_path):
+    """A path can be built from the seed's data, so a bad one is the caller's finding."""
+    source = "def render_input(seed):\n    return {'fields': {}, 'files': {'../x': ''}}\n"
+    out = _guarded(_with_render_input(tmp_path, source)).render_input(SEED)
+    assert out == {"fields": {}, "files": {"../x": ""}}
+    assert input_problems(out, frozenset()) == [
+        "render_input returned the file path '../x': it has the segment '..'"
+    ]
+
+
+def test_a_pack_without_render_input_has_none_to_guard(tmp_path):
+    root = copy_toy_pack(tmp_path / "pack")
+    (root / "render_input.py").unlink()
+    assert _guarded(load_pack(root)).render_input is None
 
 
 def test_probes_from_an_unreadable_reference_a_are_not_built(tmp_path):

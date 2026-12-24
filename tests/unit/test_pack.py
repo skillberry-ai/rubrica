@@ -19,10 +19,12 @@ from rubrica.errors import UsageError
 from rubrica.pack import (
     CONTEXT_DIR,
     PACK_FILES,
+    RESERVED_CASE_NAMES,
     Pack,
     PackError,
     allowed_values,
     context_name_problem,
+    input_problems,
     input_records,
     load_pack,
     output_types,
@@ -32,7 +34,7 @@ from rubrica.pack import (
 )
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import validate_artifact
-from tests.artifact_graphs import TARGET, TOY_PACK, copy_toy_pack, graph, item, rec
+from tests.artifact_graphs import TARGET, TOY_CONTEXT, TOY_PACK, copy_toy_pack, graph, item, rec
 from tests.toy_artifact import build_toy_artifact_run, edit_pack_copy, nest_deeply
 
 SEED = {
@@ -42,6 +44,9 @@ SEED = {
         "areas": [{"name": "north"}, {"name": "south"}],
     },
 }
+# The toy pack's context file by its path in a case: its manifest name without
+# the leading context/.
+_TOY_CASE_CONTEXT = frozenset({TOY_CONTEXT.removeprefix(f"{CONTEXT_DIR}/")})
 
 _running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
 
@@ -237,15 +242,30 @@ def test_read_pack_target_imports_nothing(tmp_path):
 
 
 def test_load_pack_reads_the_optional_render_input(tmp_path, toy_pack):
-    seed = {"schema_version": "0.1", "collections": {"areas": [{"name": "north"}]}}
-    assert toy_pack.render_input(seed) == {"brief.md": "area: north\n"}
+    seed = {
+        "schema_version": "0.1",
+        "collections": {"run": [{"title": "One area"}], "areas": [{"name": "north"}]},
+    }
+    assert toy_pack.render_input(seed) == {
+        "fields": {"title": "One area"},
+        "files": {"brief.md": "area: north\n"},
+    }
     # One line per record, in the seed's order.
-    assert toy_pack.render_input(SEED) == {"brief.md": "area: north\narea: south\n"}
+    assert toy_pack.render_input(SEED)["files"] == {"brief.md": "area: north\narea: south\n"}
     root = copy_toy_pack(tmp_path / "pack")
     (root / "render_input.py").unlink()
     pack = load_pack(root)
     assert pack.render_input is None
     assert callable(pack.parse) and callable(pack.echo)
+
+
+def test_toy_render_input_returns_fields_and_files(toy_pack):
+    out = toy_pack.render_input(SEED)
+    assert set(out) == {"fields", "files"}
+    assert out["fields"] == {"title": SEED["collections"]["run"][0]["title"]}
+    assert "brief.md" in out["files"]
+    # The toy's input passes the check, next to the toy's own context file.
+    assert input_problems(out, _TOY_CASE_CONTEXT) == []
 
 
 def test_the_toy_pack_round_trips(toy_pack):
@@ -710,3 +730,160 @@ def test_context_name_problem_refuses_a_name_outside_the_rule(name, words):
     problem = context_name_problem(name)
     assert isinstance(problem, str)
     assert words in problem
+
+
+def test_the_reserved_case_names_are_the_files_the_harness_reads_in_a_case():
+    assert RESERVED_CASE_NAMES == (
+        "input.yaml",
+        "input.yml",
+        "input.json",
+        "answers.yaml",
+        "annotations.yaml",
+    )
+
+
+@pytest.mark.parametrize(
+    "result, needle",
+    [
+        ({"files": {}}, "fields"),
+        ({"fields": {"1x": "a"}, "files": {}}, "1x"),
+        ({"fields": {"t": 3}, "files": {}}, "t"),
+        ({"fields": {}, "files": {"../x": "a"}}, "../x"),
+        ({"fields": {}, "files": {"/abs": "a"}}, "/abs"),
+        ({"fields": {}, "files": {"a/../../b": "a"}}, "a/../../b"),
+        ({"fields": {}, "files": {"annotations.yaml": "a"}}, "annotations.yaml"),
+        ({"fields": {}, "files": {"notes/area-guide.txt": "a"}}, "notes/area-guide.txt"),
+        ({"fields": {}, "files": {"x.md": b"a"}}, "x.md"),
+        # The result's own shape.
+        (["fields", "files"], "list"),
+        (None, "NoneType"),
+        ({"fields": {}}, "files"),
+        ({"fields": {}, "files": {}, "notes": {}}, "'notes'"),
+        ({"fields": [], "files": {}}, "fields of type list"),
+        ({"fields": {}, "files": "brief.md"}, "files of type str"),
+        ({"fields": {1: "a"}, "files": {}}, "int"),
+        ({"fields": {}, "files": {1: "a"}}, "int"),
+        # Field names.
+        ({"fields": {"a-b": "a"}, "files": {}}, "'a-b'"),
+        ({"fields": {"": "a"}, "files": {}}, "''"),
+        ({"fields": {"café": "a"}, "files": {}}, "'café'"),
+        ({"fields": {"a\n": "a"}, "files": {}}, "'a\\n'"),
+        # File paths.
+        ({"fields": {}, "files": {"": "a"}}, "''"),
+        ({"fields": {}, "files": {"a//b": "a"}}, "'a//b'"),
+        ({"fields": {}, "files": {"a/": "a"}}, "'a/'"),
+        ({"fields": {}, "files": {"./a": "a"}}, "'./a'"),
+        ({"fields": {}, "files": {"a/./b": "a"}}, "'a/./b'"),
+        ({"fields": {}, "files": {"a\\b": "a"}}, "'a\\\\b'"),
+        ({"fields": {}, "files": {"a\x00b": "a"}}, "'a\\x00b'"),
+        ({"fields": {}, "files": {"INPUT.YAML": "a"}}, "'INPUT.YAML'"),
+        ({"fields": {}, "files": {"Input.yaml": "a"}}, "'Input.yaml'"),
+        ({"fields": {}, "files": {"answers.yaml/x": "a"}}, "'answers.yaml/x'"),
+    ],
+)
+def test_input_problems_names_each_bad_part(result, needle):
+    problems = input_problems(result, frozenset({"notes/area-guide.txt"}))
+    assert problems and any(needle in p for p in problems)
+
+
+def test_input_problems_accepts_a_good_result():
+    assert input_problems({"fields": {"t": "x"}, "files": {"a/b.md": "x"}}, frozenset()) == []
+
+
+def test_input_problems_accepts_paths_that_only_look_alike():
+    """A name that starts like a folder's is not inside it, and a name may start with a dot."""
+    result = {
+        "fields": {"_t": "", "T9": "x", "title": "Toy run"},
+        "files": {
+            "notes2/x.md": "",
+            "notes.md": "",
+            "notes/other.txt": "",
+            ".context/rhai-components.txt": "",
+            "artifacts/strat-tasks/RHAISTRAT-1.md": "",
+            "a..b/c": "",
+            "input.yaml.md": "",
+            "docs/input.yaml": "",
+        },
+    }
+    assert input_problems(result, _TOY_CASE_CONTEXT) == []
+
+
+@pytest.mark.parametrize("name", RESERVED_CASE_NAMES)
+def test_input_problems_refuses_a_reserved_name_only_as_the_first_segment(name):
+    for path in (name, name.upper(), f"{name}/x.md"):
+        problems = input_problems({"fields": {}, "files": {path: ""}}, frozenset())
+        assert len(problems) == 1 and repr(path) in problems[0], problems
+    assert input_problems({"fields": {}, "files": {f"docs/{name}": ""}}, frozenset()) == []
+
+
+@pytest.mark.parametrize(
+    "files, one, other",
+    [
+        ({"notes/area-guide.txt": "a"}, "notes/area-guide.txt", "notes/area-guide.txt"),
+        ({"Notes/Area-Guide.txt": "a"}, "Notes/Area-Guide.txt", "notes/area-guide.txt"),
+        ({"notes": "a"}, "notes", "notes/area-guide.txt"),
+        ({"NOTES": "a"}, "NOTES", "notes/area-guide.txt"),
+        (
+            {"notes/area-guide.txt/more.md": "a"},
+            "notes/area-guide.txt/more.md",
+            "notes/area-guide.txt",
+        ),
+        ({"a": "x", "a/b.md": "y"}, "a/b.md", "a"),
+        ({"a/b.md": "y", "a": "x"}, "a/b.md", "a"),
+        ({"Dir/x.md": "x", "dir": "y"}, "Dir/x.md", "dir"),
+        ({"A.md": "x", "a.md": "y"}, "a.md", "A.md"),
+    ],
+)
+def test_input_problems_names_both_paths_that_collide(files, one, other):
+    """Two paths that one case folder cannot hold are one problem that names both.
+
+    A path cannot be a file and a folder at once, and a disk that ignores case,
+    as macOS's does, takes two names that differ only in case as one.
+    """
+    problems = input_problems({"fields": {}, "files": files}, _TOY_CASE_CONTEXT)
+    assert len(problems) == 1, problems
+    assert problems[0].startswith(f"render_input returned the file path {one!r}, which ")
+    assert repr(other) in problems[0].removeprefix(f"render_input returned the file path {one!r}")
+
+
+def test_input_problems_says_what_is_wrong_with_each_part():
+    """One message per problem, in order: field names, file paths, then paths that collide.
+
+    A folder that holds more than one context file is named by its first file in
+    sorted order, so the message is the same in every run.
+    """
+    result = {
+        "fields": {"title": "a", "1x": "b"},
+        "files": {
+            "brief.md": "c",
+            "../x": "d",
+            "Annotations.yaml": "e",
+            "notes": "f",
+            "A.md": "g",
+            "a.md": "h",
+            "A.md/x": "i",
+        },
+    }
+    assert input_problems(result, frozenset({"notes/b.txt", "notes/a.txt"})) == [
+        "render_input returned the field name '1x', which is not an ASCII letter or '_' "
+        "followed by ASCII letters, digits or '_'",
+        "render_input returned the file path '../x': it has the segment '..'",
+        "render_input returned the file path 'Annotations.yaml': its first segment "
+        "'Annotations.yaml' is 'annotations.yaml' when case is ignored, as on macOS, "
+        "and the harness reads that name in each case folder",
+        "render_input returned the file path 'notes', which would have to be a folder "
+        "to hold the pack's context file 'notes/a.txt'",
+        "render_input returned the file path 'a.md', which differs only in case from "
+        "the file path 'A.md', and a disk that ignores case, as on macOS, makes the two "
+        "one file",
+        "render_input returned the file path 'A.md/x', which would have to be inside "
+        "the file path 'A.md', as if that file were a folder",
+    ]
+
+
+def test_input_problems_gives_one_problem_for_a_result_of_the_wrong_shape():
+    """The rest of a result of the wrong shape is not checked, as target_problems does."""
+    result = {"fields": {"1x": 3}, "files": {"../x": b"a"}}
+    assert input_problems(result, frozenset()) == [
+        "render_input returned a value of type int for fields['1x'], not a string"
+    ]

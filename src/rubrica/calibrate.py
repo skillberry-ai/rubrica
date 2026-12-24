@@ -69,7 +69,14 @@ from rubrica import probes
 from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError
 from rubrica.errors import UsageError
 from rubrica.findings import Finding as FileFinding
-from rubrica.pack import FUNCTIONS, PACKS_EXTRA_MODULE, Pack, PackError, packs_extra_advice
+from rubrica.pack import (
+    FUNCTIONS,
+    PACKS_EXTRA_MODULE,
+    Pack,
+    PackError,
+    input_type_problem,
+    packs_extra_advice,
+)
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import _pointer, _validator_for, schema_dir
 
@@ -93,6 +100,7 @@ ARGUMENTS = {
     "render": ("graph", "seed"),
     "new_id": ("graph", "record", "seed"),
     "echo": ("seed",),
+    "render_input": ("seed",),
 }
 # Where an argument's value comes from, for the arguments where that is always
 # the same. Every caller passes the seed it was given, which is seed.json. parse
@@ -440,6 +448,10 @@ class _EchoRefused(Exception):
 def _guarded(pack: Pack) -> Pack:
     """-> `pack` with each function wrapped, so what one raises comes out as _PackRaised.
 
+    render_input is wrapped too, by the same rules, when the pack has one,
+    though no probe calls it. Its guard checks only the type of what it
+    returns. The names and paths in it are pack.input_problems' to check.
+
     Each call also gets its own deep copy of every argument, so a pack
     function cannot change what a later call reads. Every call gets the seed,
     and new_id's draft becomes the new record's fields. Measured before the
@@ -605,6 +617,9 @@ def _guarded(pack: Pack) -> Pack:
         render=guard("render", pack.render),
         new_id=guard("new_id", pack.new_id),
         echo=None if pack.echo is None else guard("echo", pack.echo),
+        render_input=(
+            None if pack.render_input is None else guard("render_input", pack.render_input)
+        ),
     )
 
 
@@ -613,15 +628,19 @@ def _wrong_type(name: str, result: object) -> str | None:
 
     The pack contract names one type for each function: a record graph, a
     dict, from parse and echo; the files, a dict of paths to texts, all of
-    them strings, from render; and an id, a string, from new_id. Only the
-    type is checked here. What a graph holds is the verifier's to check, and
-    a graph it refuses stays a finding: a task file can cause one, as a NaN
-    in the seed does for echo.
+    them strings, from render; an id, a string, from new_id; and a case's
+    input, a dict of fields and files (pack.input_type_problem), from
+    render_input. Only the type is checked here. What a graph holds is the
+    verifier's to check, and a graph it refuses stays a finding: a task file
+    can cause one, as a NaN in the seed does for echo. In the same way, the
+    names and paths in an input are pack.input_problems' to check.
     """
 
     def kind(value: object) -> str:
         return type(value).__name__
 
+    if name == "render_input":
+        return input_type_problem(result)
     if name in ("parse", "echo") and not isinstance(result, dict):
         return f"a value of type {kind(result)}, not a record graph (a dict)"
     if name == "new_id" and not isinstance(result, str):

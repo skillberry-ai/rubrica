@@ -1587,7 +1587,7 @@ those files back into a record graph.
 | `parse_output.py` | yes | `parse(files, seed)`: the files of one run to a record graph (`rubrica-graph/v1`). |
 | `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
-| `render_input.py` | no | `render_input(seed)`: the seed to the input files the target reads, in the same `{path: text}` shape. |
+| `render_input.py` | no | `render_input(seed)`: the seed to one case's input, `{"fields": {name: text}, "files": {path: text}}`. Its rules are below the table. |
 | `context/` | no | A folder of fixed files, for example notes that an agent reads. No pack function reads them, and `load_pack` does not hash them. `intake` copies them, and the rules for them are under `intake --pack` below. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
@@ -1596,12 +1596,36 @@ same shape. `parse` must not read the disk: `files` is all it may use.
 new record: its `type` and its `fields`, with no id yet. `calibrate` gives
 each call its own copy of every argument, so a function that changes what it
 is given changes nothing that another call reads. It also copies what each
-call returns.
+call returns. `render_input` is guarded the same way, though no probe calls
+it.
 
 Each function must return the type its row names. `parse` and `echo` return
 a record graph, a JSON object. `render` returns its files, an object whose
-keys and values are strings. `new_id` returns a string. What a graph holds is
-the verifier's to check.
+keys and values are strings. `new_id` returns a string. `render_input`
+returns an object with the keys `fields` and `files` and no other, each an
+object whose keys and values are strings. What a graph holds is the
+verifier's to check.
+
+`render_input` gives one case's input. Its `fields` fill the case's
+`input.yaml`, and each of its `files` is written into the case folder, at its
+path relative to the agent's workspace root. `pack.input_problems` checks the
+result and names each field or path at fault:
+
+- A field name is an ASCII letter or `_`, then ASCII letters, digits and `_`.
+- A file path is POSIX and relative, with no empty, `.` or `..` segment, no
+  backslash and no NUL, so it stays inside the case folder.
+- The first segment of a path is not a name the harness reads in a case
+  folder: `input.yaml`, `input.yml`, `input.json`, `answers.yaml` or
+  `annotations.yaml`.
+- No two paths collide. A file does not have the path of another file or of
+  a context file, whose path in a case is its name without the leading
+  `context/`. No path is a folder of another either: a file `notes` and the
+  context file `context/notes/area-guide.txt` collide.
+
+Paths and these names are compared with case ignored, since macOS takes two
+names that differ only in case as one: `Input.yaml` is refused, and so is
+`Brief.md` next to `brief.md`. A path can be built from the seed's data, so a
+broken rule is not a pack error.
 
 **A defect is a pack error or a finding by its kind, not by its value.** A
 kind of defect that a correct pack can show for some task is a finding, exit

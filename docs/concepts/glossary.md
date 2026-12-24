@@ -653,8 +653,9 @@ that objective at all.
 The directory that holds everything specific to one target: its
 `target.json`, a parser (`parse_output.py`), a renderer (`render_output.py`),
 and, optionally, `render_echo.py` for the `echo` **probe**,
-`render_input.py`, which turns a seed into the input files the target reads,
-and a `context/` folder of fixed files, such as notes an agent reads.
+`render_input.py`, which turns a seed into one case's input (the fields of
+its `input.yaml` and the files written into its folder), and a `context/`
+folder of fixed files, such as notes an agent reads.
 The parser turns the files of a run into a **record graph**, and the renderer
 turns a record graph into files. `pack.load_pack` loads it, and
 `rubrica calibrate --pack` names it. `rubrica intake --pack` copies it into a
