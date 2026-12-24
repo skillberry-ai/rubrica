@@ -429,7 +429,7 @@ def _delimited(answer, value):
 # here because _contract_problems types those fields per kind, and a second copy
 # of the vocabulary is how the gate and the scorer drift apart.
 #
-# Public, and imported by emit.py, refs.py and skills.py rather than copied:
+# Public, and imported by emit_harbor.py, refs.py and skills.py rather than copied:
 # this file is the scorer, so it is the authority on what can be scored. It
 # cannot import *from* the package -- it is copied standalone into the task
 # container and must stay stdlib-only -- so the dependency runs one way only.

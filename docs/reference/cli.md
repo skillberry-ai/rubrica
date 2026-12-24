@@ -763,7 +763,7 @@ capability × outcome-class cell and every goal, because round 1 has no coverage
 report and that is the normal shape rather than a missing file. Drivable, not
 declared, and the rule depends on the binding's kind. A capability with no
 binding, or a tool binding with no `binding.tool`, cannot be closed by proposing
-at all, since `emit.call_spec` has no tool name to build the call from, so
+at all, since `emit_harbor.call_spec` has no tool name to build the call from, so
 offering the cell spends a round on a scenario `emit` will drop. When the world
 model carries a `services` list (even `[]`), a `binding.tool` must also be
 exactly the name of a tool in `services[].tools[]` — no prefix or case folding —

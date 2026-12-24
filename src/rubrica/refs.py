@@ -383,9 +383,9 @@ def drivable_cells(
     Keyed on `binding.tool` naming a tool in the world model's `services` (see
     `binding_is_drivable`; a world model with no `services` key keeps the older
     any-`binding.tool` rule). That older floor is one notch tighter than the test
-    `emit.bindings` keeps a capability by: a binding object that is not empty and
+    `emit_harbor.bindings` keeps a capability by: a binding object that is not empty and
     is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
-    clause of its comprehension). It is tighter because `emit.call_spec` then
+    clause of its comprehension). It is tighter because `emit_harbor.call_spec` then
     reads `binding["tool"]` unguarded -- cited by function rather than by line,
     since line numbers here went stale once already -- so the denominator equals
     what the pipeline can actually ship, not merely what it retains. For a tool

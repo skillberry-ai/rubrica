@@ -1818,12 +1818,12 @@ A tool binding is `{tool, fixed_args}`, and `binding.tool` is the predicate
 `refs.drivable_cells` keys a tool binding's cells on — now held to
 the tool names in the world model's `services` whenever that key is present (see
 "The drivable rule narrowed to tools listed in `services`" below). Even without
-`services` it is **one notch tighter than `emit.bindings`, not identical to it**,
+`services` it is **one notch tighter than `emit_harbor.bindings`, not identical to it**,
 and the difference is worth stating because the obvious reading is wrong:
-`emit.bindings` keeps a capability only when its binding *object* is not empty and
+`emit_harbor.bindings` keeps a capability only when its binding *object* is not empty and
 is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
 clause of its comprehension) and drops every other capability outright, while
-`emit.call_spec` then reads `binding["tool"]` unguarded. Cited by function rather
+`emit_harbor.call_spec` then reads `binding["tool"]` unguarded. Cited by function rather
 than by line, because line numbers here went stale once already. For a tool binding
 the two therefore disagree on exactly one shape — a binding that is not empty and
 has no `tool` — and that shape crashes `call_spec`, so it belongs outside the
@@ -2840,7 +2840,7 @@ copy:
   (`brief.drivability_lines`, `brief._predates_rule_lines`), and the run summary's
   drivability table (`summary.coverage`), all three through
   `brief.drivability_counts` and `brief._drivability_class`;
-- `emit.to_contract`'s backstop for a tool binding.
+- `emit_harbor.to_contract`'s backstop for a tool binding.
 
 Sizing reads the sealed number.
 

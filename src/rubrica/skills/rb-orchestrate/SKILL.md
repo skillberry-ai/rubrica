@@ -381,7 +381,7 @@ the file that holds it, or a named artifact defect, it does not go in the prompt
 `rubrica check-refs --run <run>` where the walk says so. Never
 dispatch stage N+1 against an ungated stage N: layer 1 is what stops a
 malformed document being indexed directly by a later layer, and both
-`refs.py` and `emit.py` document that precondition -- violate it and you get an
+`refs.py` and `emit_harbor.py` document that precondition -- violate it and you get an
 exception turned into an `[internal]` finding blaming the wrong thing.
 
 For a fan-out, run the gate **once, after every member has finished**, and

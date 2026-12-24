@@ -113,7 +113,7 @@ structurally forced to write down.
 
 Every judgment-bearing stage in Rubrica is a skill — a prompt. `emit` is the
 one stage that *looks* like judgment and is not: it is deterministic Python
-(`src/rubrica/emit.py`), invoked through a thin skill (`rb-emit`) that exists
+(`src/rubrica/emit_harbor.py`), invoked through a thin skill (`rb-emit`) that exists
 only as the human-facing entry point.
 
 The stages in `skills.CODE_ONLY_STAGES` are code as well, and the argument below

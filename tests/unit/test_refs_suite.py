@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from rubrica.artifacts import write_json
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.paths import RunPaths
 from rubrica.refs import check_suite
 from tests.builders import (

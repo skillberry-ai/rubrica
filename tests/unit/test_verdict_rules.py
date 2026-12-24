@@ -16,7 +16,7 @@ import copy
 
 import pytest
 
-from rubrica import emit, refs, review, summary
+from rubrica import emit_harbor, refs, review, summary
 from rubrica.artifacts import read_json, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
@@ -440,7 +440,7 @@ def test_readers_use_minimum_found_in_review(tmp_path):
     assert "minimum_tool_calls_found" not in packet
 
     tool = _tool_run(tmp_path / "tool")
-    emitted, findings = emit.emit_run(tool)
+    emitted, findings = emit_harbor.emit_run(tool)
     assert findings == [] and emitted
     packet = review.packet(tool, review.candidates(tool))
     assert "- **`minimum_tool_calls_found`:** 1" in packet
@@ -453,13 +453,13 @@ def test_readers_use_minimum_found_in_emit(tmp_path):
     scenario is unchanged."""
     run = _artifact_run(tmp_path)
     with pytest.raises(UsageError) as raised:
-        emit.emit_run(run)
+        emit_harbor.emit_run(run)
     assert "emit does not write artifact tests yet" in str(raised.value)
     for sid in ARTIFACT_SIDS:
         assert f"{sid} (cap-plan)" in str(raised.value)
 
     tool = _tool_run(tmp_path / "tool")
-    emitted, findings = emit.emit_run(tool)
+    emitted, findings = emit_harbor.emit_run(tool)
     assert findings == [] and emitted
     provenance = (tool.task_dir("scn-open") / "provenance.md").read_text(encoding="utf-8")
     assert "- **`minimum_tool_calls_found`:** 1 (against a declared hop depth of 1)" in provenance

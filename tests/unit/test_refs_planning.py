@@ -980,7 +980,7 @@ def test_drivable_cells_keeps_only_cells_whose_capability_names_a_tool():
     """The scoring set, as distinct from refs._cells' resolver set.
 
     Measured on run-20260827-070444: 24 capabilities, 5 bound, 37 of 56 cells on
-    capabilities emit.bindings drops. Both spellings are needed at once -- a hole
+    capabilities emit_harbor.bindings drops. Both spellings are needed at once -- a hole
     ref on an undrivable cell still has to RESOLVE (refs._cells) while the
     denominator must not COUNT it (this function), which is why narrowing _cells
     in place would fabricate findings against correct artifacts.
@@ -998,7 +998,7 @@ def test_drivable_cells_keeps_only_cells_whose_capability_names_a_tool():
             # hand-edit at gate 1 produces it and `.get("binding", {}).get` raises
             # AttributeError on it rather than reading as unbound.
             {"id": "cap-null", "binding": None, "outcome_classes": [{"id": "oc-ok"}]},
-            # Present but no tool: also undrivable, because emit.call_spec reads
+            # Present but no tool: also undrivable, because emit_harbor.call_spec reads
             # binding["tool"] and nothing else identifies the call.
             {
                 "id": "cap-no-tool",

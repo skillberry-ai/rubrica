@@ -984,7 +984,7 @@ def capability_matrix(
       still live. The asymmetry is deliberate: a cell claimed only by scenarios
       that will never ship is a hole again.
     * Enumerate the DRIVABLE cells, not every declared one. A capability with no
-      binding.tool cannot be driven through the target -- emit.bindings drops it --
+      binding.tool cannot be driven through the target -- emit_harbor.bindings drops it --
       so a row for it is a scored target no emitted test could hit, and pct would
       divide by a number the denominator does not hold. seal_score records those
       cells as `unreachable` holes instead, so the report still accounts for all of
@@ -1387,7 +1387,7 @@ def seal_score(run: RunPaths, *, round_n: int) -> tuple[Path | None, list[Findin
     # Every declared cell no scenario could be driven through against this target.
     # rb-score's Method defines `unreachable` as "no scenario could exercise this
     # row against this target at all", and a capability with no binding.tool is
-    # exactly that: emit.call_spec reads binding["tool"] unguarded, so no emitted
+    # exactly that: emit_harbor.call_spec reads binding["tool"] unguarded, so no emitted
     # test could ever hit the cell. Computed here rather than asked of the prompt
     # because binding absence is a fact on disk and not a judgment -- and
     # score-seal already owns the matrices for the same reason.

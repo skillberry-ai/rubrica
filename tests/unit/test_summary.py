@@ -3098,7 +3098,7 @@ def test_scenarios_does_not_flag_difficulty_for_a_hop_depth_that_is_not_an_int(t
 
 
 def test_scenarios_reports_which_suite_files_landed(tmp_path):
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3117,7 +3117,7 @@ def test_scenarios_reports_a_full_package_as_every_suite_file(tmp_path):
     folded duplicate is the negative half: no package at all is `[]`, which is what
     Task 7's challenge section distinguishes from a partial one.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3137,7 +3137,7 @@ def test_scenarios_reports_a_package_missing_a_file_as_the_subset(tmp_path):
     the fixture is uniform in package *contents* even though it varies in package
     presence.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3255,7 +3255,7 @@ def test_scenarios_survives_an_unreadable_suite_directory(tmp_path):
     """
     if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3393,7 +3393,7 @@ def test_challenge_counts_emitted_packages_apart_from_the_verdicts(tmp_path):
     """
     import shutil
 
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emitted, _ = emit_run(run)
@@ -3410,7 +3410,7 @@ def test_challenge_names_a_package_missing_a_file(tmp_path):
     The exact-list assertion is the lock: `incomplete_packages` returning every
     emitted id would satisfy a membership test while telling a reader nothing.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emitted, _ = emit_run(run)
@@ -3632,7 +3632,7 @@ def test_challenge_on_an_unreadable_suite_dir_still_tallies(tmp_path):
     """
     if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -5802,7 +5802,7 @@ def test_render_links_a_scenario_to_its_instance_and_its_package(tmp_path):
     `yes` and the plain-text file list are what this replaces, so a renderer that
     linked one column and not the other cannot pass.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)

@@ -31,7 +31,7 @@ still exits 1: content errors are `ArtifactError`, `KeyError`, `UnsafeSegment`,
 never `OSError`.
 
 **A 1 must never mean "no information".** An unexpected exception from a
-checking layer is a layer-1 precondition violation (refs.py and emit.py both
+checking layer is a layer-1 precondition violation (refs.py and emit_harbor.py both
 document it): a malformed artifact indexed directly. That is a repairable stage
 defect, so it exits 1 -- but an exception printed nowhere left stdout empty, and
 an orchestrator branching on 1 then retried blind with no findings to act on. It
@@ -81,7 +81,7 @@ from rubrica.artifacts import ArtifactError, read_json, write_json
 from rubrica.calibrate import OUTCOME_CLASSES, REFERENCES, TASK_FILES, calibrate, read_task
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.dedupe import candidate_pairs
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.intake import admit_from_triage, intake
@@ -1689,7 +1689,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         # Anything else is a malformed artifact indexed directly by a checking
         # layer, in violation of the layer-1 precondition both refs.py and
-        # emit.py document -- a repairable stage defect. Exit 1, with a
+        # emit_harbor.py document -- a repairable stage defect. Exit 1, with a
         # finding-shaped line so the orchestrator has something to act on
         # instead of a bare 1 and an empty stdout.
         traceback.print_exc(file=sys.stderr)

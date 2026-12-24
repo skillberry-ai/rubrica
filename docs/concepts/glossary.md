@@ -256,10 +256,10 @@ that the seed holds only inside a longer text cannot be grounded;
 
 The external task-package format that stage 6 (`emit`) targets — `rubrica
 --help` describes the `emit` subcommand as compiling "accepted instances into
-Harbor packages" (`src/rubrica/cli.py`). `emit.py` pins
+Harbor packages" (`src/rubrica/cli.py`). `emit_harbor.py` pins
 `HARBOR_SCHEMA_VERSION = "1.3"` into every package's `task.toml` as
 `schema_version`, because a suite emitted against one Harbor task schema and
-scored against another would be a silent mismatch; `emit.py`'s module
+scored against another would be a silent mismatch; `emit_harbor.py`'s module
 docstring states it is "the only Harbor-aware module in the project" — every
 stage upstream of it is platform-neutral, so retargeting a second evaluation
 platform means writing a second emitter, not re-running the pipeline. Harbor's
@@ -269,7 +269,7 @@ written alongside for a human to read, but the platform itself reads only the
 bare float. `emit_run` writes one `06-suite/<sid>/` directory per accepted
 scenario, containing `task.toml`, `instruction.md`, `seed.json`,
 `golden.json`, `provenance.md`, and a `tests/` subdirectory holding
-`expected.json`, `verify.py`, and `test.sh` (`src/rubrica/emit.py`). The
+`expected.json`, `verify.py`, and `test.sh` (`src/rubrica/emit_harbor.py`). The
 package itself has no `agent/` or `verifier/` children; those are Harbor's
 runtime log paths (`/logs/agent`, `/logs/verifier`) inside the container that
 actually runs the task, which `smoke.py`'s local `smoke_dir` mirrors so the

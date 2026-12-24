@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from rubrica.artifacts import write_json
-from rubrica.emit import emit_run, suite_template_dir
+from rubrica.emit_harbor import emit_run, suite_template_dir
 from rubrica.paths import RunPaths
 from tests.builders import (
     minimal_expected,
@@ -84,7 +84,7 @@ def test_the_suite_directory_env_override_wins(monkeypatch, tmp_path):
     way test_validate.py pins RUBRICA_SCHEMA_DIR against schema_dir() and
     test_skills_parse.py pins RUBRICA_SKILLS_DIR against skills_dir().
 
-    Before this test, mutating the env-var literal in emit.py had zero test
+    Before this test, mutating the env-var literal in emit_harbor.py had zero test
     references catching it: the final Rubrica-rename review flagged that a
     misspelling of RUBRICA_SUITE_DIR during the rename would have left the whole
     suite green. This test is what closed that gap, which is why CLAUDE.md no
@@ -462,7 +462,7 @@ def test_a_real_emitted_contract_passes_the_layer_1_gate_emit_is_judged_by(tmp_p
 def test_the_suite_expected_schema_pins_the_weights_verify_py_actually_uses():
     """One fact, three encodings; this couples two of them.
 
-    verify.DEFAULT_WEIGHTS is the constant emit.py imports. The schema pins the
+    verify.DEFAULT_WEIGHTS is the constant emit_harbor.py imports. The schema pins the
     same two numbers again with `const`, and nothing in the code connects them,
     so re-tuning the weights in verify.py would silently make every package emit
     produces fail emit's own layer-1 gate. Both sources are read here at test

@@ -18,7 +18,7 @@ prompt, two runs with identical stage-4 and stage-5 artifacts could still
 produce different suites: a different `task.toml` field order, a paraphrased
 `instruction.md`, one assertion translated two ways. Variance in the finished
 suite could then no longer be attributed to any stage, because the last step
-would be adding variance of its own. `emit.py` is deterministic instead --
+would be adding variance of its own. `emit_harbor.py` is deterministic instead --
 the same instances and the same world model compile to the same bytes, every
 time -- and the entire value of that property is lost the moment somebody
 writes a package by hand. So the rule below is absolute rather than

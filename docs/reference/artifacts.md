@@ -1419,7 +1419,7 @@ re-dispatch, so its wording is what the next attempt actually receives).
 
 - **Schema:** `src/rubrica/schema/suite-expected-0.1.json`
 - **Written by:** `emit`, run as `rb-emit` (a thin wrapper over the code in
-  `emit.py`)
+  `emit_harbor.py`)
 - **Read by:** the verifier `smoke` runs inside each task container
   (`src/rubrica/suite/verify.py`) — not itself a pipeline stage
 - **Path:** `06-suite/<scenario_id>/tests/expected.json`

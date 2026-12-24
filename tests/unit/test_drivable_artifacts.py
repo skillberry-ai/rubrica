@@ -19,7 +19,7 @@ import os
 
 import pytest
 
-from rubrica import brief, cli, emit, pack, reconcile, refs, rounds, summary
+from rubrica import brief, cli, emit_harbor, pack, reconcile, refs, rounds, summary
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
@@ -759,15 +759,15 @@ def test_emit_refuses_an_artifact_run_before_it_reads_or_writes_anything(
     monkeypatch.setenv("RUBRICA_SUITE_DIR", str(empty))
 
     read: list = []
-    real_load = emit._load
+    real_load = emit_harbor._load
 
     def spy(path, *args, **kwargs):
         read.append(path)
         return real_load(path, *args, **kwargs)
 
-    monkeypatch.setattr(emit, "_load", spy)
+    monkeypatch.setattr(emit_harbor, "_load", spy)
     with pytest.raises(UsageError) as raised:
-        emit.emit_run(run)
+        emit_harbor.emit_run(run)
 
     message = str(raised.value)
     assert "\n" not in message

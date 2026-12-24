@@ -7,7 +7,7 @@ import json
 import pytest
 
 from rubrica.artifacts import write_json
-from rubrica.emit import bindings, call_spec, emit_run, to_contract
+from rubrica.emit_harbor import bindings, call_spec, emit_run, to_contract
 from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica.suite.verify import CONTRACT
@@ -253,7 +253,7 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
     """The golden world carries `services`, so the new rule runs over every toy
     binding. Removing the key takes the pre-rule path (`tools is None`), so the two
     suites being byte-identical is the toy suite being unchanged by the rule.
-    Also measured once against the pre-change emit.py: same sha256 over 06-suite."""
+    Also measured once against the pre-change emit_harbor.py: same sha256 over 06-suite."""
     run = build_toy_run(tmp_path / "runs")
     world = json.loads(run.world_model.read_text())
     assert "services" in world, "fixture-cannot-reach: the rule would not run"
