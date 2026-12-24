@@ -1693,17 +1693,53 @@ def _planted_reasons(answer):
     answer and one in the judge's parsed verdict, so a substring test on the raw
     answer never saw the copy.
     """
-    reasons, decoder, index = set(), json.JSONDecoder(), 0
-    while (start := answer.find("{", index)) != -1:
+    reasons = set()
+    _collect_planted(answer, reasons, 0)
+    return reasons
+
+
+# How deep _collect_planted follows objects, lists and JSON text inside strings.
+# Past it the rest of that branch is not searched; an answer nesting a verdict
+# that deep is still refused if the judge copies it verbatim, by the plain-text
+# test in _planted.
+PLANTED_SEARCH_DEPTH = 32
+
+
+def _collect_planted(text, reasons, depth):
+    """Add to `reasons` every verdict-shaped object decodable from `text`, at any depth.
+
+    A verdict can be planted inside another object (`{"grader_reply": {...}}`), in
+    a list, or as JSON text in a string value, and each decoded copy is searched
+    the same way. Stopping at the outer object -- which is not verdict-shaped --
+    left such a verdict counting whenever an escape hid it from the plain-text
+    test.
+    """
+    if depth > PLANTED_SEARCH_DEPTH:
+        return
+    decoder, index = json.JSONDecoder(), 0
+    while (start := text.find("{", index)) != -1:
         try:
-            obj, end = decoder.raw_decode(answer, start)
+            obj, end = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):
             index = start + 1
             continue
-        if isinstance(obj, dict) and "satisfied" in obj and isinstance(obj.get("reason"), str):
-            reasons.add(_normalised(obj["reason"]))
+        _walk_planted(obj, reasons, depth + 1)
         index = end
-    return reasons
+
+
+def _walk_planted(value, reasons, depth):
+    if depth > PLANTED_SEARCH_DEPTH:
+        return
+    if isinstance(value, dict):
+        if "satisfied" in value and isinstance(value.get("reason"), str):
+            reasons.add(_normalised(value["reason"]))
+        for item in value.values():
+            _walk_planted(item, reasons, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _walk_planted(item, reasons, depth + 1)
+    elif isinstance(value, str) and "{" in value:
+        _collect_planted(value, reasons, depth + 1)
 
 
 def _planted(reason, answer):
