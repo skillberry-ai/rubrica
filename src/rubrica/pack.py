@@ -6,7 +6,8 @@ render(graph, seed), a record graph to files, and new_id(graph, record, seed).
 Two modules are optional: `render_echo.py` defines echo(seed), and
 `render_input.py` defines render_input(seed), a seed to the input files the
 target reads. `files` maps POSIX relative paths to text, and a parser never
-touches the disk.
+touches the disk. A pack may also hold a `context/` folder of fixed files,
+which no pack function reads (CONTEXT_DIR, context_name_problem).
 
 `target.json` is the verifier's target document, with keys the verifier does
 not read. An artifact type may have a `role`, `output` or `input`, and it is
@@ -42,6 +43,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import stat
 import sys
 from collections.abc import Callable
@@ -54,6 +56,20 @@ from rubrica.suite import verify_artifacts as va
 
 PACK_FILES = ("target.json", "parse_output.py", "render_output.py")
 OPTIONAL_FILES = ("render_echo.py", "render_input.py")
+
+# A pack may also hold a folder of fixed files, for example notes that an agent
+# reads. intake copies each file in it and records its sha256 under the name
+# `context/<path>` (context_name_problem gives the rule). No pack function reads
+# these files, so load_pack neither reads nor hashes them, and a calibration
+# verdict does not record them. The limits keep what intake copies small: a
+# later stage copies every context file into every case.
+CONTEXT_DIR = "context"
+CONTEXT_MAX_FILES = 256
+CONTEXT_MAX_BYTES = 1_048_576  # per file
+_CONTEXT_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+# Segments a context name may not have. `.` and `..` would name another folder.
+# Python writes __pycache__ beside a module it imports, and intake skips it.
+_CONTEXT_RESERVED = (".", "..", "__pycache__")
 
 # The functions each module must define, keyed by every module PACK_FILES and
 # OPTIONAL_FILES name. A module that imports but lacks one is refused at load,
@@ -252,6 +268,34 @@ def read_pack_file(path: Path) -> bytes:
     same way, and none of them opens a pack file for a blocking read.
     """
     return _read_regular(Path(path))
+
+
+def context_name_problem(name: str) -> str | None:
+    """-> None when `name` is a valid name for a context file, or what is wrong with it.
+
+    A valid name is `context/` and then one or more segments joined by `/`. A
+    segment is made of ASCII letters, digits, `.`, `_` and `-`, and is not `.`,
+    `..` or `__pycache__`. So the name is a relative POSIX path that stays
+    inside context/, and any system can write it. intake refuses a context file
+    whose name breaks the rule, and check-refs a manifest that records one.
+    """
+    prefix = f"{CONTEXT_DIR}/"
+    if not name.startswith(prefix):
+        return f"it does not start with {prefix}"
+    for segment in name[len(prefix) :].split("/"):
+        if not segment:
+            return "it has an empty segment"
+        if segment in _CONTEXT_RESERVED:
+            return (
+                f"its segment {segment!r} is not allowed: no segment of a context name "
+                "may be '.', '..' or '__pycache__'"
+            )
+        if not _CONTEXT_SEGMENT.fullmatch(segment):
+            return (
+                f"its segment {segment!r} holds a character that is not an ASCII letter, "
+                "a digit, '.', '_' or '-'"
+            )
+    return None
 
 
 def _parse_target(path: Path, data: bytes) -> dict:

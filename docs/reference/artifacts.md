@@ -395,26 +395,34 @@ the skill was edited after that stage ran — the hook working, not a defect.
 either intake path). It is `{"files": {<file name>: <sha256>}}`: one entry per
 file intake copied into `00-pack/`, hashed from the copy. The names are the
 pack's files ([below](#the-target-pack)), and it always has every required
-one. It sits at the manifest's top level and not under `target`, because
-`reconcile-seal` copies `target` into the world model's closed `target` object.
-A run with neither the field nor `00-pack/` has no pack, and that is not a
-finding.
+one. A file from the pack's `context/` folder is named by its path in the
+pack, such as `context/notes/area-guide.txt`; the schema takes a name that
+matches `\Acontext/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\Z`. It sits at the
+manifest's top level and not under `target`, because `reconcile-seal` copies
+`target` into the world model's closed `target` object. A run with neither the
+field nor `00-pack/` has no pack, and that is not a finding.
 
 `refs.check_pack` holds the copy to the field, as `check_inputs` holds
 `00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
 missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
 check `intake` makes are each a finding that names the file. So is a field
-that records no `target.json` in a run whose `00-pack/` has none. A malformed
+that records no `target.json` in a run whose `00-pack/` has none. A file under
+`context/` is held to the field as any other pack file is, and a link under
+`context/` in the copy is an entry that the field does not record. A malformed
 field is a finding against the manifest, worded as malformed, and nothing in
 `00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
-`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
-a `files` value that is not a sha256 (at `/pack/files/<name>`).
+`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), a
+`files` value that is not a sha256 (at `/pack/files/<name>`), and a name under
+`context/` that breaks the name rule (at `/pack/files/<name>`). The schema's
+pattern lets a `.`, `..` or `__pycache__` segment through, so that last check
+is the one that refuses it.
 
 A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
 the field is well formed, `00-pack/` holds each file it records with the sha256
-it records and no other entry but a `__pycache__`, and the copy's `target.json`
+it records and no other entry but a `__pycache__` (at its top or under
+`context/`), and the copy's `target.json`
 parses and passes the checks `intake` makes. Each finding the paragraph above
 lists makes it not usable, and so does a `target.json` that does not parse
 (`check-refs`' parse finding on that file). Those findings include a `00-pack/`
@@ -1580,6 +1588,7 @@ those files back into a record graph.
 | `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
 | `render_input.py` | no | `render_input(seed)`: the seed to the input files the target reads, in the same `{path: text}` shape. |
+| `context/` | no | A folder of fixed files, for example notes that an agent reads. No pack function reads them, and `load_pack` does not hash them. `intake` copies them, and the rules for them are under `intake --pack` below. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
 same shape. `parse` must not read the disk: `files` is all it may use.
@@ -1747,15 +1756,31 @@ the pack's code.
 `intake --pack DIR` copies a pack into the run as `00-pack/`, so a run holds
 the exact pack it was built with. It checks the pack first with
 `pack.read_pack_target`, so it runs no pack code, and it refuses a directory
-that holds any entry other than the files in the table and a `__pycache__`, and
-a pack file that is not a regular file. It copies only those files: it reads
-each one with `pack.read_pack_file`, the reader `load_pack` uses, and writes its
-bytes, not its mode or its times. So no pack file is opened for a blocking read,
-and a file that stops being a regular file after the check is refused too. It
+that holds any entry other than the files in the table, a `context/` folder and
+a `__pycache__`, and a pack file that is not a regular file. It copies only
+those files, and each file under `context/`: it reads each one with
+`pack.read_pack_file`, the reader `load_pack` uses, and writes its bytes, not
+its mode or its times. So no pack file is opened for a blocking read, and a
+file that stops being a regular file after the check is refused too. It
 records the sha256 of each copy in the manifest's
 [`pack` field](#the-manifests-pack-field). Code that checks a run reads only the
 copy's `target.json`, as JSON, and holds it to the checks `read_pack_target`
 makes (`pack.target_problems`).
+
+`intake` copies every file under `context/`, at any depth, and records each one
+by its path in the pack, `context/<path>`. A name is `context/` and then one or
+more segments joined by `/`. A segment is made of ASCII letters, digits, `.`,
+`_` and `-`, and is not `.`, `..` or `__pycache__` (`pack.context_name_problem`).
+`intake` skips each `__pycache__` under `context/`, as it does at the top of the
+pack, and copies no empty folder. It refuses the pack, exit 2, naming the entry,
+when `context/` is a link or is not a folder, or when under it there is a link
+(a link can name a file outside the pack), an entry that is neither a folder
+nor a regular file, a name that breaks the rule, more than 256 files
+(`pack.CONTEXT_MAX_FILES`), or a file over 1,048,576 bytes
+(`pack.CONTEXT_MAX_BYTES`). It checks each entry without opening it, so a FIFO
+cannot hang it. A calibration verdict records no context file: no pack function
+reads one, so no score depends on it, and a change to one leaves each verdict
+current.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -1814,10 +1839,11 @@ them. A verdict that `--task-dir` mode writes has none of them.
   file's bytes. The files are the four instance files in
   `04-instances/<scenario-id>/` (`task.json`, `seed.json`, `reference_a.json`
   and `reference_b.json`), and every file that the manifest's `pack.files`
-  lists, in `00-pack/`. Each file is read once, and the bytes that are hashed
-  are the bytes that were parsed. A pack file's hash is of the bytes that
-  `load_pack` parsed or ran (`Pack.digests`). So the hashes show whether the
-  files on disk are still the ones the verdict is about.
+  lists, in `00-pack/`, but a `context/` file, which no pack function reads
+  ([the target pack](#the-target-pack)). Each file is read once, and the
+  bytes that are hashed are the bytes that were parsed. A pack file's hash is
+  of the bytes that `load_pack` parsed or ran (`Pack.digests`). So the hashes
+  show whether the files on disk are still the ones the verdict is about.
 - `findings`: the gate's findings, in its order. Each has `file`, the instance
   file that a repair would change (one of the four above), and `message`, what
   is wrong. It is empty exactly when `ok` is true.

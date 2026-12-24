@@ -85,7 +85,8 @@ runs/run-20260810-051723/
 │   ├── parse_output.py
 │   ├── render_output.py
 │   ├── render_echo.py       # optional
-│   └── render_input.py      # optional
+│   ├── render_input.py      # optional
+│   └── context/             # optional: fixed files, such as notes an agent reads; no score reads them
 ├── 01-claims/
 │   ├── api-json.json        # one file per input artifact
 │   ├── notes-md.json

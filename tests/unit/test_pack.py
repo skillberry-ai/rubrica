@@ -17,10 +17,12 @@ import pytest
 from rubrica.cli import main
 from rubrica.errors import UsageError
 from rubrica.pack import (
+    CONTEXT_DIR,
     PACK_FILES,
     Pack,
     PackError,
     allowed_values,
+    context_name_problem,
     input_records,
     load_pack,
     output_types,
@@ -662,8 +664,49 @@ def test_load_pack_records_the_sha256_of_each_file_it_read(tmp_path):
     root = copy_toy_pack(tmp_path / "pack")
     files = sorted(p for p in root.iterdir() if p.is_file())
     assert [p.name for p in files] == sorted([*PACK_FILES, "render_echo.py", "render_input.py"])
+    # The toy pack has a context/ folder too. load_pack reads no file in it.
+    assert (root / CONTEXT_DIR).is_dir()
     assert load_pack(root).digests == {
         p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files
     }
     (root / "render_echo.py").unlink()
     assert "render_echo.py" not in load_pack(root).digests
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "context/a",
+        "context/notes/area-guide.txt",
+        "context/.context/architecture/rhoai-3.0/A_Z-09.md",
+        "context/..a/a..",
+    ],
+)
+def test_context_name_problem_takes_a_valid_name(name):
+    assert context_name_problem(name) is None
+
+
+@pytest.mark.parametrize(
+    "name, words",
+    [
+        ("notes/a.txt", "context/"),
+        ("context", "context/"),
+        ("/context/a", "context/"),
+        ("context/", "empty segment"),
+        ("context//a", "empty segment"),
+        ("context/a/", "empty segment"),
+        ("context/bad name.txt", "'bad name.txt'"),
+        ("context/bad:name.txt", "'bad:name.txt'"),
+        ("context/a\\b", "'a\\\\b'"),
+        ("context/a\n", "'a\\n'"),
+        ("context/caf\u00e9.txt", "'caf\u00e9.txt'"),
+        ("context/.", "'.'"),
+        ("context/../target.json", "'..'"),
+        ("context/a/../../b", "'..'"),
+        ("context/__pycache__/a.pyc", "'__pycache__'"),
+    ],
+)
+def test_context_name_problem_refuses_a_name_outside_the_rule(name, words):
+    problem = context_name_problem(name)
+    assert isinstance(problem, str)
+    assert words in problem

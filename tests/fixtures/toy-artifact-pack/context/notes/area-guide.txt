@@ -1,0 +1,5 @@
+Area guide for the toy planner.
+
+An area is a part of the work that a brief names, such as north or south.
+A plan has at least one item for each area in the brief.
+An item names its area in its area line. Tags are free words.

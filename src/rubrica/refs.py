@@ -2355,8 +2355,9 @@ def check_pack(run: RunPaths) -> list[Finding]:
     """The run's copy of its target pack, 00-pack/, against the manifest's `pack` field.
 
     check_inputs' counterpart for the pack. Each file the field records must be
-    in 00-pack/ with the bytes intake hashed, 00-pack/ must hold no other entry
-    but a __pycache__ (Python writes one beside a module it imports), and the
+    in 00-pack/ with the bytes intake hashed, a file under context/ as well.
+    00-pack/ must hold no other entry but a __pycache__ (Python writes one
+    beside a module it imports), at its top or under context/, and the
     copy's target.json must pass pack.target_problems: the checks intake made
     with read_pack_target, so intake and check-refs cannot disagree about a
     target. A run with neither the field nor 00-pack/ has no pack, and that is
@@ -2393,8 +2394,9 @@ class PackState:
       the run has no 00-pack/, or there is no manifest to read.
     - PACK_USABLE: the manifest records a pack, its record is well formed,
       00-pack/ holds each file it records with the sha256 it records and no
-      other entry but a __pycache__, and the copy's target.json parses and
-      passes pack.target_problems. `target` is that target.
+      other entry but a __pycache__ (at its top or under context/), and the
+      copy's target.json parses and passes pack.target_problems. `target` is
+      that target.
     - PACK_UNUSABLE: the manifest records a pack, but one of those does not
       hold; or the run has a 00-pack/ that the manifest does not record (no
       `pack` field); or the manifest is not a JSON object. `target` is None.
@@ -2482,12 +2484,12 @@ def _examine_pack(run: RunPaths) -> PackState:
         )
         return PackState(PACK_UNUSABLE, findings=tuple(out))
     recorded = record.get("files")
-    known = pack.PACK_FILES + pack.OPTIONAL_FILES
     for name, digest in recorded.items() if isinstance(recorded, dict) else ():
-        # A name outside the pack's files is layer 1's finding (the schema's
-        # propertyNames), and it is never joined into a path here. A digest
-        # that is not a sha256 is _pack_record_problems' finding above.
-        if name not in known or not _is_sha256(digest):
+        # A name that is neither a pack file nor a valid context name is layer
+        # 1's finding (the schema's propertyNames) or _pack_record_problems'
+        # above, and it is never joined into a path here. A digest that is not
+        # a sha256 is _pack_record_problems' finding above.
+        if not _is_pack_file_name(name) or not _is_sha256(digest):
             continue
         path = run.pack_dir / name
         # exists() and not is_file(): a path that is there but is not a regular
@@ -2517,14 +2519,14 @@ def _examine_pack(run: RunPaths) -> PackState:
             )
     # With `files` not an object nothing is recorded, so no entry is called
     # unrecorded: the record's own finding above is the one line.
-    for path in entries if isinstance(recorded, dict) else ():
-        if path.name not in recorded and path.name != "__pycache__":
+    for name in _pack_copy_names(entries) if isinstance(recorded, dict) else ():
+        if name not in recorded:
             out.append(
                 Finding(
-                    path,
+                    run.pack_dir / name,
                     "refs",
                     "",
-                    f"00-pack/ holds {path.name}, which the manifest's pack field does not "
+                    f"00-pack/ holds {name}, which the manifest's pack field does not "
                     "record; intake copies only the pack's own files",
                 )
             )
@@ -2578,7 +2580,11 @@ def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
     is one problem at /pack, and a `files` that is absent or not an object one
     at /pack or /pack/files: nothing below either can be read. Otherwise each
     `files` value that is not a sha256 is one problem at its own pointer, with
-    the name escaped by RFC 6901. Each is worded as malformed, never as absent:
+    the name escaped by RFC 6901. So is each name under context/ that
+    pack.context_name_problem refuses: the schema's pattern for such a name
+    cannot refuse a `.`, `..` or `__pycache__` segment, so this is the check
+    that does. A name outside context/ that is no pack file is layer 1's
+    finding alone. Each is worded as malformed, never as absent:
     the field is there. A pack with a malformed record is a pack that is not
     usable, so no checker compares the run's artifacts with its types
     (_pack_types_unknown). It never raises.
@@ -2612,15 +2618,65 @@ def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
                 "records the sha256 of each file in 00-pack/",
             )
         ]
-    return [
-        (
-            _json_pointer(("pack", "files", name)),
-            f"{malformed}: it records {_json(digest)} for {name}, which is not a sha256 (64 "
-            "lowercase hex digits), so the copy of that file cannot be checked against it",
+    problems = []
+    for name, digest in files.items():
+        pointer = _json_pointer(("pack", "files", name))
+        if not _is_sha256(digest):
+            problems.append(
+                (
+                    pointer,
+                    f"{malformed}: it records {_json(digest)} for {name}, which is not a sha256 "
+                    "(64 lowercase hex digits), so the copy of that file cannot be checked "
+                    "against it",
+                )
+            )
+        context_problem = (
+            pack.context_name_problem(name) if name.startswith(f"{pack.CONTEXT_DIR}/") else None
         )
-        for name, digest in files.items()
-        if not _is_sha256(digest)
-    ]
+        if context_problem is not None:
+            problems.append(
+                (
+                    pointer,
+                    f"{malformed}: it records {name}, which is not a valid context file name: "
+                    f"{context_problem}; intake records no such name, so it names no file of "
+                    "00-pack/ that can be checked",
+                )
+            )
+    return problems
+
+
+def _is_pack_file_name(name: str) -> bool:
+    """Whether intake can record `name` in the manifest's pack.files: a pack file or a context file.
+
+    Only such a name is joined into a path under 00-pack/. A valid context name
+    stays inside 00-pack/context/ (pack.context_name_problem).
+    """
+    return name in pack.PACK_FILES + pack.OPTIONAL_FILES or pack.context_name_problem(name) is None
+
+
+def _pack_copy_names(entries: list[Path]) -> list[str]:
+    """-> the name of each entry of 00-pack/, as the manifest's pack.files records it, sorted.
+
+    `entries` is list_dir(run.pack_dir). Each entry is named by its own name,
+    except a context/ directory, which stands for the entries under it that are
+    not directories, each named `context/<path>`. A __pycache__ is skipped, at
+    the top and under context/. A link is an entry, and is never followed. A
+    directory that cannot be listed is list_dir's UsageError, exit 2. The walk
+    keeps a list of the directories it still has to read, and does not recurse,
+    so no depth of directories can raise RecursionError.
+    """
+    names: list[str] = []
+    pending = [(path, path.name) for path in entries]
+    while pending:
+        path, name = pending.pop()
+        if path.name == "__pycache__":
+            continue
+        in_context = name.split("/")[0] == pack.CONTEXT_DIR
+        if in_context and path.is_dir() and not path.is_symlink():
+            pending += [(child, f"{name}/{child.name}") for child in list_dir(path)]
+        else:
+            names.append(name)
+    return sorted(names)
 
 
 def _pack_types_unknown(run: RunPaths) -> bool:
@@ -7238,8 +7294,10 @@ def _pack_input_names(manifest: Any) -> list[str] | None:
 
     In the record's order, and only the names that are files of a pack
     (pack.PACK_FILES and pack.OPTIONAL_FILES), which are the only names
-    load_pack reads. Another name is layer 1's finding, and it is never joined
-    into a path. None when the manifest has no well-formed pack record: no
+    load_pack reads. So a context file is never one: no pack function reads it
+    and no score depends on it, so a change to it leaves each verdict current.
+    Another name is layer 1's finding, and it is never joined into a path.
+    None when the manifest has no well-formed pack record: no
     `pack` object, no `files` object, or a value in it that is not a sha256.
     check_pack names a malformed record against the manifest, and
     check_world_model a run whose artifact bindings have no pack. Then which

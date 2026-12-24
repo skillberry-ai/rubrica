@@ -1,15 +1,17 @@
 """refs.check_pack and refs.run_pack_target: the run's copy of its target pack.
 
 Intake copies the pack into 00-pack/ and records the sha256 of each file in the
-manifest's `pack` field. check_pack holds the copy to that record, and holds the
-copy's target.json to the checks intake made. run_pack_target gives the copy's
-target to code that needs it, or None, and never raises.
+manifest's `pack` field, each file under context/ too. check_pack holds the copy
+to that record, and holds the copy's target.json to the checks intake made.
+run_pack_target gives the copy's target to code that needs it, or None, and
+never raises.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 from datetime import UTC, datetime
 
 import pytest
@@ -27,7 +29,7 @@ from rubrica.refs import (
     check_world_model,
     run_pack_target,
 )
-from tests.artifact_graphs import TOY_PACK
+from tests.artifact_graphs import TOY_CONTEXT, TOY_PACK
 from tests.toy_artifact import build_toy_artifact_run, nest_deeply
 from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
 
@@ -88,9 +90,7 @@ def _no_pack_field(run):
 
 
 def _no_pack_dir(run):
-    for path in run.pack_dir.iterdir():
-        path.unlink()
-    run.pack_dir.rmdir()
+    shutil.rmtree(run.pack_dir)
     return run.pack_dir, "no 00-pack"
 
 
@@ -164,11 +164,66 @@ def test_check_pack_is_clean_on_a_run_without_a_pack(tmp_path):
 
 def test_check_pack_ignores_a_bytecode_cache_in_the_copy(tmp_path):
     """Python writes __pycache__/ beside a module it imports, so code that loads
-    the copy may leave one there. Intake refuses no such directory either."""
+    the copy may leave one there, under context/ too. Intake refuses no such
+    directory either."""
     run = _run(tmp_path)
-    (run.pack_dir / "__pycache__").mkdir()
-    (run.pack_dir / "__pycache__" / "render_output.cpython-313.pyc").write_bytes(b"cache")
+    for folder in (run.pack_dir, run.pack_dir / "context", run.pack_dir / "context" / "notes"):
+        (folder / "__pycache__").mkdir()
+        (folder / "__pycache__" / "render_output.cpython-313.pyc").write_bytes(b"cache")
     assert check_pack(run) == []
+
+
+def test_check_pack_reports_an_edited_context_file(tmp_path):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="intake")
+    path = run.pack_dir / TOY_CONTEXT
+    path.write_text("changed\n", encoding="utf-8")
+
+    findings = check_pack(run)
+
+    assert [f.artifact for f in findings] == [path]
+    assert "has changed since intake" in findings[0].message
+
+
+def test_check_pack_reports_a_missing_context_file(tmp_path):
+    run = _run(tmp_path)
+    path = run.pack_dir / TOY_CONTEXT
+    path.unlink()
+
+    findings = check_pack(run)
+
+    assert [f.artifact for f in findings] == [path]
+    assert f"the manifest records {TOY_CONTEXT} in the run's pack" in findings[0].message
+
+
+@pytest.mark.parametrize("name", ["context/extra.txt", "context/more/extra.txt"])
+def test_check_pack_reports_an_unrecorded_context_file(tmp_path, name):
+    run = _run(tmp_path)
+    path = run.pack_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("an extra note\n", encoding="utf-8")
+
+    findings = check_pack(run)
+
+    assert [f.artifact for f in findings] == [path]
+    assert f"00-pack/ holds {name}, which the manifest's pack field does not record" in (
+        findings[0].message
+    )
+    assert check_all(run) == findings
+
+
+def test_check_pack_reports_an_unrecorded_link_in_the_context_copy_without_following_it(
+    tmp_path,
+):
+    """A link is an entry like any other: unrecorded, so a finding. It is not
+    followed, so the files of the folder it names are not called unrecorded."""
+    run = _run(tmp_path)
+    path = run.pack_dir / "context" / "link"
+    path.symlink_to(run.pack_dir / "context" / "notes", target_is_directory=True)
+
+    findings = check_pack(run)
+
+    assert [f.artifact for f in findings] == [path]
+    assert "00-pack/ holds context/link, which" in findings[0].message
 
 
 def test_a_copy_target_that_does_not_parse_is_named_by_check_readable(tmp_path):
@@ -199,14 +254,15 @@ def test_check_refs_exits_2_on_an_unreadable_pack_copy(tmp_path, capsys, name):
     assert "Traceback" not in captured.err
 
 
-@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES])
+@pytest.mark.parametrize("name", [*PACK_FILES, *OPTIONAL_FILES, TOY_CONTEXT])
 @pytest.mark.parametrize("make", [_as_fifo, _as_directory, _as_link_to_a_device])
 def test_check_refs_exits_2_on_a_pack_copy_file_that_is_not_a_regular_file(
     tmp_path, capsys, make, name
 ):
     """Exit 2 by name, as for a copy file that cannot be read. A FIFO is never waited on.
 
-    The toy pack has every pack file, so the manifest records each one here.
+    The toy pack has every pack file and a context file, so the manifest records
+    each one here.
     """
     run = _run(tmp_path)
     path = run.pack_dir / name
@@ -375,6 +431,17 @@ def _set_digest(name, value):
         (_set_digest("target.json", "ABC"), "/pack/files/target.json", "not a sha256"),
         # A name layer 1 refuses (the schema's propertyNames), with RFC 6901 escapes.
         (_set_digest("a/b~c", []), "/pack/files/a~1b~0c", "not a sha256"),
+        # Context names that the schema's pattern lets through, and the rule refuses.
+        (
+            _set_digest("context/../target.json", "0" * 64),
+            "/pack/files/context~1..~1target.json",
+            "not a valid context file name",
+        ),
+        (
+            _set_digest("context/__pycache__/a.pyc", "0" * 64),
+            "/pack/files/context~1__pycache__~1a.pyc",
+            "not a valid context file name",
+        ),
     ],
     ids=[
         "pack-an-array",
@@ -389,6 +456,8 @@ def _set_digest(name, value):
         "digest-null",
         "digest-not-hex",
         "digest-of-an-escaped-name",
+        "context-name-leaves-the-folder",
+        "context-name-in-a-cache",
     ],
 )
 def test_a_malformed_pack_field_is_one_finding_on_the_manifest(tmp_path, edit, pointer, words):

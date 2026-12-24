@@ -143,12 +143,14 @@ manifest's `pack` field. `survey` takes no pack, so on the triage path the pack
 comes at admission, with `intake --run`. Intake checks the pack before it
 writes anything, and it imports none of the pack's modules. It makes the checks
 `calibrate` makes before it imports a pack, and one more: the directory holds
-only pack files and, at most, a `__pycache__`, which is not copied. A pack that
-fails a check is exit 2, naming the file at fault: a required file that is
-missing, a pack file that is not a regular file (a FIFO, a directory, or a
-device), a `target.json` that is not JSON or that a check refuses (one that
-nests too deep for the checks to walk included), or an entry that is not a pack
-file. On `--input` nothing is minted; on `--run` the run is
+only pack files, a `context/` folder, and, at most, a `__pycache__`, which is
+not copied. A pack that fails a check is exit 2, naming the file at fault: a
+required file that is missing, a pack file that is not a regular file (a FIFO, a
+directory, or a device), a `target.json` that is not JSON or that a check
+refuses (one that nests too deep for the checks to walk included), an entry that
+is not a pack file, or an entry under `context/` that breaks its rules
+([`artifacts.md`](artifacts.md#the-target-pack)). On `--input` nothing is
+minted; on `--run` the run is
 left as it was. A run that already holds a `00-pack/` is exit 2 on
 `--run --pack` too, and the directory is left alone. Intake reads each pack file
 as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
