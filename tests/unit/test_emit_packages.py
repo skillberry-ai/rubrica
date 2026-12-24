@@ -700,6 +700,20 @@ def test_emit_refuses_a_decisive_mark_beside_no_judge_with_judging_on(tmp_path):
     ]
 
 
+def test_emit_refuses_a_decisive_operation_with_no_args(tmp_path):
+    """The same backstop as check-refs: a decisive operation with no args would
+    match any call to its tool."""
+    expected = _judged_expected()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    expected["trajectory"]["operations"][0]["args"] = {}
+    run = _run(tmp_path, expected=expected, world=_judging_world())
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected(SID), "/trajectory/operations/0/args")
+    ]
+
+
 def test_the_suite_contract_schema_requires_a_question_beside_a_judge(tmp_path):
     """verify.py refuses a judge contract with no `question`; the schema now says
     the same, so `validate` catches it before a package ever runs."""

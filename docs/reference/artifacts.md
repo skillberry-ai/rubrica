@@ -1483,7 +1483,10 @@ order as a tuple, and equal-length lists of one object together as pairs, at eve
 depth, so a correct exchange listed in another order matches and one with its pairs
 swapped does not. Two unrelated lists of one length are paired too (see
 [`limitations.md`](../design/limitations.md#a-decisive-writes-list-arguments-are-paired-by-length-not-by-a-declared-relation)).
-Every other operation keeps the exact comparison. Decisive operations are
+Every other operation keeps the exact comparison. A decisive operation names at
+least one arg that picks its record: one with no args would match any call to its
+tool, so `check-refs` and `emit` refuse it, and a mark in an instance with no
+`llm_judge` too, since there it acts on nothing. Decisive operations are
 matched first, so the order the operations are listed in never decides which one
 goes unmatched. A failed text check
 (`answer_contains`, `answer_excludes`, `value_equals`) or `tool_called` never caps, and a package without a judge is never

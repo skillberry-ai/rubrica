@@ -6814,6 +6814,14 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
                         "this instance has no llm_judge, so a decisive mark acts on nothing; "
                         "a mark caps only beside an llm_judge, so remove it",
                     )
+            return
+        for i in decisive_without_args(operations):
+            report(
+                f"/trajectory/operations/{i}/args",
+                "a decisive operation names no args, so it matches any call to its tool and "
+                "a write to the wrong record passes; name at least one arg that picks the "
+                "record",
+            )
         return
     for i, assertion in enumerate(_as_list(expected.get("assertions"))):
         if isinstance(assertion, dict) and assertion.get("kind") in JUDGE_KINDS:
@@ -6833,6 +6841,22 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
                 "this run has judging off, so no trajectory operation carries a decisive "
                 "mark; a mark acts only beside an llm_judge, so remove it",
             )
+
+
+def decisive_without_args(operations: object) -> list[int]:
+    """The indexes of the operations marked `decisive: true` whose args are missing or empty.
+
+    Such an operation matches any call to its tool (call_matches checks only
+    the args it lists), so a write to the wrong record would pass it and never
+    cap. Shared with emit's backstop, so the two cannot disagree on the rule.
+    """
+    return [
+        i
+        for i, operation in enumerate(_as_list(operations))
+        if isinstance(operation, dict)
+        and operation.get("decisive") is True
+        and not (isinstance(operation.get("args"), dict) and operation["args"])
+    ]
 
 
 # The assertion kinds that can confirm an answer, not only fail it.

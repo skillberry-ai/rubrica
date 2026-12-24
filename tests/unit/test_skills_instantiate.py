@@ -2022,3 +2022,16 @@ def test_a_decisive_write_keeps_two_unpaired_lists_apart():
         and re.search(r"\bfix(es|ed)?\b", p)
         for p in owning
     ), "the decisive rule does not say to keep only one of two unpaired fixed lists"
+
+
+def test_a_decisive_write_names_at_least_one_arg_that_picks_the_record():
+    """A decisive operation with no args matches any call to its tool, so a write
+    to the wrong record would pass it. Measured: red with the sentence deleted;
+    green reworded as "It always lists one or more args that identify the record"
+    and "Never leave a decisive operation without an arg that picks its record"."""
+    owning = [p.lower() for p in _flat_paragraphs(SECTIONS[1]) if "decisive" in p and "args" in p]
+    assert any(
+        re.search(r"\b(at least one|one or more|without an?)\b[^.]*\barg", p)
+        and re.search(r"\b(picks?|identif(y|ies))\b[^.]*\brecord", p)
+        for p in owning
+    ), "the decisive rule does not require at least one arg that picks the record"

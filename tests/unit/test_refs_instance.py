@@ -1029,6 +1029,35 @@ def test_a_decisive_mark_in_an_instance_with_no_judge_is_one_finding_with_judgin
     assert "llm_judge" in findings[0].message
 
 
+@pytest.mark.parametrize("args", [{}, None], ids=["empty", "missing"])
+def test_a_decisive_operation_with_no_args_is_one_finding(tmp_path, args):
+    """A decisive operation with no args matches any call to its tool, so a write
+    to the wrong record would pass it and never cap."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    if args is None:
+        operation.pop("args", None)
+    else:
+        operation["args"] = args
+    run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/trajectory/operations/0/args")
+    ]
+    assert "any call" in findings[0].message
+
+
+def test_a_decisive_operation_with_args_is_clean(tmp_path):
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    assert expected["trajectory"]["operations"][0].get("args")
+    run = _judged(tmp_path, expected=expected)
+    assert not [
+        f for f in check_instances(run) if "decisive" in f.pointer or f.pointer.endswith("/args")
+    ]
+
+
 def test_an_explicit_false_is_off_too(tmp_path):
     off = {"llm_judge": False}
     run = _run(
