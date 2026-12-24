@@ -1165,13 +1165,36 @@ def redact_judge_output(text, environ):
     one, so under its old name every output it had just cleaned was flagged.
     """
     key = (environ.get("RUBRICA_JUDGE_API_KEY") or "") if environ is not None else ""
-    # The key as given first, then stripped: the longer form is cut whole, so a
-    # trailing newline does not survive beside the redaction. A set here made the
-    # order, and so the output, vary between runs.
-    for candidate in dict.fromkeys((key, key.strip())):
-        if len(candidate) >= JUDGE_KEY_REDACT_MIN:
-            text = _cut_out(text, candidate)
+    for candidate in _key_forms(key):
+        text = _cut_out(text, candidate)
     return text
+
+
+def _key_forms(key):
+    """-> every form in which `key` can be echoed back, longest first.
+
+    The key as given and stripped, and each as a gateway may echo it inside a
+    JSON body or a URL: JSON-escaped (with and without non-ASCII escapes, and
+    with `/` written `\\/`, PHP's default) and percent-encoded. A gateway that
+    echoes the key escaped put the whole key in reward-detail.json, since only
+    its literal form was matched. Longest first, so a form is never left half
+    redacted by a shorter one cut inside it; ordered, so the output is the same
+    on every run. Forms shorter than JUDGE_KEY_REDACT_MIN are skipped.
+    """
+    forms = []
+    for raw in dict.fromkeys((key, key.strip())):
+        if len(raw) < JUDGE_KEY_REDACT_MIN:
+            continue
+        escaped = json.dumps(raw)[1:-1]
+        forms += [
+            raw,
+            escaped,
+            json.dumps(raw, ensure_ascii=False)[1:-1],
+            escaped.replace("/", "\\/"),
+            urllib.parse.quote(raw, safe=""),
+            urllib.parse.quote(raw),
+        ]
+    return sorted(dict.fromkeys(forms), key=len, reverse=True)
 
 
 # The shortest key redaction looks for (redact_judge_output). Real provider keys
@@ -1202,6 +1225,28 @@ def _redact_strings(value, environ):
         return {k: _redact_strings(v, environ) for k, v in value.items()}
     if isinstance(value, list):
         return [_redact_strings(v, environ) for v in value]
+    return value
+
+
+def _redact_agent_keys(detail, environ):
+    """Redact the object keys of the agent's own tool args in `detail`, in place.
+
+    _redact_strings leaves object keys alone because they are this file's field
+    names, but `trajectory.actual` copies the agent's arg objects as they came,
+    and an agent holding the key could use it as a field name. Only those args
+    are walked, so no field name of this file is ever touched.
+    """
+    trajectory = detail.get("trajectory") if isinstance(detail, dict) else None
+    for call in (trajectory or {}).get("actual") or []:
+        if isinstance(call, dict) and isinstance(call.get("args"), dict):
+            call["args"] = _rekey(call["args"], environ)
+
+
+def _rekey(value, environ):
+    if isinstance(value, dict):
+        return {redact_judge_output(k, environ): _rekey(v, environ) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rekey(v, environ) for v in value]
     return value
 
 
@@ -2473,6 +2518,7 @@ def _score(args, out, removal_problems):
     # the detail it always did. Strings are redacted inside the structure, never
     # the serialised text, so the file stays JSON whatever the key is.
     if has_judge:
+        _redact_agent_keys(detail, os.environ)
         detail = _redact_strings(detail, os.environ)
     (out / "reward-detail.json").write_text(
         json.dumps(detail, indent=2, sort_keys=True, default=str)

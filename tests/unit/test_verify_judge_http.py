@@ -322,3 +322,49 @@ def test_a_package_without_a_judge_writes_the_same_detail_whatever_the_key(tmp_p
         assert verify.main(argv) == 0
         written.append((out / "reward-detail.json").read_text())
     assert written[0] == written[1]
+
+
+# -- the key echoed in an escaped form, or as a field name the agent wrote -----------
+
+ESCAPABLE_KEY = "AKfake/0123+abcd/XYZ9876"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        b'{"error": "invalid x-api-key AKfake\\/0123+abcd\\/XYZ9876"}',
+        b'{"error": "invalid key AKfake%2F0123%2Babcd%2FXYZ9876"}',
+    ],
+    ids=["json-slash-escaped", "percent-encoded"],
+)
+def test_a_key_echoed_escaped_is_redacted(stub, echo):
+    """A gateway that echoes the key JSON-escaped (PHP writes / as \\/) or
+    percent-encoded put the whole key in the output: only its literal form was
+    matched. Through the real http_post and a stub answering 401."""
+    base, handler = stub
+    handler.status = 401
+    handler.body = echo
+    env = {"RUBRICA_JUDGE_API_KEY": ESCAPABLE_KEY, "RUBRICA_JUDGE_URL": f"{base}/judge"}
+    from tests.unit.test_verify_judge import ANSWER, _contract
+
+    _, problems = verify.run_judges(_contract(), ANSWER, env, post=http_post)
+    text = "; ".join(problems)
+    assert problems and "<redacted>" in text
+    assert "XYZ9876" not in text
+
+
+def test_a_key_used_as_a_field_name_in_the_agents_tool_args_is_redacted(tmp_path, monkeypatch):
+    """trajectory.actual copies the agent's own arg objects, keys included, so an
+    agent holding the key could write it as a field name, which value redaction
+    never reached."""
+    from tests.unit.test_verify_judge import SATISFIED, FakePost, _contract, _write_package
+
+    monkeypatch.setattr(verify, "http_post", FakePost(SATISFIED))
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", SECRET)
+    argv, out = _write_package(tmp_path, _contract())
+    logs = tmp_path / "agent" / "t.jsonl"
+    lines = [json.loads(line) for line in logs.read_text().splitlines()]
+    lines[0]["message"]["content"][0]["input"] = {SECRET: SECRET, "nested": {SECRET: 1}}
+    logs.write_text("\n".join(json.dumps(line) for line in lines), "utf-8")
+    assert verify.main(argv) == 0
+    assert SECRET not in (out / "reward-detail.json").read_text()
