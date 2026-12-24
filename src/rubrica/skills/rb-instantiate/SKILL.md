@@ -270,7 +270,8 @@ actually lives -- a `tool_called` assertion is emitted without argument
 constraints, so if the test depends on the agent calling a capability *with
 particular arguments*, that belongs in an operation's `args`.
 
-**With judging on, mark each write the oracle carries out `"decisive": true`.**
+**With judging on, in an instance with an `llm_judge`, mark each write the oracle
+carries out `"decisive": true`.**
 These are the operations of the action the user asked for: the cancellation, the
 booking, the refund. In a test with a judge, an unmatched decisive operation caps
 the reward at its trajectory part, the same as a failed judge. An operation is
@@ -287,7 +288,9 @@ note, a field the tool fills in. Each listed arg must match, so one the question
 did not fix caps a correct write that chose differently. A
 refusal, a clarification or a confirmation request carries out no write, so its
 oracle has no decisive operation; its `tool_not_called` on the write is what caps.
-With judging off, write no `decisive` marks.
+With judging off, write no `decisive` marks, and none in an instance without a
+judge either: verify.py reads a mark only in a contract with an `llm_judge`, so
+there it would change nothing.
 
 `completion` is `{status, nonempty_answer}`, and `status` is about **the
 agent's own run**, not about your scenario's outcome class. It is the gate on
@@ -923,17 +926,19 @@ no longer holds. An oracle the adversary derived differently is an `expected.jso
 seed, not one to defend, and an anchored reading calls for a world worth
 attacking afresh.
 
-With judging on, five of the re-seed reasons are defects in `expected.json`, not
+With judging on, six of the re-seed reasons are defects in `expected.json`, not
 in the world, and the new instance fixes each at step 5 rather than in the seed: a
 criterion that failed a `judge_checks` entry is reworded where the `notes` say it
 failed; a fragile fact a text check held gets the kind the `notes` name for it
 (step 5's table), and an id the user supplied gets no check at all; a judge that
 held several asked facts is split, one judge per fact the `notes` name; an
-unchecked fact gets the check the `notes` name; and a rule-made number gets its
-derivation written into that assertion's `rationale` -- the rule as you read it,
-the seed values, the arithmetic. With judging off only the last can arrive, and
-it is fixed the same way. The world may be built just as before for all five;
-changing it to fit a check is the wrong fix.
+unchecked fact gets the check the `notes` name; a `decisive` mark the `notes` say
+is wrong is added to the write or taken off the operation they name by index; and
+a rule-made number gets its derivation written into that assertion's `rationale`
+-- the rule as you read it, the seed values, the arithmetic. With judging off two
+can arrive: the rule-made number, fixed the same way, and a stray `decisive` mark,
+which comes off. The world may be built just as before for all six; changing it
+to fit a check is the wrong fix.
 
 **With judging on, every asked fact still gets its check, with every constraint
 on it.** When a re-seed's `notes` say a judge over-asked or held two facts, rewrite its criterion for the

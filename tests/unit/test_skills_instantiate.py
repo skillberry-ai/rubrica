@@ -1963,3 +1963,31 @@ def test_findings_outside_the_instance_directory_are_not_yours():
         and _negated(r"open\b|edit\b", 0).search(s)
         for s in sentences
     ), "the self-check does not tell the pass to leave those verdict files alone"
+
+
+def test_a_decisive_mark_is_written_only_beside_a_judge():
+    """verify.py reads a `decisive` mark only in a contract with an llm_judge, so a
+    mark in an instance without one changes nothing and misstates the test.
+    Measured: red with the "none in an instance without a judge" sentence deleted;
+    green with "and no mark goes in an instance that has no judge" and with "an
+    instance with no llm_judge carries no marks either"."""
+    owning = [
+        p for p in _flat_paragraphs(SECTIONS[1]) if "decisive" in p and "judging on" in p.lower()
+    ]
+    assert len(owning) == 1, "Output must carry exactly one paragraph on decisive writes"
+    p = owning[0].lower()
+    assert re.search(r"(without|no|with no) (a |an )?(judge|`?llm_judge`?)", p), (
+        "the decisive rule does not keep marks to an instance that has a judge"
+    )
+
+
+def test_a_re_seed_can_add_or_remove_a_decisive_mark():
+    """rb-challenge re-seeds a wrong mark in both modes, so rb-instantiate's re-seed
+    section must say how a mark notice is fixed, and that a stray one can arrive
+    with judging off. Measured: red with the mark clause deleted; green with "a
+    mark the notes call wrong is set or cleared on the operation they name"."""
+    owning = [p for p in _flat_method() if "re-seed reasons" in p]
+    assert len(owning) == 1, "Method must carry one paragraph on the expected.json re-seeds"
+    p = owning[0].lower()
+    assert "decisive" in p and re.search(r"judging off", p)
+    assert re.search(r"(stray|any|a) `?decisive`? mark", p)

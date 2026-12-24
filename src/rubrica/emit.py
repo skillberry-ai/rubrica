@@ -618,6 +618,25 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
                 for i, a in enumerate(assertions)
                 if isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
             ]
+            trajectory = expected.get("trajectory")
+            operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+            marked = [
+                i
+                for i, op in enumerate(operations if isinstance(operations, list) else [])
+                if isinstance(op, dict) and "decisive" in op
+            ]
+            findings.extend(
+                Finding(
+                    run.expected(sid),
+                    "emit",
+                    f"/trajectory/operations/{i}/decisive",
+                    "this run has judging off, so emit ships no decisive mark; a mark acts "
+                    "only beside an llm_judge, so remove it",
+                )
+                for i in marked
+            )
+            if marked and not judged:
+                continue
             if judged:
                 findings.extend(
                     Finding(

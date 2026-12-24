@@ -6806,6 +6806,18 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
                 "true), so no assertion may be an llm_judge; check that fact with the most "
                 "robust deterministic kind instead",
             )
+    # A `decisive` mark acts only beside a judge, and rb-instantiate writes none
+    # with judging off, so one here is a stray: verify.py would ignore it, but it
+    # misstates what the test checks.
+    trajectory = expected.get("trajectory")
+    operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+    for i, operation in enumerate(_as_list(operations)):
+        if isinstance(operation, dict) and "decisive" in operation:
+            report(
+                f"/trajectory/operations/{i}/decisive",
+                "this run has judging off, so no trajectory operation carries a decisive "
+                "mark; a mark acts only beside an llm_judge, so remove it",
+            )
 
 
 # The assertion kinds that can confirm an answer, not only fail it.

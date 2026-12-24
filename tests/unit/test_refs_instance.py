@@ -1001,6 +1001,20 @@ def test_a_judge_in_a_run_with_judging_off_is_one_finding_naming_the_assertion(t
     assert "deterministic" in findings[0].message
 
 
+def test_a_decisive_mark_in_a_run_with_judging_off_is_one_finding(tmp_path):
+    """A mark acts only beside a judge, and rb-instantiate writes none with judging
+    off; a stray one misstates what the test checks, so it is reported where the
+    author can remove it."""
+    expected = minimal_expected()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    run = _run(tmp_path, expected=expected)
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/trajectory/operations/0/decisive")
+    ]
+    assert "judging off" in findings[0].message
+
+
 def test_an_explicit_false_is_off_too(tmp_path):
     off = {"llm_judge": False}
     run = _run(

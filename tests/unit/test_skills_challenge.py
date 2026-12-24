@@ -1733,3 +1733,15 @@ def test_the_references_stay_closed_until_questions_one_two_and_four_are_answere
         "the references are opened only after questions 1, 2 and 4 are answered: 1 and 2 for "
         "every assertion, and 4 for every forbidden one",
     )
+
+
+def test_an_instance_without_a_judge_carries_no_decisive_mark():
+    """A mark acts only beside a judge, so rb-challenge expects marks only in an
+    instance with an llm_judge, and re-seeds one found without. Measured: red with
+    that sentence deleted; green with "a test with no judge has no marks, and a
+    mark in one is a re-seed to clear it"."""
+    owning = [p for p in _section_paragraphs(SECTIONS[2]) if "`decisive`" in p and "lookup" in p]
+    assert owning, "Method does not read the trajectory's decisive marks"
+    p = " ".join(owning).lower()
+    assert re.search(r"(without|no|with no) (a |an )?(judge|`?llm_judge`?)", p)
+    assert "re-seed" in p
