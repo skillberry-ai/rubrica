@@ -307,6 +307,62 @@ def test_with_the_world_model_unknown_no_case_is_judged(run):
     assert check_dataset(run) == []
 
 
+@pytest.mark.parametrize("verdict", [["accept"], "accept", 3], ids=["array", "string", "number"])
+def test_a_challenge_verdict_that_is_not_an_object_is_no_accept_verdict(run, cli, verdict):
+    """check_verdicts names the verdict's shape. check_dataset takes it as no
+    verdict, so the case is stale, and it does not raise: an [internal] line
+    would hide every other finding."""
+    write_json(run.verdict(QUIET), verdict)
+    result = cli("check-refs", "--run", run.root)
+    assert result.exit_code == 1, result
+    assert "[internal]" not in result.stdout + result.stderr
+    assert result.stdout.splitlines() == [
+        f"[refs] {run.verdict(QUIET)}: verdict is not a JSON object",
+        str(
+            _finding(
+                run,
+                run.dataset_case(QUIET),
+                f"emit would not write the case {QUIET} now: it has no accept challenge verdict",
+            )
+        ),
+    ]
+
+
+def _calibration_an_array(run: RunPaths, sid: str) -> tuple:
+    write_json(run.calibration(sid), ["ok"])
+    return run.calibration(sid), "it has no current, passing calibration verdict"
+
+
+def _scenario_a_string(run: RunPaths, sid: str) -> tuple:
+    doc = read_json(run.scenarios)
+    doc["scenarios"] = [sid if s["id"] == sid else s for s in doc["scenarios"]]
+    write_json(run.scenarios, doc)
+    return run.scenarios, "it is not an active artifact scenario with an instance folder"
+
+
+@pytest.mark.parametrize("spoil", [_calibration_an_array, _scenario_a_string])
+def test_another_input_that_is_not_an_object_adds_only_the_stale_case(run, cli, spoil):
+    """The other inputs of the case rules, the calibration verdict and the
+    scenario list, are read by functions that skip what is not an object. With
+    the dataset, check-refs gives what it gives without one, plus the stale case."""
+    owner, reason = spoil(run, QUIET)
+    with_dataset = cli("check-refs", "--run", run.root)
+    shutil.rmtree(run.dataset_dir)
+    without = cli("check-refs", "--run", run.root)
+    assert with_dataset.exit_code == without.exit_code == 1
+    assert "[internal]" not in with_dataset.stdout + with_dataset.stderr
+    assert any(line.startswith(f"[refs] {owner}") for line in without.stdout.splitlines())
+    lines = with_dataset.stdout.splitlines()
+    lines.remove(
+        str(
+            _finding(
+                run, run.dataset_case(QUIET), f"emit would not write the case {QUIET} now: {reason}"
+            )
+        )
+    )
+    assert lines == without.stdout.splitlines()
+
+
 # -- each case's annotations against the instance --------------------------------
 def _task_edited(run: RunPaths, sid: str) -> str:
     task = read_json(run.artifact_task(sid))
