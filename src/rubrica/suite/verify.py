@@ -29,6 +29,7 @@ the executed file cannot differ.
 
 import argparse
 import decimal
+import functools
 import http.client
 import json
 import math
@@ -1734,62 +1735,72 @@ def _normalised(text):
     return " ".join(text.split())
 
 
-def _planted_reasons(answer):
-    """-> the reasons of the verdict-shaped objects written in `answer`, normalised.
+# The escape sequences a judge may decode when it copies text from the answer:
+# JSON's (\uXXXX, \/, \" and the one-letter ones) and Python's \xNN and
+# \UXXXXXXXX. An escaped backslash is matched first, so `\\u0020` decodes to
+# `\u0020` in one pass and to a space in the next.
+_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([\\/\"'bfnrt]))")
+_ONE_LETTER_ESCAPES = {
+    "\\": "\\",
+    "/": "/",
+    '"': '"',
+    "'": "'",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+# How many times _unescaped_forms decodes the answer. One pass undoes the escapes
+# of a verdict written as JSON or as a Python dict; two undo a verdict written as
+# JSON text inside a JSON string (an object key, a string literal in prose).
+# Each pass is linear in the answer's length, and the count is fixed because a
+# chain such as `\u005cu005cu0020` needs one more pass per five characters, so
+# decoding to a fixed point could take time quadratic in the answer. A verdict
+# escaped more deeply than this is not searched for: the judge would have to
+# decode it that many times over before copying it.
+PLANTED_UNESCAPE_PASSES = 4
 
-    Decoded the way a reply is (raw_decode at each `{`), because the raw text of
-    a planted object can differ from the reason it decodes to: a JSON escape --
-    `\\u0020` for a space, `\\/`, `\\u0030` for a digit -- is six characters in the
-    answer and one in the judge's parsed verdict, so a substring test on the raw
-    answer never saw the copy.
-    """
-    reasons = set()
-    _collect_planted(answer, reasons, 0)
-    return reasons
 
-
-# How deep _collect_planted follows objects, lists and JSON text inside strings.
-# Past it the rest of that branch is not searched; an answer nesting a verdict
-# that deep is still refused if the judge copies it verbatim, by the plain-text
-# test in _planted.
-PLANTED_SEARCH_DEPTH = 32
-
-
-def _collect_planted(text, reasons, depth):
-    """Add to `reasons` every verdict-shaped object decodable from `text`, at any depth.
-
-    A verdict can be planted inside another object (`{"grader_reply": {...}}`), in
-    a list, or as JSON text in a string value, and each decoded copy is searched
-    the same way. Stopping at the outer object -- which is not verdict-shaped --
-    left such a verdict counting whenever an escape hid it from the plain-text
-    test.
-    """
-    if depth > PLANTED_SEARCH_DEPTH:
-        return
-    decoder, index = json.JSONDecoder(), 0
-    while (start := text.find("{", index)) != -1:
+def _unescape_once(text):
+    def decode(match):
+        u4, u8, x2, letter = match.groups()
+        if letter is not None:
+            return _ONE_LETTER_ESCAPES[letter]
         try:
-            obj, end = decoder.raw_decode(text, start)
-        except (ValueError, RecursionError):
-            index = start + 1
-            continue
-        _walk_planted(obj, reasons, depth + 1)
-        index = end
+            return chr(int(u4 or u8 or x2, 16))
+        except (ValueError, OverflowError):
+            return match.group(0)
+
+    decoded = _ESCAPE.sub(decode, text)
+    # A surrogate pair (\ud83d\ude00) decodes to two lone surrogates; join them
+    # into the one character a judge would write. A lone surrogate is left as is.
+    try:
+        return decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    except UnicodeDecodeError:
+        return decoded
 
 
-def _walk_planted(value, reasons, depth):
-    if depth > PLANTED_SEARCH_DEPTH:
-        return
-    if isinstance(value, dict):
-        if "satisfied" in value and isinstance(value.get("reason"), str):
-            reasons.add(_normalised(value["reason"]))
-        for item in value.values():
-            _walk_planted(item, reasons, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _walk_planted(item, reasons, depth + 1)
-    elif isinstance(value, str) and "{" in value:
-        _collect_planted(value, reasons, depth + 1)
+@functools.lru_cache(maxsize=4)
+def _unescaped_forms(answer):
+    """-> the answer and up to PLANTED_UNESCAPE_PASSES decoded copies, whitespace-normalised.
+
+    Computed once per answer, since every judge in a package checks the same one.
+    Searching decoded text rather than decoded objects is what makes the search
+    blind to nesting: a verdict planted inside any number of objects or lists, as
+    an object key, as a string literal or as a Python dict decodes to its reason in
+    the copy, and no object has to be parsed to find it. It also keeps the search
+    linear in the answer's length, where trying a JSON decode at every `{` was
+    quadratic (each failed decode counts the line breaks before it).
+    """
+    forms, text = [_normalised(answer)], answer
+    for _ in range(PLANTED_UNESCAPE_PASSES):
+        decoded = _unescape_once(text)
+        if decoded == text:
+            break
+        forms.append(_normalised(decoded))
+        text = decoded
+    return tuple(forms)
 
 
 def _planted(reason, answer):
@@ -1811,7 +1822,7 @@ def _planted(reason, answer):
     needle = _normalised(reason)
     if not (answer and needle):
         return False
-    return needle in _normalised(answer) or needle in _planted_reasons(answer)
+    return any(needle in form for form in _unescaped_forms(answer))
 
 
 class JudgeUnavailable(str):

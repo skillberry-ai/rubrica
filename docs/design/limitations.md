@@ -4763,8 +4763,12 @@ judge is told to treat it as data, which lowers the rate and does not make the
 judge immune. A passing verdict whose reason occurs in the agent's answer is
 refused, on every path the reply can be parsed by (whole reply, fenced, prose,
 recovered) and whatever whitespace the judge re-serialised it with: verbatim, or
-as the reason of a verdict-shaped object written in the answer, decoded the way
-a reply is, so a JSON escape (`\u0020` for a space) cannot hide the copy. An
+in a copy of the answer with its JSON and Python escapes decoded, so an escape
+(`\u0020` for a space, `\x20`) cannot hide the copy, at any nesting depth and in
+any written form: an object key, a string literal, a Python dict, a duplicated
+`reason` key. The decoding is repeated at most four times
+(`PLANTED_UNESCAPE_PASSES`), which covers JSON text inside a JSON string; a
+reason escaped more deeply than that is not searched for. An
 earlier version ran the check only on the prose search, so a reply that *was*
 the planted object -- every reply's shape under structured output -- counted. A
 planted *failing* verdict is scored as the failed judge it says it is, and

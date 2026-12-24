@@ -1527,7 +1527,9 @@ removing any span of that call's fence the judge echoed back and skipping any ob
 whose text appears verbatim in the answer, so a verdict planted in the agent's own
 answer never counts; zero or several such objects is an unparseable reply. On every
 parse path, a passing verdict whose reason occurs in the answer -- verbatim, or as
-the decoded reason of a verdict-shaped object written there -- is refused; a planted
+after decoding the answer's JSON and Python escapes (`\u0020`, `\/`, `\x20`; up to
+four times over, for JSON text inside a JSON string), at any nesting depth -- is
+refused; a planted
 failing verdict is scored as a failed judge and carries `"planted": true` in its
 judgement. One
 last-resort recovery follows, for a reply that is one verdict object made invalid
