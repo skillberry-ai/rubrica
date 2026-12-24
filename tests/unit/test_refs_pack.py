@@ -245,7 +245,9 @@ def test_a_copy_target_that_does_not_parse_is_named_by_check_readable(tmp_path):
 
 @pytest.mark.skipif(_running_as_root, reason="root reads a chmod 000 file")
 @pytest.mark.parametrize(
-    "name", ["target.json", "render_output.py", "."], ids=["target", "module", "directory"]
+    "name",
+    ["target.json", "render_output.py", ".", "context", "context/notes"],
+    ids=["target", "module", "directory", "context", "context-subfolder"],
 )
 def test_check_refs_exits_2_on_an_unreadable_pack_copy(tmp_path, capsys, name):
     run = _run(tmp_path)

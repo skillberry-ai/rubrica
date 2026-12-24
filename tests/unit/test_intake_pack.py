@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import shutil
 from datetime import UTC, datetime
@@ -38,6 +39,8 @@ from tests.unit.test_admit import _surveyed_and_triaged
 from tests.unit.test_cli_calibrate import _as_directory, _as_fifo, _as_link_to_a_device
 
 NOW = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
+
+_running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def _input(tmp_path):
@@ -199,6 +202,39 @@ def test_intake_refuses_a_bad_context_entry(tmp_path, capsys, bad):
     assert captured.err.startswith("error: ")
     assert "context" in captured.err
     assert f"{path} {words}" in captured.err
+    assert list(runs_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(_running_as_root, reason="root reads a chmod 000 folder")
+@pytest.mark.parametrize(
+    "folder, mode, named",
+    [
+        ("context", 0o000, "context"),
+        ("context/notes", 0o000, "context/notes"),
+        # Listed, but not searched: the lstat of the file in it fails.
+        ("context/notes", 0o444, TOY_CONTEXT),
+    ],
+    ids=["context", "subfolder", "subfolder-not-searchable"],
+)
+def test_intake_refuses_a_context_folder_it_cannot_read(tmp_path, capsys, folder, mode, named):
+    """On --input: exit 2, naming the entry it could not read, and no run is minted."""
+    pack = copy_toy_pack(tmp_path / "pack")
+    path = pack / folder
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+
+    path.chmod(mode)
+    try:
+        code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(pack)))
+    finally:
+        path.chmod(0o755)
+
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert f"{pack / named} cannot be read" in captured.err
+    assert "Traceback" not in captured.err
     assert list(runs_dir.iterdir()) == []
 
 
