@@ -12,8 +12,13 @@ it, so nothing here imports it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
+import subprocess  # nosec B404
+import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +32,7 @@ from rubrica.emit_aeh import ANNOTATIONS, emit_dataset
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_replay
+from rubrica.replay import replay_run
 from rubrica.validate import validate_artifact, validate_stage
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
 from tests.unit.test_cli import _write_roster
@@ -262,6 +268,138 @@ def test_a_judge_that_hangs_is_killed_and_is_one_finding_for_the_case(
     started = [int(pid) for line in pids.read_text().splitlines() for pid in line.split()]
     assert len(started) == 2 * len(ARTIFACT_SIDS)
     assert all(_gone(pid) for pid in started), "a process the judge started is still running"
+
+
+# -- smoke stopped while the judge runs --------------------------------------------
+# The folder rubrica is imported from, so a CLI in a child process runs this code.
+_SRC = Path(rubrica_cli.__file__).resolve().parents[1]
+
+
+def _pids(path: Path) -> list[int]:
+    """-> every pid the hanging judges wrote, from each whole line."""
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8").split("\n")[:-1]
+    return [int(pid) for line in lines for pid in line.split()]
+
+
+def _first_judge(path: Path, within: float = 60.0) -> list[int]:
+    """-> the first hanging judge's pid and its child's, once it has written them."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        if started := _pids(path):
+            return started
+        time.sleep(0.05)
+    raise AssertionError("the judge never started")
+
+
+def _kill_leftovers(pids: list[int]) -> None:
+    """Kill each of `pids` that still runs, so a failed test leaves no process behind."""
+    for pid in pids:
+        if not _gone(pid, within=0):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    ("sig", "exit_code"),
+    [(signal.SIGTERM, 128 + signal.SIGTERM), (signal.SIGINT, -signal.SIGINT)],
+    ids=["console-cancel", "ctrl-c"],
+)
+def test_stopping_smoke_while_the_judge_hangs_kills_the_judge_and_its_child(
+    run, tmp_path, sig, exit_code
+):
+    """The console cancels a job by sending SIGTERM to the CLI's process group
+    (jobs.Console.cancel), and Ctrl-C sends SIGINT to the terminal's group. The
+    judge runs in a session of its own, so neither signal reaches it: smoke must
+    kill the judge, and the process it started, before smoke itself ends."""
+    pids = tmp_path / "pids.txt"
+    _replace_judge(run, _HANGS.format(pids=str(pids)))
+    # As jobs.Console._cli starts the CLI: this interpreter, a session of its own.
+    parent = subprocess.Popen(  # nosec B603
+        [sys.executable, "-m", "rubrica.cli", "smoke", "--run", str(run.root)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        env={**os.environ, "PYTHONPATH": str(_SRC)},
+    )
+    try:
+        started = _first_judge(pids)
+        os.killpg(parent.pid, sig)
+        parent.communicate(timeout=30)
+        assert parent.returncode == exit_code
+        assert all(_gone(pid) for pid in started), "the judge or its child is still running"
+        assert _pids(pids) == started, "a second judge started after the signal"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.communicate()
+        _kill_leftovers(_pids(pids))
+
+
+def test_a_sigterm_while_the_judge_runs_ends_smoke_after_the_judge_is_killed(
+    run, cli, monkeypatch, tmp_path
+):
+    """In process: the SIGTERM is a SystemExit, raised once the judge's group is
+    killed, and the handler that was there before the replay is back."""
+    monkeypatch.setattr(emit_harbor, "VERIFIER_TIMEOUT_SEC", 20)
+    pids = tmp_path / "pids.txt"
+    _replace_judge(run, _HANGS.format(pids=str(pids)))
+    caught: list[int] = []
+
+    def before(signum, frame):
+        caught.append(signum)
+
+    previous = signal.signal(signal.SIGTERM, before)
+    sender = threading.Thread(
+        target=lambda: (_first_judge(pids), os.kill(os.getpid(), signal.SIGTERM))
+    )
+    try:
+        sender.start()
+        with pytest.raises(SystemExit) as stopped:
+            cli("smoke", "--run", run.root)
+        sender.join(timeout=60)
+        assert stopped.value.code == 128 + signal.SIGTERM
+        assert caught == [], "the SIGTERM reached the handler from before the replay"
+        assert signal.getsignal(signal.SIGTERM) is before
+        assert all(_gone(pid) for pid in _pids(pids)), "the judge or its child is still running"
+        assert not run.replay_report.exists()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        sender.join(timeout=60)
+        _kill_leftovers(_pids(pids))
+
+
+def test_a_clean_replay_puts_the_sigterm_handler_back(run, cli):
+    def before(signum, frame):
+        raise AssertionError("no SIGTERM was sent")
+
+    previous = signal.signal(signal.SIGTERM, before)
+    try:
+        assert cli("smoke", "--run", run.root).exit_code == 0
+        assert signal.getsignal(signal.SIGTERM) is before
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_the_replay_runs_outside_the_main_thread(run):
+    """signal.signal raises ValueError outside the main thread, so there the
+    replay installs no handler, and runs as it does in the main thread."""
+    out: dict = {}
+
+    def replay() -> None:
+        try:
+            out["result"] = replay_run(run)
+        except BaseException as exc:
+            out["error"] = exc
+
+    worker = threading.Thread(target=replay)
+    worker.start()
+    worker.join(timeout=120)
+    assert "error" not in out, out.get("error")
+    report, findings = out["result"]
+    assert findings == []
+    assert report["ok"] is True
 
 
 def test_a_judge_that_exits_non_zero_is_one_finding_for_the_case(run, cli):

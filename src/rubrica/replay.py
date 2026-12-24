@@ -41,6 +41,12 @@ pointer. Its probes are still in the report, with a null `judged`. The other
 cases still run. The judge runs in a session of its own, so at the timeout it
 is killed with every process it started, and none is left running.
 
+A session of its own also means that no signal sent to smoke's process group
+reaches the judge: not the console's cancel (SIGTERM to the group), and not
+Ctrl-C (SIGINT). So while a judge runs, smoke kills it and every process it
+started before smoke itself ends, on any exception. In the main thread a
+SIGTERM is made one, a SystemExit with code 143 (_Terminate).
+
 The judge runs as `python -I`, so the judge folder is not on its import path
 and no environment variable reaches it, with PATH set to /usr/bin:/bin. Its
 request and its result are in a temporary folder, which is also its working
@@ -71,6 +77,8 @@ import signal
 import subprocess  # nosec B404
 import sys
 import tempfile
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -361,28 +369,94 @@ def _run(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None, str]:
     The process starts a session of its own. At the timeout the whole session's
     process group is killed, so a process the judge started (a pack's parser
     can start one) goes with it, and the judge is waited for, so none is left.
-    stdout is read and dropped: the pack's parser may print, and the judge does
-    not redirect it.
+    Any other exception while the judge runs, a Ctrl-C or a SIGTERM made one by
+    _Terminate, kills the group the same way and is then raised again: no
+    signal sent to smoke reaches the judge, and Popen's own exit would wait for
+    it forever. stdout is read and dropped: the pack's parser may print, and the
+    judge does not redirect it.
     """
+    terminate = _Terminate()
     # bandit B603 -- argv is a list, never a shell string: this interpreter, the
     # dataset's own judge and two paths this module made.
-    with subprocess.Popen(  # nosec B603
-        argv,
-        cwd=cwd,
-        env=dict(JUDGE_ENV),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    ) as child:
+    with (
+        _sigterm_handler(terminate),
+        subprocess.Popen(  # nosec B603
+            argv,
+            cwd=cwd,
+            env=dict(JUDGE_ENV),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as child,
+    ):
         try:
+            terminate.arm()
             _, stderr = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException as exc:
+            # Disarmed first, so a SIGTERM cannot come between the exception
+            # and the kill: it is kept, and raised after the kill.
+            terminate.armed = False
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
             child.wait()
-            return None, ""
-    return child.returncode, stderr.decode("utf-8", errors="replace")
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            code, text = None, ""
+        else:
+            code, text = child.returncode, stderr.decode("utf-8", errors="replace")
+    # A SIGTERM that came while the timeout's kill ran ends smoke now, with the
+    # judge gone and the handler from before back in place.
+    terminate.raise_if_received()
+    return code, text
+
+
+class _Terminate:
+    """The SIGTERM handler while a judge runs: it raises SystemExit(143), once armed.
+
+    143 is 128 + SIGTERM, the code a shell gives a process that SIGTERM ended.
+    A SIGTERM that comes while the judge is being started is kept, and arm()
+    raises it, so it is raised only where _run can kill the judge first. The
+    handler raises once and disarms itself, so a second SIGTERM (the console
+    sends one per cancel) is kept rather than raised inside _run's kill.
+    """
+
+    def __init__(self) -> None:
+        self.armed = False
+        self.received = False
+
+    def __call__(self, signum: int, frame: object) -> None:
+        self.received = True
+        if self.armed:
+            self.armed = False
+            raise SystemExit(128 + signal.SIGTERM)
+
+    def arm(self) -> None:
+        self.armed = True
+        self.raise_if_received()
+
+    def raise_if_received(self) -> None:
+        if self.received:
+            raise SystemExit(128 + signal.SIGTERM)
+
+
+@contextlib.contextmanager
+def _sigterm_handler(handler: _Terminate) -> Iterator[None]:
+    """`handler` for SIGTERM inside the block, and the handler from before after it.
+
+    Only in the main thread, where Python runs signal handlers: elsewhere
+    signal.signal raises ValueError, so nothing is installed and the default is
+    kept. A handler from before that Python did not install (getsignal gives
+    None) cannot be put back, so the default is put back for it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
 
 
 def _read_result(
