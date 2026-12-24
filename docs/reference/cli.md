@@ -1739,7 +1739,7 @@ rubrica waive --run runs/run-20260806-123005 \
 
 ## Emitting and smoke-testing
 
-The two commands below are **pipeline stages, not measurement tools.** `emit`
+`emit` and `smoke` below are **pipeline stages, not measurement tools.** `emit`
 *creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` at
 the run root, and `validate.STAGE_ARTIFACTS` names the artifact kinds of each
 (`suite-expected` and `dataset-annotations` for `emit`, `report` for `smoke`)
@@ -1749,6 +1749,10 @@ gated. Neither is left to a human to remember, either: `rb-emit` is dispatched
 as stage 6 and invokes `rubrica emit`, and `rb-orchestrate`'s own `invokes`
 list names both commands — it runs `rubrica smoke` itself, since there is no
 `rb-smoke` skill.
+
+`aeh-profile`, between them, is not a stage: nothing dispatches it, and it
+writes nothing in the run. It writes the file that runs the dataset `emit
+--format aeh` wrote in agent-eval-harness.
 
 ### `rubrica emit`
 
@@ -1833,6 +1837,91 @@ Each is exit `1`, a repairable stage defect.
 ```bash
 rubrica emit --run runs/run-20260806-123005
 rubrica emit --run runs/run-20260806-123005 --format aeh
+```
+
+### `rubrica aeh-profile`
+
+Writes an agent-eval-harness profile that runs the run's dataset, the one
+`rubrica emit --format aeh` wrote, with the Rubrica judge.
+
+Required: `--run RUN`; `--base EVAL_YAML`, the target's own eval config; and
+`--out FILE`, where to write the profile.
+
+The harness runs a target with the target's own eval config, which names the
+agent, the outputs to collect and the judges. A profile is an eval config with
+an `extends:` key: the harness reads the config it extends, then lays the
+profile's keys over it. The profile this command writes looks like this:
+
+```yaml
+# Written by rubrica aeh-profile. Score with the judge folder on PYTHONPATH: "/home/me/runs/run-20260806-123005/06-dataset/judge"
+extends: "../eval.yaml"
+dataset:
+  path: "/home/me/runs/run-20260806-123005/06-dataset/cases"
+  workspace:
+    files:
+      - "brief.md"
+      - "notes"
+judges: !replace
+  - name: "rubrica"
+    module: "rubrica_judge"
+    function: "judge"
+```
+
+- `extends` is the path of `--base`, relative to the profile's folder.
+- `dataset.path` is the dataset's `cases/` folder, as an absolute path.
+- `dataset.workspace.files` names each file and folder at the top of the case
+  folders, other than `input.yaml` and `annotations.yaml`: the files
+  `render_input` returned, and the pack's context files. The harness copies
+  them into the agent's workspace, beside any files the base config names.
+- `judges: !replace` replaces the base config's judges. A plain list in a
+  profile is added to the base config's list, but a list tagged `!replace`
+  takes its place. So the target's own judges do not score these cases. Only
+  the Rubrica judge does.
+
+**Where the profile goes.** Anywhere outside the run folder. The usual place is
+beside the target's eval config, such as `eval-profiles/rubrica.yaml` in the
+target's project. The folder must exist already, because `aeh-profile` makes no
+folder. Then run the harness with the profile as its config, the way you would
+run the base config. The profile holds absolute paths on this machine, so write
+it again if the run moves, or on another machine. rubrica does not read the base
+config: it checks only that `--base` is a regular file it can read.
+
+**The PYTHONPATH line.** stdout prints the profile's path, then the line
+`score with PYTHONPATH=<judge dir>`. `<judge dir>` is the run's
+`06-dataset/judge/`, as an absolute path. The harness imports the judge by its
+module name, `rubrica_judge`, so that folder must be on `PYTHONPATH` when the
+harness scores the cases. The profile's first line says the same, as a comment.
+
+**The base config's outputs.** The base config's declared `outputs` must cover
+every path the pack's `render` writes (under
+[The target pack](artifacts.md#the-target-pack)). The harness collects a file
+the agent writes outside the declared outputs under `_modified/`, and the judge
+ignores `_modified/`. So a case whose files land there scores low.
+
+A file already at `--out` is replaced. The profile is written to a temp file in
+the same folder and then moved over it, so a write that fails leaves the old
+file as it was.
+
+Exit 2, with nothing written, when:
+
+- `--base` is not a regular file, or cannot be read;
+- the run has no dataset cases: run `rubrica emit --run RUN --format aeh`
+  first;
+- the folder of `--out` does not exist or is not a folder, or `--out` is a
+  folder;
+- `--out` is in the run folder once every link is resolved, so a link that
+  leads into the run is refused too;
+- `--out` is the `--base` file;
+- a path, or the name of a file in a case, holds a character YAML cannot hold.
+
+It reports no findings, since it checks no stage's output. `check-refs` checks the
+dataset.
+
+```bash
+rubrica aeh-profile --run runs/run-20260806-123005 --base eval.yaml \
+  --out eval-profiles/rubrica.yaml
+# eval-profiles/rubrica.yaml
+# score with PYTHONPATH=/home/me/runs/run-20260806-123005/06-dataset/judge
 ```
 
 ### `rubrica smoke`

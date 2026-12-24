@@ -2026,7 +2026,8 @@ blames `task.json`.
 - **Written by:** `emit --format aeh`, run as `rb-emit` (the code is in
   `emit_aeh.py`)
 - **Read by:** agent-eval-harness; `check-refs`, which holds the dataset to its
-  `index.json` and to the run it was emitted from
+  `index.json` and to the run it was emitted from; `aeh-profile`, which lists
+  the case folders for the harness profile it writes
 - **Path:** `06-dataset/`
 
 The artifact scenarios' tests, as one agent-eval-harness dataset. It holds a

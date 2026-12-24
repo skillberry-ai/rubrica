@@ -89,6 +89,7 @@ from rubrica.intake import admit_from_triage, intake
 from rubrica.manifest import decide, is_encodable, record_stage, set_limit
 from rubrica.pack import load_pack
 from rubrica.paths import STAGES, RunPaths
+from rubrica.profile import judge_dir, write_profile
 from rubrica.recall import compare_run, render
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
 from rubrica.smoke import load_agents, preflight, smoke_run
@@ -136,6 +137,10 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     (
         "emit",
         "compile accepted instances into Harbor packages or an agent-eval-harness dataset",
+    ),
+    (
+        "aeh-profile",
+        "write the agent-eval-harness profile that runs a run's dataset with the Rubrica judge",
     ),
     ("smoke", "run the emitted suite against the agent roster"),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
@@ -361,6 +366,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default=FORMATS[0],
         help="harbor: a Harbor package per tool scenario, in 06-suite/ (the default); aeh: an "
         "agent-eval-harness case per artifact scenario, in 06-dataset/",
+    )
+
+    # All three required: the profile is written for one run's dataset, over one
+    # base eval config, to one file the caller names. Nothing is defaulted, since
+    # the profile never goes in the run folder and the base is the target's.
+    p_profile = parsers["aeh-profile"]
+    p_profile.add_argument("--run", required=True)
+    p_profile.add_argument(
+        "--base",
+        required=True,
+        metavar="EVAL_YAML",
+        help="the target's own eval config, which the profile extends",
+    )
+    p_profile.add_argument(
+        "--out",
+        required=True,
+        metavar="FILE",
+        help="where to write the profile: in an existing folder outside the run",
     )
 
     # Two modes. --run is the stage: every active artifact instance of a run,
@@ -1336,6 +1359,17 @@ def main(argv: list[str] | None = None) -> int:
             for note in not_carried_notes(split, args.format):
                 print(note, file=sys.stderr)
             return _report(findings)
+
+        # Not a stage, and no finding: the profile is a file for the harness, written
+        # outside the run. Every refusal is write_profile's UsageError and every
+        # failed write an OSError, both exit 2 through the shared except below.
+        if args.command == "aeh-profile":
+            _refuse_blank("--base", args.base)
+            _refuse_blank("--out", args.out)
+            run = _real_run(args.run)
+            print(write_profile(run, Path(args.base), Path(args.out)))
+            print(f"score with PYTHONPATH={judge_dir(run)}")
+            return CLEAN
 
         # No catch of its own but the --task-dir mode's removal and write, on emit's
         # model: the shared except below maps a mix of the two modes, a blank or
