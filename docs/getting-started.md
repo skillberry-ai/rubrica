@@ -605,8 +605,9 @@ own key, with a low spending limit, rather than a key you use for anything else.
 Harbor trial cannot. An agent can also turn a trial into no reward through its
 answer alone, for example with an answer too long for the judge's request to
 succeed: the verifier then refuses rather than scores, and Harbor records the
-missing reward file as an exception. Count those exceptions when you compare
-agents.
+missing reward file as an exception. In a result table, count those trials
+separately, as "not graded": never as 0, and never drop them silently, or an agent
+that causes refusals ranks above one that scored 0.
 
 **Cost.** Each judge assertion is one model call each time its package is
 graded, so a suite run makes (judge assertions) × (trials) calls, and `smoke`

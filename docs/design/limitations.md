@@ -4870,7 +4870,7 @@ it: a fragile text check kept beside the judge scored correct answers wrong
 whatever the judge said, which is the worse error. The cap was chosen by the change's
 author on the same evidence (2026-12-10) and is proposed for the maintainers' review:
 a wrong answer scoring 0.84 is the error the judge exists to catch. Measured after the
-cap, on the same tau2 airline scenarios (round 4, 2026-12-10): correct answers scored
+cap, on the same tau2 airline scenarios (a later run, 2026-12-10): correct answers scored
 1.0 in all 108 graded runs and wrong ones 0.2 in all 85, with no wrong judge verdict in
 165 runs. The remedy available today is measuring the judge's verdicts against
 labelled answers, as the entry above records, and that entry's limits on
@@ -4899,7 +4899,7 @@ model, need a key, and score non-deterministically. The remedy is one flag at in
 ### Under the cap, a wrong criterion costs a correct answer most of its reward
 
 The cap makes a judge's verdict decide the test, so the criterion has to be right.
-On the round-4 airline run the cap fired on a correct answer 6 times, and every time
+On that airline run (2026-12-10) the cap fired on a correct answer 6 times, and every time
 the judge applied a criterion that was itself wrong: two criteria required a fact the
 user never asked for (a price, a refund destination), one of them in a shipped test,
 and one carried a wrong policy fee. Each of those correct answers scored 0.2 instead
@@ -5010,10 +5010,10 @@ record referred to in words rather than by its exact id, or a trap a correct ans
 would name to dismiss it), so the number of judges per instance follows the number
 of fragile facts. Under the earlier rule, which added one judge beside the text
 checks, recorded dispatches added one to most instances, including some whose text
-checks were already sound. Under the per-fact rule, one tau2 airline run (round 3,
-2026-12-10) gave every one of its 14 instances exactly one judge, and 4 of those
-judges each held two asked facts. After the rule said one judge per asked fact (round
-4, 2026-12-10), 12 instances got one judge, one got two and one got three, and two
+checks were already sound. Under the per-fact rule, one tau2 airline run (2026-12-10)
+gave every one of its 14 instances exactly one judge, and 4 of those judges each held
+two asked facts. After the rule said one judge per asked fact (a later run the same
+day), 12 instances got one judge, one got two and one got three, and two
 judges still held two facts (both re-seeded twice, then rejected). A judge on a
 cleanly checked fact costs one judge call and adds a non-deterministic item where none was needed.
 `rb-challenge` notes one in its `notes` and does not re-seed on it, since cost alone
@@ -5059,11 +5059,12 @@ Under Harbor the verifier runs in the agent's container, with the judge key in i
 environment, so an agent there can read it. `smoke` removes every `RUBRICA_JUDGE_*`
 variable from the agents it starts, but a Harbor trial has no such step. And through
 its answer alone an agent can make the verifier refuse instead of score, for example
-with an answer too long for the judge's request to succeed. A planted verdict is not
-one of these ways: a planted `false` is scored as a failed judge, and a planted `true`
-is refused. Harbor records a refusal as a missing reward file, an exception rather
-than a score, so a table that drops exceptions can rank such an agent above one that
-scored 0.
+with an answer too long for the judge's request to succeed, or with a planted `true`
+verdict that the judge copies, which is refused. (A planted `false` is not one of these
+ways: it is scored as a failed judge.) Harbor records a refusal as a missing reward
+file, an exception rather than a score, so a table that drops exceptions can rank such
+an agent above one that scored 0. A result table should count refusals separately, as
+"not graded": never as 0, and never dropped silently.
 
 **Why it is parked.** Keeping the key out of the agent's reach needs the verifier to
 run outside the agent's container, which is a change to how Harbor runs a trial,

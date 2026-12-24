@@ -886,8 +886,8 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     the judge misread.
 
     The text kinds never cap: they can be fragile on a correct answer, which
-    is the reason the judge exists. This scope is the change's proposal, taken
-    from a review. It is open for the maintainers in the design issue.
+    is the reason the judge exists. This scope is the change's proposal, open
+    for the maintainers in the design issue.
 
     A package without a judge is not capped at all, whatever fails, so it
     scores exactly as it did before the judge existed. The components stay as
@@ -1655,7 +1655,7 @@ def recover_verdict(text, nonce=None, answer=None):
     one well-formed `"satisfied": true|false` anywhere: when the judge's own key
     was malformed (`False`, `"false"`) or absent, a key it quoted from the answer
     partially -- which the verbatim-answer removal does not catch -- became the
-    only match and scored the opposite of the judge (found in review, never
+    only match and scored the opposite of the judge (a constructed case, never
     observed live). A quoted key can now only add a second `"satisfied":`, which
     refuses. The reason is taken as written, escapes included, and capped at
     JUDGE_RECOVERED_REASON_MAX characters.
