@@ -2298,8 +2298,15 @@ def _contract_problems(contract):
                         f"{op_tool!r}"
                     )
                 # `decisive` decides whether a missed write caps the reward, so a
-                # truthy string or a 1 must not stand in for true by accident.
-                if "decisive" in operation and not isinstance(operation["decisive"], bool):
+                # truthy string or a 1 must not stand in for true by accident. Only
+                # in a contract with a judge: elsewhere a mark is ignored whatever
+                # its value (call_matches), so a judge-free contract is accepted
+                # and scored exactly as it was before the mark existed.
+                if (
+                    has_judge
+                    and "decisive" in operation
+                    and not isinstance(operation["decisive"], bool)
+                ):
                     problems.append(
                         f"trajectory.operations[{i}].decisive must be true or false, got "
                         f"{operation['decisive']!r}"

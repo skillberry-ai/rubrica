@@ -650,6 +650,30 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
                     for i in judged
                 )
                 continue
+        elif isinstance(assertions, list):
+            # With judging on, a mark beside no llm_judge acts on nothing: verify.py
+            # reads one only in a contract with a judge. check-refs reports it; this
+            # is the same backstop for a hand edit after check-refs.
+            judged = any(isinstance(a, dict) and a.get("kind") in JUDGE_KINDS for a in assertions)
+            trajectory = expected.get("trajectory")
+            operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+            marked = [
+                i
+                for i, op in enumerate(operations if isinstance(operations, list) else [])
+                if isinstance(op, dict) and "decisive" in op
+            ]
+            if marked and not judged:
+                findings.extend(
+                    Finding(
+                        run.expected(sid),
+                        "emit",
+                        f"/trajectory/operations/{i}/decisive",
+                        "this instance has no llm_judge, so emit ships no decisive mark; a "
+                        "mark acts only beside an llm_judge, so remove it",
+                    )
+                    for i in marked
+                )
+                continue
         contract, problems = to_contract(world, scenario, expected)
         if contract is None:
             findings.extend(

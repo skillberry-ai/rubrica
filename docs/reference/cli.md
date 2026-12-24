@@ -1832,8 +1832,12 @@ redaction comes before any text is cut for display, so a key echoed across a cut
 leaves nothing behind; it rewrites string values, never the JSON's own syntax, so the
 file stays valid whatever the key is; it skips a key under 8 characters, a
 placeholder such as `true` that a local gateway may accept; and in a package with no
-judge it does not run, so that package's detail is the same with or without a key
-set. No judge call is made when the completion gate is already 0 (an errored run
+judge it does not touch a scored run's detail, so that detail is the same with or
+without a key set. A refusal message and a crash traceback are redacted in every
+package, judge-free ones included, since the key is in every verifier's environment:
+with a key that happens to equal a word of such a message, that word reads
+`<redacted>`. A `decisive` mark in a judge-free contract is ignored whatever its
+value, so such a contract is accepted and scored as it was before the mark existed. No judge call is made when the completion gate is already 0 (an errored run
 under `status: ok`, or an empty answer), since the reward is 0 whatever the verdict.
 
 The suite's `tests/expected.json` also gains a top-level `question`, copied from

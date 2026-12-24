@@ -6796,7 +6796,24 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
             f"{_judging_text(declared)}; copy the world model's block verbatim, or omit it "
             "when the world model has none",
         )
+    trajectory = expected.get("trajectory")
+    operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
     if judging_enabled(world):
+        # A mark acts only beside a judge (verify.py reads one only in a contract
+        # with an llm_judge), and rb-instantiate writes marks only beside one, so
+        # a mark in an instance with no judge acts on nothing.
+        judged = any(
+            isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+            for a in _as_list(expected.get("assertions"))
+        )
+        if not judged:
+            for i, operation in enumerate(_as_list(operations)):
+                if isinstance(operation, dict) and "decisive" in operation:
+                    report(
+                        f"/trajectory/operations/{i}/decisive",
+                        "this instance has no llm_judge, so a decisive mark acts on nothing; "
+                        "a mark caps only beside an llm_judge, so remove it",
+                    )
         return
     for i, assertion in enumerate(_as_list(expected.get("assertions"))):
         if isinstance(assertion, dict) and assertion.get("kind") in JUDGE_KINDS:
@@ -6809,8 +6826,6 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
     # A `decisive` mark acts only beside a judge, and rb-instantiate writes none
     # with judging off, so one here is a stray: verify.py would ignore it, but it
     # misstates what the test checks.
-    trajectory = expected.get("trajectory")
-    operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
     for i, operation in enumerate(_as_list(operations)):
         if isinstance(operation, dict) and "decisive" in operation:
             report(

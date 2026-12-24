@@ -678,6 +678,16 @@ def test_a_decisive_that_is_not_a_boolean_is_refused(bad):
     assert any("decisive" in p for p in _contract_problems(contract))
 
 
+@pytest.mark.parametrize("bad", ["true", 1, None, "yes"])
+def test_a_non_boolean_decisive_in_a_judge_free_contract_is_not_a_problem(bad):
+    """A mark acts only beside a judge, so in a judge-free contract it is ignored
+    whatever its value, and the contract is accepted and scored as on main."""
+    contract = minimal_suite_expected(
+        trajectory={"match": "subset", "operations": [{**_CANCEL, "decisive": bad}]}
+    )
+    assert _contract_problems(contract) == []
+
+
 def test_a_failed_tool_check_without_a_judge_scores_as_it_always_did():
     """A package with no judge is never capped, so it keeps the score it had."""
     contract = minimal_suite_expected()

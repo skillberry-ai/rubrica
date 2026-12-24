@@ -1015,6 +1015,20 @@ def test_a_decisive_mark_in_a_run_with_judging_off_is_one_finding(tmp_path):
     assert "judging off" in findings[0].message
 
 
+def test_a_decisive_mark_in_an_instance_with_no_judge_is_one_finding_with_judging_on(tmp_path):
+    """With judging on, a mark beside no llm_judge acts on nothing: verify.py reads a
+    mark only in a contract with a judge. rb-instantiate writes marks only beside a
+    judge, so one here is reported, as it is with judging off."""
+    expected = minimal_expected()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    run = _judged(tmp_path, expected=expected)
+    findings = check_instances(run)
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/trajectory/operations/0/decisive")
+    ]
+    assert "llm_judge" in findings[0].message
+
+
 def test_an_explicit_false_is_off_too(tmp_path):
     off = {"llm_judge": False}
     run = _run(

@@ -685,6 +685,21 @@ def test_emit_refuses_a_decisive_mark_from_a_run_with_judging_off(tmp_path):
     assert "judging off" in findings[0].message
 
 
+def test_emit_refuses_a_decisive_mark_beside_no_judge_with_judging_on(tmp_path):
+    """The same backstop with judging on: a mark in an instance with no llm_judge
+    acts on nothing, so emit ships no package for it."""
+    expected = minimal_expected()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    run = _run(
+        tmp_path, expected={**expected, "judging": {"llm_judge": True}}, world=_judging_world()
+    )
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected(SID), "/trajectory/operations/0/decisive")
+    ]
+
+
 def test_the_suite_contract_schema_requires_a_question_beside_a_judge(tmp_path):
     """verify.py refuses a judge contract with no `question`; the schema now says
     the same, so `validate` catches it before a package ever runs."""
