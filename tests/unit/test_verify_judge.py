@@ -8,10 +8,13 @@ the one name `run_judges` falls back to.
 
 from __future__ import annotations
 
+import copy
 import json
+import random
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -505,6 +508,92 @@ def test_swapped_pairs_are_a_different_exchange_and_cap():
         _exchange_contract(), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
     )
     assert reward["judge_cap"] == 1
+
+
+@pytest.mark.parametrize(
+    "got",
+    [
+        {"order_id": "#W1", "item_ids": ["C", "D"], "new_item_ids": ["A", "B"]},
+        {"order_id": "#W1", "item_ids": ["A", "D"], "new_item_ids": ["C", "B"]},
+    ],
+    ids=["reverse-exchange", "cross-swapped"],
+)
+def test_a_paired_row_is_compared_in_position_so_a_different_exchange_caps(got):
+    """A row of paired lists is a pairing: (A, C) means A becomes C. Comparing a row
+    order-free made the reverse exchange, C for A, equal to it, and a cross-swapped
+    exchange scored 1.0 too; both are writes the user did not ask for."""
+    reward, _ = compute_reward(
+        _exchange_contract(), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert reward["judge_cap"] == 1
+    assert reward["reward"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "got_items",
+    [[{"id": 1}, {"id": 1, "qty": 2}], [{"id": 1, "qty": 2}, {"id": 1}]],
+    ids=["same-order", "reversed"],
+)
+def test_list_elements_match_whatever_their_order(got_items):
+    """An object element is a subset match, so first-fit let the looser {"id": 1}
+    take the candidate {"id": 1, "qty": 2} needed, and the reversed list failed."""
+    want = {"order_id": "#W1", "items": [{"id": 1}, {"id": 1, "qty": 2}]}
+    got = {"order_id": "#W1", "items": got_items}
+    reward, _ = compute_reward(
+        _exchange_contract(want), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert "judge_cap" not in reward
+
+
+def test_a_long_scalar_list_is_compared_order_free_in_linear_time():
+    ids = [f"I{n}" for n in range(3000)]
+    want = {"order_id": "#W1", "item_ids": ids}
+    got = {"order_id": "#W1", "item_ids": list(reversed(ids))}
+    start = time.monotonic()
+    reward, _ = compute_reward(
+        _exchange_contract(want), [("exchange_items", got)], "Done.", True, _verdicts(j1=True)
+    )
+    assert time.monotonic() - start < 2.0
+    assert "judge_cap" not in reward
+
+
+def _strip_decisive(contract):
+    stripped = copy.deepcopy(contract)
+    for op in stripped["trajectory"]["operations"]:
+        op.pop("decisive", None)
+    return stripped
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_decisive_mark_in_a_contract_without_a_judge_is_ignored(seed):
+    """A package without a judge must score as it did before the mark existed, so a
+    stray `decisive` there changes nothing: not the lenient comparison, not the
+    order operations are matched in. Measured by scoring each generated judge-free
+    contract with and without its marks."""
+    rng = random.Random(seed)
+    values = [100, "100", 1.0, "A", "B", ["A", "B"], ["B", "A"], {"v": 1}, {"v": "1", "x": 2}]
+    tools = ["pay", "cancel"]
+    operations = []
+    for _ in range(rng.randint(1, 3)):
+        op = {"tool": rng.choice(tools), "args": {"a": rng.choice(values)}}
+        if rng.random() < 0.7:
+            op["decisive"] = True
+        operations.append(op)
+    calls = [(rng.choice(tools), {"a": rng.choice(values)}) for _ in range(rng.randint(0, 3))]
+    contract = minimal_suite_expected(
+        trajectory={
+            "match": rng.choice(["subset", "exact-set", "exact-sequence"]),
+            "operations": operations,
+        }
+    )
+    marked = compute_reward(contract, calls, "Job 90420 failed.", True)
+    plain = compute_reward(_strip_decisive(contract), calls, "Job 90420 failed.", True)
+    assert marked[0] == plain[0]
+    # The detail echoes each unmatched operation as the contract wrote it, mark
+    # included, as main's verifier does too; everything else is the same.
+    for op in marked[1]["trajectory"]["unmatched"]:
+        op.pop("decisive", None)
+    assert marked[1] == plain[1]
 
 
 def test_the_operation_order_never_decides_which_decisive_write_is_unmatched():

@@ -43,6 +43,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -237,22 +238,24 @@ def values_equal(want, got):
     return want == got
 
 
-def call_matches(spec, call):
+def call_matches(spec, call, lenient=False):
     """Subset match: tool names must be equal and every listed arg must agree.
 
     Arguments the spec omits are ignored, so an incidental max_results or
     controller does not break an otherwise correct call.
 
-    An operation marked `decisive` -- the write the user asked for, whose miss
-    caps a judged package's reward -- is compared for what its args mean rather
-    than how they are laid out (_decisive_args_match). Every other operation
-    keeps this exact comparison, so a package without a judge, which carries no
-    decisive mark, scores its trajectory as it always did.
+    With `lenient` -- which compute_reward passes only for a contract that has an
+    llm_judge -- an operation marked `decisive` (the write the user asked for,
+    whose miss caps a judged package's reward) is compared for what its args mean
+    rather than how they are laid out (_decisive_args_match). Every other
+    operation, and every operation of a contract without a judge, keeps this
+    exact comparison: a `decisive` key in a judge-free contract is ignored, so
+    such a package scores exactly as it did before the mark existed.
     """
     name, args = call
     if spec.get("tool", "") != name:
         return False
-    if spec.get("decisive") is True:
+    if lenient and spec.get("decisive") is True:
         return _decisive_args_match(spec.get("args") or {}, args)
     for key, want in (spec.get("args") or {}).items():
         if key not in args or not values_equal(want, args[key]):
@@ -277,19 +280,73 @@ def _deep_equal(want, got):
     return not isinstance(got, (dict, list)) and values_equal(want, got)
 
 
-def _same_multiset(want, got):
-    """Whether two lists hold the same elements, in any order, under _deep_equal."""
+# Past this many elements, a list holding objects or lists is compared in the
+# order given, not order-free. The order-free comparison is a bipartite matching
+# over every pair of elements, so its cost grows with the square of the length;
+# a decisive arg is meant to hold only what picks the record (rb-instantiate
+# step 5), and no oracle rubrica writes lists anywhere near this many.
+DECISIVE_ORDER_FREE_MAX = 500
+
+
+def _scalar_key(value):
+    """A hashable key under which two JSON scalars are equal iff values_equal says so."""
+    if isinstance(value, bool):
+        return ("bool", value)
+    number = _as_number(value)
+    if number is not None:
+        return ("number", number)
+    return ("other", value)
+
+
+def _same_multiset(want, got, equal=None):
+    """Whether two lists hold the same elements, in any order, under `equal`.
+
+    `equal` defaults to _deep_equal. A list of scalars is compared by counting
+    _scalar_key, in linear time. Any other list is compared by a largest
+    bipartite matching (augmenting paths), never first-fit: _deep_equal is a
+    subset match on objects, so first-fit let a looser element take the one
+    candidate a stricter element needed, and the same items listed in another
+    order failed -- [{"id": 1}, {"id": 1, "qty": 2}] matched itself but not
+    its reverse.
+    """
     if len(want) != len(got):
         return False
-    remaining = list(got)
-    for element in want:
-        for j, candidate in enumerate(remaining):
-            if _deep_equal(element, candidate):
-                del remaining[j]
-                break
-        else:
-            return False
-    return True
+    if equal is None:
+        equal = _deep_equal
+        scalars = not any(isinstance(v, (dict, list)) for v in [*want, *got])
+        if scalars:
+            try:
+                return Counter(map(_scalar_key, want)) == Counter(map(_scalar_key, got))
+            except TypeError:
+                pass  # an unhashable value the type check missed: match below
+    if len(want) > DECISIVE_ORDER_FREE_MAX:
+        return all(equal(w, g) for w, g in zip(want, got, strict=True))
+    fits = [[j for j, g in enumerate(got) if equal(w, g)] for w in want]
+    owner = {}
+
+    def augment(i, seen):
+        for j in fits[i]:
+            if j in seen:
+                continue
+            seen.add(j)
+            if j not in owner or augment(owner[j], seen):
+                owner[j] = i
+                return True
+        return False
+
+    return all(augment(i, set()) for i in range(len(want)))
+
+
+def _same_row(want_row, got_row):
+    """Two zipped rows of paired lists, element by element in position.
+
+    Position is the pairing itself: in `item_ids` ["A"] with `new_item_ids`
+    ["C"], the row (A, C) means "A becomes C". Comparing a row order-free made
+    (C, A) -- the reverse exchange -- equal to it.
+    """
+    return len(want_row) == len(got_row) and all(
+        _deep_equal(w, g) for w, g in zip(want_row, got_row, strict=True)
+    )
 
 
 def _decisive_args_match(want_args, got_args):
@@ -325,7 +382,7 @@ def _decisive_args_match(want_args, got_args):
             got_rows = [list(row) for row in zip(*got_lists, strict=True)]
         except ValueError:
             return False  # the call's lists differ in length: not the same pairing
-        if not _same_multiset(want_rows, got_rows):
+        if not _same_multiset(want_rows, got_rows, equal=_same_row):
             return False
     return True
 
@@ -618,7 +675,7 @@ def score_assertions(answer, calls, assertions, judgements=None):
     return (total - len(failed)) / total, detail
 
 
-def _match_unordered(operations, calls):
+def _match_unordered(operations, calls, lenient=False):
     """-> the set of expected-operation indices in a largest one-to-one matching.
 
     Each actual call is consumed by at most one expected operation. Without
@@ -634,7 +691,7 @@ def _match_unordered(operations, calls):
     O(operations * edges) cost does not matter.
     """
     fits = [
-        [j for j, call in enumerate(calls) if call_matches(operation, call)]
+        [j for j, call in enumerate(calls) if call_matches(operation, call, lenient)]
         for operation in operations
     ]
     owner = {}  # call index -> operation index holding it
@@ -649,17 +706,24 @@ def _match_unordered(operations, calls):
                 return True
         return False
 
-    # Decisive operations first. An augmenting path never unmatches an operation
-    # it has matched, so the first ones in keep their call: without this, a loose
-    # operation listed before the decisive one took the call the decisive one
-    # needed, and the same run was capped or not by the order of the operations.
-    order = sorted(range(len(operations)), key=lambda i: operations[i].get("decisive") is not True)
+    # Decisive operations first, in a judged contract only (`lenient`). An
+    # augmenting path never unmatches an operation it has matched, so the first
+    # ones in keep their call: without this, a loose operation listed before the
+    # decisive one took the call the decisive one needed, and the same run was
+    # capped or not by the order of the operations. A judge-free contract keeps
+    # the order it always had, so its score is unchanged by any mark.
+    if lenient:
+        order = sorted(
+            range(len(operations)), key=lambda i: operations[i].get("decisive") is not True
+        )
+    else:
+        order = range(len(operations))
     for i in order:
         augment(i, set())
     return set(owner.values())
 
 
-def score_trajectory(calls, trajectory):
+def score_trajectory(calls, trajectory, lenient=False):
     """-> (score, detail) for one of the three declared match modes.
 
     The "subset" fallback below is unreachable from main(): _contract_problems
@@ -674,12 +738,13 @@ def score_trajectory(calls, trajectory):
 
     if match == "exact-sequence":
         pairwise = len(operations) == len(calls) and all(
-            call_matches(operation, call) for operation, call in zip(operations, calls, strict=True)
+            call_matches(operation, call, lenient)
+            for operation, call in zip(operations, calls, strict=True)
         )
         matched = set(range(len(operations))) if pairwise else set()
         score = 1.0 if pairwise else 0.0
     else:
-        matched = _match_unordered(operations, calls)
+        matched = _match_unordered(operations, calls, lenient)
         complete = len(matched) == len(operations)
         if match == "exact-set":
             score = 1.0 if complete and len(calls) == len(operations) else 0.0
@@ -708,7 +773,7 @@ def _unmatched_decisive(calls, trajectory):
     asked for was still made, and a cap is a verdict on that, not on the order.
     """
     operations = [op for op in trajectory.get("operations") or [] if isinstance(op, dict)]
-    matched = _match_unordered(operations, calls)
+    matched = _match_unordered(operations, calls, lenient=True)
     return [
         {"kind": "decisive_operation", "tool": op.get("tool"), "args": op.get("args")}
         for i, op in enumerate(operations)
@@ -826,7 +891,15 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     assertion_score, assertion_detail = score_assertions(
         answer, calls, contract.get("assertions") or [], judgements
     )
-    trajectory_score, trajectory_detail = score_trajectory(calls, contract.get("trajectory") or {})
+    # A package with a judge is the only one a `decisive` mark acts on: its
+    # decisive writes are compared leniently and matched first, and a miss caps.
+    judged = any(
+        isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+        for a in contract.get("assertions") or []
+    )
+    trajectory_score, trajectory_detail = score_trajectory(
+        calls, contract.get("trajectory") or {}, lenient=judged
+    )
 
     weights = contract.get("weights") or {}
     weight_assertions = float(weights.get("assertions", DEFAULT_WEIGHTS["assertions"]))
@@ -840,10 +913,6 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     # Only a package with a judge is capped, so one without keeps the score it
     # had before the judge existed. In one with: every failed CAP_KINDS check,
     # and every decisive operation no call matched.
-    judged = any(
-        isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
-        for a in contract.get("assertions") or []
-    )
     capped_by = (
         [
             {"id": e.get("id"), "kind": e.get("kind")}
