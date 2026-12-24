@@ -275,7 +275,8 @@ if the run has an artifact scenario          → rubrica calibrate --run → val
     it fails again, or its re-dispatch is spent → rb-score rules it rejected, then both seals again
                                              → HUMAN GATE 3: rejects, re-seeds and calibration verdicts
 rb-emit                                      → 06-suite/ and 06-dataset/, via rubrica emit
-if 06-suite/ has a package                   → rubrica smoke --agents <roster> → 07-report.json
+if 06-suite/ has a package                   → rubrica smoke --agents <roster> → 07-report.json, and 07-replay.json if 06-dataset/ has a case
+if 06-dataset/ has a case and 06-suite/ has none → rubrica smoke → 07-replay.json
 ```
 
 **If `manifest.json` carries a `phase` block**, do not dispatch
@@ -844,7 +845,7 @@ human is already deciding whether the input set was right.
    instantiation with whatever is `active`. The only things that stop the
    whole pipeline are a blocking gap (B4), a stage that failed its gate twice
    (A4), an exit 2 (A3), an unskipped human gate (A7), and a `smoke` verdict
-   you report rather than repair (B11).
+   or finding you report rather than repair (B11).
 
 **Rule for the denominator, which applies throughout this loop: it can move,
 but never silently.** If `rb-propose` or `rb-score` reports that the world
@@ -1074,21 +1075,26 @@ and artifact capabilities, that scenario ships in neither folder. When `rubrica
 emit` exits 2, in either format, that is one of A3's known refusals or a
 harness problem: report it, halt, and do not run `smoke`.
 
-On a run with no tool scenario, `06-suite/` has no package, so there is no
-suite for `smoke` to run: report what emit wrote into `06-dataset/`, and stop
-there.
-
-Then:
+Then run `smoke`, with the flag the two folders call for:
 
 ```bash
-rubrica smoke --run <run> --agents <roster>
+rubrica smoke --run <run>                    # 06-dataset/ has a case, 06-suite/ has no package
+rubrica smoke --run <run> --agents <roster>  # 06-suite/ has a package
 ```
 
-The roster is the operator's file, like the inputs: if none was supplied, ask
-for one and stop. Do not invent agents -- a roster missing the `oracle` or
-`weak_baseline` role makes the verdict `inconclusive` by construction, because
-the oracle is what detects broken labels and the weak baseline is what detects
-a trivial suite. Then report `07-report.json`'s `verdict` and record it:
+When `06-dataset/` has a case, `smoke` replays every probe calibrate scored
+through the judge the dataset ships, and writes `07-replay.json`. That needs no
+roster. Add `--agents <roster>` only when `06-suite/` has a package: `smoke`
+refuses packages without a roster (exit 2), and on a run with no package a
+roster is unused. On a run with both, the one command runs the packages and
+the replay.
+
+The roster is the operator's file, like the inputs: if `06-suite/` has a
+package and none was supplied, ask for one and stop. Do not invent agents -- a
+roster missing the `oracle` or `weak_baseline` role makes the verdict
+`inconclusive` by construction, because the oracle is what detects broken
+labels and the weak baseline is what detects a trivial suite. Then report
+`07-report.json`'s `verdict` and record it:
 
 - **`healthy`** -- a real spread.
 - **`broken_labels`** -- the oracle cannot pass its own reference answers.
@@ -1104,6 +1110,12 @@ a trivial suite. Then report `07-report.json`'s `verdict` and record it:
 comes back as a finding at exit 1. That is not a stage to repair with your one
 attempt -- the repair is upstream, in labels, scenarios, or the roster -- so
 report it, record it, and stop.
+
+A `smoke` finding on a case under `06-dataset/` is a suite defect: the judge
+the dataset ships, or the pack it imports, scores a probe differently from
+Rubrica's scorer, so no score that judge gives can be trusted until it is fixed.
+The repair is upstream, in the pack or in emit, so report it as you report a
+verdict other than `healthy`, and do not repair it here.
 
 ### The branch table
 
@@ -1133,9 +1145,10 @@ points at:
 | `check-refs` says to re-run calibrate, on a verdict under `05-calibration/` | Run `rubrica calibrate --run`, with no repair spent; if the finding comes back, halt | B9a |
 | Any other finding on a file under `05-calibration/` | Halt; report it as a harness problem | B9a |
 | `calibrate`, `reconcile-seal`, `propose-batches` or `score-seal` refuses an artifact run with exit 2, or `emit` refuses the pack or a suite template | Halt; report its stderr line as a known refusal | A3 |
-| `06-suite/` has no package after emit's gates | Do not run `smoke`; report `06-dataset/` and stop | B11 |
+| After emit's gates, `06-dataset/` has a case and `06-suite/` has no package | Run `rubrica smoke --run <run>`, with no `--agents` | B11 |
 | A human gate reached, no `--no-gate` | Stop and present the artifact | A7, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
+| A `smoke` finding on a case under `06-dataset/` | Report it as a suite defect; do not repair it here | B11 |
 
 ## 4. Invariants
 

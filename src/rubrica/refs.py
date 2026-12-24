@@ -8282,6 +8282,91 @@ def check_report(run: RunPaths) -> list[Finding]:
     return out
 
 
+# The repair for every check_replay finding: smoke writes the replay again.
+_REPLAY_AGAIN = "run rubrica smoke again"
+
+
+def check_replay(run: RunPaths) -> list[Finding]:
+    """07-replay.json against 06-dataset/, and each `ok` in it against its scores.
+
+    smoke writes the replay (replay.replay_run). This check names:
+
+    1. A replay that does not parse, or is not an object: one finding, and
+       nothing else is checked.
+    2. Each case of 06-dataset/ the replay does not list: "the replay for
+       {sid} was never run".
+    3. Each probe whose `ok` is not what its three scores give
+       (replay.probe_ok, the function smoke used).
+    4. A top `ok` that is not true exactly when every probe's `ok` is true.
+       A probe's `ok` that is not a boolean counts as false.
+    5. A `dataset_index_sha256` that is not the sha256 of 06-dataset/index.json
+       now: the replay is of another dataset.
+
+    `.get()` throughout, as in check_report: nothing orders `validate --stage
+    smoke` before check-refs. The replay is not in _readable_targets, as
+    06-dataset's files are not: only this check reads it, and re-running smoke
+    repairs it. Nothing when there is no 07-replay.json.
+    """
+    if not run.replay_report.is_file():
+        return []
+    # replay imports this module, so importing it at module scope would be a
+    # load-time cycle, as for smoke in check_report.
+    from rubrica.replay import probe_ok
+
+    path = run.replay_report
+
+    def on_replay(pointer: str, message: str) -> Finding:
+        return Finding(path, "refs", pointer, message)
+
+    try:
+        report = read_json(path)
+    except ArtifactError as exc:
+        return [on_replay("", f"{exc}; {_REPLAY_AGAIN}")]
+    if not isinstance(report, dict):
+        return [
+            on_replay(
+                "", f"{path.name} is {_shape_name(report)}, not a JSON object; {_REPLAY_AGAIN}"
+            )
+        ]
+    out: list[Finding] = []
+    cases = dict_members(report.get("cases"))
+    listed = {case.get("scenario_id") for case in cases if _hashable(case.get("scenario_id"))}
+    for sid in run.scenario_ids_with_cases():
+        if sid not in listed:
+            out.append(on_replay("/cases", f"the replay for {sid} was never run"))
+    every = True
+    for i, case in enumerate(cases):
+        for j, probe in enumerate(dict_members(case.get("probes"))):
+            declared = probe.get("ok")
+            every = every and declared is True
+            ok = probe_ok(probe.get("calibrated"), probe.get("rescored"), probe.get("judged"))
+            if declared is not ok:
+                out.append(
+                    on_replay(
+                        f"/cases/{i}/probes/{j}/ok",
+                        f"{case.get('scenario_id')}'s probe {probe.get('name')} is ok "
+                        f"{_ok_words(declared)}, but its three scores give {_json(ok)}",
+                    )
+                )
+    if report.get("ok") is not every:
+        out.append(
+            on_replay(
+                "/ok",
+                f"the replay is ok {_ok_words(report.get('ok'))}, but its probes give "
+                f"{_json(every)}",
+            )
+        )
+    current = _current_sha256(run.dataset_index, "06-dataset/index.json")
+    if report.get("dataset_index_sha256") != current:
+        out.append(
+            on_replay(
+                "/dataset_index_sha256",
+                f"the replay predates the current 06-dataset; {_REPLAY_AGAIN}",
+            )
+        )
+    return out
+
+
 def check_all(run: RunPaths) -> list[Finding]:
     """Every layer-2 check that the run directory currently has inputs for.
 
@@ -8354,4 +8439,5 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_suite(run))
     findings.extend(check_dataset(run))
     findings.extend(check_report(run))
+    findings.extend(check_replay(run))
     return findings

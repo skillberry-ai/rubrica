@@ -1841,9 +1841,10 @@ rubrica waive --run runs/run-20260806-123005 \
 ## Emitting and smoke-testing
 
 `emit` and `smoke` below are **pipeline stages, not measurement tools.** `emit`
-*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` at
-the run root, and `validate.STAGE_ARTIFACTS` names the artifact kinds of each
-(`suite-expected` and `dataset-annotations` for `emit`, `report` for `smoke`)
+*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` and
+`07-replay.json` at the run root, and `validate.STAGE_ARTIFACTS` names the
+artifact kinds of each (`suite-expected` and `dataset-annotations` for `emit`,
+`report` and `replay` for `smoke`)
 — so the artifact contract does expect their output, and `validate --stage emit` and
 `validate --stage smoke` gate it exactly as every other stage's output is
 gated. Neither is left to a human to remember, either: `rb-emit` is dispatched
@@ -2028,11 +2029,24 @@ rubrica aeh-profile --run runs/run-20260806-123005 --base eval.yaml \
 
 ### `rubrica smoke`
 
-Runs the emitted suite against an agent roster and writes
-`07-report.json`.
+Runs the emitted suite against an agent roster and writes `07-report.json`.
+It also replays the dataset's probes through the judge the dataset ships, and
+writes `07-replay.json` (see "The replay" below). What it runs follows what
+emit wrote: the suite when `06-suite/` has a package, the replay when
+`06-dataset/` has a case, and both when the run has both.
 
-Required: `--run RUN`, `--agents PATH` — a human-authored roster the pipeline
-itself never produces. Each entry's `command` is a script that reads the task
+Required: `--run RUN`. `--agents PATH` is a human-authored roster the pipeline
+itself never produces, and smoke needs it only when `06-suite/` has a package:
+
+- With a package and no `--agents`, smoke exits 2 with
+  `error: 06-suite holds packages, and running them needs --agents`.
+- With `--agents` and no package, smoke prints
+  `note: --agents is unused: 06-suite has no packages` on stderr and goes on.
+  It still reads the roster, so a roster it cannot read is still exit 2.
+- With neither a package nor a case, smoke gives one finding: there are no
+  emitted packages to run.
+
+Each roster entry's `command` is a script that reads the task
 on stdin (or its own arguments) and writes a stream-json transcript, the same
 shape `suite/verify.py` already parses. A minimal roster:
 
@@ -2091,6 +2105,44 @@ the JSON, because "exit 0 with `broken_labels` printed in a file nobody opened"
 is how a broken suite gets shipped. The repair is never a re-run of `smoke`:
 `degenerate_trivial` indicts the scenarios and `broken_labels` indicts the gold
 labels or the verifier.
+
+**The replay.** On a run whose `06-dataset/` has a case, smoke checks that the
+judge the dataset ships scores as Rubrica does. It needs no roster:
+
+```bash
+rubrica smoke --run runs/run-20260806-123005
+# runs/run-20260806-123005/07-replay.json
+```
+
+For each case, smoke runs calibrate again on the instance. It renders each
+probe calibrate scored, the two references among them, into the files an agent
+would write, with the pack's own code. Rubrica's scorer scores one more parse
+of those files. Then `06-dataset/judge/rubrica_judge.py --replay` scores the
+same files in a child process, one per case. The child runs under `python -I`,
+with a bare `PATH`, in a temporary folder, so it writes nothing into
+`06-dataset/`. It is stopped when it runs past the verifier timeout the suite's
+packages use, 120 seconds.
+Two scores agree when they differ by no more than calibrate's tolerance.
+
+Each finding is on the case's folder under `06-dataset/cases/`, at the probe's
+name:
+
+- `the shipped judge scores PROBE JUDGED, Rubrica's scorer RESCORED`: the
+  judge, or the pack code it imports, disagrees with Rubrica.
+- `the shipped judge raised for PROBE: ERROR`: the judge could not score those
+  files.
+- `the pack's round trip is not stable for PROBE: calibrate scored CALIBRATED,
+  one more render and parse scores RESCORED`: one more render and parse does not
+  give back the graph calibrate scored.
+- One finding for the whole case when the judge does not finish in time, exits
+  with a code other than 0, or writes no result smoke can read. The other cases
+  are still replayed.
+
+A case whose calibration verdict is not current is not replayed. Its finding
+says to emit again, then run `smoke` again. A replay finding is a suite defect,
+like a verdict other than `healthy`. The repair is in the pack or in emit,
+never a re-run of `smoke`. `07-replay.json` records the three scores of each
+probe; [`replay`](artifacts.md#replay) gives its fields.
 
 ## Measuring what a run produced
 

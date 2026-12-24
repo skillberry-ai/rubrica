@@ -2151,6 +2151,56 @@ labels` (the oracle fails too much, indicting the labels or the verifier —
 never the agent under test — and outranking `degenerate_trivial` when both
 could apply), or `inconclusive` (too few scoreable tasks to say anything).
 
+## `replay`
+
+- **Schema:** `src/rubrica/schema/replay-0.1.json`
+- **Written by:** `smoke` (code), on a run whose `06-dataset/` has a case
+- **Read by:** `check-refs` (cross-checked against `06-dataset/`); otherwise
+  nothing downstream reads it
+- **Path:** `07-replay.json`
+
+The proof that the judge `06-dataset/` ships scores as Rubrica does. For each
+case, smoke runs calibrate again on the instance and renders each probe it
+scored, the two references among them, into the files an agent would write.
+Then the shipped judge scores those files, in a child process (`rubrica smoke`
+in [`cli.md`](cli.md#rubrica-smoke) says how it runs). Each probe gets three
+scores:
+
+- `calibrated`, the score in the calibration verdict;
+- `rescored`, the score Rubrica's own scorer gives after one more render and
+  parse;
+- `judged`, the score the shipped judge gives.
+
+`rescored` or `judged` is null when that step gave no score. A probe is `ok`
+when all three are numbers, `rescored` is within calibrate's tolerance of
+`calibrated`, and `judged` is within it of `rescored`. The top `ok` is true when
+every probe is `ok`. Scores are not held to [0, 1]: a shipped judge that
+scores outside that range is a finding, and the file that records it must
+still validate.
+
+Fields: `run_id`, from `manifest.json`; `dataset_index_sha256`, the SHA-256 of
+`06-dataset/index.json` when the replay ran, or null when there was none; and
+`cases[]`, one entry for each case that was replayed, each with its
+`scenario_id` and a `probes[]` of `{name, calibrated, rescored, judged, ok}`.
+`cases[]` requires at least one entry, so when no case can be replayed, smoke
+writes no file. A case whose calibration verdict is not current is not replayed
+and not listed: smoke gives a finding that says to emit again.
+
+`validate --stage smoke` asks for `report` and `replay`. As with emit's two
+kinds, a run that has either one owes none of the other: a run with only tool
+scenarios writes only `07-report.json`, and a run with only artifact scenarios
+writes only `07-replay.json`. A run with neither gets one finding for each kind.
+
+When the file exists, `check-refs` reports:
+
+- a case under `06-dataset/cases/` that has no entry: `the replay for SID was
+  never run`;
+- a probe whose `ok` does not match its three scores;
+- a top `ok` that does not match its probes;
+- a `dataset_index_sha256` that is not the hash of the current
+  `06-dataset/index.json`: `the replay predates the current 06-dataset; run
+  rubrica smoke again`.
+
 ## `waivers`
 
 - **Schema:** `src/rubrica/schema/waivers-0.1.json`

@@ -951,25 +951,80 @@ def test_b11_halts_on_an_emit_exit_2_without_smoke():
     )
 
 
-def test_b11_runs_no_smoke_when_the_suite_has_no_package():
-    """A run with no tool scenario has no package for smoke to run; smoke would
-    report that as a finding, and the run did nothing wrong.
+def test_b11_replays_the_dataset_with_no_roster():
+    """A run with no tool scenario has no package, but its dataset has cases.
+    smoke replays them through the shipped judge, and that needs no roster: an
+    orchestrator that skipped smoke there would ship a judge nothing has run.
     """
-    assert re.search(r"no tool scenario.{0,80}no package.{0,80}`smoke`", _b11(), re.S), (
-        "B11 must say a run with no tool scenario runs no smoke"
+    b11 = _b11()
+    assert re.search(
+        r"when `06-dataset/` has a case, `smoke` replays.{0,200}`07-replay\.json`.{0,40}"
+        r"needs no roster",
+        b11,
+        re.S,
+    ), "B11 must say smoke replays the dataset with no roster"
+    assert "rubrica smoke --run <run> # 06-dataset/ has a case, 06-suite/ has no package" in b11
+
+
+def test_b11_adds_agents_only_when_the_suite_has_a_package():
+    """smoke refuses a run with packages and no --agents (exit 2), and a roster
+    on a run with no package is unused, so the flag follows 06-suite/."""
+    b11 = _b11()
+    assert re.search(r"add `--agents <roster>` only when `06-suite/` has a package", b11), (
+        "B11 must tie --agents to a package in 06-suite/"
+    )
+    assert "rubrica smoke --run <run> --agents <roster> # 06-suite/ has a package" in b11
+    assert re.search(
+        r"the roster is the operator's file.{0,80}if `06-suite/` has a package and none was "
+        r"supplied, ask for one and stop",
+        b11,
+        re.S,
+    ), "B11 must ask for a roster only when the suite has a package"
+
+
+def test_b11_reports_a_replay_finding_as_a_suite_defect():
+    """A smoke finding on a case under 06-dataset/ indicts the shipped judge or
+    the pack, not any agent: it is reported, as a verdict other than healthy is,
+    and not repaired."""
+    sentences = [s for s in _sentences(_b11()) if "finding on a case under `06-dataset/`" in s]
+    assert sentences, "B11 must say what a smoke finding on a dataset case is"
+    assert "suite defect" in sentences[0]
+    assert re.search(r"report it.{0,120}do not repair it", _b11()), (
+        "B11 must say to report a replay finding and not repair it"
     )
 
 
-def test_the_whole_run_block_runs_smoke_only_when_the_suite_has_a_package():
+def test_the_whole_run_block_runs_smoke_with_the_flags_each_folder_needs():
     """The block is framed as "every `rubrica` command shown is one you actually
-    run", so an unconditional smoke line would tell the orchestrator to run smoke
-    on a run with no tool scenario, against the B11 prose.
+    run", so each smoke line carries its condition: --agents with a package in
+    06-suite/, and no --agents on a run whose only output is 06-dataset/.
     """
     lines = [line for line in whole_run_block().splitlines() if "rubrica smoke" in line]
     assert lines, "the whole-run block no longer shows smoke"
-    assert all(re.match(r"\s*if 06-suite/ has a package", line) for line in lines), (
-        "the block's smoke line must carry its condition"
+    for line in lines:
+        if "--agents" in line:
+            assert re.match(r"\s*if 06-suite/ has a package", line), line
+        else:
+            assert re.match(r"\s*if 06-dataset/ has a case and 06-suite/ has none", line), line
+    assert any("--agents" in line for line in lines), "no smoke line runs the packages"
+    assert any("--agents" not in line for line in lines), "no smoke line replays the dataset"
+
+
+def test_the_branch_table_runs_smoke_on_a_dataset_only_run():
+    rows = [row for row in _branch_rows() if "B11" in row]
+    assert not any("Do not run `smoke`" in row for row in rows), (
+        "a run whose only output is 06-dataset/ still runs smoke"
     )
+    assert any(
+        "`06-dataset/` has a case" in row
+        and "`06-suite/` has no package" in row
+        and "`rubrica smoke --run <run>`" in row
+        and "no `--agents`" in row
+        for row in rows
+    ), "no branch row for smoke on a dataset-only run"
+    assert any(
+        "finding on a case under `06-dataset/`" in row and "suite defect" in row for row in rows
+    ), "no branch row for a replay finding"
 
 
 def test_gate_3_presents_the_calibration_verdicts():

@@ -30,6 +30,7 @@ from rubrica.calibrate import (
     calibrate,
 )
 from rubrica.pack import PackError, input_problems, load_pack
+from rubrica.suite import verify_artifacts as va
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir, validate_artifact
 from tests.artifact_graphs import copy_toy_pack, fact, task
 from tests.toy_artifact import build_toy_artifact_run
@@ -161,6 +162,25 @@ def test_the_verdict_is_deterministic(toy_pack, tmp_path):
     first = _calibrate(toy_pack, tmp_path)
     second = _calibrate(load_pack(toy_pack.root), tmp_path)
     assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+@pytest.mark.parametrize("outcome_class", ["success", "exempt"])
+def test_graphs_holds_the_parsed_graph_each_scored_probe_was_scored_on(
+    toy_pack, tmp_path, outcome_class
+):
+    """smoke's replay renders each of these graphs again. The verdict is the same
+    with `graphs` as without, and a probe that was not built has no graph."""
+    graphs: dict[str, dict] = {}
+    verdict, findings = calibrate(
+        toy_pack, _task(), SEED, _references(), outcome_class, graphs=graphs
+    )
+    assert (verdict, findings) == _calibrate(toy_pack, tmp_path, outcome_class=outcome_class)
+    built = [p for p in verdict["probes"] if p["built"]]
+    assert list(graphs) == [p["name"] for p in built]
+    assert ("echo" in graphs) is (outcome_class == "success")
+    for probe in built:
+        score = va.score_graph(graphs[probe["name"]], toy_pack.target, _task())["score"]
+        assert score == probe["score"], probe["name"]
 
 
 def test_each_probe_records_its_validity(toy_pack, tmp_path):

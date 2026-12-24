@@ -130,6 +130,9 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # which emit --format aeh writes as JSON text. Its task and seed $ref the
     # instance kinds' schemas, since they are copies of those files.
     "dataset-annotations": "dataset-annotations-0.1.json",
+    # smoke's second output: 07-replay.json, its replay of each calibrated probe
+    # through the judge 06-dataset ships.
+    "replay": "replay-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never
@@ -185,7 +188,9 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # each dataset case's annotations.yaml. A run that has one owes none of the
     # other (_owes_none), since each format carries one binding kind.
     "emit": ("suite-expected", "dataset-annotations"),
-    "smoke": ("report",),
+    # smoke's two outputs, by the same rule: the report on the Harbor packages,
+    # and the replay of the dataset. A run that has one owes none of the other.
+    "smoke": ("report", "replay"),
 }
 
 
@@ -589,6 +594,8 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         return [run.dataset_case(sid) / ANNOTATIONS for sid in run.scenario_ids_with_cases()]
     if kind == "report":
         return [run.report] if run.report.is_file() else []
+    if kind == "replay":
+        return [run.replay_report] if run.replay_report.is_file() else []
     if kind == "subjects":
         # Returned even when absent, like catalogue: read_json's ArtifactError
         # names the path, so a pass that wrote nothing fails its own gate by name
@@ -725,13 +732,15 @@ def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
 def _owes_none(run: RunPaths, kind: str) -> bool:
     """True when the run owes no artifact of `kind`, so an empty list of them is clean.
 
-    Four kinds can be owed by none. The calibration verdicts: a run with no
+    Six kinds can be owed by none. The calibration verdicts: a run with no
     active artifact instance, as every tool run is, gets no verdict from
     calibrate and needs none. The expected.json files: a run whose every
-    instance belongs to an artifact scenario has none by design. And emit's two
+    instance belongs to an artifact scenario has none by design. emit's two
     outputs: each format carries one binding kind, so a run that has Harbor
     packages owes no dataset case, and a run that has dataset cases owes no
-    package. A run with neither owes both, so it gets a finding for each. Every
+    package. And smoke's two outputs, by the same rule: a run that has
+    07-report.json owes no 07-replay.json, and the other way round. A run with
+    neither of a stage's two owes both, so it gets a finding for each. Every
     other kind keeps the rule that a stage which produced none of its kind has
     failed.
     """
@@ -743,6 +752,10 @@ def _owes_none(run: RunPaths, kind: str) -> bool:
         return bool(run.scenario_ids_with_cases())
     if kind == "dataset-annotations":
         return bool(run.scenario_ids_with_tasks())
+    if kind == "report":
+        return run.replay_report.is_file()
+    if kind == "replay":
+        return run.report.is_file()
     return False
 
 

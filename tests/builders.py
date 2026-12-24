@@ -959,3 +959,37 @@ def minimal_dataset_annotations(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_replay(**over: Any) -> dict[str, Any]:
+    # smoke's 07-replay.json: one case with one probe whose three scores agree,
+    # and one the shipped judge raised for, so its `judged` is null.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "run_id": "run-20260806-120000",
+        "dataset_index_sha256": "0" * 64,
+        "cases": [
+            {
+                "scenario_id": "scn-plan",
+                "probes": [
+                    {
+                        "name": "reference_a",
+                        "calibrated": 1.0,
+                        "rescored": 1.0,
+                        "judged": 1.0,
+                        "ok": True,
+                    },
+                    {
+                        "name": "empty",
+                        "calibrated": 0.0,
+                        "rescored": 0.0,
+                        "judged": None,
+                        "ok": False,
+                    },
+                ],
+            }
+        ],
+        "ok": False,
+    }
+    payload.update(over)
+    return payload

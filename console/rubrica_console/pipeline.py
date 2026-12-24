@@ -298,6 +298,19 @@ def _emitted(run: RunPaths) -> bool:
     return False
 
 
+def smoke_needs_roster(run: RunPaths) -> bool:
+    """True when 06-suite/ has a Harbor package, the only part of smoke that runs agents.
+
+    smoke's replay of 06-dataset/ runs no agent, so a run whose only output is
+    the dataset needs no roster. A 06-suite/ that cannot be listed counts as
+    having a package, so the console asks for a roster as it always did.
+    """
+    try:
+        return bool(run.scenario_ids_with_tasks())
+    except Exception:
+        return True
+
+
 def _scenarios_by_status(run: RunPaths) -> dict[str, str]:
     doc = _quietly(run.scenarios)
     out = {}
@@ -926,8 +939,9 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             CODE,
             "smoke",
             phase=phase,
-            done_on_disk=_exists(run.report),
-            reason="needs an agents roster file",
+            # Done from either of smoke's outputs, as emit is from either of its own.
+            done_on_disk=_exists(run.report) or _exists(run.replay_report),
+            reason="needs an agents roster file" if smoke_needs_roster(run) else "",
             recipe=[{"op": "smoke"}],
         ),
     ]

@@ -51,7 +51,7 @@ contract, not a diagram convention.
 | `05a` | `challenge` | `rb-challenge` — fan-out, one per instance | the scenario and the seed — then `expected.json` last. For an artifact instance: the scenario, the seed, `task.json` and `00-pack/target.json` — then `reference_a.json` and `reference_b.json` | `05-verdicts/<sid>.json` | validate · check-refs |
 | `05b` | `calibrate` | code — `rubrica calibrate --run`, runs the target pack's gate on each active artifact instance | `01-world-model.json`, `02-scenarios.json`, each artifact instance's four files, `00-pack/` | `05-calibration/<sid>.json`, or **nothing at all** on a run with no artifact scenario | validate · check-refs · human gate 3 |
 | `06` | `emit` | `rb-emit` — wraps code | `02-scenarios.json`, `05-verdicts/`, `04-instances/*/expected.json`, `01-world-model.json` | `06-suite/<sid>/` task packages | validate · check-refs |
-| `07` | `smoke` | code | the emitted suite and the agent roster | `07-report.json` | validate · check-refs |
+| `07` | `smoke` | code | the emitted suite and the agent roster; `06-dataset/` | `07-report.json` when `06-suite/` has a package; `07-replay.json` when `06-dataset/` has a case | validate · check-refs |
 
 `survey` and every stage of the `triage-*` family carry no `0N` prefix of
 their own. They write `00-catalogue.json`, `00-slices.json` (plus its

@@ -3198,6 +3198,32 @@ gives scores that cannot be trusted, with a sandbox or without one. A sandbox
 would also put a process boundary and a wire format in front of every render
 and every parse, and one gate run makes many of each. Reasoned, not measured.
 
+### The replay tests the shipped judge only on files Rubrica rendered
+
+`rubrica smoke` replays each probe calibrate scored through the judge that
+`06-dataset/` ships, and reports each probe where the judge's score and
+Rubrica's scorer's differ (`docs/reference/artifacts.md`, under `replay`).
+Every file it hands the judge was written by the pack's own `render`. So the
+replay shows that the shipped judge reads what the renderer writes the way
+Rubrica does. It does not show that the judge reads what an agent writes. A
+parser that misreads output the renderer never produces, such as other
+spacing, another field order or an extra file, passes the replay, and the
+judge then scores an agent's output wrongly with no finding. And both sides
+call the same pack `parse`, so a parse bug that gives both the same wrong graph
+passes too.
+
+This matters because the dataset's scores are the judge's scores of agent
+output, and an agent's files can vary in exactly the places where the
+renderer's never do. A clean replay is evidence that emit shipped the judge,
+the pack files and the target it should have. It is not evidence that the
+parser is right.
+
+Parked because the parser is the target's code, in its pack, and how it reads
+an agent's files is the pack's contract to keep. A test of the parser needs
+files the renderer did not write: real agents' output, or a generator that
+varies the layout. Smoke reads neither, and nobody has designed the
+generator.
+
 ### Nothing checks that an artifact instance's references differ in structure, or that its `rationale.md` exists
 
 `rb-instantiate` tells a member to make the two references two different

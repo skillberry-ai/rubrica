@@ -38,6 +38,7 @@ from tests.builders import (
     minimal_objective,
     minimal_outcomes_part,
     minimal_record_graph,
+    minimal_replay,
     minimal_report,
     minimal_rules_verdict,
     minimal_scenarios,
@@ -135,6 +136,7 @@ MINIMAL_BUILDERS = {
     "artifact-task": minimal_artifact_task,
     "reference": minimal_record_graph,
     "dataset-annotations": minimal_dataset_annotations,
+    "replay": minimal_replay,
 }
 
 
@@ -648,14 +650,31 @@ def test_the_emit_stage_reports_a_run_that_produced_no_package(tmp_path):
 
 
 def test_the_smoke_stage_reports_a_run_with_no_report(tmp_path):
+    """smoke has two outputs, as emit has: the report on the Harbor packages and
+    the replay of the dataset. A run with neither owes both."""
     from rubrica.paths import RunPaths
     from rubrica.validate import validate_stage
 
     run = RunPaths(tmp_path)
     run.root.mkdir(parents=True, exist_ok=True)
-    findings = validate_stage(run, "smoke")
-    assert len(findings) == 1
-    assert "produced no report artifact" in findings[0].message
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no report artifact"),
+        (run.root, "stage 'smoke' produced no replay artifact"),
+    ]
+
+
+@pytest.mark.parametrize("present", ["report", "replay"])
+def test_a_run_with_one_smoke_output_owes_none_of_the_other(tmp_path, present):
+    from rubrica.paths import RunPaths
+    from rubrica.validate import _owes_none
+
+    run = RunPaths(tmp_path)
+    run.root.mkdir(parents=True, exist_ok=True)
+    path = run.report if present == "report" else run.replay_report
+    path.write_text("{}", encoding="utf-8")
+    other = "replay" if present == "report" else "report"
+    assert _owes_none(run, other) is True
+    assert _owes_none(run, present) is False
 
 
 def test_an_emitted_contract_validates(tmp_path):

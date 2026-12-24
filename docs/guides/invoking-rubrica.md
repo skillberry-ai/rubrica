@@ -71,7 +71,7 @@ below is the run directory throughout, and `dispatch-stage.sh` is
 | `challenge` | prompt | `dispatch-stage.sh challenge "$RUN" <scenario_id>` |
 | `calibrate` | code | `rubrica calibrate --run "$RUN"` (writes nothing on a run with no artifact scenario) |
 | `emit` | prompt | `dispatch-stage.sh emit "$RUN"` |
-| `smoke` | code | `rubrica smoke --run "$RUN" --agents <path>` |
+| `smoke` | code | `rubrica smoke --run "$RUN" --agents <path>` (no `--agents` when `06-suite/` has no package) |
 
 An invocation ending in an id is a fan-out: one dispatch per id, and §4's
 table says which file each id is read out of. The rows are `paths.STAGES` in

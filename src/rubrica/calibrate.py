@@ -117,7 +117,13 @@ Finding = tuple[str, str]
 
 
 def calibrate(
-    pack: Pack, task: dict, seed: dict, references: dict[str, dict], outcome_class: str
+    pack: Pack,
+    task: dict,
+    seed: dict,
+    references: dict[str, dict],
+    outcome_class: str,
+    *,
+    graphs: dict[str, dict] | None = None,
 ) -> tuple[dict, list[Finding]]:
     """-> (verdict, findings) for one task: its references and its probes, held to THRESHOLDS.
 
@@ -129,6 +135,10 @@ def calibrate(
     wrong probe are built from reference_a. empty and echo are built from no
     reference, and they are not scored on their own either: the task fails in
     any case.
+
+    When `graphs` is given, it is filled with each scored probe's name and the
+    parsed graph it was scored on, in probe order. smoke's replay renders each
+    of them again (replay.py). The verdict is the same either way.
     """
     verdict = {
         "schema_version": SCHEMA_VERSION,
@@ -147,7 +157,7 @@ def calibrate(
         findings += _checked(f"{key}.json", check)
     if findings:
         return verdict, findings
-    gate = _Gate(pack, task, seed, outcome_class)
+    gate = _Gate(pack, task, seed, outcome_class, graphs)
     gate.run(references)
     verdict.update(probes=gate.probes, checks=gate.checks, ok=not gate.findings)
     return verdict, gate.findings
@@ -156,7 +166,14 @@ def calibrate(
 class _Gate:
     """One run of the gate: each probe in order, with its checks and its findings."""
 
-    def __init__(self, pack: Pack, task: dict, seed: dict, outcome_class: str) -> None:
+    def __init__(
+        self,
+        pack: Pack,
+        task: dict,
+        seed: dict,
+        outcome_class: str,
+        graphs: dict[str, dict] | None = None,
+    ) -> None:
         self.ctx = probes.Context(target=pack.target, task=task, seed=seed, pack=_guarded(pack))
         self.task = task
         self.outcome_class = outcome_class
@@ -164,6 +181,8 @@ class _Gate:
         self.checks: list[dict] = []
         self.findings: list[Finding] = []
         self.scores: dict[str, float] = {}
+        # Each scored probe's parsed graph, by its name, for a caller that asked.
+        self.graphs = graphs
 
     def run(self, references: dict[str, dict]) -> None:
         """Build, score and check every probe, in the fixed probe order."""
@@ -212,11 +231,12 @@ class _Gate:
     ) -> dict | None:
         """-> the parsed graph of the probe `make` builds, or None when it is not scored.
 
-        The probe's entry, its checks and its findings are recorded. A skipped
-        probe has `skip` as its reason and adds no finding. With `reference`,
-        the parsed graph is first compared with it. A value nested too deeply
-        to copy or check, met anywhere from the build to the score, is a
-        finding against `blame` that names the probe, and the probe is not
+        The probe's entry, its checks and its findings are recorded, and the
+        parsed graph of a scored probe goes into `graphs` when the gate has one.
+        A skipped probe has `skip` as its reason and adds no finding. With
+        `reference`, the parsed graph is first compared with it. A value nested
+        too deeply to copy or check, met anywhere from the build to the score,
+        is a finding against `blame` that names the probe, and the probe is not
         scored.
         """
         entry = {
@@ -258,6 +278,8 @@ class _Gate:
                 if change is not None:
                     self.findings.append((blame, f"{name}: the pack's round trip {change}"))
             self._score(entry, parsed)
+            if self.graphs is not None:
+                self.graphs[name] = parsed
         except RecursionError as exc:
             entry["reason"] = f"{NESTED}: {type(exc).__name__}: {exc}"
             self.findings.append((blame, f"{name}: {entry['reason']}"))

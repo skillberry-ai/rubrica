@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "replay-0.1.json",
+  "title": "Smoke's replay of the dataset",
+  "description": "07-replay.json, which smoke writes when 06-dataset/ has cases. For each case it replayed, smoke renders each probe that the case's calibration verdict built to files, and scores the files twice: with Rubrica's own scorer, and with the judge that 06-dataset/judge/ ships, in a separate process. Each probe lists three scores: `calibrated`, the calibration verdict's; `rescored`, Rubrica's scorer on the files; and `judged`, the shipped judge on the same files. A score is null where there is none: `judged` when the judge raised for the probe or did not run, and `rescored` when the pack could not render or parse the probe again. A probe is `ok` when its three scores are numbers that agree within calibrate.TOLERANCE, and the replay is `ok` when every probe is. The scores are not held to [0, 1]: a shipped judge that scores outside it is a finding, and the report that records it must still validate.",
+  "type": "object",
+  "required": ["schema_version", "run_id", "dataset_index_sha256", "cases", "ok"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "run_id": { "$ref": "manifest-0.1.json#/properties/run_id" },
+    "dataset_index_sha256": {
+      "description": "The sha256 of 06-dataset/index.json when smoke ran, or null when there was none. check-refs compares it with the index now, so a replay of an older dataset is named.",
+      "oneOf": [{ "$ref": "calibration-0.1.json#/$defs/sha256" }, { "type": "null" }]
+    },
+    "cases": {
+      "description": "One entry per case smoke replayed, in the order of the case folders. minItems 1: with no case replayed, smoke writes no report, as a report over no case with ok true would claim a replay nobody ran.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/case" }
+    },
+    "ok": { "type": "boolean" }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "required": ["scenario_id", "probes"],
+      "additionalProperties": false,
+      "properties": {
+        "scenario_id": { "$ref": "scenarios-0.1.json#/$defs/id" },
+        "probes": {
+          "description": "Each probe the calibration verdict built, in its order.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/probe" }
+        }
+      }
+    },
+    "probe": {
+      "type": "object",
+      "required": ["name", "calibrated", "rescored", "judged", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "calibration-0.1.json#/$defs/probe/properties/name" },
+        "calibrated": { "type": "number" },
+        "rescored": { "type": ["number", "null"] },
+        "judged": { "type": ["number", "null"] },
+        "ok": { "type": "boolean" }
+      }
+    }
+  }
+}

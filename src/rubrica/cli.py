@@ -92,6 +92,7 @@ from rubrica.pack import load_pack
 from rubrica.paths import STAGES, RunPaths
 from rubrica.profile import judge_dir, write_profile
 from rubrica.recall import compare_run, render
+from rubrica.replay import replay_run
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
 from rubrica.smoke import load_agents, preflight, smoke_run
 from rubrica.stability import diff_runs
@@ -143,7 +144,11 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
         "aeh-profile",
         "write the agent-eval-harness profile that runs a run's dataset with the Rubrica judge",
     ),
-    ("smoke", "run the emitted suite against the agent roster"),
+    (
+        "smoke",
+        "run the emitted suite against the agent roster, and replay the dataset's probes "
+        "through its judge",
+    ),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
     ("diff-runs", "per-stage stability across two runs"),
     ("sample-for-review", "write a stratified review packet for the emitted suite"),
@@ -459,9 +464,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_score_seal.add_argument("--run", required=True)
     p_score_seal.add_argument("--round", type=_round_number, required=True)
 
+    # --agents runs the Harbor packages in 06-suite/, so it is needed only when
+    # there are some: the replay of 06-dataset/ runs no agent. _smoke refuses a
+    # run with packages and no --agents, which argparse cannot know of.
     p_smoke = parsers["smoke"]
     p_smoke.add_argument("--run", required=True)
-    p_smoke.add_argument("--agents", required=True, metavar="PATH")
+    p_smoke.add_argument(
+        "--agents",
+        default=None,
+        metavar="PATH",
+        help="the agent roster that runs 06-suite/'s packages; needed when 06-suite/ has any",
+    )
 
     p_gold = parsers["compare-gold"]
     p_gold.add_argument("--run", required=True)
@@ -741,6 +754,52 @@ def _backstop_crash(run_arg: str, command: str, exc: BaseException) -> int:
     traceback.print_exc(file=sys.stderr)
     root = Path(run_arg)
     return _report([_crash_finding(root, command, exc, BACKSTOP_LAYER, _backstop_advice(root))])
+
+
+AGENTS_NEEDED = "06-suite holds packages, and running them needs --agents"
+AGENTS_UNUSED = "note: --agents is unused: 06-suite has no packages"
+
+
+def _smoke(args: argparse.Namespace) -> int:
+    """-> the exit code of `rubrica smoke`, with each path it wrote and its findings printed.
+
+    smoke has two halves, one for each of emit's outputs. With packages in
+    06-suite/, it runs them against the --agents roster and writes
+    07-report.json (smoke.smoke_run). With cases in 06-dataset/, it replays each
+    case's calibrated probes through the shipped judge and writes 07-replay.json
+    (replay.replay_run). A run with both runs both. A run with neither gets
+    smoke_run's finding that there is nothing to run, as before the replay.
+
+    A run with packages and no --agents is a usage error: exit 2, before
+    anything runs. A roster that is given is always read and checked, so a bad
+    one is exit 2 here as it was, and one that no package needs is a note on
+    stderr. The inner catch handles a roster failure next to the call that
+    raises it; the shared catch in main() is the backstop.
+    """
+    run = _real_run(args.run)
+    packages = run.scenario_ids_with_tasks()
+    try:
+        if packages and args.agents is None:
+            raise UsageError(AGENTS_NEEDED)
+        specs = None if args.agents is None else preflight(load_agents(Path(args.agents)))
+    except UsageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return USAGE
+    if specs is not None and not packages:
+        print(AGENTS_UNUSED, file=sys.stderr)
+    cases = run.scenario_ids_with_cases()
+    findings: list[Finding] = []
+    if packages or not cases:
+        report, found = smoke_run(run, specs or ())
+        if report is not None:
+            print(run.report)
+        findings += found
+    if cases:
+        replay, found = replay_run(run)
+        if replay is not None:
+            print(run.replay_report)
+        findings += found
+    return _report(findings)
 
 
 # The verdict's file name when --out is not given. In the task directory, beside
@@ -1460,22 +1519,7 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "smoke":
-            run = _real_run(args.run)
-            # An inner catch so the failure is handled next to the call that
-            # can produce it. The shared catch below now also maps UsageError to
-            # exit 2, so this is a localisation rather than the only thing
-            # standing between a typo'd roster path and a fabricated exit-1
-            # finding -- which is what it was when that catch excluded every
-            # ValueError, UsageError included.
-            try:
-                specs = preflight(load_agents(Path(args.agents)))
-            except UsageError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return USAGE
-            report, findings = smoke_run(run, specs)
-            if report is not None:
-                print(run.report)
-            return _report(findings)
+            return _smoke(args)
 
         if args.command == "compare-gold":
             run = _real_run(args.run)
