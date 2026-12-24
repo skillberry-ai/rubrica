@@ -25,10 +25,9 @@ re-dispatch does can repair an argument or a dataset that was never emitted.
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
-from rubrica.artifacts import _FILE_MODE, temp_affixes
+from rubrica.artifacts import write_text_atomic
 from rubrica.emit_aeh import ANNOTATIONS, INPUT
 from rubrica.errors import UsageError
 from rubrica.pack import CONTEXT_SKIPPED
@@ -54,17 +53,17 @@ def judge_dir(run: RunPaths) -> Path:
 def write_profile(run: RunPaths, base: Path, out: Path) -> Path:
     """Write the profile for `run`'s dataset at `out`, over the eval config `base`; -> `out`.
 
-    The file is written atomically: a temp file in `out`'s folder, named by
-    artifacts.temp_affixes, then moved over `out`. So a file already at `out`
-    is replaced whole or not at all, and a link at `out` is replaced, not
-    followed.
+    The file is written by artifacts.write_text_atomic, which makes no folder
+    here: a temp file in `out`'s folder, then moved over `out`. So a file
+    already at `out` is replaced whole or not at all, and a link at `out` is
+    replaced, not followed.
 
     Raises UsageError, and writes nothing, when:
 
     - `base` is not a readable regular file;
     - `out`'s folder does not exist or is not a folder (no folder is made),
-      `out` is a folder, `out` is in the run folder once every link is
-      resolved, or `out` is `base`;
+      `out` is a folder, `out` is in the run folder or leads into it through
+      a link, or `out` is `base`;
     - the run has no dataset case;
     - a path or a case entry name holds what YAML cannot (yaml_scalar's
       ValueError).
@@ -75,7 +74,7 @@ def write_profile(run: RunPaths, base: Path, out: Path) -> Path:
     _check_base(base)
     _check_out(run, base, out)
     text = profile_text(run, base, out, workspace_files(run))
-    _write_atomically(out, text)
+    write_text_atomic(out, text, make_parents=False)
     return out
 
 
@@ -151,10 +150,13 @@ def _check_out(run: RunPaths, base: Path, out: Path) -> None:
     """Raise UsageError when the profile cannot, or must not, be written at `out`.
 
     The run folder holds what its stages write, and emit replaces 06-dataset/
-    whole, so the profile is never written in it. Whether `out` is in it is
-    decided with every link resolved, so a link that leads into the run is
-    refused too. Where the file system ignores case, samefile also catches a
-    spelling of the run folder that differs only in case.
+    whole, so the profile is never written in it. Two places are checked. The
+    first is the place the write replaces: `out`'s name in its folder, with the
+    folder's links resolved. A link at `out` is replaced where it sits, so a
+    link in the run is refused even when it points outside. The second is
+    where `out` leads once every link is resolved, so a link that leads into
+    the run is refused too. Where the file system ignores case, samefile also
+    catches a spelling of the run folder that differs only in case.
     """
     if not out.parent.is_dir():
         raise UsageError(
@@ -162,7 +164,8 @@ def _check_out(run: RunPaths, base: Path, out: Path) -> None:
         )
     if out.is_dir():
         raise UsageError(f"--out {out} is a folder; name the profile file to write")
-    if _inside(out, run.root):
+    written = out.parent.resolve() / out.name
+    if _inside(written, run.root) or _inside(out.resolve(), run.root):
         raise UsageError(
             f"--out {out} is in the run folder {run.root}; write the profile outside the run"
         )
@@ -171,9 +174,8 @@ def _check_out(run: RunPaths, base: Path, out: Path) -> None:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    """Whether `path`, with every link resolved, is `root` or a path under it."""
-    target = path.resolve()
-    return any(_same_file(folder, root) for folder in (target, *target.parents))
+    """Whether `path`, as given, is `root` or a path under it: the caller resolves what it means."""
+    return any(_same_file(folder, root) for folder in (path, *path.parents))
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -182,21 +184,3 @@ def _same_file(first: Path, second: Path) -> bool:
         return os.path.samefile(first, second)
     except OSError:
         return False
-
-
-def _write_atomically(out: Path, text: str) -> None:
-    """Write `text` at `out` as artifacts.write_json writes JSON, without making a folder.
-
-    The temp file gets the mode a plain open() would give (artifacts._FILE_MODE),
-    not mkstemp's 0600.
-    """
-    prefix, suffix = temp_affixes(out.name)
-    fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=prefix, suffix=suffix)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            os.fchmod(fh.fileno(), _FILE_MODE)
-            fh.write(text)
-        os.replace(tmp, out)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise

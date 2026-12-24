@@ -1909,8 +1909,9 @@ Exit 2, with nothing written, when:
   first;
 - the folder of `--out` does not exist or is not a folder, or `--out` is a
   folder;
-- `--out` is in the run folder once every link is resolved, so a link that
-  leads into the run is refused too;
+- `--out` is in the run folder, or leads into it through a link. A link at
+  `--out` is replaced where it sits, not followed, so a link in the run folder
+  is refused even when it points outside the run;
 - `--out` is the `--base` file;
 - a path, or the name of a file in a case, holds a character YAML cannot hold.
 

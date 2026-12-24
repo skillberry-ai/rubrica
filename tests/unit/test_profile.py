@@ -311,6 +311,21 @@ def test_an_out_that_is_a_link_to_a_file_in_the_run_is_a_2(run, base, out, cli):
     assert out.is_symlink() and not (run.root / "rubrica.yaml").exists()
 
 
+def test_an_out_that_is_a_link_in_the_run_to_a_file_outside_is_a_2(run, base, tmp_path, cli):
+    """The write replaces a link at --out where it sits, so the link's own folder counts too."""
+    target = tmp_path / "outside" / "target.yaml"
+    target.parent.mkdir()
+    out = run.root / "p.yaml"
+    out.symlink_to(target)
+    before = sorted(p.name for p in run.root.iterdir())
+    _refused(
+        cli(*_profile(run, base, out)),
+        f"--out {out} is in the run folder {run.root}; write the profile outside the run",
+    )
+    assert out.is_symlink() and not target.exists()
+    assert sorted(p.name for p in run.root.iterdir()) == before
+
+
 def test_an_out_in_the_run_spelled_in_another_case_is_a_2(run, base, cli):
     """Where the file system ignores case, RUN-... and run-... are one folder."""
     spelled = run.root.parent / run.root.name.upper()
