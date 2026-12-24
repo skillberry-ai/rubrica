@@ -40,7 +40,7 @@ deleted.
 Commands in `README.md` assume the venv is on `PATH`; otherwise prefix `uv run`.
 The env overrides **the package and the suite read** are these, and each is
 exercised by tests: `RUBRICA_SCHEMA_DIR` (`validate.py`), `RUBRICA_SKILLS_DIR`
-(`skills.py`), `RUBRICA_SUITE_DIR` (`emit.py`), and `RUBRICA_LIVE`
+(`skills.py`), `RUBRICA_SUITE_DIR` (`emit_harbor.py`), and `RUBRICA_LIVE`
 (`tests/conftest.py`). Prefer them over editing repo files when probing
 behaviour. That is a scoped list, not the repository's total: the scripts under
 `scripts/` read many more of their own — `dispatch-stage.sh` alone takes model,
