@@ -601,8 +601,43 @@ class RunPaths:
         return self.root / "06-suite"
 
     @property
+    def dataset_dir(self) -> Path:
+        """The agent-eval-harness dataset that emit writes for artifact scenarios.
+
+        In the 06 band, beside 06-suite/, which holds the Harbor tasks: the two
+        folders are emit's two output formats.
+        """
+        return self.root / "06-dataset"
+
+    @property
+    def dataset_cases_dir(self) -> Path:
+        """The folder the harness reads as its dataset, one case folder per scenario."""
+        return self.dataset_dir / "cases"
+
+    @property
+    def dataset_judge_dir(self) -> Path:
+        """The judge the harness runs, with the pack files it reads."""
+        return self.dataset_dir / "judge"
+
+    @property
+    def dataset_index(self) -> Path:
+        return self.dataset_dir / "index.json"
+
+    @property
+    def dataset_groups(self) -> Path:
+        return self.dataset_dir / "groups.json"
+
+    @property
     def report(self) -> Path:
         return self.root / "07-report.json"
+
+    @property
+    def replay_report(self) -> Path:
+        """Smoke's replay of each calibration probe through the shipped judge.
+
+        In the 07 band, beside 07-report.json, smoke's report on the Harbor tasks.
+        """
+        return self.root / "07-replay.json"
 
     @property
     def decisions(self) -> Path:
@@ -753,6 +788,9 @@ class RunPaths:
     def task_dir(self, scenario_id: str) -> Path:
         return self.suite_dir / safe_segment(scenario_id)
 
+    def dataset_case(self, scenario_id: str) -> Path:
+        return self.dataset_cases_dir / safe_segment(scenario_id)
+
     @property
     def measurement_dir(self) -> Path:
         """Outputs of the measurement tools, which are not pipeline stages.
@@ -840,14 +878,27 @@ class RunPaths:
         unsafe name here means someone edited the run directory by hand, and
         skipping it is the honest response.
         """
+        return self._safe_dir_names(self.suite_dir)
+
+    def scenario_ids_with_cases(self) -> list[str]:
+        """Scenario ids that have an emitted dataset case folder, sorted.
+
+        The same listing as scenario_ids_with_tasks, over 06-dataset/cases/. Emit
+        alone writes that folder too, so an unsafe name is skipped for the same
+        reason.
+        """
+        return self._safe_dir_names(self.dataset_cases_dir)
+
+    def _safe_dir_names(self, directory: Path) -> list[str]:
+        """The names of the folders in `directory` that are safe path segments, sorted."""
         try:
             return sorted(
-                p.name for p in list_dir(self.suite_dir) if p.is_dir() and is_safe_segment(p.name)
+                p.name for p in list_dir(directory) if p.is_dir() and is_safe_segment(p.name)
             )
         except OSError as exc:
             # Same narrow shape _instance_dir_names catches: a listable but not
             # traversable directory, where `p.is_dir()` on a child is the raise.
-            raise UsageError(f"cannot read run directory: {self.suite_dir} ({exc})") from exc
+            raise UsageError(f"cannot read run directory: {directory} ({exc})") from exc
 
     def slice_ids_with_parts(self) -> list[str]:
         """Slice ids that have a written disposition part on disk, sorted.

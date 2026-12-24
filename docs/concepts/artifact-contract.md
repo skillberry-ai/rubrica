@@ -119,7 +119,13 @@ runs/run-20260810-051723/
 ├── 05-verdicts/<scenario-id>.json
 ├── 05-calibration/<scenario-id>.json  # the calibration verdict of an artifact instance
 ├── 06-suite/<scenario-id>/   # the emitted task package
+├── 06-dataset/              # the emitted agent-eval-harness dataset, for artifact scenarios
+│   ├── cases/<scenario-id>/ # one case: input.yaml, annotations.yaml, the files the agent reads
+│   ├── judge/               # the judge the harness runs, with the pack files it reads
+│   ├── index.json           # the sha256 of every other file in 06-dataset/
+│   └── groups.json          # each case's capability refs
 ├── 07-report.json
+├── 07-replay.json           # smoke's replay of each calibration probe through the shipped judge
 ├── superseded/<stage>/<slice-id>/<n>/  # a re-dispatched member's earlier output,
 │                            # moved aside by the dispatcher; read by nothing
 └── measurement/             # outputs of the measurement tools, not of stages
