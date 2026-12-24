@@ -5,10 +5,13 @@ PyYAML. Rubrica's own code does not import yaml (see the comment on the `packs`
 extra in pyproject.toml), so it writes these files as JSON, which YAML reads too.
 
 JSON alone is not quite enough. PyYAML refuses some characters that JSON writes
-as they are, such as U+007F or a lone surrogate, and it changes the text around a
-line break inside a quoted string. Each such character is written as a JSON
-escape, such as `\\u007f`, which JSON and PyYAML both read back as the same
-character. The text stays JSON.
+as they are, such as U+007F, and it changes the text around a line break inside
+a quoted string. Each such character is written as a JSON escape, such as
+`\\u007f`, which JSON and PyYAML both read back as the same character. The text
+stays JSON.
+
+What no escape can fix is refused with ValueError: a lone surrogate, a key too
+long for PyYAML, and NaN or Infinity. See yaml_text.
 """
 
 from __future__ import annotations
@@ -22,9 +25,17 @@ import re
 # U+0085, U+2028 and U+2029 are line breaks to YAML, which folds or trims the text
 # around a line break in a quoted string, and U+FEFF is a byte order mark. The
 # pattern's first part leaves U+0085 out, and its second part names the four.
+# The first part does not match U+D800 to U+DFFF: no string that holds one gets
+# this far, because yaml_text and yaml_scalar refuse it first (_SURROGATE).
 _ESCAPED = re.compile(
-    r"[^\t\n\r\x20-\x7e\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]|[\x85\u2028\u2029\ufeff]"
+    r"[^\t\n\r\x20-\x7e\xa0-\ufffd\U00010000-\U0010ffff]|[\x85\u2028\u2029\ufeff]"
 )
+
+# A surrogate code point, U+D800 to U+DFFF. A Python string can hold one alone,
+# but UTF-8 cannot encode it and libyaml refuses its escape, so a string that
+# holds one is refused. Two of them side by side are refused too: in a Python
+# string they are two code points, not one character.
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 # The longest mapping key PyYAML reads, in characters as written: the escaped text
 # and its two quotes. A longer key fails the whole load. Measured with PyYAML
@@ -32,13 +43,17 @@ _ESCAPED = re.compile(
 # length around the limit. The count is in characters, not UTF-8 bytes.
 _MAX_KEY = 1024
 
-# How many characters of a refused key its message shows.
+# How many characters of a refused key or string its message shows.
 _SHOWN = 40
 
 
 def yaml_scalar(text: str) -> str:
-    """`text` as one double-quoted scalar, which JSON and PyYAML both read back exactly."""
-    return _escape(json.dumps(text, ensure_ascii=False))
+    """`text` as one double-quoted scalar, which JSON and PyYAML both read back exactly.
+
+    Raises ValueError when `text` holds a lone surrogate, as yaml_text does.
+    """
+    _refuse_surrogate(text, "string", ())
+    return _quoted(text)
 
 
 def yaml_text(doc: object) -> str:
@@ -48,31 +63,69 @@ def yaml_text(doc: object) -> str:
     document always gives the same bytes, with each character PyYAML would refuse
     or change written as an escape.
 
-    PyYAML reads a mapping key only while its written form, the escaped text and
-    its two quotes, is at most 1024 characters long; a longer key fails the whole
-    load. So a longer key, at any depth, raises ValueError instead of giving the
-    harness a file it cannot load. The message names the key, cut short.
+    Three things raise ValueError instead, because the file would not load, or
+    would not load back the same:
+
+    - a mapping key, at any depth, whose written form (the escaped text and its
+      two quotes) is longer than 1024 characters. PyYAML reads a longer key as no
+      key at all, and the whole load fails;
+    - a string or a mapping key, at any depth, that holds a lone surrogate
+      (U+D800 to U+DFFF). UTF-8 cannot encode it, and libyaml refuses its escape;
+    - NaN, Infinity or -Infinity. JSON has no form for them, and YAML would read
+      `NaN` back as a string.
+
+    For the first two, the message names the key or string, cut short, and where
+    it sits in the document, such as `at ['outer'][0]`.
     """
-    _check_keys(doc)
-    return _escape(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False)) + "\n"
+    _check(doc, ())
+    text = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return _escape(text) + "\n"
+
+
+def _quoted(text: str) -> str:
+    return _escape(json.dumps(text, ensure_ascii=False))
 
 
 def _escape(text: str) -> str:
     return _ESCAPED.sub(lambda match: f"\\u{ord(match.group()):04x}", text)
 
 
-def _check_keys(value: object) -> None:
-    """Raise ValueError at the first mapping key, in written order, too long for PyYAML."""
-    if isinstance(value, dict):
+def _check(value: object, path: tuple[object, ...]) -> None:
+    """Raise ValueError at the first string or key, in written order, YAML cannot hold."""
+    if isinstance(value, str):
+        _refuse_surrogate(value, "string", path)
+    elif isinstance(value, dict):
         for key in sorted(value):
             if isinstance(key, str):
-                written = len(yaml_scalar(key))
+                _refuse_surrogate(key, "mapping key", path)
+                written = len(_quoted(key))
                 if written > _MAX_KEY:
                     raise ValueError(
-                        f"mapping key {key[:_SHOWN]!r}... is {written} characters when "
+                        f"mapping key {_cut(key)}{_at(path)} is {written} characters when "
                         f"written as YAML; PyYAML reads a key of at most {_MAX_KEY}"
                     )
-            _check_keys(value[key])
+            _check(value[key], (*path, key))
     elif isinstance(value, (list, tuple)):
-        for item in value:
-            _check_keys(item)
+        for index, item in enumerate(value):
+            _check(item, (*path, index))
+
+
+def _refuse_surrogate(text: str, what: str, path: tuple[object, ...]) -> None:
+    match = _SURROGATE.search(text)
+    if match:
+        raise ValueError(
+            f"{what} {_cut(text)}{_at(path)} holds a lone surrogate, "
+            f"U+{ord(match.group()):04X}, which UTF-8 cannot encode and libyaml cannot read"
+        )
+
+
+def _cut(text: str) -> str:
+    """`text` cut short and quoted with repr, so a message stays on one line."""
+    return repr(text[:_SHOWN]) + ("..." if len(text) > _SHOWN else "")
+
+
+def _at(path: tuple[object, ...]) -> str:
+    """Where a value sits, such as ` at ['outer'][0]`; nothing at the top level."""
+    if not path:
+        return ""
+    return " at " + "".join(f"[{_cut(p) if isinstance(p, str) else repr(p)}]" for p in path)
