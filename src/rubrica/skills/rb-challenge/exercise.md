@@ -941,14 +941,17 @@ artifact run whose `00-pack/target.json` is missing.
   `src/rubrica/schema/verdict-0.1.json`, with `Read`, and two also ran Bash over
   `src/rubrica/`, one of them on `refs.py`. None read the pack's code.
 
-## Dated note, 2026-12-21: skill changed after round 6, no live dispatch made
+## Dated note, 2026-12-24: skill changed after round 6, no live dispatch made
 
 `SKILL.md` now differs from the text round 6 measured (digest `62051c1b...`) and from the
 text the epic-creator artifact run above measured, which was `main`'s. Its sha256 is now
-`c2e6eae467d542381eb5cfcc701fd1c3cf4cc5532755449254a0bba81ac4855e`. Three changes came after round 6:
-- row 8 checks the trajectory's `decisive` marks;
+`711aa993ef3fd17554980c7ec2e17bf904669415419a7c09d0335f6afea0a475`. These changes came
+after round 6:
+- row 8 checks the trajectory's `decisive` marks: an asked write left unmarked or a
+  lookup marked, in an instance with a judge; in one without, any mark (80c0570,
+  1893385);
 - with judging off, a `decisive` mark is a `re-seed` too, in the judging-off paragraph
-  and its refusal condition;
+  and its refusal condition (80c0570);
 - the merge with `main`, which brought in the artifact instance. Its Output now lists
   four conditional fields.
 
