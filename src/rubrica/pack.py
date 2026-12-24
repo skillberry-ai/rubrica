@@ -66,9 +66,14 @@ OPTIONAL_FILES = ("render_echo.py", "render_input.py")
 CONTEXT_DIR = "context"
 CONTEXT_MAX_FILES = 256
 CONTEXT_MAX_BYTES = 1_048_576  # per file
+# Entries that tools write into a folder by themselves, so intake skips them at
+# any depth under context/: it does not copy, record or hash them, and
+# check-refs does not call them unrecorded. Python writes __pycache__ beside a
+# module it imports, and macOS Finder writes .DS_Store into a folder it shows.
+CONTEXT_SKIPPED = ("__pycache__", ".DS_Store")
 _CONTEXT_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
-# Segments a context name may not have. `.` and `..` would name another folder.
-# Python writes __pycache__ beside a module it imports, and intake skips it.
+# Segments a context name may not have. `.` and `..` would name another folder,
+# and intake skips __pycache__ (CONTEXT_SKIPPED).
 _CONTEXT_RESERVED = (".", "..", "__pycache__")
 
 # The functions each module must define, keyed by every module PACK_FILES and

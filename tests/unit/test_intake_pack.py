@@ -296,6 +296,26 @@ def test_intake_skips_pycache_in_context(tmp_path, capsys):
     assert refs.check_all(run) == []
 
 
+def test_intake_skips_ds_store_in_context(tmp_path, capsys):
+    """macOS Finder writes .DS_Store into a folder it shows, at any depth, and intake
+    copies none and records none. The files beside it are copied."""
+    pack = copy_toy_pack(tmp_path / "pack")
+    (pack / CONTEXT_DIR / "notes").mkdir(parents=True, exist_ok=True)
+    for folder in (pack / CONTEXT_DIR, pack / CONTEXT_DIR / "notes"):
+        (folder / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    runs_dir = tmp_path / "runs"
+
+    code = cli.main(_intake_argv(tmp_path, runs_dir, "--pack", str(pack)))
+
+    assert code == 0, capsys.readouterr().err
+    run = _the_one_run(runs_dir)
+    recorded = read_json(run.manifest)["pack"]["files"]
+    assert sorted(n for n in recorded if n.startswith("context/")) == [TOY_CONTEXT]
+    assert not [n for n in recorded if n.endswith(".DS_Store")]
+    assert not [p for p in run.pack_dir.rglob(".DS_Store")]
+    assert refs.check_all(run) == []
+
+
 def _no_target(pack):
     (pack / "target.json").unlink()
 

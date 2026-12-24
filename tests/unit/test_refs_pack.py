@@ -173,6 +173,15 @@ def test_check_pack_ignores_a_bytecode_cache_in_the_copy(tmp_path):
     assert check_pack(run) == []
 
 
+def test_check_pack_ignores_a_ds_store_in_the_context_copy(tmp_path):
+    """macOS Finder writes .DS_Store into a folder it shows, so a copy opened there
+    may hold one under context/. Intake skips it there too."""
+    run = _run(tmp_path)
+    for folder in (run.pack_dir / "context", run.pack_dir / "context" / "notes"):
+        (folder / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    assert check_pack(run) == []
+
+
 def test_check_pack_reports_an_edited_context_file(tmp_path):
     run = build_toy_artifact_run(tmp_path / "runs", upto="intake")
     path = run.pack_dir / TOY_CONTEXT

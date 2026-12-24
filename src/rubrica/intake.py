@@ -38,6 +38,7 @@ from rubrica.pack import (
     CONTEXT_DIR,
     CONTEXT_MAX_BYTES,
     CONTEXT_MAX_FILES,
+    CONTEXT_SKIPPED,
     OPTIONAL_FILES,
     PACK_FILES,
     PackError,
@@ -429,9 +430,10 @@ def _context_files(pack: Path) -> list[str]:
     a link, since a link can name a file outside the pack; an entry that is
     neither a directory nor a regular file; a name that
     pack.context_name_problem refuses; more than CONTEXT_MAX_FILES files; and a
-    file over CONTEXT_MAX_BYTES. It skips each __pycache__, as _pack_files does
-    at the top of the pack. Each check is an lstat, which neither opens nor
-    follows the entry, so a FIFO cannot block here.
+    file over CONTEXT_MAX_BYTES. It skips each __pycache__ and .DS_Store
+    (CONTEXT_SKIPPED), at any depth: neither is copied or recorded. Each check
+    is an lstat, which neither opens nor follows the entry, so a FIFO cannot
+    block here.
     """
     root = pack / CONTEXT_DIR
     mode = _lstat(root).st_mode
@@ -448,7 +450,7 @@ def _context_files(pack: Path) -> list[str]:
         except OSError as exc:
             raise PackError(f"{pack / folder} cannot be read: {exc.strerror or exc}") from exc
         for entry in entries:
-            if entry == "__pycache__":
+            if entry in CONTEXT_SKIPPED:
                 continue
             name = f"{folder}/{entry}"
             path = pack / name

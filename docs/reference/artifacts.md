@@ -422,7 +422,7 @@ A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
 the field is well formed, `00-pack/` holds each file it records with the sha256
 it records and no other entry but a `__pycache__` (at its top or under
-`context/`), and the copy's `target.json`
+`context/`) and a `.DS_Store` under `context/`, and the copy's `target.json`
 parses and passes the checks `intake` makes. Each finding the paragraph above
 lists makes it not usable, and so does a `target.json` that does not parse
 (`check-refs`' parse finding on that file). Those findings include a `00-pack/`
@@ -1772,7 +1772,9 @@ by its path in the pack, `context/<path>`. A name is `context/` and then one or
 more segments joined by `/`. A segment is made of ASCII letters, digits, `.`,
 `_` and `-`, and is not `.`, `..` or `__pycache__` (`pack.context_name_problem`).
 `intake` skips each `__pycache__` under `context/`, as it does at the top of the
-pack, and copies no empty folder. It refuses the pack, exit 2, naming the entry,
+pack, and each `.DS_Store`, which macOS Finder writes into a folder it shows
+(`pack.CONTEXT_SKIPPED`): it neither copies nor records them, and `check-refs`
+does not call them unrecorded in the run's copy. It copies no empty folder. It refuses the pack, exit 2, naming the entry,
 when `context/` is a link or is not a folder, or when under it there is a link
 (a link can name a file outside the pack), an entry that is neither a folder
 nor a regular file, a name that breaks the rule, more than 256 files
