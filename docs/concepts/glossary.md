@@ -3,6 +3,17 @@
 Terms used across the artifact contract, the schemas, and the CLI, defined
 from what actually produces or consumes them. Alphabetical.
 
+## aeh
+
+Short for agent-eval-harness, and the name of the second output format of
+stage 6 (`emit`): `rubrica emit --format aeh` writes the run's artifact
+scenarios as an agent-eval-harness dataset in `06-dataset/`
+(`src/rubrica/emit_aeh.py`). The dataset holds one case folder per emitted
+scenario under `cases/`, and a `judge/` folder with the judge the harness runs,
+`rubrica_judge.py`. **Harbor**, the default format, carries the tool
+scenarios, and each format carries only its own kind. The layout is under
+"The agent-eval-harness dataset" in `docs/reference/artifacts.md`.
+
 ## binding kind
 
 What a capability's `binding` says the agent does to drive it: `tool`,
@@ -254,9 +265,9 @@ that the seed holds only inside a longer text cannot be grounded;
 
 ## Harbor
 
-The external task-package format that stage 6 (`emit`) targets — `rubrica
---help` describes the `emit` subcommand as compiling "accepted instances into
-Harbor packages or an agent-eval-harness dataset" (`src/rubrica/cli.py`); the
+The external task-package format in which stage 6 (`emit`) writes the tool
+scenarios — `rubrica --help` describes the `emit` subcommand as compiling
+"accepted instances into Harbor packages or an agent-eval-harness dataset" (`src/rubrica/cli.py`); the
 Harbor packages are the default format, `--format harbor`. `emit_harbor.py` pins
 `HARBOR_SCHEMA_VERSION = "1.3"` into every package's `task.toml` as
 `schema_version`, because a suite emitted against one Harbor task schema and
@@ -264,9 +275,8 @@ scored against another would be a silent mismatch; `emit_harbor.py`'s module
 docstring states it is "the only Harbor-aware module in the project" — every
 stage upstream of it is platform-neutral, so retargeting a second evaluation
 platform means writing a second emitter, not re-running the pipeline.
-`emit_aeh.py` is that second emitter: `--format aeh` writes the artifact
-scenarios as an agent-eval-harness dataset in `06-dataset/`. Harbor's
-verifier contract is a bare float written to `/logs/verifier/reward.txt`
+`emit_aeh.py` is that second emitter, for the artifact scenarios (**aeh**).
+Harbor's verifier contract is a bare float written to `/logs/verifier/reward.txt`
 (`src/rubrica/suite/test.sh`); `reward.json` and `reward-detail.json` are
 written alongside for a human to read, but the platform itself reads only the
 bare float. `emit_run` writes one `06-suite/<sid>/` directory per accepted

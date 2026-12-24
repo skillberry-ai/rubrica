@@ -1863,7 +1863,7 @@ kind would make expressible today, and no run has emitted a test against any of
 them, so nothing here measures that such a test would score anything.
 
 The consequence is that the pipeline structurally cannot emit a test for
-non-tool agent behaviour, and the narrowed denominator now excludes that
+the behaviour of the third row, and the narrowed denominator now excludes that
 behaviour rather than reporting that it cannot reach it. What keeps the exclusion
 visible is entirely report-shaped — **no gate reports it on a correctly sealed
 run.** `gate-brief --gate 1` lists every excluded capability — unbound, or bound
@@ -1899,16 +1899,12 @@ denominator, the worklist and the matrix; a system binding never is, and
 own. "The drivable rule narrowed to tools listed in `services`" below has the
 rule and the consumers. What is still open:
 
-- **The emitter writes tool tests only.** `emit` refuses a run in which an
-  active scenario names an artifact-bound capability. It exits 2, with one line
-  on stderr that names `02-scenarios.json` and each such scenario ("emit does
-  not write artifact tests yet, and no re-dispatch fixes this"). It does so
-  right after it reads the world model and the scenario list, so it reads no
-  instance file and changes nothing in `06-suite/`. Exit 2 and not exit 1,
-  because exit 1 tells the orchestrator that one re-dispatch of a stage can
-  repair the run, and no stage can repair this. So an artifact run is scored
-  and gated, and ships no artifact test until the artifact emitter exists; it
-  is not built yet. A tool scenario's `expected.json` can still name a
+- **The emitter writes each kind in its own format, and no format carries
+  both.** `rubrica emit`, in its default `harbor` format, writes the tool
+  scenarios as Harbor packages in `06-suite/`, and `rubrica emit --format aeh`
+  writes the artifact scenarios as an agent-eval-harness dataset in
+  `06-dataset/`. "Each output format carries one binding kind" below says
+  what that leaves out. A tool scenario's `expected.json` can still name a
   capability bound to an artifact type or a system, in a `tool_called` or
   `tool_not_called` assertion or a trajectory operation. Each such entry is one
   finding on that file, which names the kind and says that emit drives only
@@ -1916,16 +1912,20 @@ rule and the consumers. What is still open:
 - **Two skills name the known refusals of exit 2, and a run halts on each.**
   `rb-emit` and `rb-orchestrate` say that exit 2 means a usage error, or a run
   directory or artifact that could not be read. Beside that, they name the
-  refusals of an artifact run that also exit 2, and call them known refusals,
-  not a misconfigured harness. `rb-emit` names one: `emit` refuses an artifact
-  run, as the entry above says. `rb-orchestrate` names that one and two more.
-  `reconcile-seal`, `propose-batches` and `score-seal` refuse a run whose
-  target pack is not usable ("The drivable rule narrowed to tools listed in
-  `services`" below), and `calibrate` refuses a pack that is not usable, a
-  pack whose code does not load, and a missing PyYAML. Each skill halts with no
-  repair spent, and each command's stderr line names the cause. What is left is
-  the halt itself: an artifact run that reaches `emit` stops there until the
-  artifact emitter exists, and no skill text changes that.
+  refusals that also exit 2, and call them known refusals, not a misconfigured
+  harness. `rb-emit` names emit's: with `--format aeh`, a target pack that is
+  not usable, whose code does not load or whose `render_input` returns the
+  wrong type, or that has no `render_input.py`; and in either format, a suite
+  template folder that lacks a file emit copies. `rb-orchestrate` names emit's
+  too, and those of other commands: `reconcile-seal`, `propose-batches` and
+  `score-seal` refuse a run whose target pack is not usable ("The drivable rule
+  narrowed to tools listed in `services`" below), and `calibrate` refuses a
+  pack that is not usable, a pack whose code does not load, and a missing
+  PyYAML. Each skill halts with no repair spent, and each command's stderr
+  line names the cause. What is left is the halt itself: no stage changes the
+  pack, installs a library or puts a suite template in place, so the run waits
+  for a person. `rubrica repack` is the one way to change a run's pack after
+  intake.
 - **A system binding is recorded, and nothing drives it.** It holds the name of
   an endpoint or a function, as the claims name it, and nothing else. Its cells
   are in no denominator and no worklist, `score-seal` gives each one an
@@ -3043,8 +3043,14 @@ Both halves were parked until `check-refs` could ground an artifact task. The
 checks belong there, not in `verify_artifacts.py`: the verifier sees only its
 three inputs and must never import rubrica, so it has no world model to ask
 what a type's fields are, and no declared list to tell a descriptive key from a
-misspelt one. `check-refs` now reads the run's pack and grounds every literal
-of an artifact task, but it checks no field name and no edge kind either. A
+misspelt one. The judge that the agent-eval-harness dataset ships,
+`rubrica_judge.py`, has no world model either: like the verifier, it imports
+only the standard library and never imports rubrica. It loads the verifier and
+the pack's `parse_output.py` from its own folder, and that parser may import
+more, so what the parser imports must be installed where the judge runs: in
+the harness's Python, and, for the replay of `rubrica smoke`, in the Python
+that runs rubrica. `check-refs` now reads the run's pack and grounds every
+literal of an artifact task, but it checks no field name and no edge kind either. A
 misspelt field is caught only by accident: a schema literal under it finds no
 values in the pack for that field, and that is a finding. A seed literal under
 it is not caught. Measured on the toy artifact run (`tests/toy_artifact.py`):
@@ -3197,6 +3203,32 @@ target-specific code in the scoring path, so a pack that cannot be trusted
 gives scores that cannot be trusted, with a sandbox or without one. A sandbox
 would also put a process boundary and a wire format in front of every render
 and every parse, and one gate run makes many of each. Reasoned, not measured.
+
+### Each output format carries one binding kind
+
+`rubrica emit` has two output formats, and each carries one kind of scenario.
+The default, `harbor`, writes the tool scenarios as Harbor packages in
+`06-suite/`. `--format aeh` writes the artifact scenarios as an
+agent-eval-harness dataset in `06-dataset/`. So tool tasks are not in the aeh
+dataset, and artifact tasks are not in Harbor. A run with both kinds is emitted
+once in each format, and its tests ship as two outputs for two platforms. A
+scenario that names an artifact-bound capability beside one of another kind is
+in neither, and `check-refs` reports it. Each emit names the scenarios it does
+not carry in a note on stderr, not a finding (`docs/reference/cli.md`, under
+`rubrica emit`).
+
+This matters because a team that runs its agent on one of the two platforms
+gets only the part of its tests that platform's format carries: the tool tests
+cannot run in agent-eval-harness, and the artifact tests cannot run in Harbor.
+
+Parked because each missing pair is work of its own. A tool task in the aeh
+format needs the agent's transcript, since that is what Rubrica's tool verifier
+scores, and the harness hands its judge the files the agent wrote and the
+case's annotations, not the transcript. Its tools would also have to be set up
+in the harness's workspace. An artifact task in Harbor needs a test script that
+runs the artifact verifier on the files the agent wrote, in a container that
+has the target and the libraries the pack's parser imports. Reasoned, not
+measured.
 
 ### The replay tests the shipped judge only on files Rubrica rendered
 
