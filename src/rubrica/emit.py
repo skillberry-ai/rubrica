@@ -39,7 +39,7 @@ from rubrica.refs import (
     MINIMUM_FOUND_FIELDS,
     binding_is_drivable,
     binding_kind,
-    decisive_without_args,
+    decisive_args_defects,
     judging_enabled,
     minimum_found_unit,
     service_tool_names,
@@ -675,18 +675,16 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
                     for i in marked
                 )
                 continue
-            empty = decisive_without_args(operations) if judged else []
-            if empty:
+            defects = decisive_args_defects(operations) if judged else []
+            if defects:
                 findings.extend(
                     Finding(
                         run.expected(sid),
                         "emit",
                         f"/trajectory/operations/{i}/args",
-                        "a decisive operation names no args, so it would match any call to "
-                        "its tool; emit ships no package until it names an arg that picks "
-                        "the record",
+                        f"{message}; emit ships no package until it does",
                     )
-                    for i in empty
+                    for i, message in defects
                 )
                 continue
         contract, problems = to_contract(world, scenario, expected)

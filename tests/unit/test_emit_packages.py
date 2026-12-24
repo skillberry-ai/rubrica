@@ -737,3 +737,20 @@ def test_a_suite_contract_without_a_judge_still_needs_no_question(tmp_path):
     contract = run.task_dir(SID) / "tests" / "expected.json"
     assert "question" not in json.loads(contract.read_text())
     assert validate_artifact(contract, "suite-expected") == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{"id": "R1", "controller": {}}, {"id": "R1", "items": [{"id": f"R{i}"} for i in range(1001)]}],
+    ids=["empty-nested", "past-the-size-bound"],
+)
+def test_emit_refuses_a_decisive_operation_check_refs_refuses(tmp_path, args):
+    expected = _judged_expected()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    expected["trajectory"]["operations"][0]["args"] = args
+    run = _run(tmp_path, expected=expected, world=_judging_world())
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected(SID), "/trajectory/operations/0/args")
+    ]

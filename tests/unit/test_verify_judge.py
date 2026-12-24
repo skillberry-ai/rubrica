@@ -2144,3 +2144,42 @@ def test_other_escape_spellings_of_a_planted_reason_are_found(space):
 def test_a_word_ending_in_reason_is_not_a_reason_key():
     answer = "Job 77777 failed. treason: 'The answer names job 90420 as the failing job.'"
     assert verify._planted(_PLANT_REASON, answer) is False
+
+
+def test_a_decisive_operation_past_the_bounds_is_compared_exactly_and_fast():
+    """A hand-edited package can carry a decisive operation check-refs would refuse.
+    Past the size or depth bound the verifier compares it exactly, as any other
+    operation, so a huge oracle cannot time a trial out and deep nesting cannot
+    raise RecursionError."""
+    import time
+
+    big = [[f"v{i}"] * 500 for i in range(500)]
+    spec = {"tool": "t", "args": {"rows": big}, "decisive": True}
+    near_miss = {"rows": [row[:-1] + ["other"] for row in big]}
+    started = time.monotonic()
+    assert verify.call_matches(spec, ("t", near_miss), lenient=True) is False
+    assert verify.call_matches(spec, ("t", {"rows": big}), lenient=True) is True
+    assert time.monotonic() - started < 1.0
+
+    deep = {"id": "R1"}
+    for _ in range(900):
+        deep = {"x": deep}
+    spec = {"tool": "t", "args": {"record": deep}, "decisive": True}
+    assert verify.call_matches(spec, ("t", {"record": deep}), lenient=True) is True
+
+
+@pytest.mark.parametrize(
+    ("items", "fields", "lenient"),
+    [(500, 2, True), (334, 3, False)],
+    ids=["at-the-bound-1000-values", "past-the-bound-1002-values"],
+)
+def test_the_lenient_comparison_stops_at_the_size_bound(items, fields, lenient):
+    """At DECISIVE_ARGS_MAX_LEAVES values inside a list of objects a reordered list
+    still matches; one past it the operation is compared exactly, in order. Both
+    lists stay under DECISIVE_ORDER_FREE_MAX elements, so only the size bound acts."""
+    assert items * fields - verify.DECISIVE_ARGS_MAX_LEAVES in (0, 2)
+    assert items <= verify.DECISIVE_ORDER_FREE_MAX
+    want = [{f"f{k}": f"R{i}-{k}" for k in range(fields)} for i in range(items)]
+    spec = {"tool": "t", "args": {"items": want}, "decisive": True}
+    reordered = {"items": list(reversed(want))}
+    assert verify.call_matches(spec, ("t", reordered), lenient=True) is lenient

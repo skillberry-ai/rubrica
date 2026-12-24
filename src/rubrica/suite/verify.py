@@ -241,6 +241,56 @@ def values_equal(want, got):
     return want == got
 
 
+# A decisive operation's args are meant to hold only what picks the record and the
+# values the question fixes (rb-instantiate step 5): an id or two, a handful of
+# items. Past these bounds the lenient comparison is not used and the operation is
+# compared exactly, as every other one is, because its cost grows with the square
+# of the size of its lists of objects or lists (a bipartite matching over their
+# elements; a list of plain scalars is compared by counting and costs nothing here)
+# and its recursion with their depth: 250,000 leaves took 243 s, past a verifier's 120 s budget, and
+# 900 levels raised RecursionError. check-refs and emit refuse an operation past
+# either bound, so only a hand-edited package reaches this fallback. Both bounds
+# sit far above the handful of values and the shallow nesting a decisive write is
+# meant to hold, and far below where the comparison's cost or recursion matters.
+DECISIVE_ARGS_MAX_LEAVES = 1000
+DECISIVE_ARGS_MAX_DEPTH = 32
+
+
+def decisive_args_shape(args):
+    """-> (leaves, depth, has_empty) of a decisive operation's args.
+
+    `leaves` counts the scalars whose comparison costs a matching: those inside
+    an object or list that is itself an element of a list. A list of plain
+    scalars is compared by counting, in linear time, so its elements are not
+    counted -- 3,000 reordered ids stay cheap. `depth` is the deepest nesting of
+    objects and lists (the args object itself is depth 1), and `has_empty` says
+    whether any object or list inside the args is empty, which the lenient
+    comparison would let any value match. Iterative, so a deeply nested
+    hand-edited arg cannot raise RecursionError here.
+    """
+    leaves, depth, has_empty = 0, 0, False
+    stack = [(args, 1, False)]
+    while stack:
+        value, level, in_list_of_containers = stack.pop()
+        if isinstance(value, (dict, list)):
+            depth = max(depth, level)
+            children = list(value.values()) if isinstance(value, dict) else value
+            if not children and level > 1:
+                has_empty = True
+            costly = in_list_of_containers or (
+                isinstance(value, list) and any(isinstance(c, (dict, list)) for c in children)
+            )
+            stack.extend((child, level + 1, costly) for child in children)
+        elif in_list_of_containers:
+            leaves += 1
+    return leaves, depth, has_empty
+
+
+def _lenient_applies(args):
+    leaves, depth, _ = decisive_args_shape(args)
+    return leaves <= DECISIVE_ARGS_MAX_LEAVES and depth <= DECISIVE_ARGS_MAX_DEPTH
+
+
 def call_matches(spec, call, lenient=False):
     """Subset match: tool names must be equal and every listed arg must agree.
 
@@ -258,7 +308,7 @@ def call_matches(spec, call, lenient=False):
     name, args = call
     if spec.get("tool", "") != name:
         return False
-    if lenient and spec.get("decisive") is True:
+    if lenient and spec.get("decisive") is True and _lenient_applies(spec.get("args") or {}):
         return _decisive_args_match(spec.get("args") or {}, args)
     for key, want in (spec.get("args") or {}).items():
         if key not in args or not values_equal(want, args[key]):

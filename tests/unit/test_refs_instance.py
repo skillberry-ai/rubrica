@@ -1177,3 +1177,73 @@ def test_a_judge_grounded_at_the_whole_seed_is_reported(tmp_path):
     """The empty pointer resolves to the seed itself, which grounds nothing."""
     findings = _judge_findings(tmp_path, "")
     assert findings and any("/assertions/0" in f.pointer for f in findings)
+
+
+def _nested(depth):
+    value = {"id": "R1"}
+    for _ in range(depth - 1):
+        value = {"x": value}
+    return value
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"action": "find_jobs", "controller": {}},
+        {"action": "find_jobs", "controller": [{}]},
+        {"action": "find_jobs", "ids": []},
+        {"action": "find_jobs", "x": {"y": [[]]}},
+    ],
+    ids=["empty-object", "list-of-empty-object", "empty-list", "deep-empty-list"],
+)
+def test_a_decisive_operation_with_an_empty_nested_arg_is_one_finding(tmp_path, args):
+    """An empty object or list inside a decisive operation's args is matched by
+    anything under the lenient comparison, so a write to another record would pass."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["args"] = args
+    run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/trajectory/operations/0/args")
+    ]
+    assert "empty" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    ("leaves", "reported"),
+    [(1, False), (1000, False), (1001, True)],
+    ids=["one", "at-the-bound", "past-the-bound"],
+)
+def test_a_decisive_operation_past_the_size_bound_is_one_finding(tmp_path, leaves, reported):
+    from rubrica.suite.verify import DECISIVE_ARGS_MAX_LEAVES
+
+    assert DECISIVE_ARGS_MAX_LEAVES == 1000
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["args"] = {"items": [{"id": f"R{i}"} for i in range(leaves)]}
+    run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
+    assert bool(findings) is reported
+    if reported:
+        assert "1000" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    ("depth", "reported"),
+    [(32, False), (33, True), (900, True)],
+    ids=["at-the-bound", "past-the-bound", "very-deep"],
+)
+def test_a_decisive_operation_past_the_depth_bound_is_one_finding(tmp_path, depth, reported):
+    from rubrica.suite.verify import DECISIVE_ARGS_MAX_DEPTH
+
+    assert DECISIVE_ARGS_MAX_DEPTH == 32
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["args"] = {"record": _nested(depth - 1)} if depth > 1 else {"id": "R1"}
+    run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
+    assert bool(findings) is reported

@@ -67,7 +67,14 @@ from rubrica.paths import (
 from rubrica.seal import _NESTED_READS as _SEAL_READS
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
 from rubrica.suite import verify_artifacts as va
-from rubrica.suite.verify import DATA_KINDS, JUDGE_KINDS, TRAJECTORY_KINDS
+from rubrica.suite.verify import (
+    DATA_KINDS,
+    DECISIVE_ARGS_MAX_DEPTH,
+    DECISIVE_ARGS_MAX_LEAVES,
+    JUDGE_KINDS,
+    TRAJECTORY_KINDS,
+    decisive_args_shape,
+)
 from rubrica.utilisation import claim_utilisation
 
 # validate.py's RFC 6901 pointer, so a finding's pointer is escaped the way
@@ -6815,13 +6822,8 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
                         "a mark caps only beside an llm_judge, so remove it",
                     )
             return
-        for i in decisive_without_args(operations):
-            report(
-                f"/trajectory/operations/{i}/args",
-                "a decisive operation names no args, so it matches any call to its tool and "
-                "a write to the wrong record passes; name at least one arg that picks the "
-                "record",
-            )
+        for i, message in decisive_args_defects(operations):
+            report(f"/trajectory/operations/{i}/args", message)
         return
     for i, assertion in enumerate(_as_list(expected.get("assertions"))):
         if isinstance(assertion, dict) and assertion.get("kind") in JUDGE_KINDS:
@@ -6843,20 +6845,55 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
             )
 
 
-def decisive_without_args(operations: object) -> list[int]:
-    """The indexes of the operations marked `decisive: true` whose args are missing or empty.
+def decisive_args_defects(operations: object) -> list[tuple[int, str]]:
+    """`(index, message)` for each operation marked `decisive: true` whose args it
+    can't compare safely. Shared with emit's backstop, so the two cannot disagree.
 
-    Such an operation matches any call to its tool (call_matches checks only
-    the args it lists), so a write to the wrong record would pass it and never
-    cap. Shared with emit's backstop, so the two cannot disagree on the rule.
+    - Missing or empty args match any call to the tool (call_matches checks only
+      the args an operation lists), so a write to the wrong record would pass.
+    - An empty object or list inside the args is matched by any value under the
+      lenient comparison (`{}` is a subset of every object), with the same result.
+    - Past DECISIVE_ARGS_MAX_LEAVES leaves or DECISIVE_ARGS_MAX_DEPTH levels, the
+      verifier falls back to the exact comparison: the operation is no longer
+      what the decisive rules say it is, and the args are not what picks a record.
     """
-    return [
-        i
-        for i, operation in enumerate(_as_list(operations))
-        if isinstance(operation, dict)
-        and operation.get("decisive") is True
-        and not (isinstance(operation.get("args"), dict) and operation["args"])
-    ]
+    defects = []
+    for i, operation in enumerate(_as_list(operations)):
+        if not (isinstance(operation, dict) and operation.get("decisive") is True):
+            continue
+        args = operation.get("args")
+        if not (isinstance(args, dict) and args):
+            defects.append(
+                (
+                    i,
+                    "a decisive operation names no args, so it matches any call to its tool "
+                    "and a write to the wrong record passes; name at least one arg that "
+                    "picks the record",
+                )
+            )
+            continue
+        leaves, depth, has_empty = decisive_args_shape(args)
+        if has_empty:
+            defects.append(
+                (
+                    i,
+                    "a decisive operation's args hold an empty object or list, which any "
+                    "value matches, so a write to the wrong record passes; name the values "
+                    "that pick the record, or drop the empty arg",
+                )
+            )
+        elif leaves > DECISIVE_ARGS_MAX_LEAVES or depth > DECISIVE_ARGS_MAX_DEPTH:
+            defects.append(
+                (
+                    i,
+                    f"a decisive operation's args exceed {DECISIVE_ARGS_MAX_LEAVES} values inside "
+                    "lists of objects or lists, or "
+                    f"{DECISIVE_ARGS_MAX_DEPTH} levels of nesting, past which the verifier "
+                    "compares them exactly; keep a decisive write to the args that pick "
+                    "its record",
+                )
+            )
+    return defects
 
 
 # The assertion kinds that can confirm an answer, not only fail it.
