@@ -2583,8 +2583,9 @@ def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
     `files` value that is not a sha256 is one problem at its own pointer, with
     the name escaped by RFC 6901. So is each name under context/ that
     pack.context_name_problem refuses: the schema's pattern for such a name
-    cannot refuse a `.`, `..` or `__pycache__` segment, so this is the check
-    that does. A name outside context/ that is no pack file is layer 1's
+    cannot refuse a `.`, `..` or `__pycache__` segment, or a reserved case
+    name as the first segment after context/, so this is the check that
+    does. A name outside context/ that is no pack file is layer 1's
     finding alone. Each is worded as malformed, never as absent:
     the field is there. A pack with a malformed record is a pack that is not
     usable, so no checker compares the run's artifacts with its types

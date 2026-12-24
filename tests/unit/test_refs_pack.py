@@ -453,6 +453,11 @@ def _set_digest(name, value):
             "/pack/files/context~1__pycache__~1a.pyc",
             "not a valid context file name",
         ),
+        (
+            _set_digest("context/Input.yaml", "0" * 64),
+            "/pack/files/context~1Input.yaml",
+            "'input.yaml'",
+        ),
     ],
     ids=[
         "pack-an-array",
@@ -469,6 +474,7 @@ def _set_digest(name, value):
         "digest-of-an-escaped-name",
         "context-name-leaves-the-folder",
         "context-name-in-a-cache",
+        "context-name-a-reserved-case-name",
     ],
 )
 def test_a_malformed_pack_field_is_one_finding_on_the_manifest(tmp_path, edit, pointer, words):

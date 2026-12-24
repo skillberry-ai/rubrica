@@ -415,8 +415,9 @@ field is a finding against the manifest, worded as malformed, and nothing in
 `files` that is absent (at `/pack`) or is not an object (at `/pack/files`), a
 `files` value that is not a sha256 (at `/pack/files/<name>`), and a name under
 `context/` that breaks the name rule (at `/pack/files/<name>`). The schema's
-pattern lets a `.`, `..` or `__pycache__` segment through, so that last check
-is the one that refuses it.
+pattern lets a `.`, `..` or `__pycache__` segment through, and a reserved case
+name as the first segment after `context/`, so that last check is the one
+that refuses them.
 
 A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
@@ -1794,7 +1795,11 @@ makes (`pack.target_problems`).
 `intake` copies every file under `context/`, at any depth, and records each one
 by its path in the pack, `context/<path>`. A name is `context/` and then one or
 more segments joined by `/`. A segment is made of ASCII letters, digits, `.`,
-`_` and `-`, and is not `.`, `..` or `__pycache__` (`pack.context_name_problem`).
+`_` and `-`, and is not `.`, `..` or `__pycache__`. Each case holds a context
+file at its name without `context/`, so the first segment after `context/` is
+not a name the harness reads in a case folder: `input.yaml`, `input.yml`,
+`input.json`, `answers.yaml` or `annotations.yaml`, with case ignored, so
+`context/Input.yaml` is refused too (`pack.context_name_problem`).
 `intake` skips each `__pycache__` under `context/`, as it does at the top of the
 pack, and each `.DS_Store`, which macOS Finder writes into a folder it shows
 (`pack.CONTEXT_SKIPPED`): it neither copies nor records them, and `check-refs`

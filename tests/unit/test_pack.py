@@ -700,6 +700,10 @@ def test_load_pack_records_the_sha256_of_each_file_it_read(tmp_path):
         "context/notes/area-guide.txt",
         "context/.context/architecture/rhoai-3.0/A_Z-09.md",
         "context/..a/a..",
+        # A reserved case name is refused only as the first segment after context/.
+        "context/notes/input.yaml",
+        "context/input.yaml.md",
+        "context/.context/x.md",
     ],
 )
 def test_context_name_problem_takes_a_valid_name(name):
@@ -724,12 +728,27 @@ def test_context_name_problem_takes_a_valid_name(name):
         ("context/../target.json", "'..'"),
         ("context/a/../../b", "'..'"),
         ("context/__pycache__/a.pyc", "'__pycache__'"),
+        # Each case holds a context file at its name without context/, so the
+        # first segment after it may not be a name the harness reads there.
+        ("context/annotations.yaml", "'annotations.yaml'"),
+        ("context/Input.yaml", "'input.yaml'"),
+        ("context/input.yaml/x", "'input.yaml'"),
+        ("context/ANSWERS.YAML", "'answers.yaml'"),
     ],
 )
 def test_context_name_problem_refuses_a_name_outside_the_rule(name, words):
     problem = context_name_problem(name)
     assert isinstance(problem, str)
     assert words in problem
+
+
+@pytest.mark.parametrize("name", RESERVED_CASE_NAMES)
+def test_context_name_problem_refuses_each_reserved_case_name_first(name):
+    for first in (name, name.upper()):
+        problem = context_name_problem(f"{CONTEXT_DIR}/{first}")
+        assert isinstance(problem, str)
+        assert repr(name) in problem, problem
+    assert context_name_problem(f"{CONTEXT_DIR}/notes/{name}") is None
 
 
 def test_the_reserved_case_names_are_the_files_the_harness_reads_in_a_case():

@@ -83,7 +83,8 @@ _CONTEXT_RESERVED = (".", "..", "__pycache__")
 # relative to the agent's workspace root (input_problems gives the rules).
 _INPUT_PARTS = ("fields", "files")
 # The names the harness reads in a case folder, so no render_input file may
-# have one as its first segment.
+# have one as its first segment, and no context file as its first segment after
+# context/ (context_name_problem).
 RESERVED_CASE_NAMES = (
     "input.yaml",
     "input.yml",
@@ -300,13 +301,17 @@ def context_name_problem(name: str) -> str | None:
     A valid name is `context/` and then one or more segments joined by `/`. A
     segment is made of ASCII letters, digits, `.`, `_` and `-`, and is not `.`,
     `..` or `__pycache__`. So the name is a relative POSIX path that stays
-    inside context/, and any system can write it. intake refuses a context file
-    whose name breaks the rule, and check-refs a manifest that records one.
+    inside context/, and any system can write it. The first segment after
+    context/ is not one of RESERVED_CASE_NAMES, compared with
+    paths.segment_key, since each case holds a context file at its name
+    without context/. intake refuses a context file whose name breaks the
+    rule, and check-refs a manifest that records one.
     """
     prefix = f"{CONTEXT_DIR}/"
     if not name.startswith(prefix):
         return f"it does not start with {prefix}"
-    for segment in name[len(prefix) :].split("/"):
+    segments = name[len(prefix) :].split("/")
+    for segment in segments:
         if not segment:
             return "it has an empty segment"
         if segment in _CONTEXT_RESERVED:
@@ -319,7 +324,8 @@ def context_name_problem(name: str) -> str | None:
                 f"its segment {segment!r} holds a character that is not an ASCII letter, "
                 "a digit, '.', '_' or '-'"
             )
-    return None
+    reserved = _reserved_name(segments[0])
+    return None if reserved is None else f"its segment {segments[0]!r} after {prefix} {reserved}"
 
 
 def input_type_problem(result: object) -> str | None:
@@ -414,16 +420,23 @@ def _file_path_problem(path: str) -> str | None:
             return "it has an empty segment"
         if segment in (".", ".."):
             return f"it has the segment {segment!r}"
-    first = segments[0]
+    reserved = _reserved_name(segments[0])
+    return None if reserved is None else f"its first segment {segments[0]!r} {reserved}"
+
+
+def _reserved_name(first: str) -> str | None:
+    """-> why `first`, the first segment of a path in a case, is reserved, or None when it is not.
+
+    The reason names the reserved name, and it is worded to follow the
+    segment. The names are compared with paths.segment_key, so `Input.yaml`
+    is input.yaml.
+    """
     reserved = _RESERVED_KEYS.get(segment_key(first))
     if reserved is None:
         return None
     if first == reserved:
-        return f"its first segment {first!r} is a name the harness reads in each case folder"
-    return (
-        f"its first segment {first!r} is {reserved!r} {_CASE_IGNORED}, "
-        "and the harness reads that name in each case folder"
-    )
+        return "is a name the harness reads in each case folder"
+    return f"is {reserved!r} {_CASE_IGNORED}, and the harness reads that name in each case folder"
 
 
 def _collisions(paths: list[str], context_paths: frozenset[str]) -> list[str]:

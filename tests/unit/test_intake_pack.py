@@ -172,6 +172,8 @@ def _context_a_file(pack):
         _context_named("bad name.txt"),
         _context_named("bad:name.txt"),
         _context_folder_named("bad notes"),
+        # Each case would hold it at annotations.yaml, a name the harness reads.
+        _context_named("annotations.yaml"),
         _context_a_file,
     ],
     ids=[
@@ -181,6 +183,7 @@ def _context_a_file(pack):
         "bad name.txt",
         "bad:name.txt",
         "a bad folder name",
+        "a reserved case name",
         "context a file",
     ],
 )
@@ -627,6 +630,8 @@ def test_manifest_pack_file_names_match_the_pack_module():
         (TOY_CONTEXT, True),
         ("context/a", True),
         ("context/.context/A-Z_0.9.md", True),
+        # The rule refuses it (pack.context_name_problem), and the pattern cannot.
+        ("context/annotations.yaml", True),
         ("notes.txt", False),
         ("context", False),
         ("context/", False),
@@ -643,8 +648,9 @@ def test_manifest_pack_file_names_match_the_pack_module():
 def test_manifest_schema_accepts_context_names(name, accepted):
     """The enum of PACK_FILES and OPTIONAL_FILES still holds, and a context name passes too.
 
-    The pattern cannot refuse a '.', '..' or '__pycache__' segment. check-refs
-    does (tests/unit/test_refs_pack.py).
+    The pattern cannot refuse a '.', '..' or '__pycache__' segment, or a first
+    segment after context/ that is a reserved case name. check-refs does
+    (tests/unit/test_refs_pack.py).
     """
     schema = read_json(schema_dir() / "manifest-0.1.json")
     names = schema["properties"]["pack"]["properties"]["files"]["propertyNames"]
