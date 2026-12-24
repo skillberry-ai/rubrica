@@ -799,8 +799,8 @@ are on the oracle, not the seed, and none named a change to the seed.
 
 ## Run record: round 6 of the live exercise, 2026-12-20
 
-Re-recorded against the skill as shipped after a review of the change: with judging off,
-row 8's unchecked-fact re-seed and the per-fact checks no longer apply; the reviewer judges
+Re-recorded against the skill as shipped after the change: with judging off,
+row 8's unchecked-fact re-seed and the per-fact checks no longer apply; `rb-challenge` judges
 whether a judge's `seed_pointer` supports its criterion, and never asks to move an
 `answer_excludes` pointer onto a real record. Skill digest
 `62051c1bca9f48b3ca734e0cecba31f2c50d549f866b6570bdd25a19debb4803` (sha256 of `SKILL.md`,
@@ -817,7 +817,7 @@ members in sequence within a run:
 - *off, fixture*: `build_toy_run(runs_dir, upto="instantiate")` -- the golden toy's
   hand-authored instances, judging off, as `main`'s exercise measures;
 - *off, live* and *on, live*: the instances `rb-instantiate` wrote in its round 7.
-Run dirs: `experiments/pr90-exercises/runs/`.
+The run directories were kept outside the repository.
 
 | scenario | off fixture | off live | on live |
 |---|---|---|---|

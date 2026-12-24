@@ -1479,14 +1479,22 @@ and said the right thing cannot outscore a correct one the judge misread; a look
 never decisive, since a correct answer may skip one. A decisive operation's args are
 compared for what they mean: nested objects as a subset, numeric strings as numbers
 at every depth, lists order-free except a list inside a list, which is compared in
-order as a tuple, and equal-length lists of one object together as pairs, at every
-depth, so a correct exchange listed in another order matches and one with its pairs
-swapped does not. Two unrelated lists of one length are paired too (see
+order as a tuple, and equal-length lists of one object together as pairs, in any
+object at any depth, so a correct exchange listed in another order matches and one
+with its pairs swapped does not. Lists are paired only within one object: an exchange
+whose old items sit at the top and whose new items sit inside a nested object is not
+paired, so swapping its pairs is not caught. A list of more than 500 objects or lists
+(`DECISIVE_ORDER_FREE_MAX`) is compared in order, since its order-free comparison
+costs the square of its length. Two unrelated lists of one length are paired too (see
 [`limitations.md`](../design/limitations.md#a-decisive-writes-list-arguments-are-paired-by-length-not-by-a-declared-relation)).
 Every other operation keeps the exact comparison. A decisive operation names at
 least one arg that picks its record: one with no args would match any call to its
-tool, so `check-refs` and `emit` refuse it, and a mark in an instance with no
-`llm_judge` too, since there it acts on nothing. Decisive operations are
+tool, so `check-refs` and `emit` refuse it, and one whose args hold an empty object
+or list at any depth (any value matches it), one past 1,000 values inside lists of
+objects or lists (`DECISIVE_ARGS_MAX_LEAVES`) or 32 levels of nesting
+(`DECISIVE_ARGS_MAX_DEPTH`), and a mark in an instance with no `llm_judge`, since
+there it acts on nothing. The verifier compares an operation past either bound
+exactly, so a hand-edited package can neither time out nor raise. Decisive operations are
 matched first, so the order the operations are listed in never decides which one
 goes unmatched. A failed text check
 (`answer_contains`, `answer_excludes`, `value_equals`) or `tool_called` never caps, and a package without a judge is never

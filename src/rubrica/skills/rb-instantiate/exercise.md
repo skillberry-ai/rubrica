@@ -763,8 +763,8 @@ instantiate <run> <scenario_id>`, one after another, in the foreground, in the o
 judging off and `build_toy_run(runs_dir, upto="score-seal", llm_judge=True)` for judging
 on; the on run's `01-world-model.json` carries `"judging": {"llm_judge": true}` (checked
 before dispatch), the off run's carries none. `04-instances/` was absent in both before
-dispatch; `scn-open-dup` was not dispatched. Run dirs are under
-`experiments/exercise-round6/runs/{off,on}`.
+dispatch; `scn-open-dup` was not dispatched. The run directories were kept outside
+the repository.
 
 | scenario | off cost (USD) | off turns | on cost (USD) | on turns |
 |---|---|---|---|---|
@@ -889,7 +889,7 @@ dispatch). `04-instances/` absent in both before dispatch. Four dispatches per r
 `./scripts/dispatch-stage.sh instantiate <run> <scenario_id>`, model sonnet, effort medium;
 the two fan-outs ran at the same time, each member in sequence within its run. Then
 `rb-challenge` judged every instance (its own round 6), and one re-seed per mode was
-dispatched with `RUBRICA_RESEED=1`. Run dirs: `experiments/pr90-exercises/runs/`.
+dispatched with `RUBRICA_RESEED=1`. The run directories were kept outside the repository.
 
 | scenario | off cost (USD) | on cost (USD) |
 |---|---|---|

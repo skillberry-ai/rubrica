@@ -19,7 +19,8 @@ packages only: an llm_judge assertion is graded by a model call (run_judges),
 because some correct answers have no string to match. The package stays a pure
 function of emit's inputs; only the verdict varies. It fails closed -- every way
 a judge call can fail to produce a verdict is a refusal with no reward.txt, never
-a 0 -- and the judge never overrules a deterministic assertion. What remains is in
+a 0. A failed judge removes the assertions part of the reward, as a forbidden call
+and a missed decisive write do (compute_reward's cap). What remains is in
 docs/design/limitations.md, "An llm_judge verdict is not reproducible".
 
 emit copies this file verbatim into every package. The tracked original at

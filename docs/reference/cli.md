@@ -1792,8 +1792,10 @@ run whose world model has judging off is one finding per judge against that
 `expected.json`, and the package is not written, since a hand edit at gate 3 comes
 after `check-refs`. **Packages with an `llm_judge` assertion** also get a `[verifier]` table in
 `task.toml`; a package without one has the same `task.toml` as before, and its
-verifier gives the same output and makes no network call: a `decisive` mark in its
-`expected.json`, which `rb-instantiate` writes only beside a judge, is ignored. (Its
+verifier gives the same output and makes no network call. A `decisive` mark in the
+`expected.json` of an instance with no judge, which `rb-instantiate` never writes, is
+refused by `check-refs` and `emit`, so such a package is not written; only the verifier,
+for a hand-edited package, ignores it. (Its
 `tests/verify.py` and `tests/test.sh` are the new ones every package ships.) The
 verifier calls an LLM once per judge assertion, so the table carries what that call
 needs:
@@ -1826,7 +1828,8 @@ matched as given and stripped, JSON-escaped (with `/` written as itself, `\/`,
 percent-encoded (upper- or lower-case hex, with or without `/` and `+` kept), and
 also where it appears as a field name or an object-valued tool name in the agent's
 tool calls, two such names keeping both values (`<redacted>`, `<redacted-2>`). A key
-echoed base64-encoded, split by a line break, or in another letter case is not
+echoed base64-encoded, split by a line break, in another letter case, or encoded twice
+over (JSON-escaped twice, percent-encoded twice, or `\/` then percent-encoded) is not
 matched. That
 redaction comes before any text is cut for display, so a key echoed across a cut
 leaves nothing behind; it rewrites string values, never the JSON's own syntax, so the
@@ -1836,8 +1839,8 @@ judge it does not touch a scored run's detail, so that detail is the same with o
 without a key set. A refusal message and a crash traceback are redacted in every
 package, judge-free ones included, since the key is in every verifier's environment:
 with a key that happens to equal a word of such a message, that word reads
-`<redacted>`. A `decisive` mark in a judge-free contract is ignored whatever its
-value, so such a contract is accepted and scored as it was before the mark existed. No judge call is made when the completion gate is already 0 (an errored run
+`<redacted>`. The verifier ignores a `decisive` mark in a judge-free contract whatever
+its value, so such a contract is accepted and scored as it was before the mark existed. No judge call is made when the completion gate is already 0 (an errored run
 under `status: ok`, or an empty answer), since the reward is 0 whatever the verdict.
 
 The suite's `tests/expected.json` also gains a top-level `question`, copied from

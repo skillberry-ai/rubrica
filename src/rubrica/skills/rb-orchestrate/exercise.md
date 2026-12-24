@@ -353,8 +353,9 @@ not fed to an orchestrator.
 
 The same re-seed list changed twice more after this note, again with no orchestrator
 dispatch made: it gained row 8's causes (a fragile fact held by a text check, an asked
-fact no assertion checks, a judge holding two asked facts), and then a wrong `decisive`
-mark.
+fact no assertion checks, a judge holding two asked facts, a check on an id the user
+supplied), then a wrong `decisive` mark, and then, with judging off, any `llm_judge` or
+`decisive` mark.
 
 ## Run record: the epic-creator artifact run
 
