@@ -123,7 +123,7 @@ are probing behaviour:
 |---|---|---|
 | `RUBRICA_SCHEMA_DIR` | `validate.py` | the directory layer 1 loads its schemas from |
 | `RUBRICA_SKILLS_DIR` | `skills.py` | the directory every skill is read from: `discover()` and `check-skills`, and also `dispatch-stage.sh`, which asks `skills_dir()` once and uses that one path for the prompt, the sibling deny list, `--add-dir` and the write scope, then prints the path and its sha256 in its closing summary (the console passes that path to `record-stage --skill`) |
-| `RUBRICA_SUITE_DIR` | `emit_harbor.py` | the suite template (`verify.py`, `test.sh`) `emit` compiles from |
+| `RUBRICA_SUITE_DIR` | `emit_harbor.py` | the suite template folder `emit` copies from, in both formats: `verify.py` and `test.sh` into each Harbor package's `tests/`, and, with `--format aeh`, `rubrica_judge.py` and `verify_artifacts.py` into `06-dataset/judge/` (`emit_aeh.py` finds the folder through `emit_harbor.suite_template_dir`) |
 | `RUBRICA_LIVE` | `tests/conftest.py` | whether the `live`-marked tests run (§8) |
 
 Every other `RUBRICA_*` variable in this document belongs to
