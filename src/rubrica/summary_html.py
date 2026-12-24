@@ -1188,6 +1188,11 @@ def _scenarios(run: RunPaths):
     )
 
 
+def _neither(ch: summary.Challenge) -> str:
+    """The end of an emit count line: how many active scenarios neither output holds."""
+    return f", {len(ch.not_carried)} active scenario(s) in neither" if ch.not_carried else ""
+
+
 def _challenge(run: RunPaths):
     got = summary.challenge(run)
     if isinstance(got, Marker):
@@ -1198,12 +1203,19 @@ def _challenge(run: RunPaths):
     )
     parts = [
         f"<p>{esc(got.judged)} scenario(s) judged, {esc(got.packages)} package(s) "
-        "in 06-suite/.</p>",
+        f"in 06-suite/, {esc(got.cases)} case(s) in 06-dataset/.</p>",
         f"<table><tbody>{tallies}</tbody></table>",
         '<p class="note">Judged and emitted can differ: a re-seeded or rejected '
-        "scenario is judged but not emitted. The two counts are read from "
-        "05-verdicts/ and 06-suite/ separately, so a difference shows.</p>",
+        "scenario is judged but not emitted. The counts are read from "
+        "05-verdicts/, 06-suite/ and 06-dataset/ separately, so a difference shows.</p>",
     ]
+    if got.not_carried:
+        parts.append(
+            f"<p>{esc(len(got.not_carried))} active scenario(s) in neither: "
+            f'<span class="mono">{esc(", ".join(got.not_carried))}</span>. Each output '
+            "carries one binding kind, so a run with both kinds is emitted once in each "
+            "format; emit's findings and notes say why any other scenario is left out.</p>"
+        )
     if got.incomplete_packages:
         parts.append(
             f"<p><b>{esc(len(got.incomplete_packages))} package(s) missing a file:</b> "
@@ -1414,7 +1426,8 @@ def _glance(run: RunPaths) -> str:
             (
                 "Suite",
                 f"{esc(ch.judged)} scenario(s) judged ({tally}); "
-                f"{esc(ch.packages)} task package(s) emitted",
+                f"{esc(ch.packages)} task package(s) and {esc(ch.cases)} dataset case(s) "
+                f"emitted{_neither(ch)}",
             )
         )
     else:
@@ -1623,7 +1636,11 @@ def _section_lines(run: RunPaths) -> dict[str, str]:
             lambda sm: f"verdict {sm.verdict or 'not recorded'}, {len(sm.tasks)} task(s)",
         ),
         "Challenge and emitted suite": _line(
-            summary.challenge(run), lambda ch: f"{ch.judged} judged, {ch.packages} emitted"
+            summary.challenge(run),
+            lambda ch: (
+                f"{ch.judged} judged, {ch.packages} package(s) and {ch.cases} case(s) "
+                f"emitted{_neither(ch)}"
+            ),
         ),
         "Scenarios": _line(scn, lambda rows: f"{len(rows)} proposed"),
         "Coverage": _line(summary.coverage(run), coverage),

@@ -3436,6 +3436,65 @@ def test_challenge_before_the_stage_is_absent(tmp_path):
     assert got.what == "05-verdicts/"
 
 
+def test_challenge_counts_the_dataset_cases_apart_from_the_packages(tmp_path):
+    """`cases` counts 06-dataset/cases/, which `emit --format aeh` writes, and
+    `not_carried` names each active scenario with an instance that neither output
+    holds. One case is removed so the three counts differ."""
+    import shutil
+
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    plan, quiet = ARTIFACT_SIDS
+    run = build_toy_artifact_run(tmp_path / "runs")
+    before = summary.challenge(run)
+    assert (before.packages, before.cases, before.not_carried) == (0, 0, [plan, quiet])
+    assert emit_dataset(run) == ([plan, quiet], [])
+    shutil.rmtree(run.dataset_case(quiet))
+    got = summary.challenge(run)
+    assert (got.judged, got.packages, got.cases) == (2, 0, 1)
+    assert got.not_carried == [quiet]
+
+
+def test_challenge_on_a_tool_run_after_emit_carries_every_scenario(tmp_path):
+    from rubrica.emit_harbor import emit_run
+    from tests.toy import SIDS
+
+    run = build_toy_run(tmp_path / "runs")
+    assert summary.challenge(run).not_carried == list(SIDS)
+    emitted, _ = emit_run(run)
+    got = summary.challenge(run)
+    assert (got.packages, got.cases, got.not_carried) == (len(emitted), 0, [])
+
+
+def test_stage_spine_marks_emit_produced_on_a_dataset_only_run(tmp_path):
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs")
+    assert "emit" not in _produced(run)
+    emit_dataset(run)
+    assert not run.suite_dir.exists()
+    assert "emit" in _produced(run)
+
+
+def test_render_counts_the_cases_and_names_what_no_output_carries(tmp_path):
+    import shutil
+
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs")
+    emit_dataset(run)
+    shutil.rmtree(run.dataset_case(ARTIFACT_SIDS[1]))
+    html = summary.run_summary(run)
+    assert "2 scenario(s) judged, 0 package(s) in 06-suite/, 1 case(s) in 06-dataset/." in html
+    assert (
+        f'1 active scenario(s) in neither: <span class="mono">{ARTIFACT_SIDS[1]}</span>'
+    ) in html
+    assert "2 judged, 0 package(s) and 1 case(s) emitted, 1 active scenario(s) in neither" in html
+
+
 def _smoke_report(**over) -> dict:
     """A report-0.1.json-shaped smoke report over two of the toy's scenarios.
 

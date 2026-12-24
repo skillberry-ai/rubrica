@@ -282,11 +282,20 @@ def _instance_ids(run: RunPaths) -> list[str]:
         return []
 
 
-def _suite_built(run: RunPaths) -> bool:
-    try:
-        return bool(run.scenario_ids_with_tasks())
-    except Exception:
-        return False
+def _emitted(run: RunPaths) -> bool:
+    """True when emit has written either of its outputs: a Harbor package or a dataset case.
+
+    Each format carries one binding kind, so a run with only artifact scenarios
+    has a dataset and no 06-suite/. Each folder is read on its own, so one that
+    cannot be listed does not hide the other.
+    """
+    for listing in (run.scenario_ids_with_tasks, run.scenario_ids_with_cases):
+        try:
+            if listing():
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _scenarios_by_status(run: RunPaths) -> dict[str, str]:
@@ -803,11 +812,11 @@ def _loop_steps(run: RunPaths, manifest) -> tuple[list[Step], bool]:
         if verdict != "continue" or r >= k:
             ended = True
             break
-        if r + 1 not in on_disk and (_instance_ids(run) or _suite_built(run)):
+        if r + 1 not in on_disk and (_instance_ids(run) or _emitted(run)):
             ended = True
             break
         r += 1
-    if not ended and (_instance_ids(run) or _suite_built(run)):
+    if not ended and (_instance_ids(run) or _emitted(run)):
         ended = True
     return steps, ended
 
@@ -908,7 +917,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             PROMPT,
             "emit",
             phase=phase,
-            done_on_disk=_suite_built(run),
+            done_on_disk=_emitted(run),
             recipe=_single("emit"),
         ),
         Step(
@@ -1030,8 +1039,8 @@ def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:
     spine = {row.name: row.produced for row in summary.stage_spine(run)}
     inferred = {
         1: any(spine.get(s) for s in ("propose-batches", "propose", "propose-seal")),
-        2: bool(_instance_ids(run)) or _suite_built(run),
-        3: _suite_built(run),
+        2: bool(_instance_ids(run)) or _emitted(run),
+        3: _emitted(run),
     }
     for step in out:
         if step.kind == GATE and step.gate in (1, 2, 3):

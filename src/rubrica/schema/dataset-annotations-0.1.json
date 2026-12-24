@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dataset-annotations-0.1.json",
+  "title": "The annotations of one agent-eval-harness case",
+  "description": "06-dataset/cases/<scenario_id>/annotations.yaml, which emit --format aeh writes as JSON text, so it is read as JSON. The case's contract is under the one key `rubrica`, a nested value the harness never reads as a file name. The task and the seed are the instance's files as they were, so they are held to their own schemas. check-refs compares them with the instance as it is now.",
+  "type": "object",
+  "required": ["rubrica"],
+  "additionalProperties": false,
+  "properties": {
+    "rubrica": {
+      "type": "object",
+      "required": [
+        "contract",
+        "run_id",
+        "scenario_id",
+        "capability_refs",
+        "task",
+        "seed",
+        "calibration"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "contract": { "const": "rubrica-aeh/v1" },
+        "run_id": { "$ref": "manifest-0.1.json#/properties/run_id" },
+        "scenario_id": { "$ref": "scenarios-0.1.json#/$defs/id" },
+        "capability_refs": {
+          "$ref": "scenarios-0.1.json#/$defs/scenario/properties/capability_refs"
+        },
+        "task": { "$ref": "artifact-task-0.1.json" },
+        "seed": { "$ref": "seed-0.1.json" },
+        "calibration": {
+          "type": "object",
+          "required": ["scores"],
+          "additionalProperties": false,
+          "properties": {
+            "scores": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "calibration-0.1.json#/$defs/probe/properties/name"
+              },
+              "additionalProperties": {
+                "$ref": "calibration-0.1.json#/$defs/fraction_or_null"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

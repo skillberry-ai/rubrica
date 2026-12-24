@@ -26,6 +26,7 @@ from tests.builders import (
     minimal_claims,
     minimal_contradictions_part,
     minimal_coverage,
+    minimal_dataset_annotations,
     minimal_dispositions_part,
     minimal_entities_part,
     minimal_expected,
@@ -133,6 +134,7 @@ MINIMAL_BUILDERS = {
     "calibration": minimal_calibration,
     "artifact-task": minimal_artifact_task,
     "reference": minimal_record_graph,
+    "dataset-annotations": minimal_dataset_annotations,
 }
 
 
@@ -629,15 +631,20 @@ def test_validate_stage_does_not_raise_on_an_unsafe_instance_directory(tmp_path)
 
 
 def test_the_emit_stage_reports_a_run_that_produced_no_package(tmp_path):
-    """Exit 0 here would tell the orchestrator an empty suite was a success."""
+    """Exit 0 here would tell the orchestrator an empty suite was a success.
+
+    emit has two outputs, and a run with neither owes both: one finding for each,
+    on the run folder.
+    """
     from rubrica.paths import RunPaths
     from rubrica.validate import validate_stage
 
     run = RunPaths(tmp_path)
     run.root.mkdir(parents=True, exist_ok=True)
-    findings = validate_stage(run, "emit")
-    assert len(findings) == 1
-    assert "produced no suite-expected artifact" in findings[0].message
+    assert [(f.artifact, f.message) for f in validate_stage(run, "emit")] == [
+        (run.root, "stage 'emit' produced no suite-expected artifact"),
+        (run.root, "stage 'emit' produced no dataset-annotations artifact"),
+    ]
 
 
 def test_the_smoke_stage_reports_a_run_with_no_report(tmp_path):
@@ -1702,3 +1709,86 @@ def test_validate_instantiate_on_an_unreadable_input_is_2(tmp_path, capsys, whic
     assert code == 2, captured.out
     assert captured.out == ""
     assert str(path) in captured.err
+
+
+# -- emit's two outputs: Harbor packages and the aeh dataset ------------------
+
+
+def _emitted_artifact_run(tmp_path) -> RunPaths:
+    """The toy artifact run through calibrate, then `emit --format aeh`: two cases."""
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+    assert emit_dataset(run) == (list(ARTIFACT_SIDS), [])
+    return run
+
+
+def test_the_emit_stage_gates_both_of_its_outputs():
+    assert STAGE_ARTIFACTS["emit"] == ("suite-expected", "dataset-annotations")
+
+
+def test_validate_emit_is_clean_on_an_artifact_run_after_emit_aeh(tmp_path, capsys):
+    """A run whose only output is 06-dataset/ owes no Harbor package. Measured
+    before: exit 1, with "stage 'emit' produced no suite-expected artifact"."""
+    from rubrica.cli import main
+
+    run = _emitted_artifact_run(tmp_path)
+    assert not run.suite_dir.exists()
+    assert validate_stage(run, "emit") == []
+    assert main(["validate", "--run", str(run.root), "--stage", "emit"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_validate_emit_is_clean_on_a_tool_run_after_emit(tmp_path):
+    """The other half: a run whose only output is 06-suite/ owes no dataset case."""
+    from rubrica.emit_harbor import emit_run
+    from tests.toy import build_toy_run
+
+    run = build_toy_run(tmp_path / "runs")
+    emitted, findings = emit_run(run)
+    assert emitted and findings == []
+    assert not run.dataset_dir.exists()
+    assert validate_stage(run, "emit") == []
+
+
+def test_validate_emit_holds_each_case_annotations_to_its_schema(tmp_path):
+    """annotations.yaml is YAML written as JSON text, so it is read as JSON."""
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _emitted_artifact_run(tmp_path)
+    path = run.dataset_case(ARTIFACT_SIDS[0]) / "annotations.yaml"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["rubrica"]["contract"] = "rubrica-aeh/v2"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    findings = validate_stage(run, "emit")
+    assert [(f.artifact, f.pointer) for f in findings] == [(path, "/rubrica/contract")]
+
+
+def test_validate_emit_names_a_case_with_no_annotations(tmp_path):
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _emitted_artifact_run(tmp_path)
+    path = run.dataset_case(ARTIFACT_SIDS[1]) / "annotations.yaml"
+    path.unlink()
+    findings = validate_stage(run, "emit")
+    assert [f.artifact for f in findings] == [path]
+    assert "missing artifact" in findings[0].message
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_validate_emit_on_an_unreadable_dataset_is_2(tmp_path, capsys):
+    """A 06-dataset/cases/ that cannot be listed is unreadable input, exit 2, as
+    an unreadable 06-suite/ is (test_cli's unreadable-listing table)."""
+    from rubrica.cli import main
+
+    run = _emitted_artifact_run(tmp_path)
+    run.dataset_cases_dir.chmod(0)
+    try:
+        code = main(["validate", "--run", str(run.root), "--stage", "emit"])
+    finally:
+        run.dataset_cases_dir.chmod(0o755)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert str(run.dataset_cases_dir) in captured.err

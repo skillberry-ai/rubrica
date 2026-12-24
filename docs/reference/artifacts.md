@@ -25,7 +25,9 @@ Two entries follow theirs. The target pack is the code that writes and reads
 those documents for one target. No stage writes it, though `intake` copies a
 pack into a run. `calibration` is the verdict `rubrica calibrate` writes for
 one artifact task. In a run, `rubrica calibrate --run` writes one per artifact
-instance, under `05-calibration/`.
+instance, under `05-calibration/`. After it come the agent-eval-harness
+dataset that `emit --format aeh` writes, and `dataset-annotations`, the one
+file of each case that a schema checks.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -2023,7 +2025,8 @@ blames `task.json`.
 
 - **Written by:** `emit --format aeh`, run as `rb-emit` (the code is in
   `emit_aeh.py`)
-- **Read by:** agent-eval-harness
+- **Read by:** agent-eval-harness; `check-refs`, which holds the dataset to its
+  `index.json` and to the run it was emitted from
 - **Path:** `06-dataset/`
 
 The artifact scenarios' tests, as one agent-eval-harness dataset. It holds a
@@ -2068,7 +2071,34 @@ task's required assertions, so a probe name too long for a key is a finding on
 `task.json` at that assertion's id. Any other probe name comes from the
 calibration verdict.
 
-`annotations.yaml` holds one key, `rubrica`, with these keys:
+`annotations.yaml` holds one key, `rubrica`. Its keys, and the schema that
+checks them, are under [`dataset-annotations`](#dataset-annotations).
+
+`groups.json` is `{"schema_version": "0.1", "cases": {scenario_id:
+{"capability_refs": [...]}}}`, so the harness can group its results by
+capability. `index.json` is `{"schema_version": "0.1", "files": {path:
+sha256}}`: the sha256 of each file emit wrote, by its path under
+`06-dataset/`. It lists every file but itself, and no other. A `__pycache__`
+folder and a `.DS_Store` file are not files of the dataset: the harness writes
+`judge/__pycache__/` when it imports the judge, so `check-refs` skips both at
+any depth.
+
+## `dataset-annotations`
+
+- **Schema:** `src/rubrica/schema/dataset-annotations-0.1.json`
+- **Written by:** `emit --format aeh`, run as `rb-emit` (the code is in
+  `emit_aeh.py`)
+- **Read by:** the shipped judge, `judge/rubrica_judge.py`, which the harness
+  hands each case's annotations; `check-refs`, which compares the task and the
+  seed with the instance's files
+- **Path:** `06-dataset/cases/<scenario_id>/annotations.yaml`
+
+The contract of one case of [the agent-eval-harness
+dataset](#the-agent-eval-harness-dataset). emit writes it as JSON text, which
+YAML reads too, so `validate --stage emit` reads it as JSON. The file holds one
+key, `rubrica`. The harness reads a short top-level string that names a file
+under the dataset as that file, and it never reads a nested value that way, so
+the contract sits one level down. The keys under `rubrica`:
 
 | Key | What it holds |
 |---|---|
@@ -2080,11 +2110,14 @@ calibration verdict.
 | `seed` | The instance's `seed.json`, as it is. |
 | `calibration` | `{"scores": {probe: score}}`: each probe's score in the calibration verdict under `05-calibration/`, or `null` for a probe with no score. |
 
-`groups.json` is `{"schema_version": "0.1", "cases": {scenario_id:
-{"capability_refs": [...]}}}`, so the harness can group its results by
-capability. `index.json` is `{"schema_version": "0.1", "files": {path:
-sha256}}`: the sha256 of each file emit wrote, by its path under
-`06-dataset/`. It lists every file but itself, and no other.
+The task and the seed are held to the `artifact-task` and `seed` schemas, as
+the instance's own files are. `check-refs` names a case whose task or seed is
+not the instance's file as it is now.
+
+`validate --stage emit` asks for this file in every case folder, and for
+`tests/expected.json` (`suite-expected`) in every package. Each output format
+carries one binding kind, so a run that has either output owes none of the
+other. A run with neither gets one finding for each kind.
 
 ## `report`
 

@@ -281,6 +281,11 @@ belongs to an artifact scenario, it asks for no `expected.json`, so the gate is
 clean there. It reads them only when it finds no `expected.json`. When either
 document is missing or is not a JSON object, it asks as before; when either
 cannot be read, exit 2.
+`emit` asks for `tests/expected.json` in each Harbor package under
+`06-suite/`, and for `annotations.yaml` in each dataset case under
+`06-dataset/cases/`. Each output format carries one binding kind, so a run that
+has either output owes none of the other, and a run with neither gets one
+finding for each kind.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
@@ -327,6 +332,32 @@ file the gate blamed. A scenario rejected as `failed_calibration` without a fail
 is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
 The rules are under [`calibration`](artifacts.md#calibration) in the artifact
 reference.
+
+Once `06-dataset/` exists, check-refs holds the agent-eval-harness dataset to
+its `index.json` and to the run it was emitted from, so a dataset that went
+stale after emit is named file by file. Each finding names the stale file and
+ends with the command that writes the dataset again, `rubrica emit --run RUN
+--format aeh`, with the run's path. The findings are:
+
+- an `index.json` that is missing, does not parse, or does not map paths
+  inside `06-dataset/` to sha256s; then no file is compared with it;
+- a file the index lists that is missing or has another sha256;
+- a file the index does not list;
+- a `judge/parse_output.py` or `judge/target.json` whose sha256 is not the one
+  the manifest's `pack` field records now: it `was emitted with an older
+  pack`;
+- a case that emit would not write now: its scenario is not an active artifact
+  scenario with an instance folder, or it has no `accept` challenge verdict, or
+  no current, passing calibration verdict;
+- a case whose `annotations.yaml` holds a task or a seed that is not the
+  instance's `task.json` or `seed.json` as it is now.
+
+A `__pycache__` folder and a `.DS_Store` file are skipped at any depth: the
+harness writes `judge/__pycache__/` when it imports the judge. Without a world
+model and a scenario list that are JSON objects, which cases emit would write
+is not known, so no case is named for that. A file or a folder of the dataset
+that cannot be read (`chmod 000`) is exit 2. The layout is under [The
+agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -1453,7 +1484,8 @@ with claim utilisation. The rule-based flags follow, open.
 Every other section is collapsed under its heading and a one-line count, and
 holds the full detail: the smoke result (verdict, mean reward per role, the
 agents, the tasks the reference agent did not pass, and every task's rewards);
-the challenge tally and emitted packages; one line per scenario joined to its
+the challenge tally, the emitted Harbor packages and dataset cases, and the
+active scenarios that neither output holds; one line per scenario joined to its
 verdict and package; the coverage progression with both of `latest.json`'s
 matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
 same drivability counts gate 2 shows (drivable /
@@ -1709,10 +1741,9 @@ rubrica waive --run runs/run-20260806-123005 \
 
 The two commands below are **pipeline stages, not measurement tools.** `emit`
 *creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` at
-the run root, and
-`validate.STAGE_ARTIFACTS` names an artifact
-kind for each (`suite-expected` for `emit`, `report` for `smoke`) — so the
-artifact contract does expect their output, and `validate --stage emit` and
+the run root, and `validate.STAGE_ARTIFACTS` names the artifact kinds of each
+(`suite-expected` and `dataset-annotations` for `emit`, `report` for `smoke`)
+— so the artifact contract does expect their output, and `validate --stage emit` and
 `validate --stage smoke` gate it exactly as every other stage's output is
 gated. Neither is left to a human to remember, either: `rb-emit` is dispatched
 as stage 6 and invokes `rubrica emit`, and `rb-orchestrate`'s own `invokes`

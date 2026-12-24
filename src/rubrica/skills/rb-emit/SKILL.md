@@ -32,7 +32,7 @@ written in code to protect.
 stage = "emit"
 reads = ["scenarios", "verdict", "expected", "world_model"]
 writes = ["task_dir", "dataset_dir"]
-schemas = ["suite-expected"]
+schemas = ["suite-expected", "dataset-annotations"]
 invokes = ["emit", "validate", "check-refs"]
 ```
 
@@ -104,9 +104,11 @@ wrote and the run directory holds the state that decided the rest.
 `rubrica emit`, which lays out one directory per emitted scenario holding
 `task.toml`, `instruction.md`, `seed.json`, `golden.json`, `provenance.md`,
 and `tests/` with `expected.json`, `verify.py` and `test.sh`. Your contract's
-`schemas` names `suite-expected`, the schema for `tests/expected.json`: that
-is the gate `validate --stage emit` applies to each package's scoring
-contract. It is a gate you run, not a document you author.
+`schemas` names `suite-expected`, the schema for `tests/expected.json`, and
+`dataset-annotations`, the schema for each case's `annotations.yaml`: those
+are the gates `validate --stage emit` applies to each package's scoring
+contract and to each case's contract. A run that has one of the two outputs
+owes none of the other. It is a gate you run, not a document you author.
 
 Every file under `06-dataset/` is written by `rubrica emit --format aeh`: one
 folder per emitted artifact scenario under `cases/`, holding `input.yaml`, the
@@ -187,9 +189,11 @@ Four steps.
 3. **Run `rubrica validate --stage emit --run <run>`, then
    `rubrica check-refs --run <run>`,** once, after the last emit you ran. In
    that order: layer 1 schema-checks
-   every emitted `tests/expected.json` against `suite-expected`, and layer 2
-   then checks each package is complete (all eight files present) and
-   addresses a scenario that was actually judged. `--run` is required on both,
+   every emitted `tests/expected.json` against `suite-expected` and every
+   case's `annotations.yaml` against `dataset-annotations`, and layer 2 then
+   checks each package is complete (all eight files present) and addresses a
+   scenario that was actually judged, and checks the dataset against its
+   `index.json` and against the run it was emitted from. `--run` is required on both,
    exactly as it is on the `rubrica emit --run <run>` of step 1: without it
    the command exits 2 on a usage error and tells you nothing about the suite.
 

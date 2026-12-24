@@ -126,6 +126,10 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # `validate --stage instantiate` ask for a task it should not have.
     "artifact-task": "artifact-task-0.1.json",
     "reference": "record-graph-0.1.json",
+    # emit's second output: the annotations.yaml of each case of the aeh dataset,
+    # which emit --format aeh writes as JSON text. Its task and seed $ref the
+    # instance kinds' schemas, since they are copies of those files.
+    "dataset-annotations": "dataset-annotations-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never
@@ -177,7 +181,10 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "instantiate": ("seed", "expected"),
     "challenge": ("verdict",),
     "calibrate": ("calibration",),
-    "emit": ("suite-expected",),
+    # emit's two output formats: Harbor's tests/expected.json in each package, and
+    # each dataset case's annotations.yaml. A run that has one owes none of the
+    # other (_owes_none), since each format carries one binding kind.
+    "emit": ("suite-expected", "dataset-annotations"),
     "smoke": ("report",),
 }
 
@@ -572,6 +579,14 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         return [
             run.task_dir(sid) / "tests" / "expected.json" for sid in run.scenario_ids_with_tasks()
         ]
+    if kind == "dataset-annotations":
+        # emit_aeh imports refs, which imports this module, so importing it at
+        # module scope here would be a load-time cycle (see _owed_verdicts).
+        from rubrica.emit_aeh import ANNOTATIONS
+
+        # Listed though absent, as suite-expected is, so validate_artifact names
+        # a case that has no annotations.yaml by its path.
+        return [run.dataset_case(sid) / ANNOTATIONS for sid in run.scenario_ids_with_cases()]
     if kind == "report":
         return [run.report] if run.report.is_file() else []
     if kind == "subjects":
@@ -710,16 +725,24 @@ def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
 def _owes_none(run: RunPaths, kind: str) -> bool:
     """True when the run owes no artifact of `kind`, so an empty list of them is clean.
 
-    Two kinds can be owed by none. The calibration verdicts: a run with no
+    Four kinds can be owed by none. The calibration verdicts: a run with no
     active artifact instance, as every tool run is, gets no verdict from
     calibrate and needs none. The expected.json files: a run whose every
-    instance belongs to an artifact scenario has none by design. Every other
-    kind keeps the rule that a stage which produced none of its kind has failed.
+    instance belongs to an artifact scenario has none by design. And emit's two
+    outputs: each format carries one binding kind, so a run that has Harbor
+    packages owes no dataset case, and a run that has dataset cases owes no
+    package. A run with neither owes both, so it gets a finding for each. Every
+    other kind keeps the rule that a stage which produced none of its kind has
+    failed.
     """
     if kind == "calibration":
         return _owed_verdicts(run) == []
     if kind == "expected":
         return _every_instance_is_an_artifact_one(run)
+    if kind == "suite-expected":
+        return bool(run.scenario_ids_with_cases())
+    if kind == "dataset-annotations":
+        return bool(run.scenario_ids_with_tasks())
     return False
 
 
