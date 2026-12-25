@@ -893,9 +893,11 @@ def test_b9a_does_not_repair_the_same_failure_twice():
 def test_a3_names_the_known_exit_2_refusals():
     """Exit 2 is not always a misconfigured harness. calibrate, two of the seals
     and propose-batches refuse an artifact run they cannot carry; emit refuses an
-    unusable pack or one without render_input.py (`--format aeh`), and a suite
-    template folder missing a file it copies (either format). Each prints one
-    stderr line. The step names them, so the report says what happened, and they
+    unusable pack, pack code that fails to load, a render_input result of the
+    wrong type, a context file over the size limit or a pack without
+    render_input.py (`--format aeh`), and a suite template folder missing a file
+    it copies (either format), as rb-emit lists them. Each prints one stderr
+    line. The step names them, so the report says what happened, and they
     halt like any other 2, with no repair spent.
     """
     a3 = _norm(step_body(method_body(), "A3"))
@@ -910,6 +912,13 @@ def test_a3_names_the_known_exit_2_refusals():
     assert re.search(r"not usable|unusable", emit[0]), "A3 must name an unusable pack"
     assert "`render_input.py`" in emit[0], "A3 must name a pack without render_input.py"
     assert "suite template" in emit[0], "A3 must name missing suite templates"
+    assert re.search(r"fails? to load", emit[0]), "A3 must name pack code that fails to load"
+    assert re.search(r"`?render_input`?.{0,40}wrong type", emit[0]), (
+        "A3 must name a render_input result of the wrong type"
+    )
+    assert re.search(r"context file.{0,40}(size limit|too large)", emit[0]), (
+        "A3 must name a context file over the size limit"
+    )
     assert re.search(r"known refusal.{0,600}halt.{0,200}no repair", a3, re.S), (
         "A3 must say a known refusal halts with no repair spent"
     )

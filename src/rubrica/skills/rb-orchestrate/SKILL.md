@@ -419,9 +419,11 @@ own code fails to load (a `PackError`; when PyYAML is missing, it names the
 `packs` extra to install). `reconcile-seal`, `propose-batches` and `score-seal`
 exit 2 when the run's target pack is not usable and a capability is
 artifact-bound: they cannot tell which artifact cells are drivable, so they
-write nothing. `emit --format aeh` exits 2 when the target pack is not usable
-or has no `render_input.py`, and `emit` in either format exits 2 when the suite
-template folder lacks a file it copies. Each prints one line on stderr that
+write nothing. `emit --format aeh` exits 2 when the target pack is not usable,
+its code fails to load, its `render_input` returns a value of the wrong type,
+a context file in it is over the size limit, or it has no `render_input.py`,
+and `emit` in either format exits 2 when the suite template folder lacks a
+file it copies. Each prints one line on stderr that
 names the cause. None of them is a mistyped path or a broken file: each is the
 code saying that this run, as it is, cannot go on. So report the line as the
 known refusal it is, and halt, with no repair spent. No re-dispatch of a stage

@@ -115,7 +115,10 @@ folder per emitted artifact scenario under `cases/`, holding `input.yaml`, the
 input files the agent reads, the target pack's context files and
 `annotations.yaml`; the judge the harness runs, under `judge/`; and
 `groups.json` and `index.json`, the dataset's grouping data and the sha256 of
-each of its files.
+each of its files. `index.json` also records, under `built_from`, what the
+dataset was built from: the pack files the manifest records, and the sha256 of
+each case's calibration verdict. `check-refs` compares both with the run as it
+is now, so it names a dataset that a later repack or calibrate made stale.
 
 What you produce is a **report**, addressed to the orchestrator, and it has
 four parts:
@@ -170,14 +173,16 @@ Four steps.
      with a named defect, not a failed stage. Report both halves.
    - **2** -- the run directory or an artifact could not be read at all.
      Nothing was compiled and no finding names anything to edit; report it as
-     a harness problem (refusal condition 3). Three exit 2s are known
-     refusals instead, and each names its cause on stderr: with `--format
-     aeh`, a target pack under `00-pack/` that is not usable -- edited since
-     intake, its code fails to load, or its `render_input` returns the wrong
-     type -- or a pack with no `render_input.py`; and with either format, a
-     suite template folder that lacks a file emit copies. Report that line as
-     what it is. No repair of a run artifact changes any of them: the pack
-     comes from intake, and the templates from the installed rubrica.
+     a harness problem (refusal condition 3). Some exit 2s are known
+     refusals instead, and each names its cause on stderr. With `--format
+     aeh`: a target pack under `00-pack/` that is not usable (edited since
+     intake), pack code that fails to load, a `render_input` that returns a
+     value of the wrong type, a context file over the size limit, or a pack
+     with no `render_input.py`. With either format: a suite template folder
+     that lacks a file emit copies. Report that line as the known refusal it
+     is, and do not run emit again. No repair of a run artifact changes any
+     of them: the pack comes from intake, and the templates from the
+     installed rubrica.
 
    Emit's findings are always about an *upstream* artifact -- a capability
    with no `binding` in the world model, one bound to a tool the agent does
@@ -320,10 +325,13 @@ own artifacts again.
   path, an unreadable file -- so no repair prompt fixes it and re-running the
   stage cannot help. Do not retry it hoping for a different answer and do not
   fall back to writing anything by hand. The known refusals are the same
-  exit 2 with a different cause: a target pack that is not usable, a pack
-  with no `render_input.py`, or a suite template folder missing a file emit
-  copies. Report each as that refusal, with its stderr line, and not as a
-  broken harness. Do not retry it either.
+  exit 2 with a different cause, the ones Method step 2 lists: with
+  `--format aeh`, a target pack that is not usable, pack code that fails to
+  load, a `render_input` that returns a value of the wrong type, a context
+  file over the size limit, or a pack with no `render_input.py`; with either
+  format, a suite template folder missing a file emit copies. Report each as
+  that refusal, with its stderr line, and not as a broken harness. Do not
+  retry it either.
 
 - **Emit exits 1 with an `[internal]` finding telling you to run
   `validate --stage <stage>`.** That is layer 1 having been skipped, not a

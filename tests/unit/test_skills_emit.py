@@ -120,13 +120,18 @@ _KNOWN_REFUSALS = (
     ("an unusable pack", r"pack.{0,60}(not usable|unusable)|unusable.{0,30}pack"),
     ("a pack without render_input.py", r"(no|without) `?render_input\.py"),
     ("missing suite templates", r"suite template"),
+    ("pack code that fails to load", r"fails? to load"),
+    ("a render_input result of the wrong type", r"`?render_input`?.{0,40}wrong type"),
+    ("a context file over the size limit", r"context file.{0,40}(size limit|too large)"),
 )
 
 
 def test_the_method_names_emits_known_exit_2_refusals():
     """emit's exit 2 has known causes that no stage repair fixes: an unusable
-    target pack and a pack without render_input.py (`--format aeh`), and a
-    suite template folder missing a file it copies (either format). The Method's
+    target pack, pack code that fails to load, a render_input result of the
+    wrong type, a context file over the size limit and a pack without
+    render_input.py (`--format aeh`), and a suite template folder missing a file
+    it copies (either format), as emit_aeh's docstring lists them. The Method's
     exit-2 item names each, so the report says what happened.
     """
     text = _exit_2_text(section_body(load(SKILL), "3. Method"), "- **2**")
