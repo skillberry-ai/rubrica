@@ -1211,9 +1211,11 @@ def test_a_decisive_operation_with_an_empty_nested_arg_is_one_finding(tmp_path, 
     assert "empty" in findings[0].message
 
 
+# The minimal world's binding carries one fixed arg (`"action": "find_jobs"`), and
+# the bound counts the args merged with it, so 999 oracle values are at the bound.
 @pytest.mark.parametrize(
     ("leaves", "reported"),
-    [(1, False), (1000, False), (1001, True)],
+    [(1, False), (999, False), (1000, True)],
     ids=["one", "at-the-bound", "past-the-bound"],
 )
 def test_a_decisive_operation_past_the_size_bound_is_one_finding(tmp_path, leaves, reported):
@@ -1245,5 +1247,25 @@ def test_a_decisive_operation_past_the_depth_bound_is_one_finding(tmp_path, dept
     operation["decisive"] = True
     operation["args"] = {"record": _nested(depth - 1)} if depth > 1 else {"id": "R1"}
     run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
+    assert bool(findings) is reported
+
+
+@pytest.mark.parametrize(
+    ("leaves", "reported"),
+    [(998, False), (999, False), (1000, True)],
+    ids=["below", "at-the-bound-with-fixed-args", "past-the-bound-with-fixed-args"],
+)
+def test_the_size_bound_counts_the_bindings_fixed_args_too(tmp_path, leaves, reported):
+    """The verifier compares a decisive operation's args merged with its binding's
+    fixed_args (emit.call_spec), so the bound is checked on the merged args: an
+    oracle at 1,000 values beside one fixed value lands at 1,001 in the verifier."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["args"] = {"items": [f"R{i}" for i in range(leaves)]}
+    world = minimal_world_model(judging=JUDGING_ON)
+    world["capabilities"][0]["binding"]["fixed_args"] = {"ctx": [{"mode": "bulk"}]}
+    run = _run(tmp_path, expected={**expected, "judging": JUDGING_ON}, world=world)
     findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
     assert bool(findings) is reported

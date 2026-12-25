@@ -675,7 +675,7 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
                     for i in marked
                 )
                 continue
-            defects = decisive_args_defects(operations) if judged else []
+            defects = decisive_args_defects(operations, world) if judged else []
             if defects:
                 findings.extend(
                     Finding(

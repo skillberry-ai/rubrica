@@ -245,14 +245,16 @@ def values_equal(want, got):
 # A decisive operation's args are meant to hold only what picks the record and the
 # values the question fixes (rb-instantiate step 5): an id or two, a handful of
 # items. Past these bounds the lenient comparison is not used and the operation is
-# compared exactly, as every other one is, because its cost grows with the square
-# of the size of its lists of objects or lists (a bipartite matching over their
-# elements; a list of plain scalars is compared by counting and costs nothing here)
-# and its recursion with their depth: 250,000 leaves took 243 s, past a verifier's 120 s budget, and
-# 900 levels raised RecursionError. check-refs and emit refuse an operation past
-# either bound, so only a hand-edited package reaches this fallback. Both bounds
-# sit far above the handful of values and the shallow nesting a decisive write is
-# meant to hold, and far below where the comparison's cost or recursion matters.
+# compared exactly, as every other one is. Every value in the args counts toward
+# the size bound, plain list elements included: a list of scalars is cheap on its
+# own, but paired with another list of its length its rows go through a bipartite
+# matching, whose cost grows with the square of their number. Counting only the
+# values inside lists of objects let 500 pairs of scalar lists through, which took
+# 98 s, and 250 objects each holding a pair of 500 took 148 s, past a verifier's
+# 120 s budget; 900 levels of nesting raised RecursionError. Inside these bounds
+# the costliest shapes (a pair of 500-element lists, 500 objects, a pair of 500
+# objects, all reordered) compare in under a second. check-refs and emit refuse an
+# operation past either bound, so only a hand-edited package reaches this fallback.
 DECISIVE_ARGS_MAX_LEAVES = 1000
 DECISIVE_ARGS_MAX_DEPTH = 32
 
@@ -260,29 +262,24 @@ DECISIVE_ARGS_MAX_DEPTH = 32
 def decisive_args_shape(args):
     """-> (leaves, depth, has_empty) of a decisive operation's args.
 
-    `leaves` counts the scalars whose comparison costs a matching: those inside
-    an object or list that is itself an element of a list. A list of plain
-    scalars is compared by counting, in linear time, so its elements are not
-    counted -- 3,000 reordered ids stay cheap. `depth` is the deepest nesting of
+    `leaves` counts every scalar value in the args, at any depth, list elements
+    included (see DECISIVE_ARGS_MAX_LEAVES for why). `depth` is the deepest nesting of
     objects and lists (the args object itself is depth 1), and `has_empty` says
     whether any object or list inside the args is empty, which the lenient
     comparison would let any value match. Iterative, so a deeply nested
     hand-edited arg cannot raise RecursionError here.
     """
     leaves, depth, has_empty = 0, 0, False
-    stack = [(args, 1, False)]
+    stack = [(args, 1)]
     while stack:
-        value, level, in_list_of_containers = stack.pop()
+        value, level = stack.pop()
         if isinstance(value, (dict, list)):
             depth = max(depth, level)
             children = list(value.values()) if isinstance(value, dict) else value
             if not children and level > 1:
                 has_empty = True
-            costly = in_list_of_containers or (
-                isinstance(value, list) and any(isinstance(c, (dict, list)) for c in children)
-            )
-            stack.extend((child, level + 1, costly) for child in children)
-        elif in_list_of_containers:
+            stack.extend((child, level + 1) for child in children)
+        else:
             leaves += 1
     return leaves, depth, has_empty
 

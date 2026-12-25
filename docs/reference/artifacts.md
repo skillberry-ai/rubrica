@@ -1490,8 +1490,9 @@ costs the square of its length. Two unrelated lists of one length are paired too
 Every other operation keeps the exact comparison. A decisive operation names at
 least one arg that picks its record: one with no args would match any call to its
 tool, so `check-refs` and `emit` refuse it, and one whose args hold an empty object
-or list at any depth (any value matches it), one past 1,000 values inside lists of
-objects or lists (`DECISIVE_ARGS_MAX_LEAVES`) or 32 levels of nesting
+or list at any depth (any value matches it), one past 1,000 values in all, list
+elements included and counted with the binding's `fixed_args` merged in as the
+verifier receives them (`DECISIVE_ARGS_MAX_LEAVES`), or 32 levels of nesting
 (`DECISIVE_ARGS_MAX_DEPTH`), and a mark in an instance with no `llm_judge`, since
 there it acts on nothing. The verifier compares an operation past either bound
 exactly, so a hand-edited package can neither time out nor raise. Decisive operations are

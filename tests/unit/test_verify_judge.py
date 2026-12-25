@@ -591,7 +591,8 @@ def test_list_elements_match_whatever_their_order(got_items):
 
 
 def test_a_long_scalar_list_is_compared_order_free_in_linear_time():
-    ids = [f"I{n}" for n in range(3000)]
+    # 999 ids and the order id are 1,000 values, exactly DECISIVE_ARGS_MAX_LEAVES.
+    ids = [f"I{n}" for n in range(verify.DECISIVE_ARGS_MAX_LEAVES - 1)]
     want = {"order_id": "#W1", "item_ids": ids}
     got = {"order_id": "#W1", "item_ids": list(reversed(ids))}
     start = time.monotonic()
@@ -2288,3 +2289,63 @@ def test_the_gap_anchor_is_fast_when_the_reason_repeats(answer):
     started = time.monotonic()
     assert verify._planted(_ANCHOR_REASON, answer) is False
     assert time.monotonic() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    ("args", "leaves"),
+    [
+        ({"id": "R1"}, 1),
+        ({"ids": ["A", "B", "C"]}, 3),
+        ({"a": list(range(500)), "b": list(range(500))}, 1000),
+        ({"items": [{"id": 1, "qty": 2}], "order": "#W1"}, 3),
+    ],
+    ids=["one-scalar", "scalar-list", "a-pair-of-500", "objects-in-a-list"],
+)
+def test_every_value_in_a_decisive_operation_counts_toward_the_bound(args, leaves):
+    """A list of plain scalars is cheap on its own, but paired with another list of
+    its length its rows go through a matching, so every value counts."""
+    assert verify.decisive_args_shape(args)[0] == leaves
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {f"{k}{n}": list(range(n)) for n in range(1, 501) for k in "ab"},
+        {f"d{i}": {"a": list(range(500)), "b": list(range(500))} for i in range(250)},
+        {f"{k}{n}": list(range(n)) for n in range(400, 501) for k in "ab"},
+    ],
+    ids=["500-pairs", "250-objects-each-a-pair", "101-pairs"],
+)
+def test_a_decisive_operation_of_many_paired_lists_compares_fast(args):
+    """These shapes paired scalar lists past the old leaf count and took 98, 148 and
+    49 seconds. Every value now counts, so each is past the bound and compared
+    exactly, in well under a second."""
+    import time
+
+    assert verify.decisive_args_shape(args)[0] > verify.DECISIVE_ARGS_MAX_LEAVES
+    spec = {"tool": "t", "decisive": True, "args": args}
+    started = time.monotonic()
+    assert verify.call_matches(spec, ("t", args), lenient=True) is True
+    assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"a": list(range(500)), "b": list(range(500))},
+        {"items": [{"id": i, "q": 1} for i in range(500)]},
+        {"a": [{"x": i} for i in range(500)], "b": [{"y": i} for i in range(500)]},
+    ],
+    ids=["a-pair-of-500", "500-objects", "a-pair-of-500-objects"],
+)
+def test_the_slowest_decisive_operation_inside_the_bound_compares_fast(args):
+    """At DECISIVE_ARGS_MAX_LEAVES values, the costliest shapes -- paired lists and
+    lists of objects, every element reordered -- still compare in under 2 s."""
+    import time
+
+    assert verify.decisive_args_shape(args)[0] == verify.DECISIVE_ARGS_MAX_LEAVES
+    reordered = {key: list(reversed(value)) for key, value in args.items()}
+    spec = {"tool": "t", "decisive": True, "args": args}
+    started = time.monotonic()
+    assert verify.call_matches(spec, ("t", reordered), lenient=True) is True
+    assert time.monotonic() - started < 2.0

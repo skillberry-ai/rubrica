@@ -754,3 +754,19 @@ def test_emit_refuses_a_decisive_operation_check_refs_refuses(tmp_path, args):
     assert [(f.artifact, f.pointer) for f in findings] == [
         (run.expected(SID), "/trajectory/operations/0/args")
     ]
+
+
+def test_emit_counts_the_bindings_fixed_args_in_the_size_bound(tmp_path):
+    """emit compares what the verifier will: the oracle's args merged with the
+    binding's fixed_args, so 1,000 oracle values and one fixed value are refused."""
+    expected = _judged_expected()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    expected["trajectory"]["operations"][0]["args"] = {"items": [f"R{i}" for i in range(1000)]}
+    world = _judging_world()
+    world["capabilities"][0]["binding"]["fixed_args"] = {"ctx": [{"mode": "bulk"}]}
+    run = _run(tmp_path, expected=expected, world=world)
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected(SID), "/trajectory/operations/0/args")
+    ]

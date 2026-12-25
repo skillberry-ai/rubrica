@@ -6822,7 +6822,7 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
                         "a mark caps only beside an llm_judge, so remove it",
                     )
             return
-        for i, message in decisive_args_defects(operations):
+        for i, message in decisive_args_defects(operations, world):
             report(f"/trajectory/operations/{i}/args", message)
         return
     for i, assertion in enumerate(_as_list(expected.get("assertions"))):
@@ -6845,9 +6845,29 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
             )
 
 
-def decisive_args_defects(operations: object) -> list[tuple[int, str]]:
+def _fixed_args_by_capability(world: object) -> dict[str, dict]:
+    """Capability id -> its tool binding's fixed_args, where it has a dict of them.
+
+    emit.call_spec merges these under an operation's own args, so the verifier
+    compares the merged args; the bounds on a decisive operation are checked on
+    the same thing. Kept here rather than imported, since emit imports this module.
+    """
+    found: dict[str, dict] = {}
+    for capability in dict_members(world.get("capabilities") if isinstance(world, dict) else None):
+        binding = capability.get("binding")
+        fixed = binding.get("fixed_args") if isinstance(binding, dict) else None
+        if isinstance(capability.get("id"), str) and isinstance(fixed, dict):
+            found[capability["id"]] = fixed
+    return found
+
+
+def decisive_args_defects(operations: object, world: object = None) -> list[tuple[int, str]]:
     """`(index, message)` for each operation marked `decisive: true` whose args it
     can't compare safely. Shared with emit's backstop, so the two cannot disagree.
+
+    The empty-args test reads the operation's own args, since fixed_args name the
+    tool's action, not the record. The other two read the args merged with the
+    binding's fixed_args from `world`, exactly as the verifier receives them.
 
     - Missing or empty args match any call to the tool (call_matches checks only
       the args an operation lists), so a write to the wrong record would pass.
@@ -6858,6 +6878,7 @@ def decisive_args_defects(operations: object) -> list[tuple[int, str]]:
       what the decisive rules say it is, and the args are not what picks a record.
     """
     defects = []
+    fixed_args = _fixed_args_by_capability(world)
     for i, operation in enumerate(_as_list(operations)):
         if not (isinstance(operation, dict) and operation.get("decisive") is True):
             continue
@@ -6872,7 +6893,8 @@ def decisive_args_defects(operations: object) -> list[tuple[int, str]]:
                 )
             )
             continue
-        leaves, depth, has_empty = decisive_args_shape(args)
+        fixed = fixed_args.get(operation.get("capability_id"), {})
+        leaves, depth, has_empty = decisive_args_shape({**fixed, **args})
         if has_empty:
             defects.append(
                 (
@@ -6886,8 +6908,8 @@ def decisive_args_defects(operations: object) -> list[tuple[int, str]]:
             defects.append(
                 (
                     i,
-                    f"a decisive operation's args exceed {DECISIVE_ARGS_MAX_LEAVES} values inside "
-                    "lists of objects or lists, or "
+                    f"a decisive operation's args, with its binding's fixed_args, exceed "
+                    f"{DECISIVE_ARGS_MAX_LEAVES} values or "
                     f"{DECISIVE_ARGS_MAX_DEPTH} levels of nesting, past which the verifier "
                     "compares them exactly; keep a decisive write to the args that pick "
                     "its record",
