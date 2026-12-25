@@ -476,10 +476,10 @@ def accepted_verdict(run: RunPaths, sid: str) -> tuple[dict[str, Any] | None, li
     does not parse or is not an object, is a finding on the instance directory:
     challenge must judge every instance before emit runs. check-refs takes a
     verdict that is not an object as none too, and check_verdicts names its
-    shape. `re-seed` is a finding on the verdict: the
-    adversary asked for one re-instantiation and it has not happened. Any other
-    verdict (`reject`) gives no package and no finding: the adversary threw the
-    test out, which is information, not a defect.
+    shape. `re-seed` is a finding on the verdict: the adversary asked for one
+    re-instantiation and it has not happened. Any other verdict (`reject`)
+    gives no package and no finding: the adversary threw the test out, which is
+    information, not a defect.
     """
     verdict = _load(run.verdict(sid))
     if not isinstance(verdict, dict):

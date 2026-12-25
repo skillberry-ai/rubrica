@@ -2358,11 +2358,11 @@ def check_pack(run: RunPaths) -> list[Finding]:
     in 00-pack/ with the bytes intake hashed, a file under context/ as well.
     00-pack/ must hold no other entry but a __pycache__ (Python writes one
     beside a module it imports) and a .DS_Store (Finder writes one), at its
-    top or under context/ (pack.SKIPPED_NAMES), and the
-    copy's target.json must pass pack.target_problems: the checks intake made
-    with read_pack_target, so intake and check-refs cannot disagree about a
-    target. A run with neither the field nor 00-pack/ has no pack, and that is
-    not a finding. A malformed field is one finding against the manifest for
+    top or under context/ (pack.SKIPPED_NAMES), and the copy's target.json
+    must pass pack.target_problems: the checks intake made with
+    read_pack_target, so intake and check-refs cannot disagree about a target.
+    A run with neither the field nor 00-pack/ has no pack, and that is not a
+    finding. A malformed field is one finding against the manifest for
     each defect (_pack_record_problems), and no file in 00-pack/ is blamed for
     it. The findings are _examine_pack's, and a pack with any of them is not
     usable (pack_state).
@@ -2663,11 +2663,10 @@ def _pack_copy_names(entries: list[Path]) -> list[str]:
     except a context/ directory, which stands for the entries under it that are
     not directories, each named `context/<path>`. A __pycache__ and a
     .DS_Store are skipped, at the top and under context/ (pack.SKIPPED_NAMES),
-    as intake skips them. A link is an entry, and is
-    never followed. A directory that cannot be listed is list_dir's
-    UsageError, exit 2. The walk keeps a list of the directories it still has
-    to read, and does not recurse, so no depth of directories can raise
-    RecursionError.
+    as intake skips them. A link is an entry, and is never followed. A
+    directory that cannot be listed is list_dir's UsageError, exit 2. The walk
+    keeps a list of the directories it still has to read, and does not recurse,
+    so no depth of directories can raise RecursionError.
     """
     names: list[str] = []
     pending = [(path, path.name) for path in entries]
@@ -8113,10 +8112,10 @@ def _dataset_files(run: RunPaths) -> list[str]:
     itself. A __pycache__ and a .DS_Store are skipped at any depth, as intake
     skips them in a pack (pack.SKIPPED_NAMES): Python writes the first beside
     a module it imports, as the harness does the judge, and Finder the second.
-    A link is an entry, and is never followed. A folder
-    that cannot be listed is list_dir's UsageError, exit 2. The walk keeps a
-    list of the folders it still has to read, as _pack_copy_names does, so no
-    depth of folders raises RecursionError.
+    A link is an entry, and is never followed. A folder that cannot be listed
+    is list_dir's UsageError, exit 2. The walk keeps a list of the folders it
+    still has to read, as _pack_copy_names does, so no depth of folders raises
+    RecursionError.
     """
     names: list[str] = []
     pending = list_dir(run.dataset_dir)

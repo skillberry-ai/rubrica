@@ -433,17 +433,17 @@ that refuses them.
 A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
 the field is well formed, `00-pack/` holds each file it records with the sha256
-it records and no other entry but a `__pycache__` and a `.DS_Store` (at its
-top or under `context/`), and the copy's `target.json`
-parses and passes the checks `intake` makes. Each finding the paragraph above
-lists makes it not usable, and so does a `target.json` that does not parse
-(`check-refs`' parse finding on that file). Those findings include a `00-pack/`
-in a run whose manifest has no `pack` field: nothing records which pack it is.
-Then `check-refs` compares nothing in the run with the pack's types: not the
-denominator, not the artifact bindings, not the coverage matrix's artifact
-cells, and not an artifact instance's seed, task or references. The finding on
-the manifest or on `00-pack/` is the one line, so a repair goes to the pack and
-not to the world model or the coverage file.
+it records and no other entry but a `__pycache__` and a `.DS_Store` (at its top
+or under `context/`), and the copy's `target.json` parses and passes the checks
+`intake` makes. Each finding the paragraph above lists makes it not usable, and
+so does a `target.json` that does not parse (`check-refs`' parse finding on that
+file). Those findings include a `00-pack/` in a run whose manifest has no `pack`
+field: nothing records which pack it is. Then `check-refs` compares nothing in
+the run with the pack's types: not the denominator, not the artifact bindings,
+not the coverage matrix's artifact cells, and not an artifact instance's seed,
+task or references. The finding on the manifest or on `00-pack/` is the one
+line, so a repair goes to the pack and not to the world model or the coverage
+file.
 
 The seals, the loop and the reports read the same state, and none of them
 counts an artifact cell in silence while the pack is not usable. When a
@@ -1794,8 +1794,7 @@ the exact pack it was built with. It checks the pack first with
 `pack.read_pack_target`, so it runs no pack code, and it refuses a directory
 that holds any entry other than the files in the table, a `context/` folder, a
 `__pycache__` and a `.DS_Store`, and a pack file that is not a regular file. It
-copies only
-those files, and each file under `context/`: it reads each one with
+copies only those files, and each file under `context/`: it reads each one with
 `pack.read_pack_file`, the reader `load_pack` uses, and writes its bytes, not
 its mode or its times. So no pack file is opened for a blocking read, and a
 file that stops being a regular file after the check is refused too. It

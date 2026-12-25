@@ -140,23 +140,23 @@ catalogue already carries their equivalents.
 ([`artifacts.md`](artifacts.md#the-target-pack)), and intake copies the pack's
 files into the run as `00-pack/` and records the sha256 of each in the
 manifest's `pack` field. `survey` takes no pack, so on the triage path the pack
-comes at admission, with `intake --run`. Intake checks the pack before it
-writes anything, and it imports none of the pack's modules. It makes the checks
+comes at admission, with `intake --run`. Intake checks the pack before it writes
+anything, and it imports none of the pack's modules. It makes the checks
 `calibrate` makes before it imports a pack, and one more: the directory holds
 only pack files, a `context/` folder, and, at most, a `__pycache__` and a
-`.DS_Store`, which are not copied. A pack that fails a check is exit 2, naming the file at fault: a
-required file that is missing, a pack file that is not a regular file (a FIFO, a
-directory, or a device), a `target.json` that is not JSON or that a check
-refuses (one that nests too deep for the checks to walk included), an entry that
-is not a pack file, or an entry under `context/` that breaks its rules
-([`artifacts.md`](artifacts.md#the-target-pack)). On `--input` nothing is
-minted; on `--run` the run is
-left as it was. A run that already holds a `00-pack/` is exit 2 on
-`--run --pack` too, and the directory is left alone. Intake reads each pack file
-as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
-no process writes to cannot hang the command. A file that stops being a regular
-file after the check is refused too, by the copy's own read. On `--input` that
-read comes before the run is minted, so then too nothing is minted.
+`.DS_Store`, which are not copied. A pack that fails a check is exit 2, naming
+the file at fault: a required file that is missing, a pack file that is not a
+regular file (a FIFO, a directory, or a device), a `target.json` that is not
+JSON or that a check refuses (one that nests too deep for the checks to walk
+included), an entry that is not a pack file, or an entry under `context/` that
+breaks its rules ([`artifacts.md`](artifacts.md#the-target-pack)). On `--input`
+nothing is minted; on `--run` the run is left as it was. A run that already
+holds a `00-pack/` is exit 2 on `--run --pack` too, and the directory is left
+alone. Intake reads each pack file as `calibrate` does, so it never opens one
+for a blocking read, and a FIFO that no process writes to cannot hang the
+command. A file that stops being a regular file after the check is refused too,
+by the copy's own read. On `--input` that read comes before the run is minted,
+so then too nothing is minted.
 
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
@@ -1733,8 +1733,9 @@ After a change, stderr holds up to three notes. None changes the exit code:
   artifacts against the pack reads its types.
 - `note: 06-dataset/ was emitted with the old pack; run rubrica emit --run
   <run> --format aeh`, when the run has a `06-dataset/`, whichever file
-  changed: every case holds a copy of each context file, and its input comes
-  from `render_input.py`.
+  changed: the judge holds a copy of `parse_output.py` and `target.json`, every
+  case holds a copy of each context file, and its input comes from
+  `render_input.py`.
 
 The swap never leaves the run without a whole pack. `00-pack/` is renamed
 aside, and the new copy is renamed in, both in the run folder. If either rename
