@@ -143,3 +143,19 @@ def test_the_exit_2_refusal_names_the_same_known_refusals():
     assert "known refusal" in text
     for what, pattern in _KNOWN_REFUSALS:
         assert re.search(pattern, text), f"the exit-2 refusal condition must name {what}"
+
+
+def test_the_internal_finding_refusal_names_every_stage_emit_needs_validated():
+    """emit's precondition is layer 1 of every stage it reads from, as emit_aeh's
+    docstring lists it. An [internal] finding means one of them was skipped, so
+    the refusal condition tells the model to run each, calibrate's too."""
+    from rubrica import emit_aeh
+
+    needed = re.findall(r"--stage (\w+)", emit_aeh.__doc__)
+    assert needed == ["instantiate", "challenge", "calibrate"]
+    text = _exit_2_text(
+        section_body(load(SKILL), "5. Refusal conditions"),
+        "- **Emit exits 1 with an `[internal]` finding",
+    )
+    for stage in needed:
+        assert f"`rubrica validate --stage {stage} --run <run>`" in text, stage

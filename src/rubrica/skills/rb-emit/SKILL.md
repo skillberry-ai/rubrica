@@ -329,8 +329,9 @@ own artifacts again.
   `validate --stage <stage>`.** That is layer 1 having been skipped, not a
   defect in the suite: emit indexes schema-required keys directly and one of
   the artifacts it read is malformed in a way `validate` must reject first.
-  Run `rubrica validate --stage instantiate --run <run>` and
-  `rubrica validate --stage challenge --run <run>`, report what they name, and
+  Run `rubrica validate --stage instantiate --run <run>`,
+  `rubrica validate --stage challenge --run <run>` and
+  `rubrica validate --stage calibrate --run <run>`, report what they name, and
   leave the repair to the stage that owns the artifact. Emitting again against
   the same malformed input produces the same finding.
 
