@@ -49,10 +49,13 @@ SIGTERM is made one, a SystemExit with code 143 (_Terminate).
 
 The judge runs as `python -I -B`, with PATH set to /usr/bin:/bin and no other
 environment variable. -I keeps the judge folder off its import path, and -B
-keeps the judge from writing bytecode, so a replay changes nothing in the
-Python install that runs it, not even beside a package the pack's code
-imports. Its request and its result are in a temporary folder, which is also
-its working folder, so the replay writes nothing into 06-dataset/.
+keeps the judge from writing bytecode, so the judge process changes nothing
+in the Python install that runs it, not even beside a package the pack's code
+imports. Pack code that the replay runs inside Rubrica's own process, to
+render and parse each probe, follows how Rubrica was started: -B or
+PYTHONDONTWRITEBYTECODE keeps it from writing bytecode. The judge's request
+and its result are in a temporary folder, which is also its working folder,
+so the replay writes nothing into 06-dataset/.
 
 The report, 07-replay.json (schema/replay-0.1.json), lists each case that was
 replayed. With no case replayed, no report is written. The report records the

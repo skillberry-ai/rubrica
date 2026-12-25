@@ -2138,10 +2138,13 @@ would write, with the pack's own code. Rubrica's scorer scores one more parse
 of those files. Then `06-dataset/judge/rubrica_judge.py --replay` scores the
 same files in a child process, one per case. The child runs under
 `python -I -B`, with a bare `PATH`, in a temporary folder, so it writes nothing
-into `06-dataset/`. It writes no bytecode either, so a replay changes nothing
-in the Python install that runs it, not even beside a package the pack's code
-imports. It is stopped when it runs past the verifier timeout the suite's
-packages use, 120 seconds.
+into `06-dataset/`. It writes no bytecode either, so the judge process changes
+nothing in the Python install that runs it, not even beside a package the
+pack's code imports. Pack code that smoke runs inside `rubrica` itself, to
+render and parse each probe, follows how `rubrica` was started: `python -B` or
+`PYTHONDONTWRITEBYTECODE=1` keeps it from writing bytecode. The child is
+stopped when it runs past the verifier timeout the suite's packages use, 120
+seconds.
 Two scores agree when they differ by no more than calibrate's tolerance.
 
 Each finding is on the case's folder under `06-dataset/cases/`, at the probe's

@@ -157,9 +157,10 @@ def test_the_replay_leaves_the_dataset_as_emit_wrote_it(run, cli):
 def test_the_judge_writes_no_bytecode_beside_a_module_the_pack_imports(run, cli, tmp_path):
     """The pack's parser in the judge folder imports a module from a folder of
     its own, as a pack imports an installed package such as yaml. The judge
-    runs as `python -I -B`, so no __pycache__ is written beside that module: a
-    replay changes nothing in the Python install that runs it. Under -I,
-    Python reads no PYTHONDONTWRITEBYTECODE, so only -B stops the bytecode."""
+    runs as `python -I -B`, so no __pycache__ is written beside that module:
+    the judge process changes nothing in the Python install that runs it.
+    Under -I, Python reads no PYTHONDONTWRITEBYTECODE, so only -B stops the
+    bytecode."""
     helpers = tmp_path / "helpers"
     helpers.mkdir()
     (helpers / "helper.py").write_text("OUT = 'out'\n", encoding="utf-8")
