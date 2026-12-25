@@ -3244,17 +3244,30 @@ judge then scores an agent's output wrongly with no finding. And both sides
 call the same pack `parse`, so a parse bug that gives both the same wrong graph
 passes too.
 
+The replay also calls the judge in three ways the harness does not. It hands
+the judge the case's `annotations.yaml` read as JSON, not through the
+harness's YAML loader, so a value that the two loaders read differently is not
+tested. It keys each file by the path `render` gives it, not by the harness's
+`<output>/<rel>`, which depends on the outputs the target's base eval config
+declares, so a judge that would not find a file under the harness's key still
+passes. And it runs the judge in the Python that runs Rubrica, not in the
+harness's, so a library the pack's parser imports that the harness's Python
+lacks, or has at another version, is not caught.
+
 This matters because the dataset's scores are the judge's scores of agent
 output, and an agent's files can vary in exactly the places where the
 renderer's never do. A clean replay is evidence that emit shipped the judge,
 the pack files and the target it should have. It is not evidence that the
-parser is right.
+parser is right, nor that the judge finds its files and reads its annotations
+as the harness hands them.
 
 Parked because the parser is the target's code, in its pack, and how it reads
 an agent's files is the pack's contract to keep. A test of the parser needs
 files the renderer did not write: real agents' output, or a generator that
 varies the layout. Smoke reads neither, and nobody has designed the
-generator.
+generator. Closing the three gaps needs the harness itself: its YAML loader,
+which Rubrica's own code does not import, the target's base eval config, and
+the harness's Python. Smoke has none of them. Reasoned, not measured.
 
 ### Nothing checks that an artifact instance's references differ in structure, or that its `rationale.md` exists
 
