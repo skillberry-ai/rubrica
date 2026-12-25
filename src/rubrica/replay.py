@@ -47,10 +47,12 @@ Ctrl-C (SIGINT). So while a judge runs, smoke kills it and every process it
 started before smoke itself ends, on any exception. In the main thread a
 SIGTERM is made one, a SystemExit with code 143 (_Terminate).
 
-The judge runs as `python -I`, so the judge folder is not on its import path
-and no environment variable reaches it, with PATH set to /usr/bin:/bin. Its
-request and its result are in a temporary folder, which is also its working
-folder, so the replay writes nothing into 06-dataset/.
+The judge runs as `python -I -B`, with PATH set to /usr/bin:/bin and no other
+environment variable. -I keeps the judge folder off its import path, and -B
+keeps the judge from writing bytecode, so a replay changes nothing in the
+Python install that runs it, not even beside a package the pack's code
+imports. Its request and its result are in a temporary folder, which is also
+its working folder, so the replay writes nothing into 06-dataset/.
 
 The report, 07-replay.json (schema/replay-0.1.json), lists each case that was
 replayed. With no case replayed, no report is written. The report records the
@@ -114,9 +116,8 @@ SCHEMA_VERSION = "0.1"
 LAYER = "smoke"
 JUDGE = "rubrica_judge.py"
 # The judge's whole environment. Under -I Python reads no PYTHON* variable, so
-# PYTHONDONTWRITEBYTECODE is only a second guard: the judge compiles its
-# siblings from their bytes, and -I keeps the judge folder off the import path.
-JUDGE_ENV = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+# none is set here: -B is what keeps the judge from writing bytecode.
+JUDGE_ENV = {"PATH": "/usr/bin:/bin"}
 # The probe calibrate builds from no files at all.
 EMPTY = "empty"
 # How much of the judge's last line on stderr a finding quotes.
@@ -343,6 +344,7 @@ def _judge(
         argv = [
             sys.executable,
             "-I",
+            "-B",
             str(run.dataset_judge_dir / JUDGE),
             "--replay",
             str(request),

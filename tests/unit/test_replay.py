@@ -145,13 +145,34 @@ def test_smoke_replays_a_dataset_only_run_with_no_agents(run, cli):
 
 def test_the_replay_leaves_the_dataset_as_emit_wrote_it(run, cli):
     """The judge runs with its request and result in a folder of its own, under
-    `python -I`, so 06-dataset/ gets no file and no __pycache__, and check-refs
+    `python -I -B`, so 06-dataset/ gets no file and no __pycache__, and check-refs
     stays clean."""
     before = _tree(run.dataset_dir)
     assert cli("smoke", "--run", run.root).exit_code == 0
     assert _tree(run.dataset_dir) == before
     assert not list(run.dataset_dir.rglob("__pycache__"))
     assert check_all(run) == []
+
+
+def test_the_judge_writes_no_bytecode_beside_a_module_the_pack_imports(run, cli, tmp_path):
+    """The pack's parser in the judge folder imports a module from a folder of
+    its own, as a pack imports an installed package such as yaml. The judge
+    runs as `python -I -B`, so no __pycache__ is written beside that module: a
+    replay changes nothing in the Python install that runs it. Under -I,
+    Python reads no PYTHONDONTWRITEBYTECODE, so only -B stops the bytecode."""
+    helpers = tmp_path / "helpers"
+    helpers.mkdir()
+    (helpers / "helper.py").write_text("OUT = 'out'\n", encoding="utf-8")
+    _edit(
+        run.dataset_judge_dir / "parse_output.py",
+        "from pathlib import PurePosixPath\n",
+        "import sys\nfrom pathlib import PurePosixPath\n\n"
+        f"sys.path.insert(0, {str(helpers)!r})\nimport helper\n",
+    )
+    # A judge that could not import the helper raises, and smoke exits 1.
+    assert cli("smoke", "--run", run.root).exit_code == 0
+    assert read_json(run.replay_report)["ok"] is True
+    assert [p.relative_to(helpers).as_posix() for p in sorted(helpers.rglob("*"))] == ["helper.py"]
 
 
 def test_validate_stage_smoke_is_clean_on_a_dataset_only_run(run, cli):

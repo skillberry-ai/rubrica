@@ -2136,9 +2136,11 @@ For each case, smoke runs calibrate again on the instance. It renders each
 probe calibrate scored, the two references among them, into the files an agent
 would write, with the pack's own code. Rubrica's scorer scores one more parse
 of those files. Then `06-dataset/judge/rubrica_judge.py --replay` scores the
-same files in a child process, one per case. The child runs under `python -I`,
-with a bare `PATH`, in a temporary folder, so it writes nothing into
-`06-dataset/`. It is stopped when it runs past the verifier timeout the suite's
+same files in a child process, one per case. The child runs under
+`python -I -B`, with a bare `PATH`, in a temporary folder, so it writes nothing
+into `06-dataset/`. It writes no bytecode either, so a replay changes nothing
+in the Python install that runs it, not even beside a package the pack's code
+imports. It is stopped when it runs past the verifier timeout the suite's
 packages use, 120 seconds.
 Two scores agree when they differ by no more than calibrate's tolerance.
 
