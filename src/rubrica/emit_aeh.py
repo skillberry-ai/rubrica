@@ -20,8 +20,9 @@ A case folder holds:
 - `annotations.yaml`: the case's contract under the one key `rubrica`, which
   the harness never reads as a file name: the contract name, the run id, the
   scenario id and its capability_refs, the task and the seed as the instance
-  holds them, and the score of each calibration probe (null for one that was
-  not scored).
+  holds them, the score of each calibration probe (null for one that was not
+  scored), and the challenge verdict. The judge reads only the task and the
+  seed; the rest is the case's provenance.
 
 The judge folder holds rubrica_judge.py and verify_artifacts.py from the suite
 template folder, and the pack's parse_output.py and target.json from the run's
@@ -421,6 +422,7 @@ def _case(
             "task": task,
             "seed": seed,
             "calibration": {"scores": scores},
+            "challenge": {"verdict": verdict["verdict"]},
         }
     }
     try:

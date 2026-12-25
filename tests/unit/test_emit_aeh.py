@@ -103,6 +103,8 @@ def test_emit_aeh_writes_the_dataset(run, cli):
     assert ann["capability_refs"] == scenario["capability_refs"]
     verdict = read_json(run.calibration("scn-plan"))
     assert ann["calibration"] == {"scores": {p["name"]: p["score"] for p in verdict["probes"]}}
+    assert ann["challenge"] == {"verdict": read_json(run.verdict("scn-plan"))["verdict"]}
+    assert ann["challenge"] == {"verdict": "accept"}
 
     assert yaml.safe_load((case / "input.yaml").read_text(encoding="utf-8")) == {
         "title": "Plan a brief that lists two areas"

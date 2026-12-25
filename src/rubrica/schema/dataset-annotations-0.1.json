@@ -16,7 +16,8 @@
         "capability_refs",
         "task",
         "seed",
-        "calibration"
+        "calibration",
+        "challenge"
       ],
       "additionalProperties": false,
       "properties": {
@@ -42,6 +43,15 @@
                 "$ref": "calibration-0.1.json#/$defs/fraction_or_null"
               }
             }
+          }
+        },
+        "challenge": {
+          "description": "The challenge verdict the case was emitted from, in the same form as calibration: emit writes a case only for an accept verdict.",
+          "type": "object",
+          "required": ["verdict"],
+          "additionalProperties": false,
+          "properties": {
+            "verdict": { "$ref": "verdict-0.1.json#/properties/verdict" }
           }
         }
       }

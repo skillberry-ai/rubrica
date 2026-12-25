@@ -955,6 +955,7 @@ def minimal_dataset_annotations(**over: Any) -> dict[str, Any]:
             "task": minimal_artifact_task(),
             "seed": minimal_seed(),
             "calibration": {"scores": {"reference_a": 1.0, "echo": None}},
+            "challenge": {"verdict": "accept"},
         }
     }
     payload.update(over)

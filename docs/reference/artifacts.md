@@ -2128,6 +2128,11 @@ the contract sits one level down. The keys under `rubrica`:
 | `task` | The instance's `task.json`, as it is. |
 | `seed` | The instance's `seed.json`, as it is. |
 | `calibration` | `{"scores": {probe: score}}`: each probe's score in the calibration verdict under `05-calibration/`, or `null` for a probe with no score. |
+| `challenge` | `{"verdict": "accept"}`: the `verdict` of the instance's challenge verdict under `05-verdicts/`. emit writes a case only for an `accept`. |
+
+The shipped judge reads only `task` and `seed`. The other keys are the case's
+provenance: where it came from, and the calibration and challenge verdicts it
+passed.
 
 The task and the seed are held to the `artifact-task` and `seed` schemas, as
 the instance's own files are. `check-refs` names a case whose task or seed is
