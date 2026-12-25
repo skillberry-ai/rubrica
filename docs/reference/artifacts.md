@@ -2087,11 +2087,18 @@ checks them, are under [`dataset-annotations`](#dataset-annotations).
 `groups.json` is `{"schema_version": "0.1", "cases": {scenario_id:
 {"capability_refs": [...]}}}`, so the harness can group its results by
 capability. `index.json` is `{"schema_version": "0.1", "files": {path:
-sha256}}`: the sha256 of each file emit wrote, by its path under
-`06-dataset/`. It lists every file but itself, and no other. A `__pycache__`
-folder and a `.DS_Store` file are not files of the dataset: the harness writes
-`judge/__pycache__/` when it imports the judge, so `check-refs` skips both at
-any depth.
+sha256}, "built_from": {"pack": {name: sha256}, "calibration": {scenario_id:
+sha256}}}`. `files` holds the sha256 of each file emit wrote, by its path
+under `06-dataset/`. It lists every file but itself, and no other. A
+`__pycache__` folder and a `.DS_Store` file are not files of the dataset: the
+harness writes `judge/__pycache__/` when it imports the judge, so `check-refs`
+skips both at any depth. `built_from` records what the dataset was built from:
+`pack` is a copy of the manifest's
+[`pack.files`](#the-manifests-pack-field) when emit ran, and `calibration`
+the sha256 of each written case's calibration verdict under
+`05-calibration/`. `check-refs` compares both with the run as it is now, so a
+dataset that a `repack` or a new calibration made stale is named, a change to
+a context file or to `render_input.py` too.
 
 ## `dataset-annotations`
 

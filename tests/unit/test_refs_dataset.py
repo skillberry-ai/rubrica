@@ -4,10 +4,11 @@
 refs.check_dataset holds it to its own index.json and to the run: the judge's
 pack files to the manifest's pack.files, each case to the rules emit applies
 (an active artifact scenario, an accept verdict, a current and passing
-calibration verdict), and each case's annotations to the instance files they
-copy. So a dataset that went stale, after the pack or an instance changed, is
-named, file by file. Every finding ends with the command that writes the
-dataset again.
+calibration verdict), each case's annotations to the instance files they
+copy, and the pack and calibration verdicts index.json records it was built
+from to the run's. So a dataset that went stale, after the pack, a calibration
+verdict or an instance changed, is named, file by file. Every finding ends
+with the command that writes the dataset again.
 
 Each test builds the toy artifact run (tests/toy_artifact.py) through calibrate,
 runs emit --format aeh, and then changes one thing. Where the change is one a
@@ -30,6 +31,7 @@ from rubrica.emit_aeh import emit_dataset
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_dataset
+from tests.artifact_graphs import TOY_CONTEXT, copy_toy_pack
 from tests.toy import build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, edit_pack_copy
 
@@ -83,6 +85,21 @@ def _reemit_clears(run: RunPaths) -> None:
     """The hint is the repair: after emit runs again, the dataset has no finding."""
     _emit(run)
     assert check_dataset(run) == []
+
+
+def _older_pack(run: RunPaths, name: str) -> Finding:
+    return _finding(
+        run, run.dataset_index, f"06-dataset/ was emitted with an older pack ({name} changed)"
+    )
+
+
+def _older_calibration(run: RunPaths, sid: str) -> Finding:
+    return _finding(
+        run,
+        run.dataset_case(sid),
+        f"the case was emitted from an older calibration of {sid} (05-calibration/{sid}.json "
+        "changed)",
+    )
 
 
 # -- a clean dataset, and no dataset -------------------------------------------
@@ -229,8 +246,10 @@ def test_a_file_the_index_does_not_list_is_named(run, rel):
 )
 def test_a_judge_file_from_an_older_pack_is_named(run, name, old, new):
     """The pack changed after emit, and calibrate ran again, so every verdict is
-    current: only the judge's copy of the file is stale. The index still matches,
-    since nothing under 06-dataset/ changed."""
+    current. The judge's copy of the file is stale, and each case was emitted from
+    the verdict before. The index still matches, since nothing under 06-dataset/
+    changed. The pack file is named once, on the judge's copy, and not again as a
+    file of the pack the dataset was built from."""
     edit_pack_copy(run, name, old, new)
     assert calibrate_run(run) == []
     path = run.dataset_judge_dir / name
@@ -241,7 +260,8 @@ def test_a_judge_file_from_an_older_pack_is_named(run, name, old, new):
             path,
             f"judge/{name} was emitted with an older pack: it hashes to {sha256_of(path)}, but "
             f"the manifest records {recorded} for 00-pack/{name}",
-        )
+        ),
+        *(_older_calibration(run, sid) for sid in ARTIFACT_SIDS),
     ]
     _reemit_clears(run)
 
@@ -381,7 +401,8 @@ def _seed_edited(run: RunPaths, sid: str) -> str:
 @pytest.mark.parametrize("edit", [_task_edited, _seed_edited])
 def test_annotations_that_no_longer_match_the_instance_are_named(run, edit):
     """The instance changed and calibrate ran again, but emit did not: the
-    case's annotations still hold the old file."""
+    case's annotations still hold the old file. The verdict records the file, so
+    calibrate wrote it again, and the case was emitted from the verdict before."""
     key = edit(run, PLAN)
     assert calibrate_run(run) == []
     name = "task.json" if key == "task" else "seed.json"
@@ -391,6 +412,121 @@ def test_annotations_that_no_longer_match_the_instance_are_named(run, edit):
             run.dataset_case(PLAN) / "annotations.yaml",
             f"the {key} in annotations.yaml is not 04-instances/{PLAN}/{name} as it is now",
             f"/rubrica/{key}",
+        ),
+        _older_calibration(run, PLAN),
+    ]
+    _reemit_clears(run)
+
+
+# -- what the dataset was built from ----------------------------------------------
+def _repack(cli, run: RunPaths, pack, reason: str = "a new pack") -> None:
+    result = cli("repack", "--run", run.root, "--pack", pack, "--reason", reason)
+    assert result.exit_code == 0, result
+
+
+def test_a_context_only_repack_names_the_pack_file_until_emit_runs_again(run, cli, tmp_path):
+    """Every case holds a copy of each context file. No calibration verdict
+    records one, so after the repack every verdict is still current: only the
+    record of what emit was built from names the change."""
+    pack = copy_toy_pack(tmp_path / "new-pack")
+    (pack / TOY_CONTEXT).write_text("A changed area guide.\n", encoding="utf-8")
+    _repack(cli, run, pack)
+    checked = cli("check-refs", "--run", run.root)
+    assert checked.exit_code == 1, checked
+    assert checked.stdout.splitlines() == [str(_older_pack(run, TOY_CONTEXT))]
+
+    assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
+    clean = cli("check-refs", "--run", run.root)
+    assert clean.exit_code == 0, clean
+    assert clean.stdout == ""
+    copy = run.dataset_case(PLAN) / "notes" / "area-guide.txt"
+    assert copy.read_text(encoding="utf-8") == "A changed area guide.\n"
+
+
+def test_a_render_input_only_repack_names_the_pack_file_and_each_calibration(run, cli, tmp_path):
+    """Each case's input came from render_input.py. Each calibration verdict
+    records it too, so calibrate writes each verdict again, and the dataset was
+    built from the old ones as well."""
+    pack = copy_toy_pack(tmp_path / "new-pack")
+    path = pack / "render_input.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"brief.md"') == 1
+    path.write_text(text.replace('"brief.md"', '"brief-v2.md"'), encoding="utf-8")
+    _repack(cli, run, pack)
+    assert cli("calibrate", "--run", run.root).exit_code == 0
+    checked = cli("check-refs", "--run", run.root)
+    assert checked.exit_code == 1, checked
+    assert checked.stdout.splitlines() == [
+        *(str(_older_calibration(run, sid)) for sid in ARTIFACT_SIDS),
+        str(_older_pack(run, "render_input.py")),
+    ]
+
+    assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
+    clean = cli("check-refs", "--run", run.root)
+    assert clean.exit_code == 0, clean
+    assert clean.stdout == ""
+    assert (run.dataset_case(PLAN) / "brief-v2.md").is_file()
+
+
+def test_a_calibration_verdict_that_changed_after_emit_names_the_case(run):
+    """A verdict can change and stay current and passing, here with a probe
+    score that moved. The case's annotations still hold the old score."""
+    verdict = read_json(run.calibration(PLAN))
+    [probe] = [p for p in verdict["probes"] if p["name"] == "wrong_r-north"]
+    probe["score"] = 0.5
+    write_json(run.calibration(PLAN), verdict)
+    assert check_dataset(run) == [_older_calibration(run, PLAN)]
+    _reemit_clears(run)
+
+
+def test_a_pack_file_added_or_removed_since_emit_is_a_changed_file(run):
+    """The record names a file the pack no longer has, and lacks one it has now."""
+    index = read_json(run.dataset_index)
+    pack = index["built_from"]["pack"]
+    pack["context/notes/gone.txt"] = pack.pop(TOY_CONTEXT)
+    write_json(run.dataset_index, index)
+    assert check_dataset(run) == [
+        _older_pack(run, TOY_CONTEXT),
+        _older_pack(run, "context/notes/gone.txt"),
+    ]
+    _reemit_clears(run)
+
+
+def test_an_index_with_no_built_from_was_emitted_by_an_older_rubrica(run):
+    index = read_json(run.dataset_index)
+    del index["built_from"]
+    write_json(run.dataset_index, index)
+    assert check_dataset(run) == [
+        _finding(
+            run,
+            run.dataset_index,
+            "index.json records no built_from: 06-dataset/ was emitted by an older Rubrica, so "
+            "which pack and calibration verdicts it was built from is not known",
+        )
+    ]
+    _reemit_clears(run)
+
+
+@pytest.mark.parametrize(
+    "built_from",
+    [
+        ["pack"],
+        {"pack": {}},
+        {"pack": {"target.json": "abc"}, "calibration": {}},
+        {"pack": {}, "calibration": {PLAN: 3}},
+    ],
+    ids=["array", "no-calibration", "pack-not-sha256", "calibration-not-sha256"],
+)
+def test_a_built_from_that_is_not_a_record_is_one_finding(run, built_from):
+    index = read_json(run.dataset_index)
+    index["built_from"] = built_from
+    write_json(run.dataset_index, index)
+    assert check_dataset(run) == [
+        _finding(
+            run,
+            run.dataset_index,
+            "index.json's built_from does not map each pack file and each case to a sha256, so "
+            "what 06-dataset/ was built from cannot be checked",
         )
     ]
     _reemit_clears(run)

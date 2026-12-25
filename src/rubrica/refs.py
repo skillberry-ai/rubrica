@@ -7814,12 +7814,21 @@ def check_dataset(run: RunPaths) -> list[Finding]:
     6. The task and the seed in a case's annotations.yaml are its instance's
        task.json and seed.json as they are now. A case with no instance
        folder is rule 5's.
+    7. What index.json's built_from records the dataset was built from is the
+       run as it is now (_built_from_findings): each pack file's sha256 is the
+       one the manifest's pack.files records now, and each case's calibration
+       verdict has the sha256 recorded for it. One finding for each pack file
+       that changed, on index.json, as a context file or render_input.py
+       changes every case. One for each case whose calibration verdict
+       changed, on the case. A pack file rule 4 names, and a case rule 5
+       names, gets no second finding.
 
     Every finding names the stale file and ends with the command that writes
     the dataset again (_reemit). Nothing when 06-dataset/ does not exist: emit
     has not run with --format aeh, or had no case to write. The check does not
     load the pack, so it does not render each case again: an input that
-    render_input would now write another way is found through its seed (6).
+    render_input would now write another way is found through its seed (6) or
+    the pack (7).
 
     The dataset's files are not in _readable_targets. Only this check reads
     them, a file that does not parse is a finding here, and re-running emit
@@ -7838,8 +7847,12 @@ def check_dataset(run: RunPaths) -> list[Finding]:
     def stale(path: Path, message: str, pointer: str = "") -> Finding:
         return Finding(path, "refs", pointer, f"{message}; {reemit}")
 
-    out, listed = _dataset_file_findings(run, stale)
-    out += _judge_pack_findings(run, stale, listed, JUDGE_PACK_FILES)
+    out, index = _dataset_file_findings(run, stale)
+    judge_files = _judge_pack_findings(
+        run, stale, index["files"] if index is not None else None, JUDGE_PACK_FILES
+    )
+    out += judge_files
+    unwritten: set[str] = set()
     world, scenarios = _load(run.world_model), _load(run.scenarios)
     if isinstance(world, dict) and isinstance(scenarios, dict):
         active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
@@ -7856,24 +7869,29 @@ def check_dataset(run: RunPaths) -> list[Finding]:
                 reason = "it has no current, passing calibration verdict"
             else:
                 continue
+            unwritten.add(sid)
             out.append(
                 stale(run.dataset_case(sid), f"emit would not write the case {sid} now: {reason}")
             )
     out += _annotations_findings(run, stale, ANNOTATIONS)
+    if index is not None:
+        named = {finding.artifact.name for finding in judge_files}
+        out += _built_from_findings(run, stale, index, named, unwritten)
     return out
 
 
 def _dataset_file_findings(
     run: RunPaths, stale: Callable[..., Finding]
-) -> tuple[list[Finding], dict[str, str] | None]:
-    """-> (findings, index.json's files): rules 1 to 3 of check_dataset.
+) -> tuple[list[Finding], dict[str, Any] | None]:
+    """-> (findings, index.json as read): rules 1 to 3 of check_dataset.
 
-    The files are None when the index cannot be used, which is then the one
-    finding: no file is compared with an index that cannot be trusted.
+    The index is None when it cannot be used, which is then the one finding:
+    no file is compared with an index that cannot be trusted.
     """
-    listed, problem = _dataset_index(run)
-    if listed is None:
+    index, problem = _dataset_index(run)
+    if index is None:
         return [stale(run.dataset_index, problem)], None
+    listed = index["files"]
     out: list[Finding] = []
     for rel, recorded in listed.items():
         path = run.dataset_dir / rel
@@ -7893,7 +7911,7 @@ def _dataset_file_findings(
         for rel in _dataset_files(run)
         if rel not in listed
     ]
-    return out, listed
+    return out, index
 
 
 def _judge_pack_findings(
@@ -7967,11 +7985,90 @@ def _annotations_findings(
     return out
 
 
-def _dataset_index(run: RunPaths) -> tuple[dict[str, str] | None, str]:
-    """-> (index.json's `files`, ""), or (None, why the index cannot be used).
+def _built_from_findings(
+    run: RunPaths,
+    stale: Callable[..., Finding],
+    index: dict[str, Any],
+    judge_files: set[str],
+    unwritten: set[str],
+) -> list[Finding]:
+    """-> rule 7 of check_dataset: what index.json's built_from records, against the run now.
+
+    emit records, under built_from, `pack`: the manifest's pack.files as it
+    read them, and `calibration`: each case's id -> the sha256 of its
+    calibration verdict (emit_aeh._write). An index with no built_from, or one
+    that is not that shape, is one finding on index.json. Else:
+
+    - each pack file whose sha256 there is not the one the manifest records
+      now, a file added or removed since emit among them, is one finding on
+      index.json, unless rule 4 names its judge copy (`judge_files`). A
+      malformed pack record in the manifest is check_pack's finding, so the
+      pack is not compared then;
+    - each case folder whose calibration verdict has another sha256 now, or
+      none, is one finding on the case, unless rule 5 names the case
+      (`unwritten`). A case the record does not list is rule 3's: none of its
+      files is in the index.
+    """
+    if "built_from" not in index:
+        return [
+            stale(
+                run.dataset_index,
+                "index.json records no built_from: 06-dataset/ was emitted by an older Rubrica, "
+                "so which pack and calibration verdicts it was built from is not known",
+            )
+        ]
+    built_from = index["built_from"]
+    pack_record = built_from.get("pack") if isinstance(built_from, dict) else None
+    calibrations = built_from.get("calibration") if isinstance(built_from, dict) else None
+    if not (_sha256_map(pack_record) and _sha256_map(calibrations)):
+        return [
+            stale(
+                run.dataset_index,
+                "index.json's built_from does not map each pack file and each case to a sha256, "
+                "so what 06-dataset/ was built from cannot be checked",
+            )
+        ]
+    out: list[Finding] = []
+    manifest = _load(run.manifest)
+    record = manifest.get("pack") if isinstance(manifest, dict) else None
+    pack_files = record.get("files") if isinstance(record, dict) else None
+    if _sha256_map(pack_files):
+        for name in sorted(set(pack_record) | set(pack_files)):
+            if name in judge_files or pack_record.get(name) == pack_files.get(name):
+                continue
+            shown = name if name.isprintable() else json.dumps(name)
+            out.append(
+                stale(
+                    run.dataset_index,
+                    f"06-dataset/ was emitted with an older pack ({shown} changed)",
+                )
+            )
+    for sid in run.scenario_ids_with_cases():
+        if sid in unwritten or sid not in calibrations:
+            continue
+        verdict = run.calibration(sid)
+        if _current_sha256(verdict, "a calibration verdict") != calibrations[sid]:
+            out.append(
+                stale(
+                    run.dataset_case(sid),
+                    f"the case was emitted from an older calibration of {sid} "
+                    f"({_run_relative(run, verdict)} changed)",
+                )
+            )
+    return out
+
+
+def _sha256_map(value: Any) -> bool:
+    """Whether `value` is an object whose every value is a sha256."""
+    return isinstance(value, dict) and all(_is_sha256(digest) for digest in value.values())
+
+
+def _dataset_index(run: RunPaths) -> tuple[dict[str, Any] | None, str]:
+    """-> (index.json as read, ""), or (None, why the index cannot be used).
 
     Usable when it is a regular file that parses to an object whose `files`
-    maps each path inside 06-dataset/ (_outside_dataset) to a sha256.
+    maps each path inside 06-dataset/ (_outside_dataset) to a sha256. Its
+    built_from is _built_from_findings' to check.
     """
     path = run.dataset_index
     if not path.is_file():
@@ -7993,7 +8090,7 @@ def _dataset_index(run: RunPaths) -> tuple[dict[str, str] | None, str]:
             return None, (
                 f"index.json records {_value_words(digest)} for {rel}, which is not a sha256"
             )
-    return files, ""
+    return index, ""
 
 
 def _outside_dataset(run: RunPaths, rel: str) -> bool:

@@ -112,7 +112,10 @@ def notes(run: RunPaths, changed: list[str]) -> list[str]:
     One says the calibration verdicts may be out of date, when a file that a
     verdict records changed. One says to run check-refs, when target.json
     changed, since every check of the run's artifacts against the pack reads
-    its types from target.json.
+    its types from target.json. One says to emit the dataset again, when the
+    run has a 06-dataset/: emit wrote it with the old pack, and any changed
+    file, a context file too, can change what it would write now. A note does
+    not change the exit code.
     """
     found = []
     if any(name in _CALIBRATION_INPUTS for name in changed):
@@ -124,6 +127,11 @@ def notes(run: RunPaths, changed: list[str]) -> list[str]:
         found.append(
             f"note: target.json changed; run rubrica check-refs --run {run.root} and repair "
             "what it reports"
+        )
+    if changed and run.dataset_dir.is_dir():
+        found.append(
+            f"note: {run.dataset_dir.name}/ was emitted with the old pack; run rubrica emit "
+            f"--run {run.root} --format aeh"
         )
     return found
 

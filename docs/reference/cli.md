@@ -350,7 +350,16 @@ ends with the command that writes the dataset again, `rubrica emit --run RUN
   scenario with an instance folder, or it has no `accept` challenge verdict, or
   no current, passing calibration verdict;
 - a case whose `annotations.yaml` holds a task or a seed that is not the
-  instance's `task.json` or `seed.json` as it is now.
+  instance's `task.json` or `seed.json` as it is now;
+- each pack file whose sha256 in the index's `built_from` is not the one the
+  manifest records now, a file added or removed among them, on `index.json`:
+  `06-dataset/ was emitted with an older pack (<name> changed)`. A judge file
+  named above is not named again;
+- each case whose calibration verdict is not the one the index's `built_from`
+  records: `the case was emitted from an older calibration of <scenario-id>`.
+  A case that emit would not write now is not named again;
+- an `index.json` with no `built_from`: the dataset `was emitted by an older
+  Rubrica`. That, or a `built_from` of another shape, is one finding.
 
 A `__pycache__` folder and a `.DS_Store` file are skipped at any depth: the
 harness writes `judge/__pycache__/` when it imports the judge. Without a world
@@ -1711,7 +1720,7 @@ printable, which only a hand edit gives, is written as a JSON string, so the
 | A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. |
 | A `decisions.md` that cannot be appended to | 2. As for `set-limit`, the manifest is written first, so the new pack **is** in place. The message says the pack was replaced, and gives the line to add by hand. |
 
-After a change, stderr holds up to two notes:
+After a change, stderr holds up to three notes. None changes the exit code:
 
 - `note: the calibration verdicts may be out of date; run rubrica calibrate
   --run <run>`, when `target.json` or a module changed: those are the files a
@@ -1720,6 +1729,10 @@ After a change, stderr holds up to two notes:
 - `note: target.json changed; run rubrica check-refs --run <run> and repair
   what it reports`, when `target.json` changed, since every check of the run's
   artifacts against the pack reads its types.
+- `note: 06-dataset/ was emitted with the old pack; run rubrica emit --run
+  <run> --format aeh`, when the run has a `06-dataset/`, whichever file
+  changed: every case holds a copy of each context file, and its input comes
+  from `render_input.py`.
 
 The swap never leaves the run without a whole pack. `00-pack/` is renamed
 aside, and the new copy is renamed in, both in the run folder. If either rename
@@ -1732,9 +1745,11 @@ After a repack that changed `target.json` or a module, `check-refs` names each
 calibration verdict as out of date, and
 [`rubrica calibrate --run`](#rubrica-calibrate) writes them again, with a note
 for each score that moved. A dataset that `emit --format aeh` wrote before the
-repack was written with the old pack: `check-refs` names a judge file that "was
-emitted with an older pack", and each case whose verdict is now out of date.
-Run `emit` again after `calibrate`.
+repack was written with the old pack, whichever file changed: `check-refs`
+names each changed file of the pack, a judge file that "was emitted with an
+older pack", each case whose verdict is now out of date, and each case emitted
+from a calibration verdict that `calibrate` has since written again. Run
+`emit` again after `calibrate`.
 
 The new pack is code, as for `intake --pack` and `calibrate`: `repack` imports
 its modules in its own process, with your rights. Name only a pack that a

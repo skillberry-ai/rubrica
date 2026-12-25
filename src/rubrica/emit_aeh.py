@@ -26,7 +26,11 @@ A case folder holds:
 The judge folder holds rubrica_judge.py and verify_artifacts.py from the suite
 template folder, and the pack's parse_output.py and target.json from the run's
 copy, 00-pack/. index.json maps every other file under 06-dataset/ to its
-sha256, so a reader can check the dataset.
+sha256, so a reader can check the dataset. Its `built_from` records what the
+dataset was built from: the manifest's pack.files as emit read them, and the
+sha256 of each written case's calibration verdict. check-refs compares both
+with the run as it is now (refs.check_dataset), so a dataset that a repack or
+a new calibration made stale is named.
 
 The exit-code split follows who can repair what, as in emit_harbor.py and the
 calibrate stage. A case defect is a finding (exit 1) on the instance file a
@@ -54,7 +58,14 @@ from pathlib import Path
 from typing import Any
 
 from rubrica import refs
-from rubrica.artifacts import canonical_bytes, dict_members, read_json, temp_affixes, write_json
+from rubrica.artifacts import (
+    canonical_bytes,
+    dict_members,
+    read_json,
+    sha256_of,
+    temp_affixes,
+    write_json,
+)
 from rubrica.calibrate import _CopyFailed, _guarded, _PackRaised
 from rubrica.emit_harbor import (
     accepted_verdict,
@@ -157,10 +168,24 @@ class _Source:
 
     run_id: str
     pack: Pack  # guarded, so what a pack function raises is a _PackRaised
+    # The manifest's pack.files as read: each pack file's name -> its sha256.
+    # index.json's built_from records it as the pack the dataset was built from.
+    pack_files: dict[str, Any]
     # Each context file's path in a case (its name without `context/`) -> its bytes.
     context: dict[str, bytes]
     # Each file of 06-dataset/judge/ -> its bytes.
     judge: dict[str, bytes]
+
+
+@dataclass(frozen=True)
+class _Case:
+    """One case built in memory, before anything is written."""
+
+    scenario: dict[str, Any]
+    # Each file's path in the case folder -> its bytes.
+    files: dict[str, bytes]
+    # The sha256 of the case's calibration verdict, which index.json's built_from records.
+    calibration: str
 
 
 def emit_dataset(run: RunPaths) -> tuple[list[str], list[Finding]]:
@@ -189,7 +214,7 @@ def emit_dataset(run: RunPaths) -> tuple[list[str], list[Finding]]:
         return [], missing
     instances = refs.active_artifact_instances(run, world, scenarios)
     findings: list[Finding] = []
-    cases: dict[str, tuple[dict[str, Any], dict[str, bytes]]] = {}
+    cases: dict[str, _Case] = {}
     if instances:
         source = _read_source(run, world)
         states = {s.scenario_id: s.state for s in refs.calibration_states(run, world, scenarios)}
@@ -197,8 +222,8 @@ def emit_dataset(run: RunPaths) -> tuple[list[str], list[Finding]]:
             files, found = _case(run, sid, scenario, states.get(sid), source)
             findings += found
             if files is not None:
-                cases[sid] = (scenario, files)
-        written, found = _write(run, cases, source.judge)
+                cases[sid] = _Case(scenario, files, sha256_of(run.calibration(sid)))
+        written, found = _write(run, cases, source)
         return written, findings + found
     _remove(run.dataset_dir)
     return [], findings
@@ -229,7 +254,7 @@ def _read_source(run: RunPaths, world: Any) -> _Source:
         for name in sorted(files)
         if name.startswith(prefix)
     }
-    return _Source(run_id=run_id, pack=pack, context=context, judge=judge)
+    return _Source(run_id=run_id, pack=pack, pack_files=files, context=context, judge=judge)
 
 
 def _read_templates() -> dict[str, bytes]:
@@ -481,9 +506,7 @@ def _probe_scores(verdict: Any) -> dict[str, float | None] | None:
 
 
 def _write(
-    run: RunPaths,
-    cases: dict[str, tuple[dict[str, Any], dict[str, bytes]]],
-    judge: dict[str, bytes],
+    run: RunPaths, cases: dict[str, _Case], source: _Source
 ) -> tuple[list[str], list[Finding]]:
     """-> (the ids written, findings): the dataset written in a staging folder, then moved in.
 
@@ -491,6 +514,9 @@ def _write(
     write_json leaves is, so one that a killed emit leaves is a stray temp entry
     to the readers that look for one. Any error removes it and leaves
     06-dataset/ as it was.
+
+    index.json's built_from records source.pack_files as the pack, and the
+    calibration verdict's sha256 of each case written.
 
     The OS can still refuse a render_input path as too long a name
     (ENAMETOOLONG), though input_problems accepts it. A path can be built from
@@ -512,10 +538,10 @@ def _write(
     findings: list[Finding] = []
     try:
         staging.mkdir()
-        for sid, (_, files) in cases.items():
+        for sid, built in cases.items():
             case = staged(run.dataset_case(sid))
             try:
-                for name, data in files.items():
+                for name, data in built.files.items():
                     path = case / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
@@ -534,13 +560,13 @@ def _write(
                 )
                 continue
             written.append(sid)
-            for name, data in files.items():
+            for name, data in built.files.items():
                 digests[_relative(run, run.dataset_case(sid) / name)] = _sha256(data)
         if not written:
             _remove(staging)
             _remove(run.dataset_dir)
             return [], findings
-        for name, data in judge.items():
+        for name, data in source.judge.items():
             path = run.dataset_judge_dir / name
             staged(path).parent.mkdir(parents=True, exist_ok=True)
             staged(path).write_bytes(data)
@@ -548,12 +574,20 @@ def _write(
         groups = {
             "schema_version": SCHEMA_VERSION,
             "cases": {
-                sid: {"capability_refs": cases[sid][0]["capability_refs"]} for sid in written
+                sid: {"capability_refs": cases[sid].scenario["capability_refs"]} for sid in written
             },
         }
         write_json(staged(run.dataset_groups), groups)
         digests[_relative(run, run.dataset_groups)] = _sha256(canonical_bytes(groups))
-        write_json(staged(run.dataset_index), {"schema_version": SCHEMA_VERSION, "files": digests})
+        index = {
+            "schema_version": SCHEMA_VERSION,
+            "files": digests,
+            "built_from": {
+                "pack": source.pack_files,
+                "calibration": {sid: cases[sid].calibration for sid in written},
+            },
+        }
+        write_json(staged(run.dataset_index), index)
         _remove(run.dataset_dir)
         staging.rename(run.dataset_dir)
     except BaseException:

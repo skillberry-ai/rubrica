@@ -376,6 +376,26 @@ def test_a_decisions_md_that_cannot_be_appended_to_is_2_with_the_line_to_add(run
 # -- a dataset emitted before the repack -------------------------------------------------
 
 
+def test_a_repack_notes_a_dataset_emitted_with_the_old_pack(run, tmp_path, cli):
+    """The note is there only when the run has a 06-dataset/, and it does not
+    change the exit code."""
+    note = (
+        f"note: 06-dataset/ was emitted with the old pack; run rubrica emit --run {run.root} "
+        "--format aeh"
+    )
+    first = _new_pack(tmp_path / "first", (TOY_CONTEXT, "at least one item", "one item or more"))
+    result = _repack(cli, run, first, "a clearer area guide")
+    assert result.exit_code == 0, result
+    assert result.stderr == ""
+
+    assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
+    second = _new_pack(tmp_path / "second", (TOY_CONTEXT, "at least one item", "one or more items"))
+    result = _repack(cli, run, second, "a shorter area guide")
+    assert result.exit_code == 0, result
+    assert result.stdout == f"{TOY_CONTEXT}\n"
+    assert result.stderr == f"{note}\n"
+
+
 def test_a_dataset_emitted_before_a_repack_is_stale_until_calibrate_and_emit_run(
     run, tmp_path, cli
 ):

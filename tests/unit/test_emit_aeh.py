@@ -135,8 +135,19 @@ def test_emit_aeh_writes_the_dataset(run, cli):
         },
     }
     index = read_json(run.dataset_index)
+    assert sorted(index) == ["built_from", "files", "schema_version"]
     assert index["schema_version"] == "0.1"
     assert all(sha256_of(run.dataset_dir / rel) == d for rel, d in index["files"].items())
+
+
+def test_the_index_records_what_the_dataset_was_built_from(run, cli):
+    """The manifest's record of the pack, as it was, and the sha256 of each
+    written case's calibration verdict: what check-refs compares with the run."""
+    assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
+    assert read_json(run.dataset_index)["built_from"] == {
+        "pack": read_json(run.manifest)["pack"]["files"],
+        "calibration": {sid: sha256_of(run.calibration(sid)) for sid in ARTIFACT_SIDS},
+    }
 
 
 def test_a_probe_that_was_not_scored_has_a_null_score(run, cli):
