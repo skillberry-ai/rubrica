@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -38,16 +39,51 @@ from rubrica.refs import (
     MINIMUM_FOUND_FIELDS,
     binding_is_drivable,
     binding_kind,
+    decisive_args_defects,
+    judging_enabled,
     minimum_found_unit,
     service_tool_names,
 )
-from rubrica.suite.verify import CONTRACT, DATA_KINDS, DEFAULT_WEIGHTS, TRAJECTORY_KINDS
+from rubrica.suite.verify import (
+    CONTRACT,
+    DATA_KINDS,
+    DEFAULT_WEIGHTS,
+    JUDGE_DEFAULT_MODEL,
+    JUDGE_DEFAULT_URL,
+    JUDGE_KINDS,
+    JUDGE_TIMEOUT,
+    TRAJECTORY_KINDS,
+)
 
 # Harbor task metadata. Pinned rather than discovered: a suite emitted against
 # one Harbor task schema and scored against another is a silent mismatch.
 HARBOR_SCHEMA_VERSION = "1.3"
 DOCKER_IMAGE = "registry.access.redhat.com/ubi9/ubi:latest"
 VERIFIER_TIMEOUT_SEC = 120.0
+# verify.py makes one judge call per llm_judge assertion, sequentially, each bounded
+# by verify.JUDGE_TIMEOUT. A package with N judges can therefore spend N times that
+# on the network before scoring; without this term Harbor would kill the verifier
+# mid-judging and score a slow judge as a verifier crash. Read from verify.py rather
+# than restated, so raising the per-call timeout there widens this budget too.
+JUDGE_CALL_BUDGET_SEC = JUDGE_TIMEOUT
+
+
+def verifier_timeout_sec(judges: int) -> float:
+    """-> the verifier time budget for a package with `judges` llm_judge assertions.
+
+    One definition, because two callers need the same number: _task_toml writes it
+    into the package for Harbor, and smoke.verify_package enforces it when it runs
+    that package's verifier itself. Smoke on a smaller budget than the platform's
+    would report as a timeout a judged package Harbor would have scored.
+    """
+    return VERIFIER_TIMEOUT_SEC + JUDGE_CALL_BUDGET_SEC * judges
+
+
+# The only host a judged verifier may reach: the default judge endpoint's, derived
+# from verify.JUDGE_DEFAULT_URL so the two cannot drift apart. A user who points
+# RUBRICA_JUDGE_URL elsewhere admits that host at run time with Harbor's
+# `--allow-verifier-host <host>` (docs/reference/cli.md), not by editing the package.
+JUDGE_ALLOWED_HOSTS = (urllib.parse.urlsplit(JUDGE_DEFAULT_URL).hostname,)
 AGENT_TIMEOUT_SEC = 600.0
 SUITE_NAME = "rubrica"
 
@@ -237,7 +273,7 @@ def to_contract(
         }
         if "target" in assertion:
             entry["target"] = assertion["target"]
-        if kind in DATA_KINDS:
+        if kind in DATA_KINDS or kind in JUDGE_KINDS:
             assertions.append(entry)
             continue
         if kind in TRAJECTORY_KINDS:
@@ -271,7 +307,12 @@ def to_contract(
             continue
         if not_a_tool(f"/trajectory/operations/{i}/capability_id", capability_id, binding):
             continue
-        operations.append(call_spec(binding, operation.get("args", {})))
+        spec = call_spec(binding, operation.get("args", {}))
+        # Carried only when the oracle set it, so a package whose oracle has no
+        # mark keeps the contract bytes it had (verify.compute_reward caps on it).
+        if operation.get("decisive") is True:
+            spec["decisive"] = True
+        operations.append(spec)
 
     if problems:
         return None, problems
@@ -284,10 +325,14 @@ def to_contract(
         "trajectory": {"match": trajectory_in["match"], "operations": operations},
         "weights": dict(DEFAULT_WEIGHTS),
     }
+    if any(a["kind"] in JUDGE_KINDS for a in assertions):
+        # The judge is shown the same text the agent got (instruction.md), so the
+        # contract carries it; verify.py refuses a judge contract without one.
+        contract["question"] = scenario["user_intent"].rstrip("\n")
     return contract, []
 
 
-def _task_toml(scenario: dict[str, Any], world: dict[str, Any]) -> str:
+def _task_toml(scenario: dict[str, Any], world: dict[str, Any], judges: int = 0) -> str:
     target = world.get("target", {})
     payload = {
         "schema_version": HARBOR_SCHEMA_VERSION,
@@ -310,6 +355,21 @@ def _task_toml(scenario: dict[str, Any], world: dict[str, Any]) -> str:
         "verifier": {"timeout_sec": VERIFIER_TIMEOUT_SEC},
         "agent": {"timeout_sec": AGENT_TIMEOUT_SEC},
     }
+    if judges > 0:
+        payload["verifier"] = {
+            "timeout_sec": verifier_timeout_sec(judges),
+            "env": {
+                "RUBRICA_JUDGE_API_KEY": "${RUBRICA_JUDGE_API_KEY}",
+                "RUBRICA_JUDGE_URL": "${RUBRICA_JUDGE_URL:-" + JUDGE_DEFAULT_URL + "}",
+                "RUBRICA_JUDGE_FORMAT": "${RUBRICA_JUDGE_FORMAT:-anthropic}",
+                "RUBRICA_JUDGE_MODEL": "${RUBRICA_JUDGE_MODEL:-" + JUDGE_DEFAULT_MODEL + "}",
+                # verify.py sends the verdict schema as a structured-output
+                # constraint unless this is "off", for a provider that rejects it.
+                "RUBRICA_JUDGE_STRUCTURED": "${RUBRICA_JUDGE_STRUCTURED:-on}",
+            },
+            "network_mode": "allowlist",
+            "allowed_hosts": list(JUDGE_ALLOWED_HOSTS),
+        }
     return tomli_w.dumps(payload)
 
 
@@ -320,7 +380,8 @@ def _golden(expected: dict[str, Any], operations: list[dict[str, Any]]) -> dict[
     return, and inventing them would put fabricated data in the file the oracle
     agent is handed. The seed is the source of truth for results.
     """
-    return {"answer": expected["answer_reference"], "tool_calls": operations}
+    calls = [{"tool": op["tool"], "args": op["args"]} for op in operations]
+    return {"answer": expected["answer_reference"], "tool_calls": calls}
 
 
 def _provenance(scenario: dict[str, Any], expected: dict[str, Any], verdict: dict[str, Any]) -> str:
@@ -547,6 +608,85 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
             )
             continue
 
+        # The opt-in, backstopped here as binding_is_drivable is: check-refs holds
+        # it, but a hand edit at gate 3 comes after check-refs, and a package with
+        # a judge reads the key and opens the network. A run that did not ask for
+        # judges must never ship one.
+        assertions = expected.get("assertions") if isinstance(expected, dict) else None
+        if not judging_enabled(world) and isinstance(assertions, list):
+            judged = [
+                i
+                for i, a in enumerate(assertions)
+                if isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+            ]
+            trajectory = expected.get("trajectory")
+            operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+            marked = [
+                i
+                for i, op in enumerate(operations if isinstance(operations, list) else [])
+                if isinstance(op, dict) and "decisive" in op
+            ]
+            findings.extend(
+                Finding(
+                    run.expected(sid),
+                    "emit",
+                    f"/trajectory/operations/{i}/decisive",
+                    "this run has judging off, so emit ships no decisive mark; a mark acts "
+                    "only beside an llm_judge, so remove it",
+                )
+                for i in marked
+            )
+            if marked and not judged:
+                continue
+            if judged:
+                findings.extend(
+                    Finding(
+                        run.expected(sid),
+                        "emit",
+                        f"/assertions/{i}/kind",
+                        "this run has judging off (the world model carries no judging.llm_judge: "
+                        "true), so emit ships no llm_judge; check that fact with the most "
+                        "robust deterministic kind instead",
+                    )
+                    for i in judged
+                )
+                continue
+        elif isinstance(assertions, list):
+            # With judging on, a mark beside no llm_judge acts on nothing: verify.py
+            # reads one only in a contract with a judge. check-refs reports it; this
+            # is the same backstop for a hand edit after check-refs.
+            judged = any(isinstance(a, dict) and a.get("kind") in JUDGE_KINDS for a in assertions)
+            trajectory = expected.get("trajectory")
+            operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+            marked = [
+                i
+                for i, op in enumerate(operations if isinstance(operations, list) else [])
+                if isinstance(op, dict) and "decisive" in op
+            ]
+            if marked and not judged:
+                findings.extend(
+                    Finding(
+                        run.expected(sid),
+                        "emit",
+                        f"/trajectory/operations/{i}/decisive",
+                        "this instance has no llm_judge, so emit ships no decisive mark; a "
+                        "mark acts only beside an llm_judge, so remove it",
+                    )
+                    for i in marked
+                )
+                continue
+            defects = decisive_args_defects(operations, world) if judged else []
+            if defects:
+                findings.extend(
+                    Finding(
+                        run.expected(sid),
+                        "emit",
+                        f"/trajectory/operations/{i}/args",
+                        f"{message}; emit ships no package until it does",
+                    )
+                    for i, message in defects
+                )
+                continue
         contract, problems = to_contract(world, scenario, expected)
         if contract is None:
             findings.extend(
@@ -564,7 +704,8 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
             shutil.rmtree(task)
         (task / "tests").mkdir(parents=True)
 
-        (task / "task.toml").write_text(_task_toml(scenario, world), encoding="utf-8")
+        judges = sum(1 for a in contract["assertions"] if a["kind"] in JUDGE_KINDS)
+        (task / "task.toml").write_text(_task_toml(scenario, world, judges), encoding="utf-8")
         (task / "instruction.md").write_text(
             scenario["user_intent"].rstrip("\n") + "\n", encoding="utf-8"
         )

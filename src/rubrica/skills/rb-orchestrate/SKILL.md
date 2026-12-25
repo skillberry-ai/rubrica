@@ -230,7 +230,7 @@ than as a pipeline with an invisible seam:
 rubrica survey --corpus <corpus> ...          # mints the run, writes 00-catalogue.json -- not yours
 the triage family, pass by pass              → validate --stage triage-seal → check-refs
                                              → HUMAN GATE 0: the triage record -- not yours
-rubrica intake --run <run>                    # admits it into manifest.json -- not yours
+rubrica intake --run <run> [--llm-judge]      # admits it into manifest.json; the flag opts in to judges -- not yours
 rubrica check-skills                          # before anything: a bad skill is not a stage defect
 verify manifest.json                          # `rubrica intake` is the operator's, never yours
 fan out rb-extract, one per input artifact   → validate --stage extract → check-refs (after all members finish)
@@ -893,10 +893,16 @@ Then read each verdict and act:
 - **`re-seed`** -- re-dispatch `rb-instantiate` for that scenario **once**,
   with the adversary's `alternative_answers` **and its `notes`** appended --
   both quoted from the verdict file, never paraphrased -- then re-dispatch
-  `rb-challenge` for it. Both fields, because three of the cases `rb-challenge`
-  prescribes `re-seed` for produce no alternative answer at all: a call the
-  adversary needed that the scenario never declared, an oracle it believes is
-  wrong, and its own self-reported anchoring. In those, `alternative_answers`
+  `rb-challenge` for it. Both fields, because every case `rb-challenge`
+  prescribes `re-seed` for except a second answer produces no alternative answer
+  at all: a call the adversary needed that the scenario never declared, an
+  oracle it believes is wrong, its own self-reported anchoring, an `llm_judge`
+  criterion that failed one of its `judge_checks`, a rule-made number with no
+  stated derivation, and -- with judging on -- a fact checked by the wrong kind
+  of assertion, by no assertion, or together with another asked fact in one
+  judge, a check on an id the user supplied, or a wrong `decisive` mark on a
+  trajectory operation (its row 8), or, with judging off, any `llm_judge` or
+  `decisive` mark at all. In those, `alternative_answers`
   arrives empty and the `notes` are the entire reason for the re-seed, so
   appending only the alternatives hands the stage a repair dispatch with nothing
   in it. `rb-instantiate` is written to act on either shape and says what it owes

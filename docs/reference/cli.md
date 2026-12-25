@@ -156,6 +156,25 @@ no process writes to cannot hang the command. A file that stops being a regular
 file after the check is refused too, by the copy's own read. On `--input` that
 read comes before the run is minted, so then too nothing is minted.
 
+`--llm-judge` (both paths, off by default) opts the run in to `llm_judge`
+assertions. It writes `"judging": {"llm_judge": true}` into `manifest.json`;
+`reconcile-seal` carries the block into `01-world-model.json`, `rb-instantiate`
+copies it into each `expected.json`, and `check-refs` reports a copy that
+disagrees with the one before it. Without the flag the manifest carries no
+`judging` block, `rb-instantiate` writes no `llm_judge`, `check-refs` reports
+any instance that has one, and no emitted grader calls a model. It is legal
+beside `--run` because neither the catalogue nor the triage record carries it,
+so there is no second source to disagree with. **It is fixed for the run**:
+there is no command that changes it later, unlike `set-limit`'s limits, because
+every oracle `rb-instantiate` writes is built under it and a change after
+instantiate would leave each instance written under the other setting. To change
+it, mint a new run; on the corpus path that means a new `survey` and triage, since
+`intake --run` refuses a run that already has a manifest. "Fixed" is a convention
+rather than a lock: a hand-edited manifest block is carried forward by a re-run of
+`reconcile-seal`, and what enforces the setting is only `check-refs`' agreement
+checks — the world model against the manifest, each `expected.json` against the
+world model — which then report every instance written under the old setting.
+
 Prints the run directory on success; on the `--run` path, a non-empty result
 from checking the triage record against the catalogue prints as findings on
 exit 1 instead.
@@ -194,6 +213,7 @@ rubrica intake \
   --max-rounds 2 \
   --max-scenarios 128
 # runs/run-20260806-123005
+# add --llm-judge to let rb-instantiate write llm_judge assertions
 
 # Once 00-triage.json exists and human gate 0 has held:
 rubrica intake --run runs/run-20260806-123005
@@ -636,7 +656,9 @@ Assembles the reconcile partials into `01-world-model.json`: it folds
 capabilities partial omits that property, because a schema cannot express
 "`capability` minus one property" under `additionalProperties: false` — joins the
 per-subject contradiction parts into one list, takes `target` from the manifest
-rather than from any partial, and computes the coverage `denominator`.
+rather than from any partial, and computes the coverage `denominator`. It
+copies the manifest's `phase` and `judging` blocks verbatim when present, and
+writes neither when the manifest has none.
 
 Required: `--run RUN`. Optional: `--denominator-version N` (default `1`), passed
 rather than inferred so an amendment to the frozen goal list costs an explicit
@@ -1764,6 +1786,82 @@ Each is exit `1`, a repairable stage defect.
 rubrica emit --run runs/run-20260806-123005
 ```
 
+A run carries `llm_judge` assertions only when it was minted with
+`intake --llm-judge`, and `emit` holds that too: an `llm_judge` in an instance of a
+run whose world model has judging off is one finding per judge against that
+`expected.json`, and the package is not written, since a hand edit at gate 3 comes
+after `check-refs`. **Packages with an `llm_judge` assertion** also get a `[verifier]` table in
+`task.toml`; a package without one has the same `task.toml` as before, and its
+verifier gives the same output and makes no network call. A `decisive` mark in the
+`expected.json` of an instance with no judge, which `rb-instantiate` never writes, is
+refused by `check-refs` and `emit`, so such a package is not written; only the verifier,
+for a hand-edited package, ignores it. (Its
+`tests/verify.py` and `tests/test.sh` are the new ones every package ships.) The
+verifier calls an LLM once per judge assertion, so the table carries what that call
+needs:
+
+- `env`: `RUBRICA_JUDGE_API_KEY = "${RUBRICA_JUDGE_API_KEY}"` (no default, so the
+  key is read from the host at run time and never written into the package);
+  `RUBRICA_JUDGE_URL` (default `https://api.anthropic.com/v1/messages`);
+  `RUBRICA_JUDGE_FORMAT` (`anthropic`, the default, or `openai`);
+  `RUBRICA_JUDGE_MODEL` (default `claude-haiku-5-5`);
+  `RUBRICA_JUDGE_STRUCTURED` (default `on`: the request carries the verdict's JSON
+  schema as a structured-output constraint, `output_config.format` on the anthropic
+  format and `response_format` with `strict: true` on openai; `off` sends the request
+  without it, for a provider that rejects the parameter; any other value is a refusal
+  naming the variable).
+- `network_mode = "allowlist"` with `allowed_hosts = ["api.anthropic.com"]`.
+- `timeout_sec = 120 + 30 × <judge assertion count>`.
+
+The verifier never follows a redirect from the judge endpoint: any 3xx is a refusal,
+because urllib would otherwise re-send the request, key header included, to whatever
+host the `Location` names. A judge URL quoted in a refusal has its query string,
+fragment and credentials removed, since `reward-detail.json` is the file that gets
+shared. The key itself is kept out of every output three ways: a key holding
+whitespace or a control character, and a URL holding whitespace, a control
+character or userinfo, are refused before any call, naming the variable but not its
+value; a failed call is described by a fixed sentence per error type, never by the
+error's own text, which can quote a header or the URL; and every occurrence of the
+key is replaced by `<redacted>` in `reward-detail.json` and on stderr. The key is
+matched as given and stripped, JSON-escaped (with `/` written as itself, `\/`,
+`\u002f` or `\u002F`, or with every character `\uXXXX`-escaped), and
+percent-encoded (upper- or lower-case hex, with or without `/` and `+` kept), and
+also where it appears as a field name or an object-valued tool name in the agent's
+tool calls, two such names keeping both values (`<redacted>`, `<redacted-2>`). A key
+echoed base64-encoded, split by a line break, in another letter case, or encoded twice
+over (JSON-escaped twice, percent-encoded twice, or `\/` then percent-encoded) is not
+matched. That
+redaction comes before any text is cut for display, so a key echoed across a cut
+leaves nothing behind; it rewrites string values, never the JSON's own syntax, so the
+file stays valid whatever the key is; it skips a key under 8 characters, a
+placeholder such as `true` that a local gateway may accept; and in a package with no
+judge it does not touch a scored run's detail, so that detail is the same with or
+without a key set. A refusal message and a crash traceback are redacted in every
+package, judge-free ones included, since the key is in every verifier's environment:
+with a key that happens to equal a word of such a message, that word reads
+`<redacted>`. The verifier ignores a `decisive` mark in a judge-free contract whatever
+its value, so such a contract is accepted and scored as it was before the mark existed. No judge call is made when the completion gate is already 0 (an errored run
+under `status: ok`, or an empty answer), since the reward is 0 whatever the verdict.
+
+The suite's `tests/expected.json` also gains a top-level `question`, copied from
+the scenario's `user_intent`, so the judge sees what was asked. Running such a
+package under Harbor takes three things the package cannot do for you. Harbor asks
+you to confirm `[verifier.env]`, so an unattended run needs `harbor run -y`. To use
+a gateway instead of Anthropic, set the `RUBRICA_JUDGE_*` variables and pass
+`--allow-verifier-host <host>` to `harbor run`, so the allowlist admits it at run
+time; the emitted `task.toml` is not edited. And allowlist mode makes
+Harbor build an egress-control sidecar container that pulls a Docker Hub image, so
+a podman host that enforces short-name resolution needs
+`unqualified-search-registries = ["docker.io"]` in its `registries.conf`, or the
+image pulled by its full name first. Harbor then calls `podman compose ... exec
+--no-TTY`, which podman-compose 1.5 rejects (it accepts only `-T`); a wrapper named
+by `PODMAN_COMPOSE_PROVIDER` that rewrites the flag works around it. Both are
+Harbor and podman issues, and neither touches a package without a judge.
+
+Each judge assertion costs one model call every time its package is graded: a
+suite run makes (judge assertions) × (trials) calls, and `smoke` makes (judge
+assertions) × (trials) × (roster agents).
+
 ### `rubrica smoke`
 
 Runs the emitted suite against an agent roster and writes
@@ -1829,6 +1927,24 @@ the JSON, because "exit 0 with `broken_labels` printed in a file nobody opened"
 is how a broken suite gets shipped. The repair is never a re-run of `smoke`:
 `degenerate_trivial` indicts the scenarios and `broken_labels` indicts the gold
 labels or the verifier.
+
+**Judge suites.** `smoke` passes the five `RUBRICA_JUDGE_*` variables
+(`API_KEY`, `URL`, `FORMAT`, `MODEL`, `STRUCTURED`) through to the verifier, and
+removes every `RUBRICA_JUDGE_*` variable from the environment each agent runs in, so
+the agent being graded never holds the judge key. When the suite
+contains an `llm_judge` assertion and `RUBRICA_JUDGE_API_KEY` is unset or empty,
+`smoke` exits 2 before any agent runs, since every judged task would otherwise
+refuse after the agents had already been paid for. A judge that is set up but cannot
+be used -- an expired key, an unreachable host, a gateway that rejects the model, a
+run of 429s -- only shows once the verifiers run: each judged refusal for that reason
+carries `"judge_unavailable": true` in its `reward-detail.json`, and when every judged
+verifier run that asked the judge refused so, `smoke` exits 2 naming the judge setup
+(a cell whose answer was empty or whose agent crashed never asks, and is not counted),
+because nothing in
+the suite was measured and no stage re-dispatch can fix it. Each package's verifier runs
+under the same time budget its `task.toml` gives Harbor (`120 + 30 × <judge
+assertion count>` seconds), so smoke does not time out a package the platform
+would have scored.
 
 ## Measuring what a run produced
 

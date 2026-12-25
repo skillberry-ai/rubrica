@@ -318,3 +318,42 @@ def test_a_directory_named_like_a_transcript_is_refused_rather_than_crashing(tmp
     assert code == 2
     assert str(logs / "x.jsonl") in detail["error"]
     assert "not a regular file" in detail["error"]
+
+
+# -- the llm_judge kind ----------------------------------------------------------
+
+JUDGE_A0 = {
+    "id": "a0",
+    "kind": "llm_judge",
+    "target": "answer",
+    "value": "States that job 90420 failed.",
+    "rationale": "r",
+}
+
+
+def _judge_contract(**over):
+    contract = minimal_suite_expected(question="Which job failed?")
+    contract["assertions"] = [dict(JUDGE_A0, **over), contract["assertions"][1]]
+    return contract
+
+
+def test_a_judge_contract_without_a_question_is_refused():
+    c = minimal_suite_expected()
+    c["assertions"][0] = dict(JUDGE_A0)
+    assert any("question" in p for p in _contract_problems(c))
+
+
+def test_a_judge_contract_with_a_question_is_clean():
+    assert _contract_problems(_judge_contract()) == []
+
+
+def test_a_judge_assertion_with_an_empty_criterion_is_refused():
+    assert any("value" in p for p in _contract_problems(_judge_contract(value="")))
+
+
+def test_a_judge_assertion_with_an_empty_target_is_refused():
+    assert any("target" in p for p in _contract_problems(_judge_contract(target="")))
+
+
+def test_a_contract_without_judges_needs_no_question():
+    assert _contract_problems(minimal_suite_expected()) == []

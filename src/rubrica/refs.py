@@ -67,7 +67,14 @@ from rubrica.paths import (
 from rubrica.seal import _NESTED_READS as _SEAL_READS
 from rubrica.slices import candidate_bytes_index, excluded_summary, row_bytes
 from rubrica.suite import verify_artifacts as va
-from rubrica.suite.verify import DATA_KINDS, TRAJECTORY_KINDS
+from rubrica.suite.verify import (
+    DATA_KINDS,
+    DECISIVE_ARGS_MAX_DEPTH,
+    DECISIVE_ARGS_MAX_LEAVES,
+    JUDGE_KINDS,
+    TRAJECTORY_KINDS,
+    decisive_args_shape,
+)
 from rubrica.utilisation import claim_utilisation
 
 # validate.py's RFC 6901 pointer, so a finding's pointer is escaped the way
@@ -6335,6 +6342,37 @@ def _check_invariants(report_invariant, world: dict, seed: dict) -> None:
                 report_invariant("", f"invariant {invariant.get('id')}: {violation}")
 
 
+def _judge_pointer_is_anchored(seed: dict, seed_pointer: str) -> bool:
+    """Does an llm_judge's seed_pointer name something in this seed? Two cases pass.
+
+    1. It resolves: a record, a field, a whole collection -- a positive fact.
+    2. Its parent is a list and it is exactly one past the end
+       (`/collections/jobs/2` over two jobs): "the record that is not there",
+       which is how a criterion about an absence names the collection it is
+       about. Any further index is a typo, not an absence.
+
+    A third case once passed: a key a record lacks ("the field this record does
+    not have"). It was dropped because seed conformance already requires every
+    declared field in every record, so in a clean run that case could only accept
+    a name the world model does not declare -- `/collections/jobs/0/stauts` for
+    `status` was clean for a judge while the same pointer on a value_equals was
+    reported. A value a record lacks is anchored just as well at the record
+    itself, which is case 1.
+
+    The empty pointer is refused: it resolves to the seed itself, so a judge could
+    cite the whole seed as its grounding, which grounds nothing.
+
+    Everything else names nothing in this seed, so check_instances reports it.
+    """
+    if seed_pointer == "":
+        return False
+    if resolve_pointer(seed, seed_pointer) is not UNSET:
+        return True
+    parent_pointer, _, last = seed_pointer.rpartition("/")
+    parent = resolve_pointer(seed, parent_pointer)
+    return isinstance(parent, list) and last == str(len(parent))
+
+
 def _check_reachability(
     report, world: dict, seed: dict, expected: dict, scenario_caps: set[str]
 ) -> None:
@@ -6379,8 +6417,14 @@ def _check_reachability(
                     "capability_refs; coverage would credit cells this test does not exercise",
                 )
             continue
-        if kind not in DATA_KINDS:
+        if kind not in DATA_KINDS and kind not in JUDGE_KINDS:
             continue
+        # The same guard for a judge as for a data kind. A judge's grounded_in used
+        # to be subscripted directly, so a missing or malformed one raised
+        # (KeyError, TypeError, AttributeError, or ValueError from resolve_pointer)
+        # and the CLI printed one `[internal]` line naming the run folder -- not
+        # expected.json -- that hid every other finding, the judging-off one this
+        # same assertion should get included.
         grounded_in = assertion.get("grounded_in")
         seed_pointer = grounded_in.get("seed_pointer") if isinstance(grounded_in, dict) else None
         if not isinstance(seed_pointer, str):
@@ -6398,6 +6442,20 @@ def _check_reachability(
                 f"seed_pointer {seed_pointer!r} is not a JSON pointer (no leading '/'), so it "
                 "cannot be resolved in this scenario's seed",
             )
+            continue
+        if kind in JUDGE_KINDS:
+            # A criterion is not a seed value, so no substring rule applies. It must
+            # still be anchored: at a record (a positive fact), or one past the last
+            # record of a list (an absence). A missing collection, a far-past-the-end
+            # index and a root-level typo name nothing in this seed. Layer 2 checks
+            # references only.
+            if not _judge_pointer_is_anchored(seed, seed_pointer):
+                report(
+                    f"{pointer}/grounded_in/seed_pointer",
+                    f"{seed_pointer} does not resolve in this scenario's seed and is not an "
+                    "absence inside an existing collection (one past the last record); for "
+                    "a value a record lacks, point at the record itself",
+                )
             continue
         resolved = resolve_pointer(seed, seed_pointer)
         if kind == "answer_excludes":
@@ -6664,7 +6722,320 @@ def check_instances(run: RunPaths) -> list[Finding]:
             if (cap_id := _str_or_none(ref.get("capability_id"))) is not None
         }
         _check_reachability(out_exp, world, seed, expected, scenario_caps)
+        _check_not_judge_only(out_exp, expected)
+        _check_instance_judging(out_exp, world, expected)
     return out
+
+
+def _judging_block(document: object) -> object:
+    """The `judging` block of an artifact, or None when it has none.
+
+    Returned as written, not normalised, because every carry of it is verbatim
+    and the checks below compare copies; `judging_enabled` is the one reading of
+    what a block means.
+    """
+    return document.get("judging") if isinstance(document, dict) else None
+
+
+def _judging_text(block: object) -> str:
+    """A `judging` block as a finding names it: its JSON, or "no block"."""
+    return "no block" if block is None else json.dumps(block, sort_keys=True)
+
+
+def judging_enabled(document: object) -> bool:
+    """Whether an artifact's `judging` block opts the run in to llm_judge.
+
+    Only `{"llm_judge": true}` does. Absent, `false`, or a block of the wrong
+    shape is off -- the default, and the behaviour every run had before the
+    judge existed -- so a malformed block can never turn judging *on*; layer 1
+    reports the shape.
+    """
+    block = _judging_block(document)
+    return isinstance(block, dict) and block.get("llm_judge") is True
+
+
+def check_judging(run: RunPaths) -> list[Finding]:
+    """The world model's `judging` block is the manifest's, verbatim.
+
+    reconcile-seal copies it, so a disagreement means the manifest or the world
+    model changed after the seal, and the repair is re-running reconcile-seal,
+    which carries the manifest's block again. Note what that implies: a
+    hand-edited manifest is carried forward by a re-seal, so "fixed at intake"
+    is a convention, enforced only by this check and the expected.json
+    agreement check in check_instances -- which then report every instance
+    written under the old setting. Silent with no world model, and with no
+    manifest -- check_manifest owns that absence.
+    """
+    world = _load(run.world_model)
+    manifest = _load(run.manifest)
+    if not isinstance(world, dict) or not isinstance(manifest, dict):
+        return []
+    declared, carried = _judging_block(manifest), _judging_block(world)
+    if declared == carried:
+        return []
+    return [
+        Finding(
+            run.world_model,
+            "refs",
+            "/judging",
+            f"the world model carries judging {_judging_text(carried)} but manifest.json declares "
+            f"{_judging_text(declared)}; reconcile-seal copies the manifest's block verbatim, so "
+            "re-run it",
+        )
+    ]
+
+
+def _check_instance_judging(report, world: dict, expected: dict) -> None:
+    """The instance's `judging` copy, and no llm_judge in a run that did not opt in.
+
+    rb-instantiate copies the world model's block into expected.json so that
+    rb-challenge, which reads neither the world model nor the manifest, learns
+    from the instance whether a judge was available; a copy that differs would
+    tell it the wrong thing. An llm_judge in a run with judging off is the
+    defect the opt-in exists to prevent -- a grader that calls a model nobody
+    asked for -- so it is reported per assertion, naming the remedy.
+    """
+    carried, declared = _judging_block(expected), _judging_block(world)
+    if carried != declared:
+        report(
+            "/judging",
+            f"expected.json carries judging {_judging_text(carried)} but the world model carries "
+            f"{_judging_text(declared)}; copy the world model's block verbatim, or omit it "
+            "when the world model has none",
+        )
+    trajectory = expected.get("trajectory")
+    operations = trajectory.get("operations") if isinstance(trajectory, dict) else None
+    if judging_enabled(world):
+        # A mark acts only beside a judge (verify.py reads one only in a contract
+        # with an llm_judge), and rb-instantiate writes marks only beside one, so
+        # a mark in an instance with no judge acts on nothing.
+        judged = any(
+            isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+            for a in _as_list(expected.get("assertions"))
+        )
+        if not judged:
+            for i, operation in enumerate(_as_list(operations)):
+                if isinstance(operation, dict) and "decisive" in operation:
+                    report(
+                        f"/trajectory/operations/{i}/decisive",
+                        "this instance has no llm_judge, so a decisive mark acts on nothing; "
+                        "a mark caps only beside an llm_judge, so remove it",
+                    )
+            return
+        for i, message in decisive_args_defects(operations, world):
+            report(f"/trajectory/operations/{i}/args", message)
+        return
+    for i, assertion in enumerate(_as_list(expected.get("assertions"))):
+        if isinstance(assertion, dict) and assertion.get("kind") in JUDGE_KINDS:
+            report(
+                f"/assertions/{i}/kind",
+                "this run has judging off (the world model carries no judging.llm_judge: "
+                "true), so no assertion may be an llm_judge; check that fact with the most "
+                "robust deterministic kind instead",
+            )
+    # A `decisive` mark acts only beside a judge, and rb-instantiate writes none
+    # with judging off, so one here is a stray: verify.py would ignore it, but it
+    # misstates what the test checks.
+    for i, operation in enumerate(_as_list(operations)):
+        if isinstance(operation, dict) and "decisive" in operation:
+            report(
+                f"/trajectory/operations/{i}/decisive",
+                "this run has judging off, so no trajectory operation carries a decisive "
+                "mark; a mark acts only beside an llm_judge, so remove it",
+            )
+
+
+def _fixed_args_by_capability(world: object) -> dict[str, dict]:
+    """Capability id -> its tool binding's fixed_args, where it has a dict of them.
+
+    emit.call_spec merges these under an operation's own args, so the verifier
+    compares the merged args; the bounds on a decisive operation are checked on
+    the same thing. Kept here rather than imported, since emit imports this module.
+    """
+    found: dict[str, dict] = {}
+    for capability in dict_members(world.get("capabilities") if isinstance(world, dict) else None):
+        binding = capability.get("binding")
+        fixed = binding.get("fixed_args") if isinstance(binding, dict) else None
+        if isinstance(capability.get("id"), str) and isinstance(fixed, dict):
+            found[capability["id"]] = fixed
+    return found
+
+
+def decisive_args_defects(operations: object, world: object = None) -> list[tuple[int, str]]:
+    """`(index, message)` for each operation marked `decisive: true` whose args it
+    can't compare safely. Shared with emit's backstop, so the two cannot disagree.
+
+    The empty-args test reads the operation's own args, since fixed_args name the
+    tool's action, not the record. The other two read the args merged with the
+    binding's fixed_args from `world`, exactly as the verifier receives them.
+
+    - Missing or empty args match any call to the tool (call_matches checks only
+      the args an operation lists), so a write to the wrong record would pass.
+    - An empty object or list inside the args is matched by any value under the
+      lenient comparison (`{}` is a subset of every object), with the same result.
+    - Past DECISIVE_ARGS_MAX_LEAVES leaves or DECISIVE_ARGS_MAX_DEPTH levels, the
+      verifier falls back to the exact comparison: the operation is no longer
+      what the decisive rules say it is, and the args are not what picks a record.
+    """
+    defects = []
+    fixed_args = _fixed_args_by_capability(world)
+    for i, operation in enumerate(_as_list(operations)):
+        if not (isinstance(operation, dict) and operation.get("decisive") is True):
+            continue
+        args = operation.get("args")
+        if not (isinstance(args, dict) and args):
+            defects.append(
+                (
+                    i,
+                    "a decisive operation names no args, so it matches any call to its tool "
+                    "and a write to the wrong record passes; name at least one arg that "
+                    "picks the record",
+                )
+            )
+            continue
+        fixed = fixed_args.get(operation.get("capability_id"), {})
+        leaves, depth, has_empty = decisive_args_shape({**fixed, **args})
+        if has_empty:
+            defects.append(
+                (
+                    i,
+                    "a decisive operation's args hold an empty object or list, which any "
+                    "value matches, so a write to the wrong record passes; name the values "
+                    "that pick the record, or drop the empty arg",
+                )
+            )
+        elif leaves > DECISIVE_ARGS_MAX_LEAVES or depth > DECISIVE_ARGS_MAX_DEPTH:
+            defects.append(
+                (
+                    i,
+                    f"a decisive operation's args, with its binding's fixed_args, exceed "
+                    f"{DECISIVE_ARGS_MAX_LEAVES} values or "
+                    f"{DECISIVE_ARGS_MAX_DEPTH} levels of nesting, past which the verifier "
+                    "compares them exactly; keep a decisive write to the args that pick "
+                    "its record",
+                )
+            )
+    return defects
+
+
+# The assertion kinds that can confirm an answer, not only fail it.
+POSITIVE_DETERMINISTIC_KINDS = ("tool_called", "value_equals", "answer_contains")
+
+
+def _check_not_judge_only(report, expected: dict) -> None:
+    """rb-instantiate's Invariant 9, the part a gate can decide: not every assertion is a judge.
+
+    An instance graded by llm_judge alone has a model call as its whole answer
+    oracle, so one wrong or wavering verdict is the whole data score, and nothing
+    deterministic beside it would notice. The invariant asks for at least one
+    deterministic assertion -- the tool call, or an exact value -- and whether
+    the one present is a meaningful floor is prose for rb-challenge and gate 3
+    to read; an all-judge list is the shape that needs no reading. Filed against
+    expected.json, which rb-instantiate writes, so the one repair attempt goes to
+    the stage that can add the check. Read defensively, because nothing orders
+    validate before check-refs.
+    """
+    assertions = expected.get("assertions")
+    if not isinstance(assertions, list) or not assertions:
+        return
+    # Only a check that can *confirm* an answer is a floor: answer_excludes and
+    # tool_not_called can fail one but never pass it on their own merit, so beside
+    # them the judge still decides alone. [llm_judge, answer_excludes] used to pass.
+    has_judge = any(isinstance(a, dict) and a.get("kind") in JUDGE_KINDS for a in assertions)
+    if has_judge and not any(
+        isinstance(a, dict) and a.get("kind") in POSITIVE_DETERMINISTIC_KINDS for a in assertions
+    ):
+        report(
+            "/assertions",
+            "no positive deterministic assertion stands beside the llm_judge, so a model "
+            "call alone grades the answer; rb-instantiate Invariant 9 requires at least one "
+            "(the tool_called that reaches the answer, or a value_equals or answer_contains "
+            "on an exact value) -- answer_excludes and tool_not_called can only fail an "
+            "answer, never confirm one",
+        )
+
+
+def _check_judge_checks(report, expected: dict, verdict: dict) -> None:
+    """Exactly one `judge_checks` entry per llm_judge assertion, and none without one.
+
+    The schema can say what an entry looks like and that a false check forbids
+    accept; it cannot say which assertions need one, because that is a fact about
+    expected.json. Without this comparison an adversary that skipped a criterion --
+    or checked the wrong index -- produced a verdict no gate could tell apart from
+    one that had tried every criterion and found them sound, and the judge then
+    graded a criterion nobody had checked was decidable.
+
+    Every finding is filed against the verdict, never expected.json: the remedy is
+    an entry in `rb-challenge`'s own `writes`. An expected.json that is unreadable
+    or not an object is skipped by the caller -- check_instances already reports
+    it against the right file, and blaming the verdict for it would spend the
+    repair attempt on the wrong stage. Entries are read defensively, like the rest
+    of this checker, because nothing orders validate before check-refs.
+    """
+    assertions = expected.get("assertions")
+    if not isinstance(assertions, list):
+        return
+    judge_indices = [
+        i for i, a in enumerate(assertions) if isinstance(a, dict) and a.get("kind") in JUDGE_KINDS
+    ]
+    checks = verdict.get("judge_checks")
+    checks = checks if isinstance(checks, list) else []
+    # Only an accept is held to the oracle on disk. A re-seed verdict stays in
+    # 05-verdicts/ while rb-instantiate rebuilds the oracle, and check-refs runs
+    # before rb-challenge can write a new verdict: a split, added or dropped judge
+    # then disagrees with the old entries, and a finding there sent the repair to
+    # rb-instantiate, which cannot write verdicts, so the orchestrator halted
+    # before the re-challenge that would fix it. A step-3 reject never opens the
+    # oracle, so it records none. Both still have the entries they carry
+    # shape-checked, since that is the verdict's own defect either way.
+    current = verdict.get("verdict") == "accept"
+    if not judge_indices:
+        if checks and current:
+            report(
+                "/judge_checks",
+                "the verdict records judge_checks but expected.json carries no llm_judge "
+                "assertion; omit judge_checks or leave it empty",
+            )
+        return
+    seen: dict[int, int] = {}
+    for j, entry in enumerate(checks):
+        if not isinstance(entry, dict):
+            report(f"/judge_checks/{j}", "a judge_checks entry must be an object")
+            continue
+        index = entry.get("assertion_index")
+        pointer = f"/judge_checks/{j}/assertion_index"
+        # bool is an int in Python; True is not an index anybody meant.
+        if not isinstance(index, int) or isinstance(index, bool):
+            report(pointer, f"assertion_index must be an integer, got {index!r}")
+            continue
+        if index in seen:
+            report(
+                pointer,
+                f"assertion_index {index} is already checked by /judge_checks/{seen[index]}; "
+                "record exactly one entry per llm_judge assertion",
+            )
+            continue
+        seen[index] = j
+        if not current:
+            continue
+        if not 0 <= index < len(assertions):
+            report(
+                pointer,
+                f"assertion_index {index} names no assertion: expected.json has {len(assertions)}",
+            )
+        elif index not in judge_indices:
+            kind = assertions[index].get("kind") if isinstance(assertions[index], dict) else None
+            report(
+                pointer, f"assertion_index {index} names a {kind} assertion, not an llm_judge one"
+            )
+    for i in judge_indices if current else ():
+        if i not in seen:
+            report(
+                "/judge_checks",
+                f"no judge_checks entry for the llm_judge assertion at /assertions/{i} of "
+                "expected.json; record exactly one per llm_judge assertion, keyed by its "
+                "0-based assertion_index",
+            )
 
 
 def check_verdicts(run: RunPaths) -> list[Finding]:
@@ -6747,6 +7118,31 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
                     "verdict is accept but the answer is reported as not uniquely determined; "
                     "those cannot both be true",
                 )
+        # Before the hop-unit check below, which ends this verdict's checks early
+        # (`continue`) when it records the wrong minimum_* field: judge_checks is
+        # independent of the hop unit, so a verdict wrong in both gets both findings.
+        # A tool instance's only: an artifact instance has no expected.json, and a
+        # stray one is check_instances' finding -- a /judge_checks finding here
+        # would send rb-challenge to repair a file it is told never to open. So an
+        # artifact verdict that carries judge_checks is the finding instead, as a
+        # tool verdict's artifact_answers is.
+        scenario_for_kind = by_id.get(sid)
+        artifact_bound = (
+            isinstance(world, dict)
+            and isinstance(scenario_for_kind, dict)
+            and scenario_binding_kind(world, scenario_for_kind) == "artifact"
+        )
+        if artifact_bound:
+            if "judge_checks" in verdict:
+                report(
+                    "/judge_checks",
+                    f"scenario {sid} is artifact-bound, so its verdict has no judge_checks; "
+                    "judge checks are for the llm_judge assertions of a tool instance",
+                )
+        else:
+            expected = _load(run.expected(sid))
+            if isinstance(expected, dict):
+                _check_judge_checks(report, expected, verdict)
         # Before the unit check below, which stops reading a verdict whose count
         # is in the other unit: the answers are checked on every verdict.
         _check_artifact_answers(report, run, world, by_id.get(sid), sid, verdict)
@@ -7997,6 +8393,7 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_services(run))
     findings.extend(check_interfaces(run))
     findings.extend(check_world_model(run))
+    findings.extend(check_judging(run))
     # The one checker below that may *raise* rather than return findings, and the one
     # exception to this function's promise above. It reads waivers.json, which is
     # human-authored and therefore deliberately outside check_readable: a malformed one

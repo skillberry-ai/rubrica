@@ -734,6 +734,46 @@ def test_the_orchestrator_refuses_to_declare_a_phase_itself():
     assert "--defer-kind" in section
 
 
+def test_the_re_seed_branch_names_every_cause_that_carries_no_alternative():
+    """Appending only `alternative_answers` hands rb-instantiate an empty repair for
+    every re-seed cause that is not a second answer. The branch must name the two
+    causes rb-challenge gained with llm_judge -- a failed judge check and a rule-made
+    number with no stated derivation -- in the paragraph that says both fields go."""
+    owning = [
+        " ".join(block.split())
+        for block in method_body().split("\n\n")
+        if "`re-seed`" in block and "`alternative_answers`" in block and "`notes`" in block
+    ]
+    assert any("`judge_checks`" in b and "derivation" in b for b in owning), (
+        "the re-seed branch never names a failed judge check and a missing derivation as "
+        "causes whose verdict carries no alternative answer"
+    )
+
+
+def test_the_re_seed_branch_names_row_8s_causes():
+    """rb-challenge's row 8 re-seeds a fact checked by the wrong kind, by no assertion
+    or in a two-fact judge, and a check on a user-supplied id; with judging off, an
+    llm_judge at all. None carries an alternative answer, so the branch must name
+    them. Measured: red with the row-8 clause deleted; green with "by no
+    assertion" reworded to "by none at all" and "the wrong kind" kept."""
+    owning = [
+        " ".join(block.split())
+        for block in method_body().split("\n\n")
+        if "`re-seed`" in block and "`alternative_answers`" in block and "`notes`" in block
+    ]
+    assert any(
+        "row 8" in b and "wrong kind" in b and "user supplied" in b and "judging off" in b
+        for b in owning
+    ), "the re-seed branch never names row 8's causes"
+
+
+def test_the_re_seed_causes_include_a_wrong_decisive_mark():
+    """rb-orchestrate quotes the notes verbatim, and its list of empty-alternatives
+    causes must include row 8's decisive-mark cause, or it reads that re-seed as
+    an empty notice. Measured: red with the clause removed."""
+    assert "decisive" in _norm(method_body()), "rb-orchestrate omits the decisive-mark cause"
+
+
 def _invariant(number: int) -> str:
     """One numbered item of the Invariants section, up to the next item."""
     section = section_body(load(SKILL), "4. Invariants")

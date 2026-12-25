@@ -96,6 +96,31 @@ def test_the_trajectory_operations_are_translated_and_the_match_mode_kept():
     ]
 
 
+def test_a_decisive_operation_keeps_its_mark_and_an_unmarked_one_gets_none():
+    """verify.py caps a judged package on an unmatched decisive operation, so emit
+    carries the oracle's mark; an operation without one keeps the bytes it had."""
+    world, scenario, expected = _parts()
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    contract, problems = to_contract(world, scenario, expected)
+    assert problems == []
+    assert contract["trajectory"]["operations"] == [
+        {
+            "tool": "query_aap2",
+            "args": {"action": "find_jobs", "controller": "prod0"},
+            "decisive": True,
+        }
+    ]
+    contract, _ = to_contract(*_parts())
+    assert "decisive" not in contract["trajectory"]["operations"][0]
+
+
+def test_the_golden_calls_carry_no_decisive_mark():
+    from rubrica.emit import _golden
+
+    golden = _golden({"answer_reference": "x"}, [{"tool": "t", "args": {"a": 1}, "decisive": True}])
+    assert golden["tool_calls"] == [{"tool": "t", "args": {"a": 1}}]
+
+
 def test_assertion_ids_follow_the_source_index():
     expected = minimal_expected()
     expected["assertions"].append(
@@ -442,3 +467,44 @@ def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tm
     assert "scn-001 (cap-other)" in message
     assert "emit does not write artifact tests yet" in message
     assert not run.suite_dir.exists()
+
+
+# -- llm_judge ----------------------------------------------------------------
+
+
+def _judged_expected():
+    expected = minimal_expected()
+    expected["assertions"].append(
+        {
+            "kind": "llm_judge",
+            "target": "answer",
+            "value": "the answer names job 90420 as the failing job",
+            "rationale": "the job id has several natural renderings",
+            "grounded_in": {"seed_pointer": "/collections/jobs/0/job_id"},
+        }
+    )
+    return expected
+
+
+def test_a_judge_assertion_reaches_the_contract_without_its_grounding():
+    contract, problems = to_contract(*_parts(expected=_judged_expected()))
+    assert problems == []
+    assert contract["assertions"][2] == {
+        "id": "a2",
+        "kind": "llm_judge",
+        "target": "answer",
+        "value": "the answer names job 90420 as the failing job",
+        "rationale": "the job id has several natural renderings",
+    }
+
+
+def test_a_judge_contract_carries_the_question_verbatim():
+    world, scenario, expected = _parts(expected=_judged_expected())
+    scenario = {**scenario, "user_intent": "Which job failed on prod0?\n\n"}
+    contract, _ = to_contract(world, scenario, expected)
+    assert contract["question"] == "Which job failed on prod0?"
+
+
+def test_a_contract_without_judges_has_no_question_key():
+    contract, _ = to_contract(*_parts())
+    assert "question" not in contract

@@ -8,6 +8,7 @@ Python scripts standing in for a weak baseline, a competent agent, and an oracle
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -314,3 +315,240 @@ def test_a_real_smoke_run_leaves_layer_two_clean(tmp_path):
     run = _run(tmp_path)
     smoke_run(run, _roster(tmp_path))
     assert check_all(run) == []
+
+
+def _add_judge_assertion(run, sid=SID, count=1):
+    """Append `count` llm_judge assertions in the shape emit writes, and the question.
+
+    A real shape, so verify.py accepts the contract: a malformed judge would be
+    refused at _contract_problems and never reach the judging code, which would
+    make every "no call was made" below true for the wrong reason.
+    """
+    from rubrica.artifacts import write_json
+
+    path = run.task_dir(sid) / "tests" / "expected.json"
+    contract = read_json(path)
+    contract["assertions"] = [
+        *contract["assertions"],
+        *(
+            {
+                "id": f"j-{n}",
+                "kind": "llm_judge",
+                "target": "answer",
+                "value": "the answer names job 90420 as the failing job",
+                "rationale": "the job id has several natural renderings",
+            }
+            for n in range(count)
+        ),
+    ]
+    contract["question"] = "Which job failed on prod0?"
+    write_json(path, contract)
+
+
+def _agents_that_must_not_run(tmp_path):
+    """Agents that leave a marker and print nothing -- so no answer.
+
+    An empty answer zeroes the completion gate, and verify.py makes no judge call
+    under a 0 gate: the key in these tests is fake, and that path is what keeps
+    the verifier from ever trying it.
+    """
+    marker = tmp_path / "ran"
+    body = f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+    return marker, tuple(_spec(tmp_path, role, body) for role in ROLES)
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_a_judge_suite_without_a_key_exits_2_before_any_agent_runs(tmp_path, monkeypatch, key):
+    from rubrica.errors import UsageError
+
+    if key is None:
+        monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", key)
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    marker, specs = _agents_that_must_not_run(tmp_path)
+    with pytest.raises(UsageError, match="RUBRICA_JUDGE_API_KEY is not set") as err:
+        smoke_run(run, specs)
+    assert str(err.value) == (
+        "the suite contains llm_judge assertions but RUBRICA_JUDGE_API_KEY is not set"
+    )
+    assert not marker.exists()
+    assert not run.report.exists()
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("RUBRICA_JUDGE_FORMAT", "gemini"), ("RUBRICA_JUDGE_URL", "file:///etc/passwd")],
+)
+def test_a_judge_suite_with_a_bad_judge_setting_exits_2_before_any_agent_runs(
+    tmp_path, monkeypatch, variable, value
+):
+    """The verifier would refuse every judged package on these, after every agent
+    had run; smoke reuses verify.judge_config so the same refusal comes first."""
+    from rubrica.errors import UsageError
+
+    secret = "sk-must-not-appear"  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", secret)
+    monkeypatch.setenv(variable, value)
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    marker, specs = _agents_that_must_not_run(tmp_path)
+    with pytest.raises(UsageError) as err:
+        smoke_run(run, specs)
+    assert variable in str(err.value)
+    assert "llm_judge" in str(err.value)
+    assert secret not in str(err.value)
+    assert not marker.exists()
+    assert not run.report.exists()
+
+
+def test_a_bad_judge_setting_does_not_stop_a_suite_without_judges(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    monkeypatch.setenv("RUBRICA_JUDGE_FORMAT", "gemini")
+    report, findings = smoke_run(_run(tmp_path), _roster(tmp_path))
+    assert findings == [], findings
+    assert report["verdict"] == "healthy"
+
+
+def test_a_judge_suite_with_a_key_gets_past_the_preflight(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    marker, specs = _agents_that_must_not_run(tmp_path)
+    smoke_run(run, specs)
+    assert marker.exists(), "the agents ran, so the preflight did not refuse"
+    # Scored, not refused: the contract was accepted and the empty answer was
+    # graded 0 without a judge call -- which a fake key could not have survived.
+    for role in ROLES:
+        verifier = run.smoke_dir(role, SID) / "verifier"
+        assert (verifier / "reward.txt").read_text() == "0.0"
+        assert "error" not in read_json(verifier / "reward-detail.json")
+
+
+@pytest.mark.parametrize("judges", [0, 2])
+def test_smoke_gives_the_verifier_the_budget_emit_wrote(tmp_path, monkeypatch, judges):
+    """A judged package's verifier gets the same time Harbor gives it, so smoke
+    cannot time out a package the platform would have scored."""
+    import tomllib
+
+    import rubrica.smoke as smoke
+    from rubrica.emit import VERIFIER_TIMEOUT_SEC
+    from rubrica.suite.verify import JUDGE_TIMEOUT
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k")
+    run = _run(tmp_path)
+    if judges:
+        _add_judge_assertion(run, count=judges)
+    seen = []
+    real = smoke.verify_package
+
+    def spy(task_dir, **kwargs):
+        seen.append(kwargs.get("timeout_sec"))
+        return real(task_dir, **kwargs)
+
+    monkeypatch.setattr(smoke, "verify_package", spy)
+    _, specs = _agents_that_must_not_run(tmp_path)
+    smoke_run(run, specs)
+    budget = VERIFIER_TIMEOUT_SEC + judges * JUDGE_TIMEOUT
+    assert seen == [budget] * len(ROLES)
+    if not judges:
+        toml = tomllib.loads((run.task_dir(SID) / "task.toml").read_text(encoding="utf-8"))
+        assert toml["verifier"]["timeout_sec"] == budget
+
+
+def test_a_suite_without_judges_needs_no_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    report, findings = smoke_run(_run(tmp_path), _roster(tmp_path))
+    assert findings == [], findings
+    assert report["verdict"] == "healthy"
+
+
+@pytest.mark.parametrize(
+    "body", ["{not json", "[1, 2]", '{"assertions": "x"}', '{"assertions": [3]}']
+)
+def test_an_unreadable_expected_json_is_skipped_by_the_judge_scan(tmp_path, monkeypatch, body):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    run = _run(tmp_path)
+    (run.task_dir(SID) / "tests" / "expected.json").write_text(body, encoding="utf-8")
+    report, _ = smoke_run(run, _roster(tmp_path))  # must not raise UsageError or crash
+    assert report is not None
+
+
+def test_a_non_utf8_or_unreadable_expected_json_is_skipped_by_the_judge_scan(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUBRICA_JUDGE_API_KEY", raising=False)
+    run = _run(tmp_path)
+    (run.task_dir(SID) / "tests" / "expected.json").write_bytes(b"\xff\xfe\x00")
+    report, _ = smoke_run(run, _roster(tmp_path))
+    assert report is not None
+
+
+def test_a_judge_outage_on_every_judged_package_is_a_setup_error(tmp_path, monkeypatch):
+    """An expired key, an unreachable host or a run of 429s makes every judged
+    package refuse. That is the judge setup, not the suite, so exit 2 -- not exit 1
+    with one finding per cell, which rb-orchestrate would read as a suite defect."""
+    from rubrica.errors import UsageError
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k-unreachable")  # pragma: allowlist secret
+    # Port 9 (discard) on loopback: refused at once, and nothing leaves the host.
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "http://127.0.0.1:9/v1/messages")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    with pytest.raises(UsageError, match="judge") as err:
+        smoke_run(run, _roster(tmp_path))
+    assert "RUBRICA_JUDGE_" in str(err.value)
+
+
+def test_a_judge_outage_on_some_cells_only_is_not_a_setup_error(tmp_path, monkeypatch):
+    import rubrica.smoke as smoke
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k-unreachable")  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "http://127.0.0.1:9/v1/messages")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    real = smoke.verify_package
+    calls = []
+
+    def one_cell_answered(task_dir, **kwargs):
+        result = real(task_dir, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # as if the judge had answered this one cell
+            detail = kwargs["out_dir"] / "reward-detail.json"
+            payload = json.loads(detail.read_text())
+            payload.pop("judge_unavailable", None)
+            detail.write_text(json.dumps(payload))
+        return result
+
+    monkeypatch.setattr(smoke, "verify_package", one_cell_answered)
+    report, findings = smoke_run(run, _roster(tmp_path))
+    assert findings, "the refused cells are still findings"
+
+
+def test_a_judge_outage_is_a_setup_error_even_when_a_cell_never_called_the_judge(
+    tmp_path, monkeypatch
+):
+    """A cell whose gate is 0 -- an empty answer, or a role that crashed -- never calls
+    the judge, so it cannot report the judge unavailable. Counting it as judged made a
+    full outage look partial, and smoke exited 1 instead of 2."""
+    import rubrica.smoke as smoke
+    from rubrica.errors import UsageError
+
+    monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k-unreachable")  # pragma: allowlist secret
+    monkeypatch.setenv("RUBRICA_JUDGE_URL", "http://127.0.0.1:9/v1/messages")
+    run = _run(tmp_path)
+    _add_judge_assertion(run)
+    real = smoke.verify_package
+    calls = []
+
+    def first_cell_scored_without_a_judge_call(task_dir, **kwargs):
+        result = real(task_dir, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:  # as if this role answered nothing: gate 0, no judge call
+            detail = kwargs["out_dir"] / "reward-detail.json"
+            detail.write_text(json.dumps({"reward": 0.0, "completion": 0.0}))
+            return 0, {"reward": 0.0}, ""
+        return result
+
+    monkeypatch.setattr(smoke, "verify_package", first_cell_scored_without_a_judge_call)
+    with pytest.raises(UsageError, match="judge"):
+        smoke_run(run, _roster(tmp_path))

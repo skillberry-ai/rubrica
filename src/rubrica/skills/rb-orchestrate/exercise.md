@@ -328,6 +328,35 @@ characterization available and flagged the assumption rather than presenting it
 as fact. Section A5 now says where model and effort come from; the dispatch
 mechanism still cannot supply an effort level.
 
+## Dated note, 2026-12-08: skill changed, no live dispatch made
+
+`rb-orchestrate/SKILL.md` changed after the last record (the re-seed paragraph
+in the verdict-handling section). The change is one sentence: the list of causes
+for which a `re-seed` verdict arrives with an empty `alternative_answers` gained
+two items, an `llm_judge` criterion that failed one of its `judge_checks` and a
+rule-made number with no stated derivation, and the lead-in now reads "every
+case `rb-challenge` prescribes `re-seed` for except a second answer" in place of
+"three of the cases". The rule itself is unchanged: quote `alternative_answers`
+and `notes` from the verdict file, never paraphrased, and re-dispatch
+`rb-instantiate` once.
+
+**No orchestrator dispatch was made for this change.** This exercise's protocol
+says nothing about a change to list text, and nothing in it could observe this
+one: it is a whole-pipeline run on the toy world, and the only
+way it reaches a re-seed is if a challenge returns one. Whether the orchestrator
+carries `notes` with an empty `alternative_answers` is read from a re-seed
+actually happening, and this file records no run that reached one. This note therefore claims nothing about orchestrator behaviour. The
+two new causes were seen only at the `rb-challenge` and `rb-instantiate` level
+(see their exercise records, round 3); a verdict with a re-seed and an empty
+`alternative_answers` did occur there once (`scn-empty`, fan-out A), but it was
+not fed to an orchestrator.
+
+The same re-seed list changed twice more after this note, again with no orchestrator
+dispatch made: it gained row 8's causes (a fragile fact held by a text check, an asked
+fact no assertion checks, a judge holding two asked facts, a check on an id the user
+supplied), then a wrong `decisive` mark, and then, with judging off, any `llm_judge` or
+`decisive` mark.
+
 ## Run record: the epic-creator artifact run
 
 One run of the whole chain against the epic-creator target, a skill that

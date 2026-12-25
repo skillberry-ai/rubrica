@@ -553,6 +553,68 @@ Running the suite is the next thing and this page does not take that detour:
 yourself, which the pipeline never produces. See
 [`docs/reference/cli.md`](reference/cli.md) for its shape.
 
+### Setting up the judge
+
+An `llm_judge` assertion is graded by an LLM when the suite runs. Runs do not
+write them unless you ask: add `--llm-judge` to the `rubrica intake` command that
+mints the run (either path). Without it, `rb-instantiate` and `rb-challenge`
+write and review tests as they did before the judge existed -- deterministic text
+and tool checks only -- and nothing in the suite calls a model. One rule of theirs
+applies in both modes: a number made by applying a world-model rule carries its
+derivation in the assertion that states it (`rb-instantiate`'s Invariant 10), and
+`rb-challenge` checks that derivation. The setting is fixed when
+the run is minted. With it, set
+the judge's key in the shell you run the suite from:
+
+```bash
+export RUBRICA_JUDGE_API_KEY=sk-ant-...
+```
+
+That is all an Anthropic key needs. For another provider or a gateway, also set
+`RUBRICA_JUDGE_URL` (the full endpoint, such as
+`https://<gateway>/v1/chat/completions`), `RUBRICA_JUDGE_FORMAT=openai` and
+`RUBRICA_JUDGE_MODEL`. The judge request asks for its verdict as structured
+output; if your provider rejects that parameter, set `RUBRICA_JUDGE_STRUCTURED=off`.
+[`docs/reference/cli.md`](reference/cli.md) has the details.
+
+Without a key, a suite with no `llm_judge` assertion runs as before; a package
+with one is not graded. A run minted without `--llm-judge` needs no key at all.
+
+Running judge packages under Harbor takes two flags. Harbor asks you to confirm
+the `[verifier.env]` the package forwards, so an unattended run needs
+`harbor run -y`. And a judge package allows network access to one host only, the
+default judge URL's, so with a gateway pass `--allow-verifier-host <gateway host>`
+to `harbor run` as well; the package itself is not edited.
+
+On a podman host, two things in Harbor's network allowlist can fail. They are
+Harbor and podman issues, not rubrica's, and packages without a judge are not
+affected, since they declare no allowlist:
+- Harbor builds an egress sidecar from a Docker Hub image, and podman refuses
+  the short name when it enforces short-name resolution. Pull the image by its
+  full name first (`podman pull docker.io/gogost/gost@sha256:...`), or add
+  `unqualified-search-registries = ["docker.io"]` to `registries.conf`.
+- Harbor calls `podman compose ... exec --no-TTY`, which podman-compose 1.5
+  rejects; it accepts only `-T`. A small wrapper named by
+  `PODMAN_COMPOSE_PROVIDER`, rewriting `--no-TTY` to `-T`, works around it.
+
+**Use a separate judge key, and run judged suites only on agents you trust.**
+The verifier needs the key, and under Harbor the verifier runs in the container
+of the agent under test, so an agent there can read the key. Give the judge its
+own key, with a low spending limit, rather than a key you use for anything else.
+`smoke` removes every `RUBRICA_JUDGE_*` variable from the agents it runs, but a
+Harbor trial cannot. An agent can also turn a trial into no reward through its
+answer alone, for example with an answer too long for the judge's request to
+succeed: the verifier then refuses rather than scores, and Harbor records the
+missing reward file as an exception. In a result table, count those trials
+separately, as "not graded": never as 0, and never drop them silently, or an agent
+that causes refusals ranks above one that scored 0.
+
+**Cost.** Each judge assertion is one model call each time its package is
+graded, so a suite run makes (judge assertions) × (trials) calls, and `smoke`
+multiplies that by the roster: (judge assertions) × (trials) × (roster agents).
+The calls are short, one criterion and one answer each, but on a large suite or
+roster they add up.
+
 ## The hand-picked shortcut
 
 `intake --input` reaches the same state the intake step above reaches, with no

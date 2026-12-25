@@ -18,6 +18,7 @@
         "nonempty_answer": { "type": "boolean" }
       }
     },
+    "question": { "type": "string", "minLength": 1 },
     "assertions": {
       "type": "array",
       "minItems": 1,
@@ -42,6 +43,25 @@
       }
     }
   },
+  "allOf": [
+    {
+      "$comment": "verify.py refuses a contract with an llm_judge and no question, since the judge is shown the question; this makes validate say the same before a package runs.",
+      "if": {
+        "required": ["assertions"],
+        "properties": {
+          "assertions": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": { "kind": { "const": "llm_judge" } }
+            }
+          }
+        }
+      },
+      "then": { "required": ["question"] }
+    }
+  ],
   "$defs": {
     "id": {
       "type": "string",
@@ -55,7 +75,11 @@
       "additionalProperties": false,
       "properties": {
         "tool": { "type": "string", "minLength": 1 },
-        "args": { "type": "object" }
+        "args": { "type": "object" },
+        "decisive": {
+          "type": "boolean",
+          "description": "Copied from the oracle's trajectory operation by emit. In a contract with an llm_judge, an unmatched decisive operation caps the reward (verify.compute_reward)."
+        }
       }
     },
     "assertion": {
@@ -67,6 +91,7 @@
           "enum": [
             "answer_contains",
             "answer_excludes",
+            "llm_judge",
             "tool_called",
             "tool_not_called",
             "value_equals"
@@ -87,6 +112,19 @@
             "required": ["kind"]
           },
           "then": {
+            "additionalProperties": false,
+            "properties": {
+              "id": true, "kind": true, "target": true, "value": true, "rationale": true
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "llm_judge" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["target"],
             "additionalProperties": false,
             "properties": {
               "id": true, "kind": true, "target": true, "value": true, "rationale": true

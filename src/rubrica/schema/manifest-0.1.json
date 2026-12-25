@@ -138,6 +138,10 @@
         }
       }
     },
+    "judging": {
+      "$ref": "#/$defs/judging",
+      "description": "Whether this run's oracles may carry llm_judge assertions, declared once at intake (`--llm-judge`) and fixed for the run. Absent means off: no instance carries an llm_judge, so no emitted grader makes a network call, which is the behaviour every run had before the judge existed. Optional rather than written as {\"llm_judge\": false} so a run that did not opt in has a manifest byte-identical to one written before this field existed."
+    },
     "limits": {
       "type": "object",
       "required": ["max_rounds", "max_scenarios"],
@@ -159,6 +163,17 @@
       "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._-]*\\Z",
       "maxLength": 128
     },
-    "sha256": { "type": "string", "pattern": "\\A[0-9a-f]{64}\\Z" }
+    "sha256": { "type": "string", "pattern": "\\A[0-9a-f]{64}\\Z" },
+    "judging": {
+      "type": "object",
+      "required": ["llm_judge"],
+      "additionalProperties": false,
+      "properties": {
+        "llm_judge": {
+          "type": "boolean",
+          "description": "true: rb-instantiate may check a fragile fact with an llm_judge. false, or the whole block absent: it writes none. The one definition the world model and expected.json reference, so the three copies cannot disagree about the shape."
+        }
+      }
+    }
   }
 }

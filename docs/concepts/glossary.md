@@ -105,6 +105,16 @@ judgment,
 under one of the `decline_reason` codes. An exclusion is arithmetic; a decline
 is the thing gate 0 exists to review.
 
+## criterion
+
+The plain-language statement an **llm_judge** assertion carries in its `value`:
+what a correct answer must state, with the facts and values it checks, and the
+traps it must not fall for. A judge sees only the question, the assertion's
+`target`, the criterion and the agent's final answer, so the criterion states
+its facts rather than pointing at the seed. `rb-instantiate` writes it and
+`rb-challenge` checks it four ways (**judge_checks**)
+(`src/rubrica/skills/rb-instantiate/SKILL.md`, Method step 5).
+
 ## deficiency
 
 Something the admitted set does not cover that the objective needs, recorded by
@@ -256,18 +266,19 @@ that the seed holds only inside a longer text cannot be grounded;
 
 The external task-package format that stage 6 (`emit`) targets — `rubrica
 --help` describes the `emit` subcommand as compiling "accepted instances into
-Harbor packages" (`src/rubrica/cli.py`). `emit.py` pins
-`HARBOR_SCHEMA_VERSION = "1.3"` into every package's `task.toml` as
-`schema_version`, because a suite emitted against one Harbor task schema and
-scored against another would be a silent mismatch; `emit.py`'s module
-docstring states it is "the only Harbor-aware module in the project" — every
-stage upstream of it is platform-neutral, so retargeting a second evaluation
-platform means writing a second emitter, not re-running the pipeline. Harbor's
-verifier contract is a bare float written to `/logs/verifier/reward.txt`
-(`src/rubrica/suite/test.sh`); `reward.json` and `reward-detail.json` are
-written alongside for a human to read, but the platform itself reads only the
-bare float. `emit_run` writes one `06-suite/<sid>/` directory per accepted
-scenario, containing `task.toml`, `instruction.md`, `seed.json`,
+Harbor packages" (`src/rubrica/cli.py`). `emit.py` pins `HARBOR_SCHEMA_VERSION
+= "1.3"` into every package's `task.toml` as `schema_version`, because a suite
+emitted against one Harbor task schema and scored against another would be a
+silent mismatch; `emit.py`'s module docstring states it is "the only
+Harbor-aware module in the project" — every stage upstream of it is
+platform-neutral, so retargeting a second evaluation platform means writing a
+second emitter, not re-running the pipeline. Harbor takes the reward from
+`/logs/verifier/`: `reward.json` when it exists, treating every key in it as a
+numeric reward, else the bare float in `reward.txt`. `verify.py` writes both
+with the same `reward`, and only numbers into `reward.json`;
+`reward-detail.json`, written beside them for a human to read, is never read
+by the platform. `emit_run` writes one `06-suite/<sid>/` directory per
+accepted scenario, containing `task.toml`, `instruction.md`, `seed.json`,
 `golden.json`, `provenance.md`, and a `tests/` subdirectory holding
 `expected.json`, `verify.py`, and `test.sh` (`src/rubrica/emit.py`). The
 package itself has no `agent/` or `verifier/` children; those are Harbor's
@@ -320,6 +331,37 @@ it. `emit` refuses, with exit 2, a run in which an active scenario names an
 artifact-bound capability, since the artifact emitter is not built yet.
 `RunPaths.scenario_ids_with_instances` is how the rest of the run asks which
 scenarios got that far.
+
+## judge_checks
+
+The verdict field in which `rb-challenge` records its four checks on each
+**llm_judge** criterion: `decidable`, `reference_satisfies`,
+`blind_answer_satisfies` and `trap_fails`, with a `note`, one entry per judge
+keyed by `assertion_index` (`src/rubrica/schema/verdict-0.1.json`). Any `false`
+makes the verdict `re-seed`, and the schema rejects `accept` beside one.
+`check-refs` requires exactly one entry per judge on an `accept` verdict.
+
+## judging
+
+A run's opt-in to **llm_judge** assertions: `{"llm_judge": true}`, written into
+`manifest.json` by `rubrica intake --llm-judge`, copied by `reconcile-seal` into
+the world model and by `rb-instantiate` into each `expected.json`. Absent means
+off, the default: no judge is written, no grader calls a model, and both skills
+write and review tests as they did before the judge existed, except that a
+number made by applying a world-model rule carries its derivation in both modes
+(`rb-instantiate`'s Invariant 10). `check-refs`
+reports copies that disagree, and any judge in a run with judging off.
+
+## llm_judge
+
+The one assertion kind graded by a model: its `value` is a **criterion**, and at
+verify time `verify.py` asks an LLM whether the agent's answer satisfies it
+(`src/rubrica/suite/verify.py`, `JUDGE_KINDS`). Written only in a run with
+**judging** on, for a fact a string match gets wrong: one with several natural
+wordings, or a trap a correct answer names to rule it out. In a package with a
+judge, a failed judge, a forbidden call made (`tool_not_called`) or a decisive
+write missed caps the reward at its trajectory part, and
+any failure of the judge call is a refusal, never a score.
 
 ## manifest
 
