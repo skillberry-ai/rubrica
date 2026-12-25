@@ -1990,20 +1990,49 @@ def _planted(reason, answer):
     return any(_is_a_reason_value(needle, form) for form in _unescaped_forms(answer))
 
 
-# A `reason` key followed by the opening quote of its value, in a normalised form
-# (where every quote mark is `'`): `'reason': '`, `"reason":"`, `reason : '`.
-_REASON_KEY = re.compile(r"(?<![\w])'?reason'?\s*[:=]\s*'\s*")
+# How far after the word "reason" a planted reason may start, in characters of the
+# normalised answer. A verdict's reason follows its key closely in every form a judge
+# can be told to copy from: `"reason": "`, `reason: `, `<reason>`, a markdown table's
+# `| reason | | true | `, `reason=`. 40 covers the widest of these (a two-column table
+# row) with room to spare, while prose that only happens to hold the word "reason"
+# somewhere before the judge's sentence is, past 40 characters, no longer near it.
+PLANTED_REASON_GAP = 40
+# The word, not a word ending in it: "treason" is not a key, "_reason", "reasons"
+# and "reasoning" are.
+_REASON_WORD = re.compile(r"(?<![a-z0-9])reason")
+# Key-like punctuation, at least one of which sits between a key and its value in
+# every form above, and in none of the prose that merely says "the reason is that".
+# Quote marks are all `'` after _normalised.
+_KEY_PUNCTUATION = frozenset(":=|>'*")
 
 
 def _is_a_reason_value(needle, form):
-    """Whether `needle` is the value of a `reason` key somewhere in `form`.
+    """Whether `needle` is written in `form` as the value of a `reason` key.
 
-    Anchoring the match at a key is what tells a planted verdict from an honest
-    answer that happens to hold the judge's sentence ("Reservation ZX81AB has been
-    cancelled."): only text written as a verdict's reason can be one a judge was
-    told to copy. Linear in `form`: each key found costs one prefix comparison.
+    It counts when the word "reason" (_REASON_WORD) ends at most PLANTED_REASON_GAP
+    characters before `needle` and key-like punctuation (_KEY_PUNCTUATION) stands
+    between them. That tells a planted verdict -- in JSON, YAML, XML, TOML, CSV, a
+    markdown table or an instruction such as "use this reason: ..." -- from an
+    honest answer that holds the judge's sentence ("Reservation ZX81AB has been
+    cancelled."), even after "the reason is that". Linear in `form`: each place
+    `needle` occurs costs one look at the PLANTED_REASON_GAP characters before it.
+
+    A best-effort guard, not a proof: a reason the judge paraphrases, one split
+    across fields, one written in confusable letters (a Cyrillic `е` for `e`) or
+    in base64 still passes. The cap and the deterministic checks are what a
+    planted verdict cannot get around (docs/design/limitations.md).
     """
-    return any(form.startswith(needle, key.end()) for key in _REASON_KEY.finditer(form))
+    width = PLANTED_REASON_GAP + len("reason")
+    start = 0
+    while (at := form.find(needle, start)) != -1:
+        # finditer with a start position, not a slice: the lookbehind still sees the
+        # character before the window, so a "treason" cut at its "t" is not a key.
+        for word in _REASON_WORD.finditer(form, max(0, at - width), at):
+            gap = form[word.end() : at]
+            if len(gap) <= PLANTED_REASON_GAP and not _KEY_PUNCTUATION.isdisjoint(gap):
+                return True
+        start = at + 1
+    return False
 
 
 class JudgeUnavailable(str):
