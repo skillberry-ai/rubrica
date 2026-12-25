@@ -428,8 +428,10 @@ def _case(
     try:
         files[ANNOTATIONS] = yaml_text(annotations).encode("utf-8")
     except (ValueError, RecursionError) as exc:
-        # Not reached by any value the checks above passed, but a finding and
-        # not a crash if it is, so the other cases are still written.
+        # The checks above hold the task, the seed and the score keys. The run
+        # id and the capability_refs are held only by their schemas, so a hand
+        # edit that breaks one of those schemas reaches here: a finding and not
+        # a crash, so the other cases are still written.
         return None, [
             Finding(
                 run.instance_dir(sid),

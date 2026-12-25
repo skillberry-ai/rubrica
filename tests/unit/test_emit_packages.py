@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from rubrica.artifacts import sha256_of, write_json
-from rubrica.emit_harbor import TEMPLATE_FILES, emit_run, suite_template_dir
+from rubrica.emit_harbor import TEMPLATE_FILES, carries, emit_run, suite_template_dir
 from rubrica.paths import RunPaths
 from tests.builders import (
     minimal_expected,
@@ -210,6 +210,34 @@ def test_an_instance_with_no_verdict_is_a_finding(tmp_path):
     assert emitted == []
     assert len(findings) == 1
     assert "has no verdict" in findings[0].message
+
+
+@pytest.mark.parametrize("verdict", [["accept"], "accept", 3], ids=["array", "string", "number"])
+def test_a_verdict_that_is_not_an_object_is_no_verdict(tmp_path, verdict):
+    """As check-refs takes it: the instance has no verdict, which is a finding,
+    and no AttributeError. check_verdicts names the verdict's shape."""
+    run = _run(tmp_path, verdict=verdict)
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert [(f.artifact, f.message) for f in findings] == [
+        (
+            run.instance_dir(SID),
+            f"instance {SID} has no verdict; challenge must judge every instance before emit runs",
+        )
+    ]
+
+
+def test_a_capability_id_that_is_not_a_string_names_no_artifact_capability(tmp_path):
+    """carries tests each ref's capability_id against the artifact-bound ids, and
+    a list there is not hashable. Such a ref names no artifact-bound capability,
+    as a ref that is not an object does, so Harbor carries the scenario as it did
+    before the aeh format, and check-refs reports the id."""
+    scenarios = minimal_scenarios()
+    scenarios["scenarios"][0]["capability_refs"][0]["capability_id"] = ["cap-x"]
+    assert carries(scenarios["scenarios"][0], frozenset({"cap-x"}))
+    run = _run(tmp_path, scenarios=scenarios)
+    emitted, _ = emit_run(run)
+    assert emitted == [SID]
 
 
 def test_a_re_seed_verdict_is_a_finding(tmp_path):

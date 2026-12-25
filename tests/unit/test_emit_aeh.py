@@ -214,7 +214,16 @@ def _re_seed(run: RunPaths, sid: str) -> str:
     )
 
 
-@pytest.mark.parametrize("refuse", [_no_verdict, _re_seed])
+def _verdict_not_an_object(run: RunPaths, sid: str) -> str:
+    """As check-refs takes it, a verdict that is not an object is none."""
+    write_json(run.verdict(sid), ["accept"])
+    return _emit_line(
+        run.instance_dir(sid),
+        f"instance {sid} has no verdict; challenge must judge every instance before emit runs",
+    )
+
+
+@pytest.mark.parametrize("refuse", [_no_verdict, _re_seed, _verdict_not_an_object])
 def test_the_challenge_verdict_decides_as_for_harbor(run, cli, refuse):
     line = refuse(run, "scn-quiet")
     result = cli("emit", "--run", run.root, "--format", "aeh")
@@ -707,6 +716,18 @@ def test_carried_by_skips_what_is_not_an_active_instance(run):
     doc["scenarios"].append({**doc["scenarios"][0], "id": "scn-never"})
     split = emit_aeh.carried_by(run, read_json(run.world_model), doc)
     assert split == {"harbor": [], "aeh": ["scn-plan"], "neither": []}
+
+
+def test_carried_by_never_raises_on_a_capability_id_that_is_not_a_string(run):
+    """A list is not hashable, so carries guards the membership test. The ref
+    names no artifact-bound capability, so the scenario is Harbor's to carry,
+    and check-refs reports the id."""
+    _mixed(run)
+    doc = read_json(run.scenarios)
+    [tool] = [s for s in doc["scenarios"] if s["id"] == "scn-tool"]
+    tool["capability_refs"][0]["capability_id"] = ["cap-tool"]
+    split = emit_aeh.carried_by(run, read_json(run.world_model), doc)
+    assert split == {"harbor": ["scn-tool"], "aeh": ["scn-plan"], "neither": ["scn-quiet"]}
 
 
 @pytest.mark.parametrize("world,scenarios", [(None, None), ([], {}), ({}, [])])

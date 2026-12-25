@@ -7857,12 +7857,11 @@ def check_dataset(run: RunPaths) -> list[Finding]:
         active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
         states = {s.scenario_id: s.state for s in calibration_states(run, world, scenarios)}
         for sid in run.scenario_ids_with_cases():
-            # accepted_verdict reads the verdict as an object. One that is not an
-            # object is taken as none, and check_verdicts names its shape.
-            judged = isinstance(_load(run.verdict(sid)), dict)
             if sid not in active:
                 reason = "it is not an active artifact scenario with an instance folder"
-            elif not judged or accepted_verdict(run, sid)[0] is None:
+            elif accepted_verdict(run, sid)[0] is None:
+                # A verdict that is not an object is none to accepted_verdict,
+                # and check_verdicts names its shape.
                 reason = "it has no accept challenge verdict"
             elif states.get(sid) != CALIBRATION_PASS:
                 reason = "it has no current, passing calibration verdict"

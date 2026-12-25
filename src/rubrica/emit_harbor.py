@@ -429,12 +429,16 @@ def carries(scenario: dict[str, Any], artifact_ids: frozenset[str]) -> bool:
     capability is enough to leave a scenario out, so a scenario that mixes kinds
     (check-refs' finding) is not half translated: no format carries it
     (emit_aeh.carried_by). A scenario whose capability_refs is not a list, or a
-    ref that names no capability, names no artifact-bound capability, so it is
-    carried, and to_contract reports what is wrong with it, as before.
+    ref that is not an object or names no capability, names no artifact-bound
+    capability, so it is carried, as before. A capability_id that is not a
+    string names none either, and is not tested against `artifact_ids`, where
+    a list would raise TypeError. check-refs reports each such ref.
     """
     refs = scenario.get("capability_refs")
     return not any(
-        isinstance(ref, dict) and ref.get("capability_id") in artifact_ids
+        isinstance(ref, dict)
+        and isinstance(ref.get("capability_id"), str)
+        and ref["capability_id"] in artifact_ids
         for ref in (refs if isinstance(refs, list) else [])
     )
 
@@ -469,14 +473,16 @@ def accepted_verdict(run: RunPaths, sid: str) -> tuple[dict[str, Any] | None, li
     """-> (the challenge verdict, []) when it is `accept`, else (None, its findings).
 
     The challenge rule both formats hold an instance to. No verdict, or one that
-    does not parse, is a finding on the instance directory: challenge must judge
-    every instance before emit runs. `re-seed` is a finding on the verdict: the
+    does not parse or is not an object, is a finding on the instance directory:
+    challenge must judge every instance before emit runs. check-refs takes a
+    verdict that is not an object as none too, and check_verdicts names its
+    shape. `re-seed` is a finding on the verdict: the
     adversary asked for one re-instantiation and it has not happened. Any other
     verdict (`reject`) gives no package and no finding: the adversary threw the
     test out, which is information, not a defect.
     """
     verdict = _load(run.verdict(sid))
-    if verdict is None:
+    if not isinstance(verdict, dict):
         return None, [
             Finding(
                 run.instance_dir(sid),
