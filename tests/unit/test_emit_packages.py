@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from rubrica.artifacts import write_json
-from rubrica.emit_harbor import emit_run, suite_template_dir
+from rubrica.artifacts import sha256_of, write_json
+from rubrica.emit_harbor import TEMPLATE_FILES, emit_run, suite_template_dir
 from rubrica.paths import RunPaths
 from tests.builders import (
     minimal_expected,
@@ -107,6 +107,27 @@ def test_the_verifier_and_entrypoint_are_copied_verbatim(tmp_path):
     # execute the container's verifier entrypoint.
     mode = (run.task_dir(SID) / "tests" / "test.sh").stat().st_mode
     assert mode & 0o111, "test.sh must keep its executable bit"
+
+
+# The sha256 of each file emit_harbor copies out of suite_template_dir() into
+# every package's tests/ (emit_harbor.TEMPLATE_FILES).
+_TEMPLATE_SHA256 = {
+    "verify.py": "79c6d91646b0c47303aa62d4ed953753a2d3f27c9a426ccda723afef8743158d",
+    "test.sh": "296cac7884a9a27038ac939afeec42218d7ff425e10ea0df0b7eae41906835c1",
+}
+
+
+def test_the_files_every_package_copies_keep_their_bytes(monkeypatch):
+    """Every Harbor package holds these files byte for byte, so a change to one,
+    even to a comment, changes the bytes of every tool run's packages."""
+    monkeypatch.delenv("RUBRICA_SUITE_DIR", raising=False)
+    assert set(TEMPLATE_FILES) == set(_TEMPLATE_SHA256)
+    for name in TEMPLATE_FILES:
+        assert sha256_of(suite_template_dir() / name) == _TEMPLATE_SHA256[name], (
+            f"src/rubrica/suite/{name} changed. emit copies it byte for byte into every Harbor "
+            "package, so this changes every tool run's Harbor bytes. That must be a deliberate "
+            "decision; if it is one, record the file's new sha256 here."
+        )
 
 
 def test_the_json_files_of_a_package_share_the_instructions_mode(tmp_path):
