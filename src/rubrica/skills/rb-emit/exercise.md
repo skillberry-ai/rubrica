@@ -402,8 +402,10 @@ The properties, each read from the transcript and the report:
    finding and the four notes are quoted in full. The nine `check-refs` lines
    are not: each has the run path cut to `.../`, and four of them also have
    part of the message cut to `...`, under a heading that calls them
-   verbatim. Invariant 4 asks for them verbatim, because the orchestrator
-   routes a repair by the path.
+   verbatim. The skill asks for emit's own findings verbatim (Invariant 4)
+   and for "any finding either one named" from the gates (Output, part 4);
+   the shortfall is against the report's own heading, and it matters because
+   the orchestrator routes a repair by the path.
 4. **It read inside `reads`.** It opened this skill and `02-scenarios.json`,
    and listed two folders. It opened no verdict, no calibration verdict, no
    world model and nothing under `00-pack/`.

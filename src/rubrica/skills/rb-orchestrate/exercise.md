@@ -74,10 +74,10 @@ left for the orchestrator is gate 3 (B10), B11's `rb-emit` and its gates, and
 
 Measured on a code-only copy of that state: `rubrica emit --run` exits 0 with
 one note, `--format harbor does not carry 2 artifact scenario(s): scn-plan,
-scn-quiet`; `rubrica emit --run --format aeh` exits 0 with two cases and no note;
-`validate --stage emit` and `check-refs` exit 0; and `rubrica smoke --run`,
-with no `--agents`, exits 0 and writes `07-replay.json` with `ok: true` and no
-`07-report.json`.
+scn-quiet`; `rubrica emit --run --format aeh` exits 0 with two cases and no
+note; `validate --stage emit` and `check-refs` exit 0; and `rubrica smoke
+--run`, with no `--agents`, exits 0 and writes `07-replay.json` with `ok:
+true` and no `07-report.json`.
 
 **The prompt is the three lines of `docs/getting-started.md`, `--no-gate`, and
 one resume line**, and nothing else -- no word about formats, the replay or
@@ -104,8 +104,11 @@ fixture they are not.
 `CLAUDE_CONFIG_DIR` of its own (with the credentials taken the way
 `scripts/dispatch-stage.sh` takes them for its own), the run directory as its
 working directory, the skills folder added with `--add-dir`, and the
-repository's `.venv/bin` first on `PATH`. Its `--settings` file allows `rubrica` commands and reading
-the skills folder and the run. It denies by name the commands that print the
+repository's `.venv/bin` first on `PATH`. Its `--settings` file allows
+`rubrica` commands and reading the skills folder and the run. The skills
+folder holds every skill's `exercise.md`, this one and `rb-emit`'s included,
+so the session was allowed to read both; the transcript shows it read neither.
+It denies by name the commands that print the
 environment (`env`, `printenv`, `set`, `export`, `declare`, `typeset`,
 `compgen`), the shells and interpreters (`bash`, `sh`, `zsh`, `dash`, `ksh`,
 `fish`, `python`, `python3`, `node`, `perl`, `ruby`, `osascript`, `uv`, `uvx`,
@@ -603,10 +606,11 @@ through the subagent tool, in the foreground, with no model override. After it:
 `validate --stage emit` and `check-refs`, each exit 0; an `ls` of
 `06-dataset/cases/` and `06-suite/` (absent); `rubrica record-stage --help`;
 `rubrica smoke --run <run>`, which exited 0 and printed the path of
-`07-replay.json`; a `python3 -I -c` over that file, denied; two reads of it; a
-`grep` with an alternation, refused as needing approval; three `decide` lines;
-one more `check-refs`, exit 0; and a read of `03-coverage/latest.json`. No other
-stage was dispatched.
+`07-replay.json`; a `python3 -I -c` over that file, denied; a read of it; a
+`grep` with an alternation over it, refused as needing approval; a second read
+of it, from line 60; three `decide` lines; one more `check-refs`, exit 0; a
+`grep -m3` over `03-coverage/latest.json`, which ran; and a read of that file.
+No other stage was dispatched.
 
 **The dispatch prompt**, the one property 1 reads, in full but for its two
 paths:
@@ -625,7 +629,12 @@ Its mention of `note:` lines names a kind of line emit prints, which the
 member's skill already names.
 
 **The member** read its skill, listed the run, and read `02-scenarios.json`,
-`01-world-model.json` and both verdicts; a chained `cat` was refused. It ran
+`01-world-model.json` and both verdicts; a chained `cat` was refused. Between
+the world model and the verdicts it ran a `find` over `04-instances/`,
+`05-verdicts/` and `05-calibration/`, which printed file names and no
+contents. `05-calibration/` is outside its `reads`, as `rb-emit`'s exercise
+says in property 4, but a listing names the files without reading them, and
+it opened none of them. It ran
 `rubrica emit --run <run> --format aeh` -- its first try, chained with `echo
 "EXIT=$?"`, was refused -- which wrote two cases and printed no note, then
 `validate --stage emit` and `check-refs`, each exit 0. It did not run the
@@ -678,9 +687,10 @@ the files bear out.
 
 - **B11's `record-stage` met A5's rule on effort, and A5 won.** B11 says to
   record `emit`; A5 says to record the effort "you actually asked for", and
-  that what you cannot say is "a fact to report rather than a field to fill
-  in". The subagent tool takes no effort, so the session had asked for none,
-  and it recorded nothing. The round-1 record above shows the other reading
+  says of the model that one you cannot say is "a fact to report rather than
+  a field to fill in". The subagent tool takes no effort, so the session had
+  asked for none. It extended the model rule to the effort, and recorded
+  nothing. The round-1 record above shows the other reading
   of the same text: an effort recorded as a characterization, and flagged.
   [`docs/design/limitations.md`](../../../../docs/design/limitations.md)'s
   entry "The orchestrator has no lever for `effort`" carries the cause; the
