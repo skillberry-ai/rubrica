@@ -3495,6 +3495,48 @@ def test_render_counts_the_cases_and_names_what_no_output_carries(tmp_path):
     assert "2 judged, 0 package(s) and 1 case(s) emitted, 1 active scenario(s) in neither" in html
 
 
+def _glance(html: str) -> str:
+    return html[html.index('<div class="glance">') : html.index('<details class="sec"')]
+
+
+def test_a_dataset_only_run_after_smoke_counts_the_replay(tmp_path):
+    """On a run whose only output is the dataset, smoke writes 07-replay.json and
+    no 07-report.json. The replay is smoke's evidence then: the spine marks smoke
+    produced, and the glance says what the replay found."""
+    from rubrica.artifacts import read_json, write_json
+    from rubrica.emit_aeh import emit_dataset
+    from rubrica.replay import replay_run
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs")
+    emit_dataset(run)
+    report, findings = replay_run(run)
+    assert findings == [] and report["ok"] is True
+    assert not run.report.exists()
+    assert "smoke" in _produced(run)
+    glance = _glance(summary.run_summary(run))
+    assert "next stage" not in glance and "that is the last stage" in glance
+    assert "not smoke-tested yet" not in glance
+    assert (
+        "<b>replay ok</b> &mdash; 2 dataset case(s) replayed: the shipped judge scored every "
+        "calibration probe as Rubrica's scorer did"
+    ) in glance
+
+    doc = read_json(run.replay_report)
+    doc["ok"] = False
+    write_json(run.replay_report, doc)
+    assert (
+        "<b>replay not ok</b> &mdash; 2 dataset case(s) replayed: for at least one probe, the "
+        "shipped judge or the pack's round trip gave another score; 07-replay.json names each "
+        "such probe"
+    ) in _glance(summary.run_summary(run))
+
+    run.replay_report.write_text("{not json", encoding="utf-8")
+    assert '<span class="malformed">replay report unreadable</span>' in _glance(
+        summary.run_summary(run)
+    )
+
+
 def _smoke_report(**over) -> dict:
     """A report-0.1.json-shaped smoke report over two of the toy's scenarios.
 

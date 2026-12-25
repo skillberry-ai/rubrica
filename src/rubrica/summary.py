@@ -310,7 +310,9 @@ def _stage_evidence(run: RunPaths) -> dict[str, tuple[Path, ...]]:
         # emit's two outputs: a Harbor package per tool scenario, and a dataset
         # case per artifact scenario. A run with only one kind has only one.
         "emit": (run.suite_dir, run.dataset_cases_dir),
-        "smoke": (run.report,),
+        # smoke's two outputs, one for each of emit's: the report of the Harbor
+        # suite, and the replay of the dataset through its shipped judge.
+        "smoke": (run.report, run.replay_report),
     }
 
 
@@ -1772,6 +1774,30 @@ def smoke(run: RunPaths) -> Smoke | Marker:
         agents=agents,
         tasks=tasks,
     )
+
+
+@dataclass(frozen=True)
+class Replay:
+    """07-replay.json as the page shows it: smoke's replay of the dataset's probes."""
+
+    # As written: true when every probe's three scores agree. Not coerced, for
+    # Smoke's reason: a hand-edited report is still shown as what it holds.
+    ok: object
+    cases: int
+
+
+def replay(run: RunPaths) -> Replay | Marker:
+    """smoke's replay report, or a marker when there is none or it cannot be read.
+
+    smoke writes it on a run whose 06-dataset/ has a case, beside or in place of
+    07-report.json, so it is the evidence of smoke on a dataset-only run.
+    """
+    payload = _mapping(_quietly(run.replay_report))
+    if not payload:
+        return _absent_or_malformed(
+            run.replay_report, "07-replay.json", "nothing could be read from it"
+        )
+    return Replay(ok=payload.get("ok"), cases=len(_dicts(payload.get("cases"))))
 
 
 def orphaned_temp_files(run: RunPaths) -> list[str]:

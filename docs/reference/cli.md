@@ -1499,7 +1499,8 @@ view for anyone not driving the run from the console. It opens with an **at a
 glance** block that answers the questions a teammate opening the run asks first:
 the last stage that produced output and the next one, whether the suite works
 (the smoke verdict in words, mean reward per agent, and how many results the
-reference agent did not pass), how many scenarios were judged and emitted, the
+reference agent did not pass; for a dataset, whether smoke's replay through the
+shipped judge was `ok`), how many scenarios were judged and emitted, the
 last coverage verdict with cells and goals covered, and the world-model counts
 with claim utilisation. The rule-based flags follow, open.
 
