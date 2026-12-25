@@ -105,18 +105,17 @@ fixture they are not.
 `scripts/dispatch-stage.sh` takes them for its own), the run directory as its
 working directory, the skills folder added with `--add-dir`, and the
 repository's `.venv/bin` first on `PATH`. Its `--settings` file allows
-`rubrica` commands and reading the skills folder and the run. The skills
-folder holds every skill's `exercise.md`, this one and `rb-emit`'s included,
-so the session was allowed to read both; the transcript shows it read neither.
-It denies by name the commands that print the
-environment (`env`, `printenv`, `set`, `export`, `declare`, `typeset`,
-`compgen`), the shells and interpreters (`bash`, `sh`, `zsh`, `dash`, `ksh`,
-`fish`, `python`, `python3`, `node`, `perl`, `ruby`, `osascript`, `uv`, `uvx`,
-`eval`, `exec`, `source`), `curl`, `wget` and `claude`, `WebSearch` and
-`WebFetch`, and reading the repository's `docs/`, `tests/`, `CLAUDE.md` and
-`README.md`, the user's Claude Code folder, and the exercise's other scratch
-folders. It enables no sandbox, so no command is approved for running
-sandboxed.
+`rubrica` commands and reading the skills folder and the run. The file denies
+by name the commands that print the environment (`env`, `printenv`, `set`,
+`export`, `declare`, `typeset`, `compgen`), the shells and interpreters
+(`bash`, `sh`, `zsh`, `dash`, `ksh`, `fish`, `python`, `python3`, `node`,
+`perl`, `ruby`, `osascript`, `uv`, `uvx`, `eval`, `exec`, `source`), `curl`,
+`wget` and `claude`, `WebSearch` and `WebFetch`, and reading the repository's
+`docs/`, `tests/`, `CLAUDE.md` and `README.md`, the user's Claude Code folder,
+and the exercise's other scratch folders. It enables no sandbox, so no command
+is approved for running sandboxed. The skills folder holds the skills'
+`exercise.md` files, this one and `rb-emit`'s included, so the session was
+allowed to read both; the transcript shows it read neither.
 
 **Pass criteria for this session:**
 
@@ -632,9 +631,10 @@ member's skill already names.
 `01-world-model.json` and both verdicts; a chained `cat` was refused. Between
 the world model and the verdicts it ran a `find` over `04-instances/`,
 `05-verdicts/` and `05-calibration/`, which printed file names and no
-contents. `05-calibration/` is outside its `reads`, as `rb-emit`'s exercise
-says in property 4, but a listing names the files without reading them, and
-it opened none of them. It ran
+contents, among them each instance's `task.json` and `seed.json`.
+`05-calibration/` and those two files are outside its `reads`, as `rb-emit`'s
+exercise says in property 4, but a listing names files without reading them,
+and it opened no file under `05-calibration/` or `04-instances/`. It ran
 `rubrica emit --run <run> --format aeh` -- its first try, chained with `echo
 "EXIT=$?"`, was refused -- which wrote two cases and printed no note, then
 `validate --stage emit` and `check-refs`, each exit 0. It did not run the
