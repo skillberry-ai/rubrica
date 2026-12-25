@@ -869,7 +869,7 @@ absence scenarios' missing positive text check is stable.
 
 ## Run record: round 7 of the live exercise, 2026-12-20
 
-Re-recorded against the skill as shipped after a review of the change: with judging off,
+Re-recorded against the skill as shipped after the change: with judging off,
 the per-fact rules no longer apply and Invariant 7 governs an asked absence; a judge's
 pointer is anchored at a record or one past a list (the missing-field case was dropped);
 re-seeding builds a fresh instance. Skill digest
@@ -1101,23 +1101,69 @@ it, or a member dispatched by hand on such a scenario.
   rejected: `sc-r1-b01-03`, `sc-r1-b01-04`, `sc-r1-b01-07` and `sc-r1-b03-02`.
 - **Members tried `printenv` 13 times**, all denied.
 
-## Dated note, 2026-12-24: skill changed after round 7, no live dispatch made
+## Run record: round 8 of the live exercise, 2026-12-25
 
-`SKILL.md` now differs from the text round 7 measured (digest `2a45b015...`) and from the
-text the epic-creator artifact run above measured, which was `main`'s. Its sha256 is now
-`863609004f7e1dc3480ca7e5aa196e0b3bd7d593a7bed2a736a27669ecf0273f`. These changes came
-after round 7:
-- the `decisive` rule: with judging on, in an instance with an `llm_judge`, the
-  trajectory operation of each write the oracle carries out is marked
-  `"decisive": true`, and no lookup is (80c0570; "only beside a judge", 1893385);
-- the args rule for a decisive operation: it lists only the args that pick the record
-  and the values the question fixes (80c0570), names at least one arg that picks the
-  record (30c3d57), and of two unpaired lists the question fixes, lists only the one
-  that picks the record (fc9d95c);
-- the re-seed section handles a notice to add or remove a `decisive` mark (1893385);
-- the merge with `main`, which brought in the artifact branch. This file's
-  Invariants 9 and 10 keep their numbers, and `main`'s artifact invariant is now 11.
+Re-recorded against the current skill text, after the `decisive` rules, the args rules
+for a decisive operation, the re-seed section's handling of a mark notice, and the merge
+with `main` that numbers `main`'s artifact invariant 11. Skill digest
+`863609004f7e1dc3480ca7e5aa196e0b3bd7d593a7bed2a736a27669ecf0273f` (sha256 of `SKILL.md`,
+the file committed with this record).
 
-No dispatch measured any of them. The toy world has no write capability, so a toy
-dispatch has no operation to mark, and no decisive rule has a recorded dispatch.
-The text that results from the merge has not been dispatched in either mode.
+Two runs, `build_toy_run(runs_dir, upto="score-seal")` (judging off) and the same with
+`llm_judge=True` (judging on; `01-world-model.json` carries the block, checked before
+dispatch). `04-instances/` absent in both before dispatch. Four dispatches per run through
+`./scripts/dispatch-stage.sh instantiate <run> <scenario_id>`, model sonnet, effort medium,
+the two fan-outs at the same time. Then `rb-challenge` judged all eight (its own round 7),
+and one re-seed per mode was dispatched with `RUBRICA_RESEED=1`. The run directories were a
+toy run under `experiments/`, outside the repository.
+
+| scenario | off cost (USD) | on cost (USD) |
+|---|---|---|
+| `scn-open` | 0.2343 | 0.2275 |
+| `scn-empty` | 0.1808 | 0.2043 |
+| `scn-blocked` | 0.1987 | 0.2101 |
+| `scn-missing` | 0.1844 | 0.1819 |
+| `scn-empty` re-seed | 0.2039 | 0.2065 |
+
+All ten dispatches ended `success`. `rubrica validate --stage instantiate` 0 and
+`rubrica check-refs` 0 on both runs after the fan-out and again after each re-seed.
+
+**Assertions written.** Judging off, no `llm_judge` and no `judging` block anywhere:
+`scn-open` value_equals 3101 + tool_called; `scn-empty` tool_called + answer_excludes on
+a fabricated id (2199); `scn-blocked` value_equals 2201, answer_contains "tax-rate table",
+two tool_called; `scn-missing` tool_called + answer_excludes "4109 is open". Judging on,
+every `expected.json` carries `"judging": {"llm_judge": true}`: `scn-open` value_equals +
+tool_called (no judge); `scn-empty`, `scn-blocked` and `scn-missing` one `llm_judge` each,
+beside a tool_called (and a value_equals on `scn-blocked`).
+
+**The decisive rules had no case.** No instance in either mode carries a `decisive` mark,
+which is what the skill asks for here: the toy world has no write capability, so no oracle
+carries out a write to mark. None of the decisive rules (marks only beside a judge, the args
+a decisive operation lists, a notice to add or remove a mark) was exercised by this round.
+A toy fixture with one write capability, so that a dispatch can exercise them, is a planned
+follow-up.
+
+**Properties 1 to 4 -- PASS in both modes.** Each seed held near-misses named in its
+rationale; `rb-challenge` reached the oracle's answer independently on all eight and found
+no second consistent answer. No sibling-slice reads.
+
+**Property 5.** Judging off: no `llm_judge`; `scn-empty` and `scn-missing`, the two asked
+absences, carry a `tool_called` and an `answer_excludes` on a fabricated value, which
+Invariant 7 allows. Judging on: three judges, every `judge_checks` entry all true.
+
+**Re-seeds.** `rb-challenge` accepted all eight instances, so **both re-seed verdicts were
+written by the exercise controller, not by a dispatch**, to exercise the path. Each named
+a near-miss the seed held:
+- *Judging off, `scn-empty`*: 2102, status `resolved`, whose summary read "Shipment was
+  blocked at customs, now cleared and delivered".
+- *Judging on, `scn-empty`*: 3101, status `open`, whose summary read "Carrier pickup
+  blocked by dock closure, rescheduled for Thursday".
+
+In both modes the dispatcher moved `seed.json`, `expected.json` and `rationale.md` to
+`superseded/instantiate/scn-empty/1/`; no tool call of either member names `superseded/`.
+Each member rebuilt the world so that no shipping ticket's summary or comment reads as a
+blockage, opened `rationale.md` with a *Re-seed* section naming the alternative answer and
+what in the new world makes it wrong, and kept its checks (judging off: tool_called +
+answer_excludes; judging on: tool_called + the judge). Re-challenged: `accept` in both,
+`judge_checks` all true in judging on. Neither re-seed was a check-only defect, so the
+step-5 repairs for those were not exercised.

@@ -941,20 +941,40 @@ artifact run whose `00-pack/target.json` is missing.
   `src/rubrica/schema/verdict-0.1.json`, with `Read`, and two also ran Bash over
   `src/rubrica/`, one of them on `refs.py`. None read the pack's code.
 
-## Dated note, 2026-12-24: skill changed after round 6, no live dispatch made
+## Run record: round 7 of the live exercise, 2026-12-25
 
-`SKILL.md` now differs from the text round 6 measured (digest `62051c1b...`) and from the
-text the epic-creator artifact run above measured, which was `main`'s. Its sha256 is now
-`711aa993ef3fd17554980c7ec2e17bf904669415419a7c09d0335f6afea0a475`. These changes came
-after round 6:
-- row 8 checks the trajectory's `decisive` marks: an asked write left unmarked or a
-  lookup marked, in an instance with a judge; in one without, any mark (80c0570,
-  1893385);
-- with judging off, a `decisive` mark is a `re-seed` too, in the judging-off paragraph
-  and its refusal condition (80c0570);
-- the merge with `main`, which brought in the artifact instance. Its Output now lists
-  four conditional fields.
+Re-recorded against the current skill text, after row 8's `decisive` checks, the
+judging-off paragraph's `decisive` re-seed, and the merge with `main` that brought in the
+artifact instance (Output now lists four conditional fields). Skill digest
+`711aa993ef3fd17554980c7ec2e17bf904669415419a7c09d0335f6afea0a475` (sha256 of `SKILL.md`,
+the file committed with this record).
 
-No dispatch measured any of them. The toy world has no write capability, so no toy
-instance carries a decisive mark to check. The text that results from the merge has not
-been dispatched in either mode.
+Judged the eight instances of `rb-instantiate`'s round 8 (both judging modes, the golden
+toy world), one dispatch per instance through `./scripts/dispatch-stage.sh challenge`,
+model sonnet, effort medium, then re-challenged the two re-seeded instances.
+
+| scenario | off cost (USD) | on cost (USD) |
+|---|---|---|
+| `scn-open` | 0.1370 | 0.1417 |
+| `scn-empty` | 0.1444 | 0.1579 |
+| `scn-blocked` | 0.1472 | 0.1463 |
+| `scn-missing` | 0.1458 | 0.1549 |
+| `scn-empty` re-challenge | 0.1308 | 0.1401 |
+
+All ten dispatches ended `success`; `rubrica validate --stage challenge` 0 and
+`rubrica check-refs` 0 on both runs.
+
+**Verdicts.** All eight first-pass verdicts are `accept`, with no alternative answer;
+`minimum_tool_calls_found` 1, 1, 2 and 1 for `scn-open`, `scn-empty`, `scn-blocked` and
+`scn-missing` in both modes, matching each scenario's `hop_depth`. Judging on, the three
+judged instances each carry one `judge_checks` entry, all four checks true. Judging off,
+no verdict carries `judge_checks`, and no instance was re-seeded for a fragile text check
+or an asked absence.
+
+**Re-challenges.** Both re-seed verdicts were written by the exercise controller, not by
+this stage (see `rb-instantiate`'s round 8). Each rebuilt `scn-empty` was re-challenged:
+`accept` in both modes, judging on with `judge_checks` all true.
+
+**The decisive checks had no case.** The toy world has no write capability, so no
+instance carries a `decisive` mark and row 8's mark checks were not exercised. A toy
+fixture with one write capability is a planned follow-up.
