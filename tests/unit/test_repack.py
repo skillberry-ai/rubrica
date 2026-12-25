@@ -248,13 +248,15 @@ def test_a_name_that_is_not_printable_is_written_as_a_json_string(run, tmp_path,
 
 
 def test_an_identical_pack_is_0_with_a_note_and_changes_nothing(run, tmp_path, cli):
-    """Identical after the skips intake applies: a __pycache__ and a .DS_Store
-    in the new pack are neither copied nor compared."""
+    """Identical after the skips intake applies: a __pycache__ and a .DS_Store,
+    in the new pack or in 00-pack/, at the top or under context/, are neither
+    copied nor compared."""
     assert cli("decide", "--run", run.root, "--note", "gate 3 held").exit_code == 0
     pack = _new_pack(tmp_path)
     (pack / "__pycache__").mkdir()
     (pack / "__pycache__" / "parse_output.cpython-313.pyc").write_bytes(b"\x00")
-    (pack / "context" / ".DS_Store").write_bytes(b"\x00")
+    for folder in (pack, pack / "context", run.pack_dir, run.pack_dir / "context"):
+        (folder / ".DS_Store").write_bytes(b"\x00")
     before = _snapshot(run)
     result = _repack(cli, run, pack)
     assert result.exit_code == 0, result

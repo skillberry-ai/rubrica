@@ -211,9 +211,10 @@ def _copy_digests(run: RunPaths) -> dict[str, str]:
     """-> {name: sha256} for each file of 00-pack/ now, named as pack.files names them.
 
     The names are refs._pack_copy_names', which skips what intake skips: a
-    __pycache__, and a .DS_Store under context/. A file that cannot be read,
-    or is not a regular file, is _UNREADABLE, since it is replaced either way.
-    Each is read with pack.read_pack_file, so a FIFO cannot block the read.
+    __pycache__ and a .DS_Store, at the top and under context/. A file that
+    cannot be read, or is not a regular file, is _UNREADABLE, since it is
+    replaced either way. Each is read with pack.read_pack_file, so a FIFO
+    cannot block the read.
     """
     digests = {}
     for name in refs._pack_copy_names(list_dir(run.pack_dir)):

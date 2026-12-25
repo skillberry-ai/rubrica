@@ -335,12 +335,13 @@ def test_intake_skips_pycache_in_context(tmp_path, capsys):
     assert refs.check_all(run) == []
 
 
-def test_intake_skips_ds_store_in_context(tmp_path, capsys):
-    """macOS Finder writes .DS_Store into a folder it shows, at any depth, and intake
-    copies none and records none. The files beside it are copied."""
+def test_intake_skips_ds_store_at_the_top_and_in_context(tmp_path, capsys):
+    """macOS Finder writes .DS_Store into a folder it shows: at the top of the pack,
+    and at any depth under context/. intake copies none and records none, and
+    refuses none as a file that is not a pack file. The files beside it are copied."""
     pack = copy_toy_pack(tmp_path / "pack")
     (pack / CONTEXT_DIR / "notes").mkdir(parents=True, exist_ok=True)
-    for folder in (pack / CONTEXT_DIR, pack / CONTEXT_DIR / "notes"):
+    for folder in (pack, pack / CONTEXT_DIR, pack / CONTEXT_DIR / "notes"):
         (folder / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
     runs_dir = tmp_path / "runs"
 

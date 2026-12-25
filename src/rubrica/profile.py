@@ -30,7 +30,7 @@ from pathlib import Path
 from rubrica.artifacts import write_text_atomic
 from rubrica.emit_aeh import ANNOTATIONS, INPUT
 from rubrica.errors import UsageError
-from rubrica.pack import CONTEXT_SKIPPED
+from rubrica.pack import SKIPPED_NAMES
 from rubrica.paths import RunPaths, list_dir
 from rubrica.yamltext import yaml_scalar
 
@@ -42,7 +42,7 @@ JUDGE_FUNCTION = "judge"
 # The entries of a case folder that are not copied into the agent's workspace:
 # the two files the harness reads itself, and what intake skips in a pack's
 # context/ (Python's __pycache__ and Finder's .DS_Store).
-NOT_IN_WORKSPACE = (INPUT, ANNOTATIONS, *CONTEXT_SKIPPED)
+NOT_IN_WORKSPACE = (INPUT, ANNOTATIONS, *SKIPPED_NAMES)
 
 
 def judge_dir(run: RunPaths) -> Path:

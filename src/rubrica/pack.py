@@ -69,13 +69,14 @@ CONTEXT_DIR = "context"
 CONTEXT_MAX_FILES = 256
 CONTEXT_MAX_BYTES = 1_048_576  # per file
 # Entries that tools write into a folder by themselves, so intake skips them at
-# any depth under context/: it does not copy, record or hash them, and
-# check-refs does not call them unrecorded. Python writes __pycache__ beside a
-# module it imports, and macOS Finder writes .DS_Store into a folder it shows.
-CONTEXT_SKIPPED = ("__pycache__", ".DS_Store")
+# the top of a pack and at any depth under context/: it does not copy, record
+# or hash them, and check-refs does not call them unrecorded. repack skips them
+# as intake does. Python writes __pycache__ beside a module it imports, and
+# macOS Finder writes .DS_Store into a folder it shows.
+SKIPPED_NAMES = ("__pycache__", ".DS_Store")
 _CONTEXT_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 # Segments a context name may not have. `.` and `..` would name another folder,
-# and intake skips __pycache__ (CONTEXT_SKIPPED).
+# and intake skips __pycache__ (SKIPPED_NAMES).
 _CONTEXT_RESERVED = (".", "..", "__pycache__")
 
 # What render_input returns for one case: `fields`, which fill the case's

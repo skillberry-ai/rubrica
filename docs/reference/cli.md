@@ -143,8 +143,8 @@ manifest's `pack` field. `survey` takes no pack, so on the triage path the pack
 comes at admission, with `intake --run`. Intake checks the pack before it
 writes anything, and it imports none of the pack's modules. It makes the checks
 `calibrate` makes before it imports a pack, and one more: the directory holds
-only pack files, a `context/` folder, and, at most, a `__pycache__`, which is
-not copied. A pack that fails a check is exit 2, naming the file at fault: a
+only pack files, a `context/` folder, and, at most, a `__pycache__` and a
+`.DS_Store`, which are not copied. A pack that fails a check is exit 2, naming the file at fault: a
 required file that is missing, a pack file that is not a regular file (a FIFO, a
 directory, or a device), a `target.json` that is not JSON or that a check
 refuses (one that nests too deep for the checks to walk included), an entry that
@@ -1686,8 +1686,9 @@ the manifest or `decisions.md`, so a refusal leaves the run as it was:
 1. `--reason` follows `set-limit`'s rule: empty, whitespace only, holding a
    line break, or not valid UTF-8 is refused.
 2. The new pack is read and checked as `intake --pack` reads and checks a pack,
-   its `context/` folder included, with the same skips: a `__pycache__`, and a
-   `.DS_Store` under `context/`, are neither copied nor compared.
+   its `context/` folder included, with the same skips: a `__pycache__` and a
+   `.DS_Store`, at the top or under `context/`, are neither copied nor
+   compared.
 3. The run must have a pack to replace: a manifest with a `pack` field, and a
    `00-pack/` folder.
 4. The new copy is written into a temporary folder in the run, and its modules

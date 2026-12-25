@@ -2357,8 +2357,8 @@ def check_pack(run: RunPaths) -> list[Finding]:
     check_inputs' counterpart for the pack. Each file the field records must be
     in 00-pack/ with the bytes intake hashed, a file under context/ as well.
     00-pack/ must hold no other entry but a __pycache__ (Python writes one
-    beside a module it imports), at its top or under context/, and a
-    .DS_Store under context/ (pack.CONTEXT_SKIPPED), and the
+    beside a module it imports) and a .DS_Store (Finder writes one), at its
+    top or under context/ (pack.SKIPPED_NAMES), and the
     copy's target.json must pass pack.target_problems: the checks intake made
     with read_pack_target, so intake and check-refs cannot disagree about a
     target. A run with neither the field nor 00-pack/ has no pack, and that is
@@ -2395,8 +2395,8 @@ class PackState:
       the run has no 00-pack/, or there is no manifest to read.
     - PACK_USABLE: the manifest records a pack, its record is well formed,
       00-pack/ holds each file it records with the sha256 it records and no
-      other entry but a __pycache__ (at its top or under context/) and a
-      .DS_Store under context/, and the copy's target.json parses and passes
+      other entry but a __pycache__ and a .DS_Store (at its top or under
+      context/), and the copy's target.json parses and passes
       pack.target_problems. `target` is that target.
     - PACK_UNUSABLE: the manifest records a pack, but one of those does not
       hold; or the run has a 00-pack/ that the manifest does not record (no
@@ -2661,9 +2661,9 @@ def _pack_copy_names(entries: list[Path]) -> list[str]:
 
     `entries` is list_dir(run.pack_dir). Each entry is named by its own name,
     except a context/ directory, which stands for the entries under it that are
-    not directories, each named `context/<path>`. A __pycache__ is skipped, at
-    the top and under context/, and so is a .DS_Store under context/
-    (pack.CONTEXT_SKIPPED), as intake skips them. A link is an entry, and is
+    not directories, each named `context/<path>`. A __pycache__ and a
+    .DS_Store are skipped, at the top and under context/ (pack.SKIPPED_NAMES),
+    as intake skips them. A link is an entry, and is
     never followed. A directory that cannot be listed is list_dir's
     UsageError, exit 2. The walk keeps a list of the directories it still has
     to read, and does not recurse, so no depth of directories can raise
@@ -2673,10 +2673,9 @@ def _pack_copy_names(entries: list[Path]) -> list[str]:
     pending = [(path, path.name) for path in entries]
     while pending:
         path, name = pending.pop()
-        under_context = name.startswith(f"{pack.CONTEXT_DIR}/")
-        if path.name == "__pycache__" or (under_context and path.name in pack.CONTEXT_SKIPPED):
+        if path.name in pack.SKIPPED_NAMES:
             continue
-        in_context = name == pack.CONTEXT_DIR or under_context
+        in_context = name == pack.CONTEXT_DIR or name.startswith(f"{pack.CONTEXT_DIR}/")
         if in_context and path.is_dir() and not path.is_symlink():
             pending += [(child, f"{name}/{child.name}") for child in list_dir(path)]
         else:
@@ -8113,9 +8112,9 @@ def _dataset_files(run: RunPaths) -> list[str]:
 
     index.json at the top is left out: it lists every other file, and not
     itself. A __pycache__ and a .DS_Store are skipped at any depth, as intake
-    skips them under a pack's context/ (pack.CONTEXT_SKIPPED): Python writes
-    the first beside a module it imports, as the harness does the judge, and
-    Finder the second. A link is an entry, and is never followed. A folder
+    skips them in a pack (pack.SKIPPED_NAMES): Python writes the first beside
+    a module it imports, as the harness does the judge, and Finder the second.
+    A link is an entry, and is never followed. A folder
     that cannot be listed is list_dir's UsageError, exit 2. The walk keeps a
     list of the folders it still has to read, as _pack_copy_names does, so no
     depth of folders raises RecursionError.
@@ -8124,7 +8123,7 @@ def _dataset_files(run: RunPaths) -> list[str]:
     pending = list_dir(run.dataset_dir)
     while pending:
         path = pending.pop()
-        if path.name in pack.CONTEXT_SKIPPED:
+        if path.name in pack.SKIPPED_NAMES:
             continue
         if path.is_dir() and not path.is_symlink():
             pending += list_dir(path)

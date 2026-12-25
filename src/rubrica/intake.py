@@ -38,9 +38,9 @@ from rubrica.pack import (
     CONTEXT_DIR,
     CONTEXT_MAX_BYTES,
     CONTEXT_MAX_FILES,
-    CONTEXT_SKIPPED,
     OPTIONAL_FILES,
     PACK_FILES,
+    SKIPPED_NAMES,
     PackError,
     context_name_problem,
     read_pack_file,
@@ -391,24 +391,25 @@ def _pack_files(pack: Path) -> list[str]:
     The names come in the order of PACK_FILES, then OPTIONAL_FILES, then each
     file under context/ as `context/<path>`, sorted (_context_files). It
     refuses a directory that holds any other entry, except a context/ folder
-    and __pycache__, a pack file that is not a regular file, a context/ that
-    _context_files refuses, and a pack that pack.read_pack_target refuses. It
-    imports no module of the pack. Python writes __pycache__/ beside a module
-    that it imports, so a pack whose modules were imported may hold one, and
-    intake does not copy it. calibrate writes none, since it compiles each
-    module from the bytes it read.
+    and the entries tools write by themselves (SKIPPED_NAMES), a pack file
+    that is not a regular file, a context/ that _context_files refuses, and a
+    pack that pack.read_pack_target refuses. It imports no module of the pack.
+    Python writes __pycache__/ beside a module that it imports, so a pack whose
+    modules were imported may hold one, and macOS Finder writes a .DS_Store
+    into a folder it shows. intake neither copies nor records either. calibrate
+    writes no __pycache__, since it compiles each module from the bytes it read.
     """
     known = PACK_FILES + OPTIONAL_FILES
     try:
         present = set(os.listdir(pack))
     except OSError as exc:
         raise PackError(f"target pack {pack} cannot be read: {exc.strerror or exc}") from exc
-    unknown = sorted(present - set(known) - {CONTEXT_DIR, "__pycache__"})
+    unknown = sorted(present - set(known) - {CONTEXT_DIR, *SKIPPED_NAMES})
     if unknown:
         raise PackError(
             f"target pack {pack} holds {', '.join(unknown)}, which is not a pack file; "
             f"a pack holds only {', '.join(known)}, a {CONTEXT_DIR}/ folder, and a "
-            "__pycache__ that intake does not copy"
+            f"{' or a '.join(SKIPPED_NAMES)} that intake does not copy"
         )
     names = [name for name in known if name in present]
     # A stat, which never opens the file, so a FIFO cannot block here. It
@@ -431,7 +432,7 @@ def _context_files(pack: Path) -> list[str]:
     neither a directory nor a regular file; a name that
     pack.context_name_problem refuses; more than CONTEXT_MAX_FILES files; and a
     file over CONTEXT_MAX_BYTES. It skips each __pycache__ and .DS_Store
-    (CONTEXT_SKIPPED), at any depth: neither is copied or recorded. Each check
+    (SKIPPED_NAMES), at any depth: neither is copied or recorded. Each check
     is an lstat, which neither opens nor follows the entry, so a FIFO cannot
     block here.
     """
@@ -450,7 +451,7 @@ def _context_files(pack: Path) -> list[str]:
         except OSError as exc:
             raise PackError(f"{pack / folder} cannot be read: {exc.strerror or exc}") from exc
         for entry in entries:
-            if entry in CONTEXT_SKIPPED:
+            if entry in SKIPPED_NAMES:
                 continue
             name = f"{folder}/{entry}"
             path = pack / name
