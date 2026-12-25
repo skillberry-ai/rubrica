@@ -49,9 +49,12 @@ over the size limit, and a file that cannot be read.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import math
+import os
+import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -513,7 +516,7 @@ def _write(
     The staging folder is named by artifacts.temp_affixes, as a temp file
     write_json leaves is, so one that a killed emit leaves is a stray temp entry
     to the readers that look for one. Any error removes it and leaves
-    06-dataset/ as it was.
+    06-dataset/ as it was: _move_in puts the staging folder in place.
 
     index.json's built_from records source.pack_files as the pack, and the
     calibration verdict's sha256 of each case written.
@@ -588,12 +591,43 @@ def _write(
             },
         }
         write_json(staged(run.dataset_index), index)
-        _remove(run.dataset_dir)
-        staging.rename(run.dataset_dir)
+        _move_in(run, staging)
     except BaseException:
         _remove(staging)
         raise
     return written, findings
+
+
+def _move_in(run: RunPaths, staging: Path) -> None:
+    """Make the folder `staging` the run's 06-dataset/, by the swap repack makes for 00-pack/.
+
+    The old 06-dataset/, when there is one, is renamed aside, and `staging` is
+    renamed in: two renames in the run folder, so neither copies a file. If the
+    second fails, the old one is renamed back. Only once the new one is in place
+    is the old copy removed, so at no point is the run left with no dataset. A
+    removal that fails leaves the old copy as a stray temp entry, which
+    run-summary lists, with the new dataset in place. A rename back that fails
+    is a UsageError that says where the old dataset is.
+    """
+    if not (run.dataset_dir.exists() or run.dataset_dir.is_symlink()):
+        os.rename(staging, run.dataset_dir)
+        return
+    prefix, suffix = temp_affixes(run.dataset_dir.name)
+    aside = run.root / f"{prefix}old.{secrets.token_hex(8)}{suffix}"
+    os.rename(run.dataset_dir, aside)
+    try:
+        os.rename(staging, run.dataset_dir)
+    except BaseException:
+        try:
+            os.rename(aside, run.dataset_dir)
+        except OSError as exc:
+            raise UsageError(
+                f"emit could not put the old dataset back in {run.dataset_dir}: {exc}. The old "
+                f"dataset is in {aside}; move it back to {run.dataset_dir.name} by hand"
+            ) from exc
+        raise
+    with contextlib.suppress(OSError):
+        _remove(aside)
 
 
 def _relative(run: RunPaths, path: Path) -> str:

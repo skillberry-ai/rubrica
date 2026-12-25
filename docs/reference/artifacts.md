@@ -2043,9 +2043,11 @@ The artifact scenarios' tests, as one agent-eval-harness dataset. It holds a
 case for each active artifact scenario whose instance has an `accept` verdict
 and a current, passing calibration verdict. emit builds every case in memory,
 writes the dataset into a staging folder in the run, and only then replaces
-`06-dataset/` with it. So a case that no longer qualifies is gone, and a write
-that fails part way leaves the old dataset as it was. When no case qualifies,
-emit removes `06-dataset/`. The same inputs give the same bytes.
+`06-dataset/` with it: the old `06-dataset/` is renamed aside, the staging
+folder is renamed in, and only then is the old copy removed. So a case that no
+longer qualifies is gone, and a write or a rename that fails part way leaves the
+old dataset as it was. When no case qualifies, emit removes `06-dataset/`. The
+same inputs give the same bytes.
 
 ```
 06-dataset/

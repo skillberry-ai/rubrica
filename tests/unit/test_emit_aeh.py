@@ -12,6 +12,7 @@ comparisons below see only what emit wrote.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -185,8 +186,10 @@ def test_the_yaml_files_load_back_as_the_source_data(run, cli):
 
 
 def test_no_staging_folder_is_left_in_the_run(run, cli):
-    assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
-    assert not [p.name for p in run.root.iterdir() if p.name.startswith(".")]
+    """Nor the old dataset, which a second emit moves aside before it removes it."""
+    for _ in range(2):
+        assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
+        assert not [p.name for p in run.root.iterdir() if p.name.startswith(".")]
 
 
 # -- what decides whether a case is written -----------------------------------
@@ -507,6 +510,32 @@ def test_a_render_input_path_too_long_for_the_disk_is_a_finding(run, cli):
 
 
 # -- exit 2: what no re-dispatch can repair -----------------------------------
+def test_a_failed_move_into_place_leaves_the_old_dataset_as_it_was(run, monkeypatch):
+    """emit moves the old 06-dataset/ aside, moves the staging folder in, and
+    only then removes the old copy. When the move in fails, the old dataset goes
+    back byte for byte, and no temporary folder is left in the run."""
+    assert emit_aeh.emit_dataset(run) == (list(ARTIFACT_SIDS), [])
+    before = _tree(run.dataset_dir)
+    # So the dataset emit writes next differs from the one on disk.
+    edit_pack_copy(run, TOY_CONTEXT, "at least one item", "one item or more")
+    real_rename = os.rename
+    refused: list[Path] = []
+
+    def rename(src, dst, *args, **kwargs):
+        if Path(dst) == run.dataset_dir and not refused:
+            refused.append(Path(src))
+            raise OSError(errno.EIO, "injected at the move into 06-dataset")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(OSError, match="injected at the move into 06-dataset"):
+        emit_aeh.emit_dataset(run)
+    monkeypatch.undo()
+    assert refused and refused[0] != run.dataset_dir
+    assert _tree(run.dataset_dir) == before
+    assert [p.name for p in run.root.iterdir() if p.name.startswith(".")] == []
+
+
 def test_a_pack_without_render_input_is_exit_2(run, cli):
     assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
     before = _tree(run.dataset_dir)
