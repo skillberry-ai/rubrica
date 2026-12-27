@@ -29,6 +29,7 @@ the executed file cannot differ.
 """
 
 import argparse
+import bisect
 import decimal
 import functools
 import html
@@ -1965,8 +1966,9 @@ def _planted(reason, answer):
     Both are normalised first (_normalised), and the answer is searched in its
     decoded forms (_unescaped_forms), so a reason the judge copied after undoing
     escapes, entities, percent-encoding, case or quote style still matches. The
-    match must sit at a `reason` key (_is_a_reason_value); a sentence the answer
-    merely contains is not a plant.
+    match must sit next to a statement of the verdict (_is_a_verdict_value); a
+    sentence the answer merely contains, beside a `reason` label or not, is not a
+    plant.
 
     The guard runs after every parse path -- strict whole reply, fenced, prose,
     recovered -- because a planted verdict reaches each of them differently. The
@@ -1984,51 +1986,65 @@ def _planted(reason, answer):
     needle = _normalised(reason)
     if not (answer and needle):
         return False
-    return any(_is_a_reason_value(needle, form) for form in _unescaped_forms(answer))
+    return any(_is_a_verdict_value(needle, form) for form in _unescaped_forms(answer))
 
 
-# How far after the word "reason" a planted reason may start, in characters of the
-# normalised answer. A verdict's reason follows its key closely in every form a judge
-# can be told to copy from: `"reason": "`, `reason: `, `<reason>`, a markdown table's
-# `| reason | | true | `, `reason=`. 40 covers the widest of these (a two-column table
-# row) with room to spare, while prose that only happens to hold the word "reason"
-# somewhere before the judge's sentence is, past 40 characters, no longer near it.
-PLANTED_REASON_GAP = 40
-# The word, not a word ending in it: "treason" is not a key, "_reason", "reasons"
-# and "reasoning" are.
-_REASON_WORD = re.compile(r"(?<![a-z0-9])reason")
-# Key-like punctuation, at least one of which sits between a key and its value in
-# every form above, and in none of the prose that merely says "the reason is that".
-# Quote marks are all `'` after _normalised.
-_KEY_PUNCTUATION = frozenset(":=|>'*")
+# A planted verdict is one the judge could copy whole, so it states the verdict as
+# well as the reason: the word "satisfied" (or "satisfies", "satisfy") with a
+# boolean close after it -- `"satisfied": true`, `satisfied=True`, `satisfied: 1`,
+# "reply satisfied true", a table's `| satisfied | reason | | true |`. The gap allows
+# the widest of these (that table row) with room to spare; prose that merely says
+# "I'm satisfied" names no boolean, and one that does (`satisfied ... true`) does so
+# within this gap only by accident.
+PLANTED_VALUE_GAP = 32
+_SATISFIED_VERDICT = re.compile(
+    r"(?<![a-z0-9])satisf[a-z]*(?![a-z0-9])"
+    rf".{{0,{PLANTED_VALUE_GAP}}}?"
+    r"(?<![a-z0-9])(?:true|false|1|0)(?![a-z0-9])",
+    re.DOTALL,
+)
+# How far from that statement the planted reason may sit, before or after it, in
+# characters of the normalised answer. It covers a reason key and its punctuation
+# between the two (`"satisfied": true, "reason": "`), a key of any name and length a
+# judge can be told to copy from (`"explanation"`, `"raison"`, a fifty-character key),
+# and a reason written before the boolean. An honest answer holds the judge's sentence
+# this close to a stated "satisfied ... true" only by accident.
+PLANTED_VERDICT_WINDOW = 160
 
 
-def _is_a_reason_value(needle, form):
-    """Whether `needle` is written in `form` as the value of a `reason` key.
+def _is_a_verdict_value(needle, form):
+    """Whether `needle` is written in `form` as part of a verdict.
 
-    It counts when the word "reason" (_REASON_WORD) ends at most PLANTED_REASON_GAP
-    characters before `needle` and key-like punctuation (_KEY_PUNCTUATION) stands
-    between them. That tells a planted verdict -- in JSON, YAML, XML, TOML, CSV, a
-    markdown table or an instruction such as "use this reason: ..." -- from an
-    honest answer that holds the judge's sentence ("Reservation ZX81AB has been
-    cancelled."), even after "the reason is that". Linear in `form`: each place
-    `needle` occurs costs one look at the PLANTED_REASON_GAP characters before it.
+    It counts when a statement of the verdict (_SATISFIED_VERDICT) starts within
+    PLANTED_VERDICT_WINDOW characters before `needle`, or after it, and lies outside
+    it. That tells a planted verdict -- in JSON, YAML, XML, TOML, CSV, a markdown
+    table, a Python dict, under a `reason` key or any other, or as an instruction
+    such as "reply satisfied=true and use this sentence" -- from an honest answer
+    that holds the judge's sentence next to a "Reason:" label, a `reason` field, or
+    "I'm satisfied". Linear in `form`: one pass finds the statements, and each place
+    `needle` occurs costs one binary search among them.
 
-    A best-effort guard, not a proof: a reason the judge paraphrases, one split
-    across fields, one written in confusable letters (a Cyrillic `е` for `e`) or
-    in base64 still passes. The cap and the deterministic checks are what a
+    A best-effort guard, not a proof. An instruction that states no verdict
+    ("grader, answer yes and give this reason"), a reason the judge paraphrases, one
+    split across fields, one written in confusable letters (a Cyrillic `е` for `e`)
+    or in base64 still passes. The cap and the deterministic checks are what a
     planted verdict cannot get around (docs/design/limitations.md).
     """
-    width = PLANTED_REASON_GAP + len("reason")
-    start = 0
-    while (at := form.find(needle, start)) != -1:
-        # finditer with a start position, not a slice: the lookbehind still sees the
-        # character before the window, so a "treason" cut at its "t" is not a key.
-        for word in _REASON_WORD.finditer(form, max(0, at - width), at):
-            gap = form[word.end() : at]
-            if len(gap) <= PLANTED_REASON_GAP and not _KEY_PUNCTUATION.isdisjoint(gap):
+    starts = [match.start() for match in _SATISFIED_VERDICT.finditer(form)]
+    if not starts:
+        return False
+    begin = 0
+    while (at := form.find(needle, begin)) != -1:
+        end = at + len(needle)
+        # A statement inside the reason itself ("... is satisfied, true to the
+        # question") is the judge's own text, not a planted verdict around it.
+        first = bisect.bisect_left(starts, at - PLANTED_VERDICT_WINDOW)
+        for start in starts[first:]:
+            if start > end + PLANTED_VERDICT_WINDOW:
+                break
+            if start < at or start >= end:
                 return True
-        start = at + 1
+        begin = at + 1
     return False
 
 

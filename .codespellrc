@@ -38,4 +38,7 @@ skip = ./.git,./docs/superpowers,docs/superpowers,./docs/assets,docs/assets,./do
 # gost: the name of the egress-proxy image Harbor pulls (docker.io/gogost/gost),
 #   quoted in docs/getting-started.md's podman workaround, not a misspelling of
 #   "ghost".
-ignore-words-list = unparseable,pre-emptive,pre-emptively,re-uses,sting,neeeds,gost
+# raison: quoted in docs/design/limitations.md as a planted verdict's key in another
+#   language (`raison`), the example the entry is about, not a misspelling of
+#   "reason".
+ignore-words-list = unparseable,pre-emptive,pre-emptively,re-uses,sting,neeeds,gost,raison

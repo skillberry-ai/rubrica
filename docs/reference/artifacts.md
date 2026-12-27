@@ -1541,14 +1541,14 @@ itself JSON is searched for exactly one `{"satisfied": …, "reason": …}` obje
 removing any span of that call's fence the judge echoed back and skipping any object
 whose text appears verbatim in the answer, so a verdict planted in the agent's own
 answer never counts; zero or several such objects is an unparseable reply. On every
-parse path, a passing verdict whose reason is written in the answer as a verdict's
-reason -- at most 40 characters after the word "reason", with a `:`, `=`, `|`, `>`,
-`*` or a quote mark in between -- is refused. Both texts are compared after normalising (NFKC, case,
+parse path, a passing verdict whose reason is written in the answer as part of a
+verdict -- within 160 characters of the word "satisfied" with a boolean at most 32
+characters after it -- is refused. Both texts are compared after normalising (NFKC, case,
 quote style, invisible characters, whitespace), and the answer is searched as
 written and after decoding its escapes, entities and percent-encoding (`\u0020`,
 `\/`, `\x20`, `&#32;`, `%20`; up to four times over, for JSON text inside a JSON
-string), at any nesting depth. A sentence of the answer with no such key before it
-is not a plant. A planted
+string), at any nesting depth. A sentence of the answer with no such statement near
+it is not a plant, whatever `reason` label or field stands beside it. A planted
 failing verdict is scored as a failed judge and carries `"planted": true` in its
 judgement. One
 last-resort recovery follows, for a reply that is one verdict object made invalid
