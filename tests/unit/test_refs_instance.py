@@ -1048,6 +1048,62 @@ def test_a_decisive_operation_with_no_args_is_one_finding(tmp_path, args):
     assert "any call" in findings[0].message
 
 
+def test_a_decisive_operation_that_names_only_fixed_args_is_one_finding(tmp_path):
+    """A decisive operation whose every arg is its binding's fixed_arg names nothing
+    that picks a record, so any call to the tool matches it."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["args"] = {"action": "find_jobs"}
+    run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/trajectory/operations/0/args")
+    ]
+    assert "fixed" in findings[0].message
+
+
+@pytest.mark.parametrize("empty", [{}, []], ids=["empty-object", "empty-list"])
+def test_an_empty_fixed_arg_does_not_refuse_the_decisive_operation(tmp_path, empty):
+    """An empty value among the binding's fixed_args is the world model's, which no
+    instance can edit, and the operation's own args still pick the record; only an
+    empty value in the operation's own args is reported."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    expected["trajectory"]["operations"][0]["decisive"] = True
+    world = minimal_world_model(judging=JUDGING_ON)
+    world["capabilities"][0]["binding"]["fixed_args"] = {"action": "find_jobs", "opts": empty}
+    run = _run(tmp_path, expected={**expected, "judging": JUDGING_ON}, world=world)
+    assert not [f for f in check_instances(run) if f.pointer.endswith("/args")]
+
+
+def test_a_decisive_operation_with_a_list_capability_id_does_not_raise(tmp_path):
+    """A malformed capability_id on a decisive operation gets the finding any
+    operation with that id gets, not a crash that hides every other finding."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["capability_id"] = ["cap-find-jobs"]
+    run = _judged(tmp_path, expected=expected)
+    findings = check_instances(run)
+    assert findings
+    assert all(f.artifact == run.expected("scn-001") for f in findings)
+    assert any("/trajectory/operations/0" in f.pointer for f in findings)
+
+
+@pytest.mark.parametrize("mark", ["true", 1, None, "yes"], ids=["string", "one", "null", "yes"])
+def test_a_non_boolean_decisive_mark_in_a_judged_instance_is_one_finding(tmp_path, mark):
+    """emit copies a mark only when it is exactly true, so a "true" written as text
+    would ship without its cap and with no word said; check-refs reports it."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    expected["trajectory"]["operations"][0]["decisive"] = mark
+    run = _judged(tmp_path, expected=expected)
+    findings = [f for f in check_instances(run) if f.pointer.endswith("/decisive")]
+    assert [(f.artifact, f.pointer) for f in findings] == [
+        (run.expected("scn-001"), "/trajectory/operations/0/decisive")
+    ]
+    assert "true or false" in findings[0].message
+
+
 def test_a_decisive_operation_with_args_is_clean(tmp_path):
     expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
     expected["trajectory"]["operations"][0]["decisive"] = True

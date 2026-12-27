@@ -40,6 +40,7 @@ from rubrica.refs import (
     binding_is_drivable,
     binding_kind,
     decisive_args_defects,
+    decisive_mark_defects,
     judging_enabled,
     minimum_found_unit,
     service_tool_names,
@@ -673,6 +674,18 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
                         "mark acts only beside an llm_judge, so remove it",
                     )
                     for i in marked
+                )
+                continue
+            marks = decisive_mark_defects(operations) if judged else []
+            if marks:
+                findings.extend(
+                    Finding(
+                        run.expected(sid),
+                        "emit",
+                        f"/trajectory/operations/{i}/decisive",
+                        f"{message}; emit ships no package until it does",
+                    )
+                    for i, message in marks
                 )
                 continue
             defects = decisive_args_defects(operations, world) if judged else []

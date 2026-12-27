@@ -6822,6 +6822,8 @@ def _check_instance_judging(report, world: dict, expected: dict) -> None:
                         "a mark caps only beside an llm_judge, so remove it",
                     )
             return
+        for i, message in decisive_mark_defects(operations):
+            report(f"/trajectory/operations/{i}/decisive", message)
         for i, message in decisive_args_defects(operations, world):
             report(f"/trajectory/operations/{i}/args", message)
         return
@@ -6865,9 +6867,11 @@ def decisive_args_defects(operations: object, world: object = None) -> list[tupl
     """`(index, message)` for each operation marked `decisive: true` whose args it
     can't compare safely. Shared with emit's backstop, so the two cannot disagree.
 
-    The empty-args test reads the operation's own args, since fixed_args name the
-    tool's action, not the record. The other two read the args merged with the
-    binding's fixed_args from `world`, exactly as the verifier receives them.
+    The empty-args, fixed-args-only and empty-value tests read the operation's own
+    args, since fixed_args name the tool's action, not the record, and an empty one
+    is the world model's to fix. The size and depth bounds read the args merged
+    with the binding's fixed_args from `world`, exactly as the verifier receives
+    them.
 
     - Missing or empty args match any call to the tool (call_matches checks only
       the args an operation lists), so a write to the wrong record would pass.
@@ -6893,8 +6897,26 @@ def decisive_args_defects(operations: object, world: object = None) -> list[tupl
                 )
             )
             continue
-        fixed = fixed_args.get(operation.get("capability_id"), {})
-        leaves, depth, has_empty = decisive_args_shape({**fixed, **args})
+        capability_id = operation.get("capability_id")
+        # A malformed id gets its own finding from the reachability check; here it
+        # only means there are no fixed_args to merge, never a lookup that raises.
+        fixed = fixed_args.get(capability_id, {}) if isinstance(capability_id, str) else {}
+        if fixed and all(key in fixed and fixed[key] == value for key, value in args.items()):
+            defects.append(
+                (
+                    i,
+                    "a decisive operation names only its binding's fixed_args, which every "
+                    "call to the tool carries, so it matches any call and a write to the "
+                    "wrong record passes; name at least one arg that picks the record",
+                )
+            )
+            continue
+        # The empty test reads the operation's own args: an empty value among the
+        # binding's fixed_args is the world model's, which no instance can edit, and
+        # the operation's own args still pick the record. The bounds read the merged
+        # args, which is what the verifier compares.
+        _, _, has_empty = decisive_args_shape(args)
+        leaves, depth, _ = decisive_args_shape({**fixed, **args})
         if has_empty:
             defects.append(
                 (
@@ -6916,6 +6938,26 @@ def decisive_args_defects(operations: object, world: object = None) -> list[tupl
                 )
             )
     return defects
+
+
+def decisive_mark_defects(operations: object) -> list[tuple[int, str]]:
+    """`(index, message)` for each operation whose `decisive` key is not a boolean.
+
+    emit copies a mark only when it is exactly `true`, so a mark written as the text
+    "true", as 1 or as null would ship without its cap and with nothing said.
+    Shared with emit's backstop, like decisive_args_defects.
+    """
+    return [
+        (
+            i,
+            "a decisive mark must be true or false; one written otherwise is dropped "
+            "and caps nothing",
+        )
+        for i, operation in enumerate(_as_list(operations))
+        if isinstance(operation, dict)
+        and "decisive" in operation
+        and not isinstance(operation["decisive"], bool)
+    ]
 
 
 # The assertion kinds that can confirm an answer, not only fail it.
