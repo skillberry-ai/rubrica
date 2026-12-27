@@ -977,23 +977,35 @@ def test_the_clean_floor_is_defined_and_excludes_fragile_renderings():
 def test_a_record_referred_to_by_its_exact_id_is_not_a_fragile_fact():
     """A record id has one canonical rendering; only a card or record referred to
     in words is fragile. Without the distinction the challenger re-seeds a sound
-    value_equals on an id."""
+    value_equals on an id. Measured: red with "rather than by its exact id"
+    deleted; green with "referred to" reworded as "named", "described" or
+    "mentioned", and "rather than by its exact id" as "instead of by its exact id"
+    or "not by the exact id"."""
     flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
-    assert any(
-        "fragile" in b and re.search(r"referred to in words.{0,120}rather than by its exact id", b)
-        for b in flat
-    ), "the per-fact check does not limit the card-or-record rendering to references in words"
+    in_words = r"(referred to|named|written|described|mentioned|given) in words"
+    not_by_id = r"(rather than|instead of|and not|not) by (its|the|an?) (exact )?id"
+    assert any("fragile" in b and re.search(in_words + r".{0,120}" + not_by_id, b) for b in flat), (
+        "the per-fact check does not limit the card-or-record rendering to references in words"
+    )
+
+
+# An asked fact no assertion checks, in the wordings a meaning-preserving edit uses.
+_UNCHECKED = r"no assertion|checked by nothing|nothing checks|not checked|unchecked"
 
 
 def test_a_refusal_condition_covers_the_per_fact_check():
     """The pull is to accept an otherwise clean scenario; Section 5 must name the
-    trigger (a fragile text check, or an asked fact nothing checks) and the action."""
+    trigger (a fragile text check, or an asked fact nothing checks) and the action.
+    Measured: red with "or a value or call the question asks for has no assertion"
+    deleted; green with "has no assertion" reworded as "is checked by nothing" or
+    "that nothing checks", and "the assertion index" as "the index of the
+    assertion" or "the assertion's index"."""
     flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), SECTIONS[4]))]
     assert any(
         "fragile" in p
-        and "no assertion" in p
+        and re.search(_UNCHECKED, p)
         and "re-seed" in p
-        and re.search(r"fact.{0,40}assertion index.{0,40}kind", p)
+        and re.search(r"fact.{0,40}(assertion('s)? index|index of the assertion).{0,40}kind", p)
         for p in flat
     ), "no Refusal-conditions paragraph re-seeds a fragile text check or an unchecked asked fact"
 
@@ -1221,12 +1233,15 @@ def test_trap_fails_holds_a_loosened_criterion_to_its_widest_reading():
 
 def test_row_8_applies_on_a_challenge_after_a_re_seed():
     """A re-seed deleted a judge and the re-challenge accepted the instance
-    with the asked fact unchecked."""
+    with the asked fact unchecked. Measured: red with "a challenge after a re-seed
+    included" deleted; green with "every pass" reworded as "each pass" or "any
+    pass", "after a re-seed" as "following a re-seed", and "deleted a judge" as
+    "took out a judge" or "removed a judge"."""
     assert any(
-        "re-seed" in p
-        and re.search(r"every pass", p.lower())
-        and re.search(r"(deleted|dropped|removed) a judge", p.lower())
-        and "no assertion" in p
+        re.search(r"(after|following) a re-seed", p)
+        and re.search(r"\b(every|each|any) pass", p.lower())
+        and re.search(r"\b(delet|drop|remov|cut|took out|takes? out)\w* a judge", p.lower())
+        and re.search(_UNCHECKED, p)
         and "row 8" in p.lower()
         for p in _section_paragraphs(SECTIONS[2])
     ), "Method never says row 8's unchecked-fact re-seed applies on a challenge after a re-seed"

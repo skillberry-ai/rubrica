@@ -2026,14 +2026,21 @@ def test_a_decisive_write_keeps_two_unpaired_lists_apart():
 
 def test_a_decisive_write_names_at_least_one_arg_that_picks_the_record():
     """A decisive operation with no args matches any call to its tool, so a write
-    to the wrong record would pass it. Measured: red with the sentence deleted;
-    green reworded as "It always lists one or more args that identify the record"
-    and "Never leave a decisive operation without an arg that picks its record"."""
+    to the wrong record would pass it. The requirement and the record must share a
+    sentence, since the paragraph's first sentence already lists the args that
+    pick the record without requiring one. Measured: red with the sentence
+    deleted; green reworded as "It always lists one or more args that identify the
+    record", "Never leave a decisive operation without an arg that picks its
+    record", "It must always name an arg that selects the record" and "Every
+    decisive operation has an arg that singles out the record"."""
     owning = [p.lower() for p in _flat_paragraphs(SECTIONS[1]) if "decisive" in p and "args" in p]
+    sentences = [s for p in owning for s in re.split(r"(?<=[.!?])\s+", p)]
     assert any(
-        re.search(r"\b(at least one|one or more|without an?)\b[^.]*\barg", p)
-        and re.search(r"\b(picks?|identif(y|ies))\b[^.]*\brecord", p)
-        for p in owning
+        re.search(r"\b(at least one|one or more|without an?|always|must|every|never)\b", s)
+        and re.search(
+            r"\bargs?\b[^.]*\b(picks?|identif(y|ies)|selects?|singles? out)\b[^.]*\brecord", s
+        )
+        for s in sentences
     ), "the decisive rule does not require at least one arg that picks the record"
 
 

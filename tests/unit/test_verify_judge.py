@@ -699,6 +699,24 @@ def test_a_failed_tool_check_without_a_judge_scores_as_it_always_did():
     assert "judge_cap" not in reward and "judge_cap" not in detail
 
 
+def test_a_forbidden_call_and_a_missed_decisive_write_without_a_judge_do_not_cap():
+    """Both cap in a package with a judge, so only the judge gate keeps them from
+    capping here. Measured: red with the gate in compute_reward removed."""
+    contract = minimal_suite_expected(
+        assertions=[_tool("t2", "tool_not_called", _CANCEL, "no cancel_reservation")],
+        trajectory={"match": "subset", "operations": [_LOOKUP, {**_CANCEL, "decisive": True}]},
+    )
+    reward, detail = compute_reward(contract, [_GET, _cancel("R2")], "R1: done.", True)
+    assert reward["assertions"] == 1.0
+    assert reward["trajectory"] == 0.5
+    assert reward["reward"] == round(0.8 * 1.0 + 0.2 * 0.5, 6)
+    assert "judge_cap" not in reward and "judge_cap" not in detail
+    reward, detail = compute_reward(contract, [_GET, _cancel("R1")], "R1: done.", True)
+    assert reward["assertions"] == 0.0
+    assert reward["reward"] == round(0.2 * 1.0, 6)
+    assert "judge_cap" not in reward and "judge_cap" not in detail
+
+
 def test_a_failed_text_check_in_a_judged_package_does_not_cap():
     """value_equals failed on a correct paraphrase in a measured airline run, so
     the text kinds stay out of the cap."""
@@ -1335,7 +1353,7 @@ def test_any_judge_failure_is_a_problem_naming_the_assertion(reply):
 
 
 def test_two_judges_sharing_an_id_are_refused_before_any_call(tmp_path, monkeypatch):
-    """The reviewer's probe: false then true for one shared id once scored 1.0."""
+    """A false then a true verdict for one shared id once scored 1.0."""
     contract = _contract(_judge("a1", "x"), _judge("a1", "y"))
     problems = _contract_problems(contract)
     assert len(problems) == 1
