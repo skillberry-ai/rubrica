@@ -112,7 +112,9 @@ def test_the_verifier_and_entrypoint_are_copied_verbatim(tmp_path):
 # The sha256 of each file emit_harbor copies out of suite_template_dir() into
 # every package's tests/ (emit_harbor.TEMPLATE_FILES).
 _TEMPLATE_SHA256 = {
+    # pragma: allowlist nextline secret -- a sha256 digest, not a secret
     "verify.py": "79c6d91646b0c47303aa62d4ed953753a2d3f27c9a426ccda723afef8743158d",
+    # pragma: allowlist nextline secret -- a sha256 digest, not a secret
     "test.sh": "296cac7884a9a27038ac939afeec42218d7ff425e10ea0df0b7eae41906835c1",
 }
 

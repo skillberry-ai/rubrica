@@ -293,7 +293,7 @@ def _emitted(run: RunPaths) -> bool:
         try:
             if listing():
                 return True
-        except Exception:
+        except Exception:  # nosec B112 -- a folder that cannot be listed must not hide the other
             continue
     return False
 
