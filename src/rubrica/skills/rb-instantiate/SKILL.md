@@ -932,7 +932,7 @@ no longer holds. An oracle the adversary derived differently is an `expected.jso
 seed, not one to defend, and an anchored reading calls for a world worth
 attacking afresh.
 
-With judging on, six of the re-seed reasons are defects in `expected.json`, not
+With judging on, these re-seed reasons are defects in `expected.json`, not
 in the world, and the new instance fixes each at step 5 rather than in the seed: a
 criterion that failed a `judge_checks` entry is reworded where the `notes` say it
 failed; a fragile fact a text check held gets the kind the `notes` name for it
@@ -941,9 +941,10 @@ held several asked facts is split, one judge per fact the `notes` name; an
 unchecked fact gets the check the `notes` name; a `decisive` mark the `notes` say
 is wrong is added to the write or taken off the operation they name by index; and
 a rule-made number gets its derivation written into that assertion's `rationale`
--- the rule as you read it, the seed values, the arithmetic. With judging off two
-can arrive: the rule-made number, fixed the same way, and a stray `decisive` mark,
-which comes off. The world may be built just as before for all six; changing it
+-- the rule as you read it, the seed values, the arithmetic. With judging off three
+can arrive: the rule-made number, fixed the same way; a stray `decisive` mark,
+which comes off; and an `llm_judge`, which step 5 replaces with the deterministic
+kind the `notes` name. The world may be built just as before for every one of these; changing it
 to fit a check is the wrong fix.
 
 **With judging on, every asked fact still gets its check, with every constraint

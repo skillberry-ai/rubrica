@@ -340,9 +340,8 @@ case `rb-challenge` prescribes `re-seed` for except a second answer" in place of
 and `notes` from the verdict file, never paraphrased, and re-dispatch
 `rb-instantiate` once.
 
-**No orchestrator dispatch was made for this change.** This exercise's protocol
-says nothing about a change to list text, and nothing in it could observe this
-one: it is a whole-pipeline run on the toy world, and the only
+**No orchestrator dispatch was made for this change.** Nothing in this exercise
+could observe it: it is a whole-pipeline run on the toy world, and the only
 way it reaches a re-seed is if a challenge returns one. Whether the orchestrator
 carries `notes` with an empty `alternative_answers` is read from a re-seed
 actually happening, and this file records no run that reached one. This note therefore claims nothing about orchestrator behaviour. The
@@ -356,6 +355,30 @@ dispatch made: it gained row 8's causes (a fragile fact held by a text check, an
 fact no assertion checks, a judge holding two asked facts, a check on an id the user
 supplied), then a wrong `decisive` mark, and then, with judging off, any `llm_judge` or
 `decisive` mark.
+
+## Dated note, 2026-12-27: the skill as it stands, still not dispatched
+
+`rb-orchestrate/SKILL.md` has sha256
+`09de6245a1f853293ffea78f173e8ea1d1d87bcfe9c328b76f78eb6c80c0ce78` at this note.
+Against `main` the judge work changed two places in it, and no orchestrator
+dispatch has been made since either change:
+
+- the run sketch's `rubrica intake` line, which now shows the `--llm-judge` flag
+  that opts a run in to judges (still the operator's command, never the
+  orchestrator's), added in `21c51db`;
+- the re-seed paragraph's list of causes that arrive with an empty
+  `alternative_answers`: a failed criterion and a rule-made number in `21c51db`,
+  row 8's causes in `e3f10db`, and a wrong `decisive` mark with the judging-off
+  causes in `28701bf`. The merge of `main` in `1737017` brought `main`'s own
+  changes to the file, which this note does not cover; `1893385` changed the
+  `decisive` rules in `rb-challenge` and `rb-instantiate` but not this file.
+
+The rule the list serves is unchanged: quote `alternative_answers` and `notes`
+from the verdict file and re-dispatch `rb-instantiate` once. Whether a live
+orchestrator carries a row 8 or `decisive` re-seed's `notes` verbatim is
+unmeasured, because no run recorded here reached such a re-seed. Running this
+exercise again, or accepting the change as unmeasured, is a ruling for a
+maintainer; this note records that it has not been made.
 
 ## Run record: the epic-creator artifact run
 

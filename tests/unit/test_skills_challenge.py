@@ -1750,3 +1750,32 @@ def test_an_instance_without_a_judge_carries_no_decisive_mark():
     p = " ".join(owning).lower()
     assert re.search(r"(without|no|with no) (a |an )?(judge|`?llm_judge`?)", p)
     assert "re-seed" in p
+
+
+def test_the_per_fact_refusal_names_a_wrong_decisive_mark_and_its_action():
+    """Row 8 re-seeds a wrong `decisive` mark with judging on, so its refusal
+    condition must too, and say what the notes name for one. Measured: red on the
+    text before the mark was added; green with "left unmarked" reworded as "not
+    marked" and "whether to mark or unmark it" as "whether to unmark or mark it"."""
+    assert any(
+        "fragile" in p
+        and re.search(r"\bwrite\b[^.]{0,60}\b(left unmarked|not marked|unmarked)\b", p)
+        and re.search(r"\b(lookup|read)\b[^.]{0,20}\bmarked\b", p)
+        and re.search(r"0-based index[^.]{0,40}\b(mark or unmark|unmark or mark)\b", p)
+        for p in (q.lower() for q in _section_paragraphs(SECTIONS[4]))
+    ), "the per-fact refusal condition does not re-seed a wrong decisive mark with its index"
+
+
+def test_row_8s_action_names_what_to_do_with_a_decisive_mark():
+    """Row 8's trigger lists wrong `decisive` marks, so its action cell must say
+    what the notes name for one. Measured: red on the text before it was added."""
+    rows = [
+        line.lower()
+        for line in section_body(load(SKILL), SECTIONS[2]).splitlines()
+        if line.lstrip().startswith("|") and "`decisive` marks are wrong" in line
+    ]
+    assert rows, "row 8 no longer lists wrong decisive marks"
+    action = rows[0].strip().strip("|").split("|")[-1]
+    assert re.search(r"0-based index[^|]{0,40}\b(mark or unmark|unmark or mark)\b", action), (
+        "row 8's action does not say how to name a decisive mark to fix"
+    )

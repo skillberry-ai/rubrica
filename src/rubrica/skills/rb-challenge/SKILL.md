@@ -618,7 +618,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    | `minimum_tool_calls_found` < the claimed `hop_depth` | `accept`, flagged `difficulty_overstated` |
    | `minimum_tool_calls_found` > the claimed `hop_depth` | `accept` on this row alone, flagged `difficulty_understated` -- never a `re-seed` *on this ground* |
    | An `llm_judge` criterion fails any of its `judge_checks` | `re-seed` -- name the criterion and the rewording |
-   | With judging on: a fact is held by a text check that is fragile on it, a check holds an id the user supplied, one judge asserts two or more asked facts, a value or call the question asks for is checked by no assertion, or a trajectory's `decisive` marks are wrong (in an instance with a judge, a write the oracle carries out left unmarked, or a lookup marked; in one without, any mark). With judging off: any judge assertion at all, or a `decisive` mark | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split) |
+   | With judging on: a fact is held by a text check that is fragile on it, a check holds an id the user supplied, one judge asserts two or more asked facts, a value or call the question asks for is checked by no assertion, or a trajectory's `decisive` marks are wrong (in an instance with a judge, a write the oracle carries out left unmarked, or a lookup marked; in one without, any mark). With judging off: any judge assertion at all, or a `decisive` mark | `re-seed` -- name the fact, the assertion index and the kind that should check it (for a two-fact judge, the facts to split; for a `decisive` mark, the operation's 0-based index and whether to mark or unmark it) |
 
    **Row 4 is the highest-value catch in this pipeline.** It is how a wrong
    gold label is found before it becomes a benchmark that punishes correct
@@ -938,9 +938,12 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   a fragile fact (several natural renderings, a payment method, card or place
   a correct answer may name in words, or an `answer_excludes` on a value a
   correct answer would name to rule it out), a check holds an id the user
-  supplied, one judge asserts two or more asked facts, or a value or call the
-  question asks for has no assertion. Verdict `re-seed`, naming in `notes`
-  the fact, the assertion index and the kind that should check it. The pull
+  supplied, one judge asserts two or more asked facts, a value or call the
+  question asks for has no assertion, or a `decisive` mark is wrong (a write
+  the oracle carries out left unmarked, or a lookup marked). Verdict
+  `re-seed`, naming in `notes` the fact, the assertion index and the kind that
+  should check it -- for a mark, the operation's 0-based index and whether to
+  mark or unmark it. The pull
   is to accept an otherwise clean scenario because each assertion, read
   alone, is correct; a fragile check still scores the correct agent wrong.
   This condition applies only with `judging` on in `expected.json`. With

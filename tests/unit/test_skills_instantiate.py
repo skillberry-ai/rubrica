@@ -2035,3 +2035,15 @@ def test_a_decisive_write_names_at_least_one_arg_that_picks_the_record():
         and re.search(r"\b(picks?|identif(y|ies))\b[^.]*\brecord", p)
         for p in owning
     ), "the decisive rule does not require at least one arg that picks the record"
+
+
+def test_with_judging_off_a_re_seeded_judge_is_replaced_at_step_5():
+    """With judging off rb-challenge re-seeds any `llm_judge`, naming the
+    deterministic kind; the re-seed paragraph must list that reason among those
+    that can arrive, or the new instance has no rule for it. Measured: red on the
+    text that listed two; green with "replaces with" reworded as "swaps for"."""
+    assert any(
+        re.search(r"judging off[^.]*\bllm_judge\b[^.]*\b(replace|swap|exchange)", p)
+        and re.search(r"deterministic kind", p)
+        for p in (q.lower() for q in _flat_paragraphs(METHOD))
+    ), "the re-seed paragraph does not say a judge re-seeded with judging off is replaced"
