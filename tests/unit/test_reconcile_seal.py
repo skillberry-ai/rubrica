@@ -1027,15 +1027,19 @@ def test_a_denominator_version_of_two_still_seals_through_the_cli(tmp_path, caps
 
 
 # -- the judging opt-in ------------------------------------------------------------
-def test_the_seal_carries_the_manifests_judging_block_verbatim(tmp_path):
+@pytest.mark.parametrize("on", [True, False])
+def test_the_seal_carries_the_manifests_judging_block_verbatim(tmp_path, on):
+    """Both values, since the schema accepts `{"llm_judge": false}` and a seal that
+    wrote `true` for it would turn judging on in a run declared off. Measured: red
+    for False with the seal writing `{"llm_judge": True}` whatever the manifest says."""
     run = build_toy_run(tmp_path, upto="extract")
     manifest = read_json(run.manifest)
-    manifest["judging"] = {"llm_judge": True}
+    manifest["judging"] = {"llm_judge": on}
     write_json(run.manifest, manifest)
     _write_parts(run, split_world_model())
     _, findings = reconcile.seal(run)
     assert findings == []
-    assert read_json(run.world_model)["judging"] == {"llm_judge": True}
+    assert read_json(run.world_model)["judging"] == {"llm_judge": on}
     assert validate.validate_artifact(run.world_model, "world-model") == []
     assert refs.check_judging(run) == []
 

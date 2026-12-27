@@ -1299,7 +1299,8 @@ def _key_forms(key):
     A gateway that echoed the key in any of these forms put the whole key in
     reward-detail.json, since only its literal form was matched. Not covered,
     and said so in docs/reference/cli.md: base64, a key split by a line break,
-    and a key in another letter case. Longest first, so a form is never left
+    a key in another letter case, one encoded twice, HTML entities, and a mix
+    of the forms above in one echo. Longest first, so a form is never left
     half redacted by a shorter one cut inside it; ordered, so the output is the
     same on every run. Forms shorter than JUDGE_KEY_REDACT_MIN are skipped.
     """

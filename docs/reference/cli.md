@@ -1828,9 +1828,10 @@ matched as given and stripped, JSON-escaped (with `/` written as itself, `\/`,
 percent-encoded (upper- or lower-case hex, with or without `/` and `+` kept), and
 also where it appears as a field name or an object-valued tool name in the agent's
 tool calls, two such names keeping both values (`<redacted>`, `<redacted-2>`). A key
-echoed base64-encoded, split by a line break, in another letter case, or encoded twice
-over (JSON-escaped twice, percent-encoded twice, or `\/` then percent-encoded) is not
-matched. That
+echoed base64-encoded, split by a line break, in another letter case, encoded twice
+over (JSON-escaped twice, percent-encoded twice, or `\/` then percent-encoded), as
+HTML entities, or in a mix of the forms above (percent hex in both cases at once, or
+`\u002F` beside `\u002b`) is not matched. That
 redaction comes before any text is cut for display, so a key echoed across a cut
 leaves nothing behind; it rewrites string values, never the JSON's own syntax, so the
 file stays valid whatever the key is; it skips a key under 8 characters, a
