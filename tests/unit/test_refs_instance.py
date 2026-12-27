@@ -5,6 +5,7 @@ import pytest
 from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica.refs import UNSET, check_all, check_instances, check_verdicts, resolve_pointer
+from rubrica.suite import verify
 from tests.builders import (
     JUDGING_ON,
     MINIMAL_INPUT_BYTES,
@@ -1268,16 +1269,17 @@ def test_a_decisive_operation_with_an_empty_nested_arg_is_one_finding(tmp_path, 
 
 
 # The minimal world's binding carries one fixed arg (`"action": "find_jobs"`), and
-# the bound counts the args merged with it, so 999 oracle values are at the bound.
+# the bound counts the args merged with it, so one value below the bound in the
+# oracle's own args is at the bound.
+_LEAVES = verify.DECISIVE_ARGS_MAX_LEAVES
+
+
 @pytest.mark.parametrize(
     ("leaves", "reported"),
-    [(1, False), (999, False), (1000, True)],
+    [(1, False), (_LEAVES - 1, False), (_LEAVES, True)],
     ids=["one", "at-the-bound", "past-the-bound"],
 )
 def test_a_decisive_operation_past_the_size_bound_is_one_finding(tmp_path, leaves, reported):
-    from rubrica.suite.verify import DECISIVE_ARGS_MAX_LEAVES
-
-    assert DECISIVE_ARGS_MAX_LEAVES == 1000
     expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
     operation = expected["trajectory"]["operations"][0]
     operation["decisive"] = True
@@ -1286,7 +1288,7 @@ def test_a_decisive_operation_past_the_size_bound_is_one_finding(tmp_path, leave
     findings = [f for f in check_instances(run) if f.pointer.endswith("/args")]
     assert bool(findings) is reported
     if reported:
-        assert "1000" in findings[0].message
+        assert str(_LEAVES) in findings[0].message
 
 
 @pytest.mark.parametrize(
@@ -1309,13 +1311,13 @@ def test_a_decisive_operation_past_the_depth_bound_is_one_finding(tmp_path, dept
 
 @pytest.mark.parametrize(
     ("leaves", "reported"),
-    [(998, False), (999, False), (1000, True)],
+    [(_LEAVES - 2, False), (_LEAVES - 1, False), (_LEAVES, True)],
     ids=["below", "at-the-bound-with-fixed-args", "past-the-bound-with-fixed-args"],
 )
 def test_the_size_bound_counts_the_bindings_fixed_args_too(tmp_path, leaves, reported):
     """The verifier compares a decisive operation's args merged with its binding's
     fixed_args (emit.call_spec), so the bound is checked on the merged args: an
-    oracle at 1,000 values beside one fixed value lands at 1,001 in the verifier."""
+    oracle at the bound beside one fixed value lands one past it in the verifier."""
     expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
     operation = expected["trajectory"]["operations"][0]
     operation["decisive"] = True

@@ -247,16 +247,18 @@ def values_equal(want, got):
 # values the question fixes (rb-instantiate step 5): an id or two, a handful of
 # items. Past these bounds the lenient comparison is not used and the operation is
 # compared exactly, as every other one is. Every value in the args counts toward
-# the size bound, plain list elements included: a list of scalars is cheap on its
-# own, but paired with another list of its length its rows go through a bipartite
-# matching, whose cost grows with the square of their number. Counting only the
-# values inside lists of objects let 500 pairs of scalar lists through, which took
-# 98 s, and 250 objects each holding a pair of 500 took 148 s, past a verifier's
-# 120 s budget; 900 levels of nesting raised RecursionError. Inside these bounds
-# the costliest shapes (a pair of 500-element lists, 500 objects, a pair of 500
-# objects, all reordered) compare in under a second. check-refs and emit refuse an
-# operation past either bound, so only a hand-edited package reaches this fallback.
-DECISIVE_ARGS_MAX_LEAVES = 1000
+# the size bound, plain list elements included, because paired lists go through a
+# matching whose cost grows with the square of their length. The bound is small
+# because the cost is paid once per call to the decisive write's tool, and the
+# agent decides how many such calls a transcript holds. At 1,000 values one call
+# against the costliest admitted shape took 1 to 3 s, and 40 near-miss calls took
+# 114 s of a 150 s budget. At 100 values, 500 distinct near-miss calls take about
+# 6 s against identical objects, 3.5 s against distinct ones and 0.2 s against
+# paired scalar lists (measured 2026-12-27; a test holds them under 30 s). 900
+# levels of nesting raised RecursionError, hence the depth bound. check-refs and
+# emit refuse an operation past either bound, so only a hand-edited package
+# reaches this fallback.
+DECISIVE_ARGS_MAX_LEAVES = 100
 DECISIVE_ARGS_MAX_DEPTH = 32
 
 
@@ -308,11 +310,33 @@ def call_matches(spec, call, lenient=False):
     if spec.get("tool", "") != name:
         return False
     if lenient and spec.get("decisive") is True and _lenient_applies(spec.get("args") or {}):
-        return _decisive_args_match(spec.get("args") or {}, args)
+        return _decisive_match_memo(spec.get("args") or {}, args)
     for key, want in (spec.get("args") or {}).items():
         if key not in args or not values_equal(want, args[key]):
             return False
     return True
+
+
+def _decisive_match_memo(want_args, got_args):
+    """_decisive_args_match, computed once per distinct (operation, call) pair.
+
+    compute_reward scores the trajectory and then looks for unmatched decisive
+    writes, so without this every call was compared twice, and an agent that
+    repeats one call pays nothing extra for the repeats.
+    """
+    try:
+        key = (
+            json.dumps(want_args, sort_keys=True, default=str),
+            json.dumps(got_args, sort_keys=True, default=str),
+        )
+    except (TypeError, ValueError):
+        return _decisive_args_match(want_args, got_args)
+    return _decisive_match_cached(key)
+
+
+@functools.lru_cache(maxsize=1024)
+def _decisive_match_cached(key):
+    return _decisive_args_match(json.loads(key[0]), json.loads(key[1]))
 
 
 def _deep_equal(want, got, in_list=False):
@@ -344,10 +368,12 @@ def _deep_equal(want, got, in_list=False):
 
 # Past this many elements, a list holding objects or lists is compared in the
 # order given, not order-free. The order-free comparison is a bipartite matching
-# over every pair of elements, so its cost grows with the square of the length;
-# a decisive arg is meant to hold only what picks the record (rb-instantiate
-# step 5), and no oracle rubrica writes lists anywhere near this many.
-DECISIVE_ORDER_FREE_MAX = 500
+# over every pair of elements, so its cost grows with the square of the length,
+# paid once per call to the tool. Half of DECISIVE_ARGS_MAX_LEAVES: a list of
+# one-field objects at the size bound is still order-free, and a decisive arg is
+# meant to hold only what picks the record (rb-instantiate step 5), so no oracle
+# rubrica writes lists anywhere near this many.
+DECISIVE_ORDER_FREE_MAX = 50
 
 
 def _scalar_key(value):
@@ -384,8 +410,10 @@ def _same_multiset(want, got, equal=None):
                 return Counter(map(_scalar_key, want)) == Counter(map(_scalar_key, got))
             except TypeError:
                 pass  # an unhashable value the type check missed: match below
+    if all(equal(w, g) for w, g in zip(want, got, strict=True)):
+        return True
     if len(want) > DECISIVE_ORDER_FREE_MAX:
-        return all(equal(w, g) for w, g in zip(want, got, strict=True))
+        return False
     fits = [[j for j, g in enumerate(got) if equal(w, g)] for w in want]
     owner = {}
 
@@ -412,6 +440,14 @@ def _same_row(want_row, got_row):
     return len(want_row) == len(got_row) and all(
         _deep_equal(w, g, in_list=True) for w, g in zip(want_row, got_row, strict=True)
     )
+
+
+def _rows_of_scalars(rows):
+    return all(not isinstance(v, (dict, list)) for row in rows for v in row)
+
+
+def _row_key(row):
+    return tuple(map(_scalar_key, row))
 
 
 def _decisive_args_match(want_args, got_args):
@@ -455,7 +491,14 @@ def _decisive_args_match(want_args, got_args):
             got_rows = [list(row) for row in zip(*got_lists, strict=True)]
         except ValueError:
             return False  # the call's lists differ in length: not the same pairing
-        if not _same_multiset(want_rows, got_rows, equal=_same_row):
+        if _rows_of_scalars(want_rows) and _rows_of_scalars(got_rows):
+            try:
+                same = Counter(map(_row_key, want_rows)) == Counter(map(_row_key, got_rows))
+            except TypeError:
+                same = _same_multiset(want_rows, got_rows, equal=_same_row)
+        else:
+            same = _same_multiset(want_rows, got_rows, equal=_same_row)
+        if not same:
             return False
     return True
 

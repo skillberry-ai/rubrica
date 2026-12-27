@@ -4964,7 +4964,7 @@ same rule applies inside a nested object, and a list inside a list is compared i
 order, as a tuple. Lists are paired only within one object, never across depths: an
 exchange whose old items are a top-level arg and whose new items sit inside a nested
 object is not paired, so a call with its pairs swapped still matches. A list of more
-than 500 objects or lists (`DECISIVE_ORDER_FREE_MAX`) is compared in order. Two lists that only happen to share a length are paired too: an
+than 50 objects or lists (`DECISIVE_ORDER_FREE_MAX`) is compared in order. Two lists that only happen to share a length are paired too: an
 operation with `item_ids` ["A", "B"] and `tags` ["x", "y"] matches a call that
 reorders one list and not the other only if the rows still line up, so a correct
 write that lists its tags in another order is capped. A booking with two flights and

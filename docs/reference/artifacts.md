@@ -1483,14 +1483,14 @@ order as a tuple, and equal-length lists of one object together as pairs, in any
 object at any depth, so a correct exchange listed in another order matches and one
 with its pairs swapped does not. Lists are paired only within one object: an exchange
 whose old items sit at the top and whose new items sit inside a nested object is not
-paired, so swapping its pairs is not caught. A list of more than 500 objects or lists
+paired, so swapping its pairs is not caught. A list of more than 50 objects or lists
 (`DECISIVE_ORDER_FREE_MAX`) is compared in order, since its order-free comparison
 costs the square of its length. Two unrelated lists of one length are paired too (see
 [`limitations.md`](../design/limitations.md#a-decisive-writes-list-arguments-are-paired-by-length-not-by-a-declared-relation)).
 Every other operation keeps the exact comparison. A decisive operation names at
 least one arg that picks its record: one with no args would match any call to its
 tool, so `check-refs` and `emit` refuse it, and one whose args hold an empty object
-or list at any depth (any value matches it), one past 1,000 values in all, list
+or list at any depth (any value matches it), one past 100 values in all, list
 elements included and counted with the binding's `fixed_args` merged in as the
 verifier receives them (`DECISIVE_ARGS_MAX_LEAVES`), or 32 levels of nesting
 (`DECISIVE_ARGS_MAX_DEPTH`), and a mark in an instance with no `llm_judge`, since

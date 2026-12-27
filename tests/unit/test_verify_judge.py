@@ -2171,8 +2171,11 @@ def test_a_decisive_operation_past_the_bounds_is_compared_exactly_and_fast():
 
 @pytest.mark.parametrize(
     ("items", "fields", "lenient"),
-    [(500, 2, True), (334, 3, False)],
-    ids=["at-the-bound-1000-values", "past-the-bound-1002-values"],
+    [
+        (verify.DECISIVE_ARGS_MAX_LEAVES // 2, 2, True),
+        (verify.DECISIVE_ARGS_MAX_LEAVES // 3 + 1, 3, False),
+    ],
+    ids=["at-the-bound", "just-past-the-bound"],
 )
 def test_the_lenient_comparison_stops_at_the_size_bound(items, fields, lenient):
     """At DECISIVE_ARGS_MAX_LEAVES values inside a list of objects a reordered list
@@ -2402,14 +2405,17 @@ def test_a_decisive_operation_of_many_paired_lists_compares_fast(args):
     assert time.monotonic() - started < 2.0
 
 
+_HALF = verify.DECISIVE_ARGS_MAX_LEAVES // 2
+
+
 @pytest.mark.parametrize(
     "args",
     [
-        {"a": list(range(500)), "b": list(range(500))},
-        {"items": [{"id": i, "q": 1} for i in range(500)]},
-        {"a": [{"x": i} for i in range(500)], "b": [{"y": i} for i in range(500)]},
+        {"a": list(range(_HALF)), "b": list(range(_HALF))},
+        {"items": [{"id": i, "q": 1} for i in range(_HALF)]},
+        {"a": [{"x": i} for i in range(_HALF)], "b": [{"y": i} for i in range(_HALF)]},
     ],
-    ids=["a-pair-of-500", "500-objects", "a-pair-of-500-objects"],
+    ids=["a-pair-of-scalar-lists", "objects", "a-pair-of-object-lists"],
 )
 def test_the_slowest_decisive_operation_inside_the_bound_compares_fast(args):
     """At DECISIVE_ARGS_MAX_LEAVES values, the costliest shapes -- paired lists and
@@ -2422,3 +2428,46 @@ def test_the_slowest_decisive_operation_inside_the_bound_compares_fast(args):
     started = time.monotonic()
     assert verify.call_matches(spec, ("t", reordered), lenient=True) is True
     assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["identical-objects", "distinct-objects", "paired-scalars"],
+)
+def test_many_near_miss_calls_against_the_worst_decisive_write_stay_in_budget(shape):
+    """An agent decides how many calls a transcript holds, and each call to the
+    decisive write's tool is compared with it. Against the costliest operation the
+    bounds admit, 500 distinct near-miss calls must score well inside the
+    120 s + 30 s-per-judge verifier budget; measured at about 6 s, bounded here
+    at 30 s."""
+    import time
+
+    n = verify.DECISIVE_ARGS_MAX_LEAVES // 2
+    if shape == "identical-objects":
+        want = {"items": [{"id": 1, "q": 1}] * n}
+
+        def near(k):
+            return {"items": [{"id": 1, "q": 1}] * (n - 1) + [{"id": 2 + k, "q": 1}]}
+    elif shape == "distinct-objects":
+        want = {"items": [{"id": i, "q": i} for i in range(n)]}
+
+        def near(k):
+            return {"items": [{"id": i, "q": i} for i in range(n - 1)] + [{"id": -1 - k, "q": 0}]}
+    else:
+        want = {"a": ["x"] * n, "b": ["y"] * n}
+
+        def near(k):
+            return {"a": ["x"] * (n - 1) + [f"z{k}"], "b": ["y"] * n}
+
+    assert verify.decisive_args_shape(want)[0] == verify.DECISIVE_ARGS_MAX_LEAVES
+    contract = _contract(_judge("a1"))
+    contract["trajectory"] = {
+        "match": "subset",
+        "operations": [{"tool": "x", "decisive": True, "args": want}],
+    }
+    calls = [("x", near(k)) for k in range(500)]
+    judgements = {"a1": {"satisfied": True, "reason": "The answer is right."}}
+    started = time.monotonic()
+    reward, detail = verify.compute_reward(contract, calls, "ans", True, judgements)
+    assert time.monotonic() - started < 30.0
+    assert detail["judge_cap"]["capped_by"]
