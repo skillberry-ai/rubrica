@@ -1807,7 +1807,7 @@ def _gate_1(run: RunPaths) -> str:
     # else, so the block read as complete over a broken input -- gate 3's verdict
     # defect, one gate earlier. The rows stay a count of what was read; the
     # header and these lines say what they left out.
-    unreadable = [name for name in utilisation.get("unreadable", []) if isinstance(name, str)]
+    unreadable = _strings(utilisation.get("unreadable"))
     header = "Claim utilisation, per input"
     if unreadable and utilisation["artifacts"]:
         # In the header, not only below it, for gate 3's reason: the row count is

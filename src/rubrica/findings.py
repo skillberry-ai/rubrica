@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,3 +93,18 @@ def format_findings(items: list[Finding]) -> str:
     """Render findings one per line, sorted so output is stable across runs."""
     ordered = sorted(items, key=lambda f: (str(f.artifact), f.pointer, f.layer, f.message))
     return "\n".join(str(f) for f in ordered)
+
+
+def reporter(out: list[Finding], path: Path, layer: str = "refs") -> Callable[[str, str], None]:
+    """Return a `report(pointer, message)` that appends one Finding to `out`.
+
+    `path` and `layer` are bound when the reporter is made, not when it is
+    called, so a reporter made inside a loop keeps naming the artifact of its
+    own iteration -- the late-binding trap a bare closure over a loop variable
+    falls into, and the reason the hand-written copies once needed `path=path`.
+    """
+
+    def report(pointer: str, message: str) -> None:
+        out.append(Finding(path, layer, pointer, message))
+
+    return report
