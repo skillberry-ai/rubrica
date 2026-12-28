@@ -13,6 +13,7 @@ developer's signing key or an unlocked agent -- the script checks the DCO
 trailer, which is `-s`, and has nothing to say about `-S`.
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -23,6 +24,21 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "check-dco.sh"
 AUTHOR = "Test Author"
 EMAIL = "test.author@example.com"
 
+# The developer's global and system git config must not reach the throwaway repos.
+# Measured, not tidiness: a machine whose ~/.gitconfig declared config-based
+# pre-commit and post-commit hooks (a secret scan with a 120-second timeout) ran
+# them on every commit this module makes, and `make test` went past the 25-minute
+# merge limit. Everything a case depends on -- user.name, user.email -- is set in
+# the repo's own config by the fixture. The same isolation test_release.py uses.
+_GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+
+def _env() -> dict[str, str]:
+    # Built per call rather than at import, so a case that sets a hostile global
+    # config with monkeypatch is still overridden -- that is how the isolation is
+    # itself tested below.
+    return {**os.environ, **_GIT_ENV}
+
 
 def _git(repo: Path, *args: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -30,6 +46,7 @@ def _git(repo: Path, *args: str, **kw) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         check=kw.pop("check", True),
+        env=_env(),
         **kw,
     )
 
@@ -61,7 +78,9 @@ def _commit(repo: Path, subject: str, *, signoff: str | None = None, author: str
 
 
 def _check(repo: Path, base: str = "main", head: str = "HEAD"):
-    return subprocess.run([str(SCRIPT), base, head], cwd=repo, capture_output=True, text=True)
+    return subprocess.run(
+        [str(SCRIPT), base, head], cwd=repo, capture_output=True, text=True, env=_env()
+    )
 
 
 def test_a_signed_off_commit_passes(repo):
@@ -138,7 +157,9 @@ def test_commits_already_on_the_base_branch_are_not_checked(repo):
 
 
 def test_wrong_argument_count_is_a_usage_error(repo):
-    result = subprocess.run([str(SCRIPT), "main"], cwd=repo, capture_output=True, text=True)
+    result = subprocess.run(
+        [str(SCRIPT), "main"], cwd=repo, capture_output=True, text=True, env=_env()
+    )
     assert result.returncode == 2
     assert "Usage:" in result.stderr
 
@@ -148,3 +169,28 @@ def test_an_unresolvable_base_ref_is_reported_not_ignored(repo):
     assert result.returncode == 1
     assert "cannot resolve base ref" in result.stderr
     assert "fetch-depth" in result.stderr
+
+
+def _hostile_global_config(tmp_path: Path) -> Path:
+    """A global git config whose pre-commit hook always fails.
+
+    `core.hooksPath` rather than the config-based `hook.<name>.event` form the
+    machine that prompted this used, because every git this suite runs on
+    understands it; either way the hook lives in global config, which is the thing
+    the isolation has to keep out.
+    """
+    hooks = tmp_path / "global-hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'global hook ran' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    cfg = tmp_path / "hostile.gitconfig"
+    cfg.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    return cfg
+
+
+def test_a_global_git_hook_does_not_reach_the_throwaway_repo(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(_hostile_global_config(tmp_path)))
+    _commit(repo, "feat: past the hook", signoff=f"{AUTHOR} <{EMAIL}>")
+    subject = _git(repo, "log", "-1", "--format=%s").stdout.strip()
+    assert subject == "feat: past the hook"
