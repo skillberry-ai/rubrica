@@ -528,7 +528,7 @@ worth nothing at all unless steps 1 to 3 finished first.
    that is fragile on it, an asked value or call no assertion checks, a check
    on an id the user supplied -- none of these is a `re-seed` with judging off,
    and the other rows decide as they always have. Note what you saw in
-   `notes` if it bears on the verdict. Two things do re-seed with judging off:
+   `notes` if it bears on the verdict. Two things in this per-fact check do re-seed with judging off:
    an `llm_judge` in an instance whose `judging` is off, naming the assertion
    and the deterministic kind that should replace it -- a grader that calls a
    model the run never asked for -- and a `decisive` mark on a trajectory
@@ -940,7 +940,8 @@ helpful-looking move is the wrong one and refusing is what actually helps.
   correct answer would name to rule it out), a check holds an id the user
   supplied, one judge asserts two or more asked facts, a value or call the
   question asks for has no assertion, or a `decisive` mark is wrong (a write
-  the oracle carries out left unmarked, or a lookup marked). Verdict
+  the oracle carries out left unmarked, a lookup marked, or, in an instance
+  with no `llm_judge`, any mark). Verdict
   `re-seed`, naming in `notes` the fact, the assertion index and the kind that
   should check it -- for a mark, the operation's 0-based index and whether to
   mark or unmark it. The pull

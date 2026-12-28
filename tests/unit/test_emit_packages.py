@@ -738,6 +738,28 @@ def test_emit_refuses_a_non_boolean_decisive_mark_in_a_judged_instance(tmp_path)
     ]
 
 
+def test_emit_reports_a_bad_mark_and_an_args_defect_on_one_instance_together(tmp_path):
+    """Both decisive backstops run before the instance is skipped, so a mark that
+    is not a boolean does not hide an args defect on another operation of the same
+    instance until a second emit."""
+    import copy
+
+    expected = _judged_expected()
+    first = expected["trajectory"]["operations"][0]
+    second = copy.deepcopy(first)
+    first["decisive"] = "true"
+    second["decisive"] = True
+    second["args"] = {}
+    expected["trajectory"]["operations"].append(second)
+    run = _run(tmp_path, expected=expected, world=_judging_world())
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert sorted(f.pointer for f in findings) == [
+        "/trajectory/operations/0/decisive",
+        "/trajectory/operations/1/args",
+    ]
+
+
 def test_the_suite_contract_schema_requires_a_question_beside_a_judge(tmp_path):
     """verify.py refuses a judge contract with no `question`; the schema now says
     the same, so `validate` catches it before a package ever runs."""

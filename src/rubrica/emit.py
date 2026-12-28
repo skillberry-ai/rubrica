@@ -676,29 +676,29 @@ def emit_run(run: RunPaths) -> tuple[list[str], list[Finding]]:
                     for i in marked
                 )
                 continue
+            # Both checks run before the instance is skipped, so a bad mark never
+            # hides an args defect on the same instance until a second pass.
             marks = decisive_mark_defects(operations) if judged else []
-            if marks:
-                findings.extend(
-                    Finding(
-                        run.expected(sid),
-                        "emit",
-                        f"/trajectory/operations/{i}/decisive",
-                        f"{message}; emit ships no package until it does",
-                    )
-                    for i, message in marks
-                )
-                continue
             defects = decisive_args_defects(operations, world) if judged else []
-            if defects:
-                findings.extend(
-                    Finding(
-                        run.expected(sid),
-                        "emit",
-                        f"/trajectory/operations/{i}/args",
-                        f"{message}; emit ships no package until it does",
-                    )
-                    for i, message in defects
+            findings.extend(
+                Finding(
+                    run.expected(sid),
+                    "emit",
+                    f"/trajectory/operations/{i}/decisive",
+                    f"{message}; emit ships no package until it does",
                 )
+                for i, message in marks
+            )
+            findings.extend(
+                Finding(
+                    run.expected(sid),
+                    "emit",
+                    f"/trajectory/operations/{i}/args",
+                    f"{message}; emit ships no package until it does",
+                )
+                for i, message in defects
+            )
+            if marks or defects:
                 continue
         contract, problems = to_contract(world, scenario, expected)
         if contract is None:
