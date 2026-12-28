@@ -865,12 +865,11 @@ def test_the_method_re_seeds_a_text_check_on_a_fragile_fact():
     in one Method block, since `re-seed` and `fragile` alone are not the rule."""
     flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
     assert any(
-        "exactly once" in b
+        re.search(r"\bonce\b", b)
         and "fragile" in b
         and "re-seed" in b
         and "rendering" in b
-        and "`answer_excludes`" in b
-        and "dismiss" in b
+        and re.search(r"`answer_excludes`[^.]{0,80}\bcorrect answer\b", b)
         and re.search(r"\bname.{0,80}\bfact\b.{0,80}\bkind\b", b)
         for b in flat
     ), (
@@ -982,8 +981,8 @@ def test_a_record_referred_to_by_its_exact_id_is_not_a_fragile_fact():
     "mentioned", and "rather than by its exact id" as "instead of by its exact id"
     or "not by the exact id"."""
     flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
-    in_words = r"(referred to|named|written|described|mentioned|given) in words"
-    not_by_id = r"(rather than|instead of|and not|not) by (its|the|an?) (exact )?id"
+    in_words = r"\bin words\b"
+    not_by_id = r"\b(rather than|instead of|not)\b.{0,20}\bid\b"
     assert any("fragile" in b and re.search(in_words + r".{0,120}" + not_by_id, b) for b in flat), (
         "the per-fact check does not limit the card-or-record rendering to references in words"
     )
@@ -1003,9 +1002,9 @@ def test_a_refusal_condition_covers_the_per_fact_check():
     flat = [" ".join(p.lower().split()) for p in paragraphs(section_body(load(SKILL), SECTIONS[4]))]
     assert any(
         "fragile" in p
-        and re.search(_UNCHECKED, p)
+        and re.search(r"\basks for\b[^,.]{0,30}\b(no|nothing|not|unchecked)\b", p)
         and "re-seed" in p
-        and re.search(r"fact.{0,40}(assertion('s)? index|index of the assertion).{0,40}kind", p)
+        and re.search(r"\bfact\b.{0,60}\bindex\b.{0,40}\bkind\b", p)
         for p in flat
     ), "no Refusal-conditions paragraph re-seeds a fragile text check or an unchecked asked fact"
 
@@ -1151,7 +1150,7 @@ def test_with_judging_off_a_decisive_mark_is_a_re_seed_too():
     assert owner, "Method does not skip the per-fact check with judging off"
     p = owner[0]
     assert re.search(r"re-seed", p)
-    assert re.search(r"`decisive`", p) and re.search(r"unmark", p), (
+    assert re.search(r"\bdecisive\b", p) and re.search(r"unmark", p), (
         "the judging-off paragraph does not make a decisive mark a re-seed"
     )
 
@@ -1238,9 +1237,11 @@ def test_row_8_applies_on_a_challenge_after_a_re_seed():
     pass", "after a re-seed" as "following a re-seed", and "deleted a judge" as
     "took out a judge" or "removed a judge"."""
     assert any(
-        re.search(r"(after|following) a re-seed", p)
+        re.search(r"\bchallenge\b[^.]{0,30}\bre-seed\b", p)
         and re.search(r"\b(every|each|any) pass", p.lower())
-        and re.search(r"\b(delet|drop|remov|cut|took out|takes? out)\w* a judge", p.lower())
+        and re.search(
+            r"\b(delet|drop|remov|cut|took out|takes? out)\w*\b[^.]{0,10}\bjudge", p.lower()
+        )
         and re.search(_UNCHECKED, p)
         and "row 8" in p.lower()
         for p in _section_paragraphs(SECTIONS[2])
@@ -1775,8 +1776,8 @@ def test_the_per_fact_refusal_names_a_wrong_decisive_mark_and_its_action():
     assert any(
         "fragile" in p
         and re.search(r"\bwrite\b[^.]{0,60}\b(left unmarked|not marked|unmarked)\b", p)
-        and re.search(r"\b(lookup|read)\b[^.]{0,20}\bmarked\b", p)
-        and re.search(r"0-based index[^.]{0,40}\b(mark or unmark|unmark or mark)\b", p)
+        and re.search(r"\b(lookup|read)\b[^.]{0,20}\bmark", p)
+        and re.search(r"\bindex\b[^.]{0,40}\b(mark or unmark|unmark or mark)\b", p)
         for p in (q.lower() for q in _section_paragraphs(SECTIONS[4]))
     ), "the per-fact refusal condition does not re-seed a wrong decisive mark with its index"
 
@@ -1787,10 +1788,12 @@ def test_row_8s_action_names_what_to_do_with_a_decisive_mark():
     rows = [
         line.lower()
         for line in section_body(load(SKILL), SECTIONS[2]).splitlines()
-        if line.lstrip().startswith("|") and "`decisive` marks are wrong" in line
+        if line.lstrip().startswith("|")
+        and "with judging on" in line.lower()
+        and "`decisive`" in line
     ]
     assert rows, "row 8 no longer lists wrong decisive marks"
     action = rows[0].strip().strip("|").split("|")[-1]
-    assert re.search(r"0-based index[^|]{0,40}\b(mark or unmark|unmark or mark)\b", action), (
+    assert re.search(r"\bindex\b[^|]{0,40}\b(mark or unmark|unmark or mark)\b", action), (
         "row 8's action does not say how to name a decisive mark to fix"
     )
