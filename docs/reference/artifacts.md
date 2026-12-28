@@ -1552,6 +1552,23 @@ itself; the schema literals are still checked.
 The score is completion × validity × facts. The selectors, the assertion kinds
 and the formula are stated once, in the verifier's own docstrings.
 
+When asked for one (`score_graph(..., breakdown=True)`), the verdict also has a
+`breakdown`: where the score came from, as data rather than text. Every other
+key of the verdict is the same either way, and the command never asks for it.
+`complete` says whether the parser reports the run complete, and `incomplete`
+holds an incomplete run's reasons. `penalties` holds what validity lost, one
+entry per rule in the order its problems were found: the `rule`, the
+`records` its problems name (each once), its `amount` (the rule's penalties
+added up and capped, rounded to six places as the score is), and its
+`messages`. A cycle is the only entry when there is one, with the amount 1.0,
+since it makes validity 0 whatever else is wrong; an incomplete run has no
+entry, since it scores 0 anyway. `assertions` holds one entry per assertion,
+the required ones first, each in the task's order: its `id`, its `polarity`
+(`required` or `forbidden`), whether it `held`, its `weight`, `rationale` and
+`detail`, and `selected`, the ids of every record each of its selectors
+picked, by selector key (`select`, `from`, `to`, `a` or `b`, and
+`of/<i>/<key>` for the i-th part of an `all_of`).
+
 Run as a command, the verifier writes its verdict (the score and its three
 terms, the problems, each assertion's result, and a rationale) to stdout, or
 to the file `--out` names, and exits `0` whatever the score: a low score is a
