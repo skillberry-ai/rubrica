@@ -379,6 +379,24 @@ VALUE_EQUALS_RULE = [
     ("scores 9.99,120", "99,120", False),
     # A decimal after the thousands groups is still one number.
     ("a total of 1,300.00", "1300", True),
+    # T-269: a decimal with no leading zero is 0.x, never x. _NUMBER_TOKEN
+    # started only at a digit, so ".5" read as 5 and ".5,100" joined into 5,100;
+    # every False row below was True and both ",100" rows were False.
+    ("avg .5", "5", False),
+    ("avg .5", "0.5", True),
+    ("avg .5", ".5", True),
+    ("rate -.5", "5", False),
+    ("rate -.5", "-0.5", True),
+    ("a .5% fee", "5", False),
+    ("took .25 seconds", "25", False),
+    ("ratio .5,100", "5100", False),
+    ("ratio .5,100", "100", True),
+    ("avg .25,100", "100", True),
+    ("v1.2.3", "2", False),
+    # A "." after a letter is not a decimal point, as before; a sentence-final
+    # "." still ends the number.
+    ("file.5", "5", True),
+    ("it costs 5.", "5", True),
 ]
 
 NEAR_MISSES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RULE if not expected]

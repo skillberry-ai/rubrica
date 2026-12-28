@@ -251,7 +251,10 @@ def _contains(answer, value):
 # number-token rule in _delimited; an id or a name keeps the plain alphanumeric
 # boundary it always had. ASCII only, as _NUMBER_TOKEN is: "\d" would call "٣"
 # number-shaped and then find no token it could ever equal.
-_NUMBER_SHAPED = re.compile(r"[+-]?[0-9]+(?:[.,][0-9]+)*")
+#
+# A leading "." is allowed (T-269), so a value written ".5" is read as 0.5 by
+# _PROSE_NUMBER and matched by value, the way an answer's ".5" now is.
+_NUMBER_SHAPED = re.compile(r"[+-]?\.?[0-9]+(?:[.,][0-9]+)*")
 
 
 def _inside_longer_number(haystack, index, end, needle):
@@ -314,6 +317,12 @@ def _thousands_comma(haystack, comma):
     the decimal part cannot be a thousands separator: "51.5,100.2" and
     "9.99,120" are lists. Joining them made one token _PROSE_NUMBER rejected,
     so a correct answer matched none of the numbers it listed.
+
+    The same holds for a decimal with no leading zero (T-269): the "5" in
+    ".5,100" is a decimal part whose "." has no letter or digit before it, so
+    the "," after it is a list separator. Joining made "ratio .5,100" read as
+    5,100 and never credit the 100 it lists. A "." with a letter before it
+    ("v.5,100") is not a decimal point and keeps the earlier reading.
     """
     if _digit_run(haystack, comma + 1, 1) != 3:
         return False
@@ -328,9 +337,13 @@ def _thousands_comma(haystack, comma):
     if not 1 <= width <= 3:
         return False
     opener = end - width
-    # The opener is a decimal part: "5" in "51.5,100", "99" in "9.99,120".
-    if opener >= 2 and haystack[opener - 1] == "." and haystack[opener - 2] in "0123456789":
-        return False
+    # The opener is a decimal part: "5" in "51.5,100", "99" in "9.99,120", and
+    # "5" in ".5,100", whose "." opens the number (T-269). An explicit check
+    # for the start of the text, since "" is "in" every string.
+    if opener >= 1 and haystack[opener - 1] == ".":
+        prior = haystack[opener - 2] if opener >= 2 else ""
+        if prior == "" or prior in "0123456789" or not prior.isalnum():
+            return False
     return haystack[opener] != "0"
 
 
@@ -341,15 +354,25 @@ def _thousands_comma(haystack, comma):
 # fails _PROSE_NUMBER and credits nothing, rather than splitting into "1.2" and
 # "3" and handing "3" a point it never earned. The scan is leftmost-longest, so
 # no token ever starts inside another: "1,300" and "13" offer no "300" or "3".
-_NUMBER_TOKEN = re.compile(r"[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
+#
+# A token may also open with a "." straight before a digit (T-269): ".5" is
+# 0.5, the way a person writes it, and starting only at a digit read "the rate
+# is .5" as 5 and credited a wrong answer. Whether that "." really opens the
+# number is decided in _has_number, not here: a letter before it ("file.5",
+# "v.2") makes it not a decimal point, and the token then starts at the digit
+# as it always did. str.isalnum covers every script there, which a regex
+# lookbehind on \w would not quite match.
+_NUMBER_TOKEN = re.compile(r"\.?[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
 
 # A number _number_value can read: an optional sign, an integer part, thousands
 # groups, and at most one decimal part. The integer part follows _JSON_NUMBER's
 # rule -- "0" alone, or starting 1-9 -- so a zero-padded id, zip code or PIN
 # ("0042", "02134", "0000") is never a number: T-259 read "0042" as 42 and so
 # credited "Your order 42 shipped" for 0042, which a tool argument never does
-# (values_equal("007", 7) is False). "0.5" and "0" stay numbers.
-_PROSE_NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*(?:,[0-9]{3})*)(?:\.[0-9]+)?")
+# (values_equal("007", 7) is False). "0.5" and "0" stay numbers, and so does
+# ".5" with its optional sign (T-269): Decimal reads ".5" as 0.5 and "-.5" as
+# -0.5, so it compares equal to 0.5 and never to 5.
+_PROSE_NUMBER = re.compile(r"[+-]?(?:(?:0|[1-9][0-9]*(?:,[0-9]{3})*)(?:\.[0-9]+)?|\.[0-9]+)")
 
 
 def _number_value(text):
@@ -414,13 +437,19 @@ def _has_number(haystack, want):
     carried forward, each digit is looked at a fixed number of times.
     """
     for match in _NUMBER_TOKEN.finditer(haystack):
-        cut = match.start()
+        first = match.start()
+        # A "." after a letter or digit is not a decimal point that opens a
+        # number ("file.5", "v.2"), so the token starts at the digit, as it did
+        # before T-269; _touches then judges it exactly as it always has.
+        if haystack[first] == "." and first > 0 and haystack[first - 1].isalnum():
+            first += 1
+        cut = first
         joins = False  # the verdict for the previous "," in this match
-        for comma in range(match.start(), match.end()):
+        for comma in range(first, match.end()):
             if haystack[comma] != ",":
                 continue
             if (
-                comma - 4 >= match.start()
+                comma - 4 >= first
                 and haystack[comma - 4] == ","
                 and _digit_run(haystack, comma - 1, -1) == 3
             ):
