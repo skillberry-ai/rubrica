@@ -25,7 +25,9 @@ Two entries follow theirs. The target pack is the code that writes and reads
 those documents for one target. No stage writes it, though `intake` copies a
 pack into a run. `calibration` is the verdict `rubrica calibrate` writes for
 one artifact task. In a run, `rubrica calibrate --run` writes one per artifact
-instance, under `05-calibration/`.
+instance, under `05-calibration/`. After it come the agent-eval-harness
+dataset that `emit --format aeh` writes, and `dataset-annotations`, the one
+file of each case that a schema checks.
 
 See [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md)
 for the rule that these files are the only channel between stages, and
@@ -395,35 +397,53 @@ the skill was edited after that stage ran — the hook working, not a defect.
 either intake path). It is `{"files": {<file name>: <sha256>}}`: one entry per
 file intake copied into `00-pack/`, hashed from the copy. The names are the
 pack's files ([below](#the-target-pack)), and it always has every required
-one. It sits at the manifest's top level and not under `target`, because
-`reconcile-seal` copies `target` into the world model's closed `target` object.
-A run with neither the field nor `00-pack/` has no pack, and that is not a
-finding.
+one. A file from the pack's `context/` folder is named by its path in the
+pack, such as `context/notes/area-guide.txt`; the schema takes a name that
+matches `\Acontext/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\Z`. It sits at the
+manifest's top level and not under `target`, because `reconcile-seal` copies
+`target` into the world model's closed `target` object. A run with neither the
+field nor `00-pack/` has no pack, and that is not a finding.
+
+[`rubrica repack`](cli.md#rubrica-repack) replaces a run's pack after intake.
+It rewrites `00-pack/` and this field together. The field then has the form
+intake writes: one entry per file of the new pack, with the sha256 of its copy.
+The change is recorded in `decisions.md`, in one line `- <UTC stamp> repack:
+<names> changed -- <reason>`. Only a run that has a pack can be repacked. A
+calibration verdict records the sha256 of each pack file that is not under
+`context/`, so after a repack that changed one of those, `check-refs` names
+each verdict as out of date until `calibrate` runs again.
 
 `refs.check_pack` holds the copy to the field, as `check_inputs` holds
 `00-inputs/` to `inputs`. A file edited since intake, a recorded file that is
 missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in a
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
 check `intake` makes are each a finding that names the file. So is a field
-that records no `target.json` in a run whose `00-pack/` has none. A malformed
+that records no `target.json` in a run whose `00-pack/` has none. A file under
+`context/` is held to the field as any other pack file is, and a link under
+`context/` in the copy is an entry that the field does not record. A malformed
 field is a finding against the manifest, worded as malformed, and nothing in
 `00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
-`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), and
-a `files` value that is not a sha256 (at `/pack/files/<name>`).
+`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), a
+`files` value that is not a sha256 (at `/pack/files/<name>`), and a name under
+`context/` that breaks the name rule (at `/pack/files/<name>`). The schema's
+pattern lets a `.`, `..` or `__pycache__` segment through, and a reserved case
+name as the first segment after `context/`, so that last check is the one
+that refuses them.
 
 A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
 the field is well formed, `00-pack/` holds each file it records with the sha256
-it records and no other entry but a `__pycache__`, and the copy's `target.json`
-parses and passes the checks `intake` makes. Each finding the paragraph above
-lists makes it not usable, and so does a `target.json` that does not parse
-(`check-refs`' parse finding on that file). Those findings include a `00-pack/`
-in a run whose manifest has no `pack` field: nothing records which pack it is.
-Then `check-refs` compares nothing in the run with the pack's types: not the
-denominator, not the artifact bindings, not the coverage matrix's artifact
-cells, and not an artifact instance's seed, task or references. The finding on
-the manifest or on `00-pack/` is the one line, so a repair goes to the pack and
-not to the world model or the coverage file.
+it records and no other entry but a `__pycache__` and a `.DS_Store` (at its top
+or under `context/`), and the copy's `target.json` parses and passes the checks
+`intake` makes. Each finding the paragraph above lists makes it not usable, and
+so does a `target.json` that does not parse (`check-refs`' parse finding on that
+file). Those findings include a `00-pack/` in a run whose manifest has no `pack`
+field: nothing records which pack it is. Then `check-refs` compares nothing in
+the run with the pack's types: not the denominator, not the artifact bindings,
+not the coverage matrix's artifact cells, and not an artifact instance's seed,
+task or references. The finding on the manifest or on `00-pack/` is the one
+line, so a repair goes to the pack and not to the world model or the coverage
+file.
 
 The seals, the loop and the reports read the same state, and none of them
 counts an artifact cell in silence while the pack is not usable. When a
@@ -1410,7 +1430,7 @@ re-dispatch, so its wording is what the next attempt actually receives).
 
 - **Schema:** `src/rubrica/schema/suite-expected-0.1.json`
 - **Written by:** `emit`, run as `rb-emit` (a thin wrapper over the code in
-  `emit.py`)
+  `emit_harbor.py`)
 - **Read by:** the verifier `smoke` runs inside each task container
   (`src/rubrica/suite/verify.py`) — not itself a pipeline stage
 - **Path:** `06-suite/<scenario_id>/tests/expected.json`
@@ -1579,7 +1599,8 @@ those files back into a record graph.
 | `parse_output.py` | yes | `parse(files, seed)`: the files of one run to a record graph (`rubrica-graph/v1`). |
 | `render_output.py` | yes | `render(graph, seed)`: a record graph to files. `new_id(graph, record, seed)`: an id for a new record. That is an id that no record of `graph` has, except for a record type the target allows only once: then it is the one id such a record can have, and a probe refuses it when `graph` has that record already. |
 | `render_echo.py` | no | `echo(seed)`: the record graph of a run that restates its seed and plans nothing. |
-| `render_input.py` | no | `render_input(seed)`: the seed to the input files the target reads, in the same `{path: text}` shape. |
+| `render_input.py` | no | `render_input(seed)`: the seed to one case's input, `{"fields": {name: text}, "files": {path: text}}`. Its rules are below the table. |
+| `context/` | no | A folder of fixed files, for example notes that an agent reads. No pack function reads them, and `load_pack` does not hash them. `intake` copies them, and the rules for them are under `intake --pack` below. |
 
 `files` maps each POSIX relative path to its text, and `render` returns the
 same shape. `parse` must not read the disk: `files` is all it may use.
@@ -1587,12 +1608,36 @@ same shape. `parse` must not read the disk: `files` is all it may use.
 new record: its `type` and its `fields`, with no id yet. `calibrate` gives
 each call its own copy of every argument, so a function that changes what it
 is given changes nothing that another call reads. It also copies what each
-call returns.
+call returns. `render_input` is guarded the same way. No probe calls it, but
+`emit --format aeh` does, once for each case it writes.
 
 Each function must return the type its row names. `parse` and `echo` return
 a record graph, a JSON object. `render` returns its files, an object whose
-keys and values are strings. `new_id` returns a string. What a graph holds is
-the verifier's to check.
+keys and values are strings. `new_id` returns a string. `render_input`
+returns an object with the keys `fields` and `files` and no other, each an
+object whose keys and values are strings. What a graph holds is the
+verifier's to check.
+
+`render_input` gives one case's input. Its `fields` fill the case's
+`input.yaml`, and each of its `files` is written into the case folder, at its
+path relative to the agent's workspace root. `pack.input_problems` checks the
+result and names each field or path at fault:
+
+- A field name is an ASCII letter or `_`, then ASCII letters, digits and `_`.
+- A file path is POSIX and relative, with no empty, `.` or `..` segment, no
+  backslash and no NUL, so it stays inside the case folder.
+- The first segment of a path is not a name the harness reads in a case
+  folder: `input.yaml`, `input.yml`, `input.json`, `answers.yaml` or
+  `annotations.yaml`.
+- No two paths collide. A file does not have the path of another file or of
+  a context file, whose path in a case is its name without the leading
+  `context/`. No path is a folder of another either: a file `notes` and the
+  context file `context/notes/area-guide.txt` collide.
+
+Paths and these names are compared with case ignored, since macOS takes two
+names that differ only in case as one: `Input.yaml` is refused, and so is
+`Brief.md` next to `brief.md`. A path can be built from the seed's data, so a
+broken rule is not a pack error.
 
 **A defect is a pack error or a finding by its kind, not by its value.** A
 kind of defect that a correct pack can show for some task is a finding, exit
@@ -1747,15 +1792,37 @@ the pack's code.
 `intake --pack DIR` copies a pack into the run as `00-pack/`, so a run holds
 the exact pack it was built with. It checks the pack first with
 `pack.read_pack_target`, so it runs no pack code, and it refuses a directory
-that holds any entry other than the files in the table and a `__pycache__`, and
-a pack file that is not a regular file. It copies only those files: it reads
-each one with `pack.read_pack_file`, the reader `load_pack` uses, and writes its
-bytes, not its mode or its times. So no pack file is opened for a blocking read,
-and a file that stops being a regular file after the check is refused too. It
+that holds any entry other than the files in the table, a `context/` folder, a
+`__pycache__` and a `.DS_Store`, and a pack file that is not a regular file. It
+copies only those files, and each file under `context/`: it reads each one with
+`pack.read_pack_file`, the reader `load_pack` uses, and writes its bytes, not
+its mode or its times. So no pack file is opened for a blocking read, and a
+file that stops being a regular file after the check is refused too. It
 records the sha256 of each copy in the manifest's
 [`pack` field](#the-manifests-pack-field). Code that checks a run reads only the
 copy's `target.json`, as JSON, and holds it to the checks `read_pack_target`
 makes (`pack.target_problems`).
+
+`intake` copies every file under `context/`, at any depth, and records each one
+by its path in the pack, `context/<path>`. A name is `context/` and then one or
+more segments joined by `/`. A segment is made of ASCII letters, digits, `.`,
+`_` and `-`, and is not `.`, `..` or `__pycache__`. Each case holds a context
+file at its name without `context/`, so the first segment after `context/` is
+not a name the harness reads in a case folder: `input.yaml`, `input.yml`,
+`input.json`, `answers.yaml` or `annotations.yaml`, with case ignored, so
+`context/Input.yaml` is refused too (`pack.context_name_problem`).
+`intake` skips each `__pycache__` under `context/`, and each `.DS_Store`, which
+macOS Finder writes into a folder it shows, as it does at the top of the pack
+(`pack.SKIPPED_NAMES`): it neither copies nor records them, and `check-refs`
+does not call them unrecorded in the run's copy. It copies no empty folder. It refuses the pack, exit 2, naming the entry,
+when `context/` is a link or is not a folder, or when under it there is a link
+(a link can name a file outside the pack), an entry that is neither a folder
+nor a regular file, a name that breaks the rule, more than 256 files
+(`pack.CONTEXT_MAX_FILES`), or a file over 1,048,576 bytes
+(`pack.CONTEXT_MAX_BYTES`). It checks each entry without opening it, so a FIFO
+cannot hang it. A calibration verdict records no context file: no pack function
+reads one, so no score depends on it, and a change to one leaves each verdict
+current.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -1814,10 +1881,11 @@ them. A verdict that `--task-dir` mode writes has none of them.
   file's bytes. The files are the four instance files in
   `04-instances/<scenario-id>/` (`task.json`, `seed.json`, `reference_a.json`
   and `reference_b.json`), and every file that the manifest's `pack.files`
-  lists, in `00-pack/`. Each file is read once, and the bytes that are hashed
-  are the bytes that were parsed. A pack file's hash is of the bytes that
-  `load_pack` parsed or ran (`Pack.digests`). So the hashes show whether the
-  files on disk are still the ones the verdict is about.
+  lists, in `00-pack/`, but a `context/` file, which no pack function reads
+  ([the target pack](#the-target-pack)). Each file is read once, and the
+  bytes that are hashed are the bytes that were parsed. A pack file's hash is
+  of the bytes that `load_pack` parsed or ran (`Pack.digests`). So the hashes
+  show whether the files on disk are still the ones the verdict is about.
 - `findings`: the gate's findings, in its order. Each has `file`, the instance
   file that a repair would change (one of the four above), and `message`, what
   is wrong. It is empty exactly when `ok` is true.
@@ -1962,6 +2030,119 @@ does every finding from building `echo`, such as a refused `echo` graph or a
 failed copy of it: `echo` has only one input, the seed. Every other finding
 blames `task.json`.
 
+## The agent-eval-harness dataset
+
+- **Written by:** `emit --format aeh`, run as `rb-emit` (the code is in
+  `emit_aeh.py`)
+- **Read by:** agent-eval-harness; `check-refs`, which holds the dataset to its
+  `index.json` and to the run it was emitted from; `aeh-profile`, which lists
+  the case folders for the harness profile it writes
+- **Path:** `06-dataset/`
+
+The artifact scenarios' tests, as one agent-eval-harness dataset. It holds a
+case for each active artifact scenario whose instance has an `accept` verdict
+and a current, passing calibration verdict. emit builds every case in memory,
+writes the dataset into a staging folder in the run, and only then replaces
+`06-dataset/` with it: the old `06-dataset/` is renamed aside, the staging
+folder is renamed in, and only then is the old copy removed. So a case that no
+longer qualifies is gone, and a write or a rename that fails part way leaves the
+old dataset as it was. When no case qualifies, emit removes `06-dataset/`. The
+same inputs give the same bytes.
+
+```
+06-dataset/
+  cases/<scenario_id>/
+    input.yaml            render_input's fields, name to text
+    <path>                each of render_input's files, at its path
+    <name>                each context file of the pack, at its path without context/
+    annotations.yaml      what rubrica records about the case, below
+  judge/
+    rubrica_judge.py      from the suite template folder
+    verify_artifacts.py   from the suite template folder
+    parse_output.py       the run's pack file, byte for byte
+    target.json           the run's pack file, byte for byte
+  groups.json
+  index.json
+```
+
+`render_input` (under [The target pack](#the-target-pack)) gets the
+instance's `seed.json` and gives the case's input. Its result must keep the
+rules listed there. A result that breaks one is a finding on `seed.json`, and
+the case is not written. The judge files come from the folder
+`RUBRICA_SUITE_DIR` names, or from the installed package data when it is
+unset.
+
+`input.yaml` and `annotations.yaml` are written as JSON text, which YAML reads
+too, so the harness loads them with a YAML loader and gets the same values. A
+value that YAML cannot read back the same way -- a lone surrogate, a key too
+long for a YAML loader, NaN or Infinity -- is a finding on the file it came
+from, and the case is not written; the other cases are. A value in
+`render_input`'s fields comes from the seed. A probe name is a key of
+`calibration.scores`, and a wrong probe is named `wrong_<id>` after one of the
+task's required assertions, so a probe name too long for a key is a finding on
+`task.json` at that assertion's id. Any other probe name comes from the
+calibration verdict.
+
+`annotations.yaml` holds one key, `rubrica`. Its keys, and the schema that
+checks them, are under [`dataset-annotations`](#dataset-annotations).
+
+`groups.json` is `{"schema_version": "0.1", "cases": {scenario_id:
+{"capability_refs": [...]}}}`, so the harness can group its results by
+capability. `index.json` is `{"schema_version": "0.1", "files": {path:
+sha256}, "built_from": {"pack": {name: sha256}, "calibration": {scenario_id:
+sha256}}}`. `files` holds the sha256 of each file emit wrote, by its path
+under `06-dataset/`. It lists every file but itself, and no other. A
+`__pycache__` folder and a `.DS_Store` file are not files of the dataset: the
+harness writes `judge/__pycache__/` when it imports the judge, so `check-refs`
+skips both at any depth. `built_from` records what the dataset was built from:
+`pack` is a copy of the manifest's
+[`pack.files`](#the-manifests-pack-field) when emit ran, and `calibration`
+the sha256 of each written case's calibration verdict under
+`05-calibration/`. `check-refs` compares both with the run as it is now, so a
+dataset that a `repack` or a new calibration made stale is named, a change to
+a context file or to `render_input.py` too.
+
+## `dataset-annotations`
+
+- **Schema:** `src/rubrica/schema/dataset-annotations-0.1.json`
+- **Written by:** `emit --format aeh`, run as `rb-emit` (the code is in
+  `emit_aeh.py`)
+- **Read by:** the shipped judge, `judge/rubrica_judge.py`, which the harness
+  hands each case's annotations; `check-refs`, which compares the task and the
+  seed with the instance's files
+- **Path:** `06-dataset/cases/<scenario_id>/annotations.yaml`
+
+The contract of one case of [the agent-eval-harness
+dataset](#the-agent-eval-harness-dataset). emit writes it as JSON text, which
+YAML reads too, so `validate --stage emit` reads it as JSON. The file holds one
+key, `rubrica`. The harness reads a short top-level string that names a file
+under the dataset as that file, and it never reads a nested value that way, so
+the contract sits one level down. The keys under `rubrica`:
+
+| Key | What it holds |
+|---|---|
+| `contract` | Always the string `rubrica-aeh/v1`. |
+| `run_id` | The manifest's `run_id`. |
+| `scenario_id` | The scenario's id. |
+| `capability_refs` | The scenario's `capability_refs`, as listed in `02-scenarios.json`. |
+| `task` | The instance's `task.json`, as it is. |
+| `seed` | The instance's `seed.json`, as it is. |
+| `calibration` | `{"scores": {probe: score}}`: each probe's score in the calibration verdict under `05-calibration/`, or `null` for a probe with no score. |
+| `challenge` | `{"verdict": "accept"}`: the `verdict` of the instance's challenge verdict under `05-verdicts/`. emit writes a case only for an `accept`. |
+
+The shipped judge reads only `task` and `seed`. The other keys are the case's
+provenance: where it came from, and the calibration and challenge verdicts it
+passed.
+
+The task and the seed are held to the `artifact-task` and `seed` schemas, as
+the instance's own files are. `check-refs` names a case whose task or seed is
+not the instance's file as it is now.
+
+`validate --stage emit` asks for this file in every case folder, and for
+`tests/expected.json` (`suite-expected`) in every package. Each output format
+carries one binding kind, so a run that has either output owes none of the
+other. A run with neither gets one finding for each kind.
+
 ## `report`
 
 - **Schema:** `src/rubrica/schema/report-0.1.json`
@@ -1983,6 +2164,56 @@ trivial` (the weak baseline passes too much, indicting the suite), `broken_
 labels` (the oracle fails too much, indicting the labels or the verifier —
 never the agent under test — and outranking `degenerate_trivial` when both
 could apply), or `inconclusive` (too few scoreable tasks to say anything).
+
+## `replay`
+
+- **Schema:** `src/rubrica/schema/replay-0.1.json`
+- **Written by:** `smoke` (code), on a run whose `06-dataset/` has a case
+- **Read by:** `check-refs` (cross-checked against `06-dataset/`); otherwise
+  nothing downstream reads it
+- **Path:** `07-replay.json`
+
+The proof that the judge `06-dataset/` ships scores as Rubrica does. For each
+case, smoke runs calibrate again on the instance and renders each probe it
+scored, the two references among them, into the files an agent would write.
+Then the shipped judge scores those files, in a child process (`rubrica smoke`
+in [`cli.md`](cli.md#rubrica-smoke) says how it runs). Each probe gets three
+scores:
+
+- `calibrated`, the score in the calibration verdict;
+- `rescored`, the score Rubrica's own scorer gives after one more render and
+  parse;
+- `judged`, the score the shipped judge gives.
+
+`rescored` or `judged` is null when that step gave no score. A probe is `ok`
+when all three are numbers, `rescored` is within calibrate's tolerance of
+`calibrated`, and `judged` is within it of `rescored`. The top `ok` is true when
+every probe is `ok`. Scores are not held to [0, 1]: a shipped judge that
+scores outside that range is a finding, and the file that records it must
+still validate.
+
+Fields: `run_id`, from `manifest.json`; `dataset_index_sha256`, the SHA-256 of
+`06-dataset/index.json` when the replay ran, or null when there was none; and
+`cases[]`, one entry for each case that was replayed, each with its
+`scenario_id` and a `probes[]` of `{name, calibrated, rescored, judged, ok}`.
+`cases[]` requires at least one entry, so when no case can be replayed, smoke
+writes no file. A case whose calibration verdict is not current is not replayed
+and not listed: smoke gives a finding that says to emit again.
+
+`validate --stage smoke` asks for `report` and `replay`. As with emit's two
+kinds, a run that has either one owes none of the other: a run with only tool
+scenarios writes only `07-report.json`, and a run with only artifact scenarios
+writes only `07-replay.json`. A run with neither gets one finding for each kind.
+
+When the file exists, `check-refs` reports:
+
+- a case under `06-dataset/cases/` that has no entry: `the replay for SID was
+  never run`;
+- a probe whose `ok` does not match its three scores;
+- a top `ok` that does not match its probes;
+- a `dataset_index_sha256` that is not the hash of the current
+  `06-dataset/index.json`: `the replay predates the current 06-dataset; run
+  rubrica smoke again`.
 
 ## `waivers`
 

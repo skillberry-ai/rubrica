@@ -291,7 +291,7 @@ the whole experiment is scored against, and `reconcile-seal` computed it over
 every capability × outcome-class pair without consulting `binding`. On a
 reservation-service run: 24 capabilities, 5 of them tool-bound, 56 cells, of
 which **37 (66%) sat on capabilities with no tool binding** — capabilities
-`emit.bindings` drops outright, so no scenario can drive them. The 19 unbound
+`emit_harbor.bindings` drops outright, so no scenario can drive them. The 19 unbound
 capabilities were largely not behaviours of the target: one rests on a line in
 `pyproject.toml`, one has a single `underspecified` class saying nothing
 addresses it, one describes a `docker build`. The previous run on the same corpus
@@ -299,7 +299,7 @@ had 5 capabilities, all bound, a 20-cell denominator in which every cell was
 drivable, and scored 55% (11/20). No gate catches it — `binding` is not in the
 capability schema's `required` list, `refs.check_world_model` recomputes the
 field and so agrees with whatever cells exist, and the only code consulting
-`binding` is `emit.py` at stage 06, after gates 1, 2 and 3 have passed. The
+`binding` is `emit_harbor.py` at stage 06, after gates 1, 2 and 3 have passed. The
 report is explicit that this is one run against one prior run and not a
 controlled experiment: the two admitted 26 versus 23 inputs.
 

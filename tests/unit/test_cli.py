@@ -1516,6 +1516,12 @@ def _not_a_run_argv(command, r, tmp_path):
         "propose-batches": ["--round", "1"],
         "score-seal": ["--round", "1"],
         "smoke": ["--agents", str(tmp_path / "agents.json")],
+        "aeh-profile": [
+            "--base",
+            str(tmp_path / "made.json"),
+            "--out",
+            str(tmp_path / "profile.yaml"),
+        ],
         "compare-gold": ["--gold", str(tmp_path / "gold.json")],
         "record-stage": [
             "--stage",
@@ -1540,6 +1546,7 @@ def _not_a_run_argv(command, r, tmp_path):
         ],
         "gate-brief": ["--gate", "1"],
         "set-limit": ["--max-scenarios", "9", "--reason", "r"],
+        "repack": ["--pack", str(tmp_path / "pack"), "--reason", "r"],
     }
     if command == "diff-runs":
         return ["diff-runs", "--a", r, "--b", r]
@@ -1561,6 +1568,7 @@ _NOT_A_RUN_COMMANDS = [
     "dedupe-candidates",
     "calibrate",
     "emit",
+    "aeh-profile",
     "smoke",
     "compare-gold",
     "diff-runs",
@@ -1572,6 +1580,7 @@ _NOT_A_RUN_COMMANDS = [
     "gate-brief",
     "target-brief",
     "set-limit",
+    "repack",
 ]
 
 

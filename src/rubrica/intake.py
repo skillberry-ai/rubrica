@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,9 +35,14 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.manifest import is_encodable, utc_stamp
 from rubrica.pack import (
+    CONTEXT_DIR,
+    CONTEXT_MAX_BYTES,
+    CONTEXT_MAX_FILES,
     OPTIONAL_FILES,
     PACK_FILES,
+    SKIPPED_NAMES,
     PackError,
+    context_name_problem,
     read_pack_file,
     read_pack_target,
 )
@@ -382,24 +388,28 @@ def register(
 def _pack_files(pack: Path) -> list[str]:
     """-> the names of the pack files in the directory `pack`, or a PackError.
 
-    The names come in the order of PACK_FILES, then OPTIONAL_FILES. It refuses
-    a directory that holds any other entry, except __pycache__, a pack file that
-    is not a regular file, and a pack that pack.read_pack_target refuses. It
-    imports no module of the pack. Python writes __pycache__/ beside a module
-    that it imports, so a pack whose modules were imported may hold one, and
-    intake does not copy it. calibrate writes none, since it compiles each
-    module from the bytes it read.
+    The names come in the order of PACK_FILES, then OPTIONAL_FILES, then each
+    file under context/ as `context/<path>`, sorted (_context_files). It
+    refuses a directory that holds any other entry, except a context/ folder
+    and the entries tools write by themselves (SKIPPED_NAMES), a pack file
+    that is not a regular file, a context/ that _context_files refuses, and a
+    pack that pack.read_pack_target refuses. It imports no module of the pack.
+    Python writes __pycache__/ beside a module that it imports, so a pack whose
+    modules were imported may hold one, and macOS Finder writes a .DS_Store
+    into a folder it shows. intake neither copies nor records either. calibrate
+    writes no __pycache__, since it compiles each module from the bytes it read.
     """
     known = PACK_FILES + OPTIONAL_FILES
     try:
         present = set(os.listdir(pack))
     except OSError as exc:
         raise PackError(f"target pack {pack} cannot be read: {exc.strerror or exc}") from exc
-    unknown = sorted(present - set(known) - {"__pycache__"})
+    unknown = sorted(present - set(known) - {CONTEXT_DIR, *SKIPPED_NAMES})
     if unknown:
         raise PackError(
             f"target pack {pack} holds {', '.join(unknown)}, which is not a pack file; "
-            f"a pack holds only {', '.join(known)}, and a __pycache__ that intake does not copy"
+            f"a pack holds only {', '.join(known)}, a {CONTEXT_DIR}/ folder, and a "
+            f"{' or a '.join(SKIPPED_NAMES)} that intake does not copy"
         )
     names = [name for name in known if name in present]
     # A stat, which never opens the file, so a FIFO cannot block here. It
@@ -408,17 +418,91 @@ def _pack_files(pack: Path) -> list[str]:
     for name in names:
         if not (pack / name).is_file():
             raise PackError(f"{pack / name} is not a regular file")
+    if CONTEXT_DIR in present:
+        names += _context_files(pack)
     read_pack_target(pack)
     return names
+
+
+def _context_files(pack: Path) -> list[str]:
+    """-> the name `context/<path>` of each file under the pack's context/, sorted, or a PackError.
+
+    It refuses a context/ that is a link or is not a directory, and under it:
+    a link, since a link can name a file outside the pack; an entry that is
+    neither a directory nor a regular file; a name that
+    pack.context_name_problem refuses; more than CONTEXT_MAX_FILES files; and a
+    file over CONTEXT_MAX_BYTES. It skips each __pycache__ and .DS_Store
+    (SKIPPED_NAMES), at any depth: neither is copied or recorded. Each check
+    is an lstat, which neither opens nor follows the entry, so a FIFO cannot
+    block here.
+    """
+    root = pack / CONTEXT_DIR
+    mode = _lstat(root).st_mode
+    if stat.S_ISLNK(mode):
+        raise PackError(_link_refusal(root))
+    if not stat.S_ISDIR(mode):
+        raise PackError(f"{root} is not a directory; a pack's {CONTEXT_DIR}/ is a folder of files")
+    names: list[str] = []
+    folders = [CONTEXT_DIR]
+    while folders:
+        folder = folders.pop()
+        try:
+            entries = sorted(os.listdir(pack / folder))
+        except OSError as exc:
+            raise PackError(f"{pack / folder} cannot be read: {exc.strerror or exc}") from exc
+        for entry in entries:
+            if entry in SKIPPED_NAMES:
+                continue
+            name = f"{folder}/{entry}"
+            path = pack / name
+            problem = context_name_problem(name)
+            if problem is not None:
+                raise PackError(f"{path} is not a valid context file name: {problem}")
+            info = _lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                raise PackError(_link_refusal(path))
+            if stat.S_ISDIR(info.st_mode):
+                folders.append(name)
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise PackError(f"{path} is not a regular file")
+            if info.st_size > CONTEXT_MAX_BYTES:
+                raise PackError(
+                    f"{path} is {info.st_size} bytes; intake copies a context file of at most "
+                    f"{CONTEXT_MAX_BYTES} bytes"
+                )
+            names.append(name)
+            if len(names) > CONTEXT_MAX_FILES:
+                raise PackError(
+                    f"target pack {pack} has more than {CONTEXT_MAX_FILES} files under "
+                    f"{CONTEXT_DIR}/; intake copies at most {CONTEXT_MAX_FILES}"
+                )
+    return sorted(names)
+
+
+def _lstat(path: Path) -> os.stat_result:
+    """-> os.lstat(path), or a PackError that names `path`."""
+    try:
+        return os.lstat(path)
+    except OSError as exc:
+        raise PackError(f"{path} cannot be read: {exc.strerror or exc}") from exc
+
+
+def _link_refusal(path: Path) -> str:
+    return (
+        f"{path} is a symbolic link, and intake copies no link from a pack's {CONTEXT_DIR}/: "
+        "a link can name a file outside the pack"
+    )
 
 
 def copy_pack(pack: Path, run: RunPaths) -> dict:
     """Copy the target pack at `pack` into run.pack_dir, and return the manifest's pack field.
 
     -> {"files": {name: sha256}}, one entry per file copied, hashed from the
-    copy. Only the pack's own files are copied: their bytes, and not their mode
-    or their times. The pack is checked first, and then every file is read
-    before 00-pack/ is made, so a PackError leaves no 00-pack/.
+    copy. Only the pack's own files are copied, each file under context/
+    included: their bytes, and not their mode or their times. The pack is
+    checked first, and then every file is read before 00-pack/ is made, so a
+    PackError leaves no 00-pack/.
 
     Each file is read with pack.read_pack_file, as calibrate reads a pack, so
     no pack file is opened for a blocking read, and a file that is not a
@@ -428,7 +512,7 @@ def copy_pack(pack: Path, run: RunPaths) -> dict:
     file, with no error, and a FIFO or a directory raised shutil's own OSError,
     not a PackError.
     """
-    return _write_pack(_read_pack(pack), run)
+    return _write_pack(_read_pack(pack), run.pack_dir)
 
 
 def _read_pack(pack: Path) -> dict[str, bytes]:
@@ -441,13 +525,20 @@ def _read_pack(pack: Path) -> dict[str, bytes]:
     return {name: read_pack_file(pack / name) for name in _pack_files(pack)}
 
 
-def _write_pack(contents: dict[str, bytes], run: RunPaths) -> dict:
-    """Write the bytes _read_pack read into run.pack_dir -> the manifest's pack field."""
-    run.pack_dir.mkdir()
+def _write_pack(contents: dict[str, bytes], folder: Path) -> dict:
+    """Write the bytes _read_pack read into `folder`, which it makes -> the manifest's pack field.
+
+    intake writes into run.pack_dir. repack writes into a temporary folder of
+    the run, and then moves that folder to run.pack_dir.
+    """
+    folder.mkdir()
     files = {}
     for name, data in contents.items():
-        (run.pack_dir / name).write_bytes(data)
-        files[name] = sha256_of(run.pack_dir / name)
+        path = folder / name
+        # A context file's name holds its folders, which are made as needed.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        files[name] = sha256_of(path)
     return {"files": files}
 
 
@@ -870,7 +961,7 @@ def intake(
         max_rounds=max_rounds,
         max_scenarios=max_scenarios,
         created=stamp,
-        pack=_write_pack(pack_contents, run) if pack_contents is not None else None,
+        pack=_write_pack(pack_contents, run.pack_dir) if pack_contents is not None else None,
     )
     return run
 

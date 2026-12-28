@@ -238,7 +238,7 @@ footer{
   dispatched at all. The magenta bands are where the run stops for a human.</p>
 
   <figure>
-    <div class="plate wide"><svg viewBox="0 0 1120 3072" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score and calibrate.">
+    <div class="plate wide"><svg viewBox="0 0 1120 3117" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score and calibrate.">
 <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar"/></marker><marker id="ar-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar-s"/></marker></defs>
 <text x="96" y="30" class="hd" text-anchor="end" font-size="11">dir</text>
 <text x="108" y="30" class="hd" text-anchor="start" font-size="11">stage · what runs it</text>
@@ -593,32 +593,36 @@ footer{
 <text x="80" y="2832" class="band-n" text-anchor="start" font-size="13">GATE 3</text>
 <text x="156" y="2832" class="band-t" text-anchor="start" font-size="13.5">Human gate 3 — rejects and re-seeds</text>
 <text x="80" y="2865" class="band-s" text-anchor="start" font-size="12">The verdict tally, and each artifact instance&#x27;s calibration verdict. A re-seed buys one more instantiate dispatch; a reject is scored again.</text>
-<text x="96" y="2910" class="dir" text-anchor="end" font-size="12">06</text>
-<rect x="108" y="2884" width="286" height="62" rx="2" class="box-prompt"/>
-<rect x="108" y="2884" width="4.5" height="62" class="prompt-edge"/>
-<text x="124" y="2910" class="st-name" text-anchor="start" font-size="15">emit</text>
-<text x="124" y="2929" class="st-runs" text-anchor="start" font-size="10.5">rb-emit · thin wrapper over rubrica emit</text>
-<line x1="402" y1="2915" x2="458" y2="2915" class="edge" marker-end="url(#ar)"/>
-<text x="434" y="2907" class="edge-t" text-anchor="middle" font-size="9">writes</text>
-<rect x="466" y="2879" width="300" height="72" rx="2" class="artifact"/>
-<text x="478" y="2895" class="art-t" text-anchor="start" font-size="10">06-suite/&lt;sid&gt;/</text>
-<text x="478" y="2910" class="art-t" text-anchor="start" font-size="10">task.toml · instruction.md · seed.json</text>
-<text x="478" y="2925" class="art-t" text-anchor="start" font-size="10">golden.json · provenance.md</text>
-<text x="478" y="2940" class="art-t" text-anchor="start" font-size="10">tests/{expected.json,verify.py,test.sh}</text>
-<rect x="786" y="2893" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="2906" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
-<rect x="862" y="2893" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="2906" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
-<text x="786" y="2930" class="g-note" text-anchor="start" font-size="10">the compiler is code: same inputs, same bytes</text>
-<text x="96" y="3010" class="dir" text-anchor="end" font-size="12">07</text>
-<rect x="108" y="2984" width="286" height="62" rx="2" class="box-code"/>
-<text x="124" y="3010" class="st-name" text-anchor="start" font-size="15">smoke</text>
-<text x="124" y="3029" class="st-runs" text-anchor="start" font-size="10.5">code · runs the suite against the roster</text>
-<line x1="402" y1="3015" x2="458" y2="3015" class="edge" marker-end="url(#ar)"/>
-<text x="434" y="3007" class="edge-t" text-anchor="middle" font-size="9">writes</text>
-<rect x="466" y="3002" width="300" height="27" rx="2" class="artifact"/>
-<text x="478" y="3018" class="art-t" text-anchor="start" font-size="10">07-report.json</text>
-<rect x="786" y="2993" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="3006" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
-<rect x="862" y="2993" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="3006" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
-<text x="786" y="3030" class="g-note" text-anchor="start" font-size="10">a reporter and a gate: any verdict but healthy stops</text>
+<text x="96" y="2938" class="dir" text-anchor="end" font-size="12">06</text>
+<rect x="108" y="2912" width="286" height="62" rx="2" class="box-prompt"/>
+<rect x="108" y="2912" width="4.5" height="62" class="prompt-edge"/>
+<text x="124" y="2938" class="st-name" text-anchor="start" font-size="15">emit</text>
+<text x="124" y="2957" class="st-runs" text-anchor="start" font-size="10.5">rb-emit · thin wrapper over rubrica emit</text>
+<line x1="402" y1="2943" x2="458" y2="2943" class="edge" marker-end="url(#ar)"/>
+<text x="434" y="2935" class="edge-t" text-anchor="middle" font-size="9">writes</text>
+<rect x="466" y="2884" width="300" height="117" rx="2" class="artifact"/>
+<text x="478" y="2900" class="art-t" text-anchor="start" font-size="10">06-suite/&lt;sid&gt;/ (harbor: the tool scenarios)</text>
+<text x="478" y="2916" class="art-t" text-anchor="start" font-size="10">task.toml · instruction.md · seed.json</text>
+<text x="478" y="2930" class="art-t" text-anchor="start" font-size="10">golden.json · provenance.md</text>
+<text x="478" y="2946" class="art-t" text-anchor="start" font-size="10">tests/{expected.json,verify.py,test.sh}</text>
+<text x="478" y="2960" class="art-t" text-anchor="start" font-size="10">06-dataset/ (aeh: the artifact scenarios)</text>
+<text x="478" y="2976" class="art-t" text-anchor="start" font-size="10">cases/&lt;sid&gt;/{input.yaml,annotations.yaml}</text>
+<text x="478" y="2990" class="art-t" text-anchor="start" font-size="10">judge/ · groups.json · index.json</text>
+<rect x="786" y="2921" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="2934" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
+<rect x="862" y="2921" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="2934" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
+<text x="786" y="2958" class="g-note" text-anchor="start" font-size="10">the compiler is code: same inputs, same bytes</text>
+<text x="96" y="3055" class="dir" text-anchor="end" font-size="12">07</text>
+<rect x="108" y="3029" width="286" height="62" rx="2" class="box-code"/>
+<text x="124" y="3055" class="st-name" text-anchor="start" font-size="15">smoke</text>
+<text x="124" y="3074" class="st-runs" text-anchor="start" font-size="10.5">code · runs the suite, replays the judge</text>
+<line x1="402" y1="3060" x2="458" y2="3060" class="edge" marker-end="url(#ar)"/>
+<text x="434" y="3052" class="edge-t" text-anchor="middle" font-size="9">writes</text>
+<rect x="466" y="3039" width="300" height="42" rx="2" class="artifact"/>
+<text x="478" y="3055" class="art-t" text-anchor="start" font-size="10">07-report.json (06-suite/ has a package)</text>
+<text x="478" y="3070" class="art-t" text-anchor="start" font-size="10">07-replay.json (06-dataset/ has a case)</text>
+<rect x="786" y="3038" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="3052" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
+<rect x="862" y="3038" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="3052" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
+<text x="786" y="3075" class="g-note" text-anchor="start" font-size="10">a gate: an unhealthy verdict or a replay finding stops</text>
 <path d="M102 2296 H30 V1888 H102" class="edge loop" marker-end="url(#ar)"/>
 <text x="24" y="2092" class="loop-t" text-anchor="middle" font-size="9.5" transform="rotate(-90 24 2092)">continue</text>
 <path d="M102 2616 H44 V2534 H102" class="edge back" marker-end="url(#ar-s)"/>

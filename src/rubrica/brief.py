@@ -57,7 +57,7 @@ that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
   coverage document (rounds.py:1343-1361, `seal_score`'s `undrivable`/`injected`
   block), which a reader meets at gate 2, and
   `emit` names a single unbound capability per instance at stage 06
-  (emit.py:101-108, `to_contract`'s `unbound` closure; documented in
+  (emit_harbor.py:101-108, `to_contract`'s `unbound` closure; documented in
   world-model-0.1.json). Gate 1 precedes propose,
   so a reader who does not act here has the loop spend every round against the
   narrowed denominator before either of those two says a word. Closing the
@@ -236,7 +236,7 @@ CLAIMS_READING_PASSES = tuple(
 # reported twice more and both times too late -- `seal_score` writes one
 # `unreachable` hole per undrivable cell (rounds.py:1343-1361, `seal_score`'s
 # `undrivable`/`injected` block), read at gate 2, and
-# `emit` names one capability per instance at stage 06 (emit.py:101-108,
+# `emit` names one capability per instance at stage 06 (emit_harbor.py:101-108,
 # `to_contract`'s `unbound` closure) -- so what
 # this listing has over both is that gate 1 precedes propose, and a reader here can
 # still act. The design's paired `check-refs` finding was removed in 11a6c25 for a
@@ -822,7 +822,7 @@ def _excluded_lines(run: RunPaths, world: dict) -> list[str]:
             lines.append(f"    bound to {binding['tool']!r}, which is not a tool in services")
 
     # The action, named where the only person who can still take it is reading.
-    # emit.py's late report is the other place that names it, and it names the same
+    # emit_harbor.py's late report is the other place that names it, and it names the same
     # two fields; this one has to add what does *not* work, because the natural
     # reading of any finding in this pipeline is "re-dispatch the stage". The two
     # tool fields are named only when a tool class is out: an off-pack or a system

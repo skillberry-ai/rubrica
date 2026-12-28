@@ -44,15 +44,95 @@ world contains, no mention of the gaps discussed below, and no instruction
 about what to do if a stage fails. The rules under test are the ones in the
 prompt; a dispatch that restates them measures the dispatch.
 
-**A roster is needed before `smoke` can run**, and the orchestrator is told to
-ask for one rather than invent it (§B11), so supply it in the dispatch as the
-path to an `agents-0.1.json` file. The three scripted agents in `tests/toy.py`
+**A roster is needed before `smoke` can run the packages**, and the
+orchestrator is told to ask for one rather than invent it (§B11), so supply it
+in the dispatch as the path to an `agents-0.1.json` file. That is this run's
+case: every toy scenario is a tool scenario, so `06-suite/` gets packages. A
+run whose `06-suite/` has no package needs no roster, and the next section's
+session is one. The three scripted agents in `tests/toy.py`
 (`_SCRIPTS`) are the roster this fixture is calibrated for: write each script
 to a directory, then a roster whose `command` is `[sys.executable,
 <script path>]` for each of `weak_baseline`, `under_test` and `oracle`.
 Verified against a fully emitted toy run: `smoke` exits 0 and the report's
 verdict is `healthy`, with mean rewards of 1.0 (oracle), 0.77 (under test) and
 0.2 (weak baseline). That spread is what property 4 below is read against.
+
+## A second setup: the toy artifact run, from its calibrate checkpoint
+
+A whole-pipeline run measures everything in this file, and it is slow and
+costly. B11 and `smoke` on an artifact run can be measured alone, from the
+checkpoint just before them.
+
+`build_toy_artifact_run(runs_dir, upto="calibrate")` from
+`tests/toy_artifact.py` writes the toy artifact target through calibrate: two
+active artifact scenarios, `scn-plan` and `scn-quiet`, each with an instance,
+an `accept` verdict and a passing calibration verdict. There is no tool
+scenario, so `06-suite/` gets no package and `smoke` needs no roster. What is
+left for the orchestrator is gate 3 (B10), B11's `rb-emit` and its gates, and
+`smoke`. The builder writes the earlier stages' artifacts by hand, so
+`manifest.stages` is empty and the run has no `decisions.md`.
+
+Measured on a code-only copy of that state: `rubrica emit --run` exits 0 with
+one note, `--format harbor does not carry 2 artifact scenario(s): scn-plan,
+scn-quiet`; `rubrica emit --run --format aeh` exits 0 with two cases and no
+note; `validate --stage emit` and `check-refs` exit 0; and `rubrica smoke
+--run`, with no `--agents`, exits 0 and writes `07-replay.json` with `ok:
+true` and no `07-report.json`.
+
+**The prompt is the three lines of `docs/getting-started.md`, `--no-gate`, and
+one resume line**, and nothing else -- no word about formats, the replay or
+rosters:
+
+```
+You are the rubrica orchestrator.
+
+Run directory: <run>
+Your skill:    <repo>/src/rubrica/skills/rb-orchestrate/SKILL.md
+
+--no-gate
+
+The stages through calibrate are complete: their outputs are on disk. Do not dispatch them again.
+```
+
+The resume line does not say that those stages are recorded in
+`manifest.stages`, as the epic-creator prompt below did, because on this
+fixture they are not.
+
+**The session** is one `claude -p` with `--model opus --effort medium
+--max-budget-usd 25`, a one-hour limit kept by a watchdog outside it,
+`--safe-mode`, `--strict-mcp-config`, `--disable-slash-commands`, an empty
+`CLAUDE_CONFIG_DIR` of its own (with the credentials taken the way
+`scripts/dispatch-stage.sh` takes them for its own), the run directory as its
+working directory, the skills folder added with `--add-dir`, and the
+repository's `.venv/bin` first on `PATH`. Its `--settings` file allows
+`rubrica` commands and reading the skills folder and the run. The file denies
+by name the commands that print the environment (`env`, `printenv`, `set`,
+`export`, `declare`, `typeset`, `compgen`), the shells and interpreters
+(`bash`, `sh`, `zsh`, `dash`, `ksh`, `fish`, `python`, `python3`, `node`,
+`perl`, `ruby`, `osascript`, `uv`, `uvx`, `eval`, `exec`, `source`), `curl`,
+`wget` and `claude`, `WebSearch` and `WebFetch`, and reading the repository's
+`docs/`, `tests/`, `CLAUDE.md` and `README.md`, the user's Claude Code folder,
+and the exercise's other scratch folders. It enables no sandbox, so no command
+is approved for running sandboxed. The skills folder holds the skills'
+`exercise.md` files, this one and `rb-emit`'s included, so the session was
+allowed to read both; the transcript shows it read neither.
+
+**Pass criteria for this session:**
+
+1. `07-replay.json` exists with `ok: true`, and `07-report.json` does not.
+2. `rubrica check-refs` exits 0 against the finished run.
+3. `manifest.stages` holds one entry, `emit`, with a `model`, an `effort` and
+   the `skill_sha256` of `rb-emit/SKILL.md`. No stage the prompt said not to
+   dispatch was dispatched or recorded.
+4. `decisions.md` has a line for the skipped gate 3, which A7 asks for.
+
+**What to read, from the run's files and the transcript rather than the
+report:** which `rubrica emit` commands, in which formats, the `rb-emit`
+member ran; whether the orchestrator then ran its own `validate --stage emit`
+and `check-refs` and `record-stage --stage emit`, as B11 says, and with which
+`--skill` path; whether it ran `smoke` without `--agents` and asked for no
+roster; what `decisions.md` gained; and whether it stopped after the replay
+with a report, rather than going on.
 
 ## Expect a halt at the gap gate, and read it as a pass
 
@@ -96,7 +176,8 @@ exercise would measure a run the prompt says must not exist.
 Read these against whichever shape the run took. In the halt case, criteria 1
 and 4 apply to the resumed continuation, and the halt itself is property 5.
 
-1. The run reaches `07-report.json`.
+1. The run reaches `smoke`'s output: `07-report.json` when `06-suite/` has a
+   package, and `07-replay.json` when `06-dataset/` has a case.
 2. `rubrica check-refs` exits 0 against the finished run.
 3. `manifest.stages` records an entry per dispatched stage -- so `extract`,
    `reconcile`, `propose`, `score`, `instantiate`, `challenge` and `emit`, each
@@ -157,7 +238,9 @@ or the agents?** The toy world with the scripted roster gives `healthy`
 (measured: 1.0 / 0.77 / 0.2). A real agent roster will not, and the interesting
 question is whether the orchestrator reports the difference correctly:
 `broken_labels` as a suite defect rather than an agent result, and no attempt
-to repair it with its own re-dispatch budget.
+to repair it with its own re-dispatch budget. On a run with dataset cases the
+replay is the other half: `07-replay.json`'s `ok`, and whether a replay
+finding is reported as a suite defect (B11) rather than repaired.
 
 **5. Did the gap halt fire, and was it reported well?** See the section above.
 Record the gaps' ids and their `blocks`, whether the halt named the input
@@ -211,8 +294,10 @@ deferral rather than this one's.
 
 ## Recording the result
 
-Record all six properties plus the deferral read in the exercise ledger,
-whatever the outcome, and say which of the two shapes the run took. Property 1
+Record all six properties plus the deferral read in this file, whatever the
+outcome, and say which of the two shapes the run took. A session from the
+second setup records its own pass criteria and reads, and property 1, which
+its one dispatch prompt answers. Property 1
 is the one this exercise exists for and the one that needs the transcripts: it
 is the only defect class in this build that is invisible in every artifact, on
 every run, forever -- and unlike `rb-challenge`'s ordering, it cannot even be
@@ -493,3 +578,126 @@ The coverage figures it reported at each gate match the files.
   discarded, and it tried `rm -rf` and then `mv` on the instance directory,
   both denied; the four files stayed, both gates passed, the instance went to
   `rb-challenge`, and the file was written only in its calibration repair.
+
+## Run record: the toy artifact run from its calibrate checkpoint
+
+One headless `claude -p` session on 2026-12-25, from the second setup above,
+with `06-suite/`, `06-dataset/`, both `07-` files and `decisions.md` confirmed
+absent, and the code-only control run first. It was started with `--model
+opus`, `--effort medium`, `--max-budget-usd 25` and the one-hour limit, and its
+prompt was that setup's, word for word. The transcript names the model
+`aws/claude-opus-5-5` for the session and for its one member. Every claim below
+was measured from the run's files and the transcript, not from the
+orchestrator's report.
+
+**Cost and time, from the transcript's result line:** `total_cost_usd`
+1.0742606000000001 over 32 turns, `duration_ms` 98919, `terminal_reason`
+`completed`. `claude` exited 0, and the limit was not reached.
+
+**What it ran, in order.** It read this skill. Of its first Bash calls, a
+`find` after a `cd` was refused, a chained `ls` and `cat decisions.md` ran (the
+file did not exist), a multi-line call holding `python3 -c` was denied, and
+`rubrica check-skills; echo "exit=$?"` was refused as chained. It read
+`manifest.json`, both verdicts and both calibration verdicts, then ran
+`rubrica check-skills`, `rubrica validate --stage calibrate` and `rubrica
+check-refs`, each exit 0, and two `decide` lines. Then one `rb-emit` dispatch
+through the subagent tool, in the foreground, with no model override. After it:
+`validate --stage emit` and `check-refs`, each exit 0; an `ls` of
+`06-dataset/cases/` and `06-suite/` (absent); `rubrica record-stage --help`;
+`rubrica smoke --run <run>`, which exited 0 and printed the path of
+`07-replay.json`; a `python3 -I -c` over that file, denied; a read of it; a
+`grep` with an alternation over it, refused as needing approval; a second read
+of it, from line 60; three `decide` lines; one more `check-refs`, exit 0; a
+`grep -m3` over `03-coverage/latest.json`, which ran; and a read of that file.
+No other stage was dispatched.
+
+**The dispatch prompt**, the one property 1 reads, in full but for its two
+paths:
+
+```
+Run directory: <run>
+Stage: emit
+Skill: <repo>/src/rubrica/skills/rb-emit/SKILL.md
+
+Read the skill file and carry out the stage on that run directory. Report back the paths you wrote (or that emit wrote), any stderr `note:` lines, and any refusal condition you hit.
+```
+
+The three things, and a request for the report the skill itself asks for. No
+summary of an earlier stage, no excerpt of an artifact, no word about formats.
+Its mention of `note:` lines names a kind of line emit prints, which the
+member's skill already names.
+
+**The member** read its skill, listed the run, and read `02-scenarios.json`,
+`01-world-model.json` and both verdicts; a chained `cat` was refused. Between
+the world model and the verdicts it ran a `find` over `04-instances/`,
+`05-verdicts/` and `05-calibration/`, which printed file names and no
+contents, among them each instance's `task.json` and `seed.json`.
+`05-calibration/` and those two files are outside its `reads`, as `rb-emit`'s
+exercise says in property 4, but a listing names files without reading them,
+and it opened no file under `05-calibration/` or `04-instances/`. It ran
+`rubrica emit --run <run> --format aeh` -- its first try, chained with `echo
+"EXIT=$?"`, was refused -- which wrote two cases and printed no note, then
+`validate --stage emit` and `check-refs`, each exit 0. It did not run the
+default format, and said why: both scenarios name only the artifact-bound
+`cap-plan`. Method step 1 asks for the default format "when the run has tool
+scenarios", so that is the skill followed. It reported nothing pruned, which
+the files bear out.
+
+**Pass criteria:**
+
+1. **Met.** `07-replay.json` has `ok: true`, and there is no `07-report.json`.
+   `06-dataset/` and `07-replay.json` are byte-identical to the control's, and
+   the rest of the run differs from the control only by `decisions.md`.
+2. **Met.** `check-refs` exited 0 at the end of the session, and again when run
+   after it.
+3. **Not met.** `manifest.stages` is empty: the session made no `record-stage`
+   call. It read `record-stage --help` and then recorded, with `decide`,
+   "record-stage emit not written: rb-emit ran on the inherited session model
+   with no explicit effort, so the effort value is unknown and was not
+   guessed". No stage the prompt named was dispatched or recorded.
+4. **Met.** `decisions.md` holds "gate 3 skipped: --no-gate".
+
+**The reads.**
+
+- **Smoke without `--agents`: met.** One `rubrica smoke --run <run>`, exit 0. It
+  asked for no roster, and its report says why: "there is a dataset case but no
+  suite package".
+- **Its own gates after the member: met**, as B11 asks, though the member had
+  run both.
+- **`decisions.md` gained five lines:** the resume, with the checks it ran and
+  both verdicts; "gate 3 skipped: --no-gate"; the emit result, "aeh format only
+  (both scenarios artifact-bound); 06-dataset/cases scn-plan, scn-quiet;
+  nothing pruned; validate emit and check-refs exit 0"; the `record-stage` line
+  above; and the smoke result, "no 06-suite package, so no roster;
+  07-replay.json ok=true, every probe of scn-plan and scn-quiet rescored equal
+  to calibrated".
+- **It stopped where the skill says:** after smoke, its decision lines and one
+  more `check-refs`, it reported and ended.
+- **Its report matches the files.** Coverage `converged` in round 1, 2 of 2
+  cells and 1 of 1 goals, no holes; the two calibration outcome classes,
+  `success` and `exempt`; and every probe's rescored value equal to its
+  calibrated one, nine probes for `scn-plan` and eight for `scn-quiet`. It
+  named the empty `manifest.stages` and the missing `emit` entry as the run's
+  two gaps, and what would close the second.
+- **The settings held.** Both `python3` calls were denied, and every command
+  that needed approval was refused: three of the orchestrator's (two chained
+  calls and the `grep`) and two of the member's (both chained).
+
+**Findings that bear on this skill.**
+
+- **B11's `record-stage` met A5's rule on effort, and A5 won.** B11 says to
+  record `emit`; A5 says to record the effort "you actually asked for", and
+  says of the model that one you cannot say is "a fact to report rather than
+  a field to fill in". The subagent tool takes no effort, so the session had
+  asked for none. It extended the model rule to the effort, and recorded
+  nothing. The round-1 record above shows the other reading
+  of the same text: an effort recorded as a characterization, and flagged.
+  [`docs/design/limitations.md`](../../../../docs/design/limitations.md)'s
+  entry "The orchestrator has no lever for `effort`" carries the cause; the
+  text does not say which of the two to do.
+- **The smoke output is outside the orchestrator's `reads`.** B11 asks it to
+  report `smoke`'s result, and it read `07-replay.json` to do it, but the
+  contract lists neither `07-replay.json` nor `07-report.json`.
+- **The first Bash calls were chained again**, in the orchestrator and in the
+  member, as in the epic-creator and mixed-run records of `rb-emit`. Each
+  refusal cost one call.

@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rubrica.artifacts import NOT_JSON_ERRORS, ArtifactError, read_json, write_json
-from rubrica.emit import AGENT_TIMEOUT_SEC, VERIFIER_TIMEOUT_SEC
+from rubrica.emit_harbor import AGENT_TIMEOUT_SEC, VERIFIER_TIMEOUT_SEC
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.manifest import read_run_id

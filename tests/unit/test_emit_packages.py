@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from rubrica.artifacts import write_json
-from rubrica.emit import emit_run, suite_template_dir
+from rubrica.artifacts import sha256_of, write_json
+from rubrica.emit_harbor import TEMPLATE_FILES, carries, emit_run, suite_template_dir
 from rubrica.paths import RunPaths
 from tests.builders import (
     minimal_expected,
@@ -84,7 +84,7 @@ def test_the_suite_directory_env_override_wins(monkeypatch, tmp_path):
     way test_validate.py pins RUBRICA_SCHEMA_DIR against schema_dir() and
     test_skills_parse.py pins RUBRICA_SKILLS_DIR against skills_dir().
 
-    Before this test, mutating the env-var literal in emit.py had zero test
+    Before this test, mutating the env-var literal in emit_harbor.py had zero test
     references catching it: the final Rubrica-rename review flagged that a
     misspelling of RUBRICA_SUITE_DIR during the rename would have left the whole
     suite green. This test is what closed that gap, which is why CLAUDE.md no
@@ -107,6 +107,29 @@ def test_the_verifier_and_entrypoint_are_copied_verbatim(tmp_path):
     # execute the container's verifier entrypoint.
     mode = (run.task_dir(SID) / "tests" / "test.sh").stat().st_mode
     assert mode & 0o111, "test.sh must keep its executable bit"
+
+
+# The sha256 of each file emit_harbor copies out of suite_template_dir() into
+# every package's tests/ (emit_harbor.TEMPLATE_FILES).
+_TEMPLATE_SHA256 = {
+    # pragma: allowlist nextline secret -- a sha256 digest, not a secret
+    "verify.py": "79c6d91646b0c47303aa62d4ed953753a2d3f27c9a426ccda723afef8743158d",
+    # pragma: allowlist nextline secret -- a sha256 digest, not a secret
+    "test.sh": "296cac7884a9a27038ac939afeec42218d7ff425e10ea0df0b7eae41906835c1",
+}
+
+
+def test_the_files_every_package_copies_keep_their_bytes(monkeypatch):
+    """Every Harbor package holds these files byte for byte, so a change to one,
+    even to a comment, changes the bytes of every tool run's packages."""
+    monkeypatch.delenv("RUBRICA_SUITE_DIR", raising=False)
+    assert set(TEMPLATE_FILES) == set(_TEMPLATE_SHA256)
+    for name in TEMPLATE_FILES:
+        assert sha256_of(suite_template_dir() / name) == _TEMPLATE_SHA256[name], (
+            f"src/rubrica/suite/{name} changed. emit copies it byte for byte into every Harbor "
+            "package, so this changes every tool run's Harbor bytes. That must be a deliberate "
+            "decision; if it is one, record the file's new sha256 here."
+        )
 
 
 def test_the_json_files_of_a_package_share_the_instructions_mode(tmp_path):
@@ -189,6 +212,34 @@ def test_an_instance_with_no_verdict_is_a_finding(tmp_path):
     assert emitted == []
     assert len(findings) == 1
     assert "has no verdict" in findings[0].message
+
+
+@pytest.mark.parametrize("verdict", [["accept"], "accept", 3], ids=["array", "string", "number"])
+def test_a_verdict_that_is_not_an_object_is_no_verdict(tmp_path, verdict):
+    """As check-refs takes it: the instance has no verdict, which is a finding,
+    and no AttributeError. check_verdicts names the verdict's shape."""
+    run = _run(tmp_path, verdict=verdict)
+    emitted, findings = emit_run(run)
+    assert emitted == []
+    assert [(f.artifact, f.message) for f in findings] == [
+        (
+            run.instance_dir(SID),
+            f"instance {SID} has no verdict; challenge must judge every instance before emit runs",
+        )
+    ]
+
+
+def test_a_capability_id_that_is_not_a_string_names_no_artifact_capability(tmp_path):
+    """carries tests each ref's capability_id against the artifact-bound ids, and
+    a list there is not hashable. Such a ref names no artifact-bound capability,
+    as a ref that is not an object does, so Harbor carries the scenario as it did
+    before the aeh format, and check-refs reports the id."""
+    scenarios = minimal_scenarios()
+    scenarios["scenarios"][0]["capability_refs"][0]["capability_id"] = ["cap-x"]
+    assert carries(scenarios["scenarios"][0], frozenset({"cap-x"}))
+    run = _run(tmp_path, scenarios=scenarios)
+    emitted, _ = emit_run(run)
+    assert emitted == [SID]
 
 
 def test_a_re_seed_verdict_is_a_finding(tmp_path):
@@ -462,7 +513,7 @@ def test_a_real_emitted_contract_passes_the_layer_1_gate_emit_is_judged_by(tmp_p
 def test_the_suite_expected_schema_pins_the_weights_verify_py_actually_uses():
     """One fact, three encodings; this couples two of them.
 
-    verify.DEFAULT_WEIGHTS is the constant emit.py imports. The schema pins the
+    verify.DEFAULT_WEIGHTS is the constant emit_harbor.py imports. The schema pins the
     same two numbers again with `const`, and nothing in the code connects them,
     so re-tuning the weights in verify.py would silently make every package emit
     produces fail emit's own layer-1 gate. Both sources are read here at test

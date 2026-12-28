@@ -3098,7 +3098,7 @@ def test_scenarios_does_not_flag_difficulty_for_a_hop_depth_that_is_not_an_int(t
 
 
 def test_scenarios_reports_which_suite_files_landed(tmp_path):
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3117,7 +3117,7 @@ def test_scenarios_reports_a_full_package_as_every_suite_file(tmp_path):
     folded duplicate is the negative half: no package at all is `[]`, which is what
     Task 7's challenge section distinguishes from a partial one.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3137,7 +3137,7 @@ def test_scenarios_reports_a_package_missing_a_file_as_the_subset(tmp_path):
     the fixture is uniform in package *contents* even though it varies in package
     presence.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3255,7 +3255,7 @@ def test_scenarios_survives_an_unreadable_suite_directory(tmp_path):
     """
     if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -3393,7 +3393,7 @@ def test_challenge_counts_emitted_packages_apart_from_the_verdicts(tmp_path):
     """
     import shutil
 
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emitted, _ = emit_run(run)
@@ -3410,7 +3410,7 @@ def test_challenge_names_a_package_missing_a_file(tmp_path):
     The exact-list assertion is the lock: `incomplete_packages` returning every
     emitted id would satisfy a membership test while telling a reader nothing.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emitted, _ = emit_run(run)
@@ -3434,6 +3434,107 @@ def test_challenge_before_the_stage_is_absent(tmp_path):
     got = summary.challenge(run)
     assert isinstance(got, summary.Absent)
     assert got.what == "05-verdicts/"
+
+
+def test_challenge_counts_the_dataset_cases_apart_from_the_packages(tmp_path):
+    """`cases` counts 06-dataset/cases/, which `emit --format aeh` writes, and
+    `not_carried` names each active scenario with an instance that neither output
+    holds. One case is removed so the three counts differ."""
+    import shutil
+
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    plan, quiet = ARTIFACT_SIDS
+    run = build_toy_artifact_run(tmp_path / "runs")
+    before = summary.challenge(run)
+    assert (before.packages, before.cases, before.not_carried) == (0, 0, [plan, quiet])
+    assert emit_dataset(run) == ([plan, quiet], [])
+    shutil.rmtree(run.dataset_case(quiet))
+    got = summary.challenge(run)
+    assert (got.judged, got.packages, got.cases) == (2, 0, 1)
+    assert got.not_carried == [quiet]
+
+
+def test_challenge_on_a_tool_run_after_emit_carries_every_scenario(tmp_path):
+    from rubrica.emit_harbor import emit_run
+    from tests.toy import SIDS
+
+    run = build_toy_run(tmp_path / "runs")
+    assert summary.challenge(run).not_carried == list(SIDS)
+    emitted, _ = emit_run(run)
+    got = summary.challenge(run)
+    assert (got.packages, got.cases, got.not_carried) == (len(emitted), 0, [])
+
+
+def test_stage_spine_marks_emit_produced_on_a_dataset_only_run(tmp_path):
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs")
+    assert "emit" not in _produced(run)
+    emit_dataset(run)
+    assert not run.suite_dir.exists()
+    assert "emit" in _produced(run)
+
+
+def test_render_counts_the_cases_and_names_what_no_output_carries(tmp_path):
+    import shutil
+
+    from rubrica.emit_aeh import emit_dataset
+    from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs")
+    emit_dataset(run)
+    shutil.rmtree(run.dataset_case(ARTIFACT_SIDS[1]))
+    html = summary.run_summary(run)
+    assert "2 scenario(s) judged, 0 package(s) in 06-suite/, 1 case(s) in 06-dataset/." in html
+    assert (
+        f'1 active scenario(s) in neither: <span class="mono">{ARTIFACT_SIDS[1]}</span>'
+    ) in html
+    assert "2 judged, 0 package(s) and 1 case(s) emitted, 1 active scenario(s) in neither" in html
+
+
+def _glance(html: str) -> str:
+    return html[html.index('<div class="glance">') : html.index('<details class="sec"')]
+
+
+def test_a_dataset_only_run_after_smoke_counts_the_replay(tmp_path):
+    """On a run whose only output is the dataset, smoke writes 07-replay.json and
+    no 07-report.json. The replay is smoke's evidence then: the spine marks smoke
+    produced, and the glance says what the replay found."""
+    from rubrica.artifacts import read_json, write_json
+    from rubrica.emit_aeh import emit_dataset
+    from rubrica.replay import replay_run
+    from tests.toy_artifact import build_toy_artifact_run
+
+    run = build_toy_artifact_run(tmp_path / "runs")
+    emit_dataset(run)
+    report, findings = replay_run(run)
+    assert findings == [] and report["ok"] is True
+    assert not run.report.exists()
+    assert "smoke" in _produced(run)
+    glance = _glance(summary.run_summary(run))
+    assert "next stage" not in glance and "that is the last stage" in glance
+    assert "not smoke-tested yet" not in glance
+    assert (
+        "<b>replay ok</b> &mdash; 2 dataset case(s) replayed: the shipped judge scored every "
+        "calibration probe as Rubrica's scorer did"
+    ) in glance
+
+    doc = read_json(run.replay_report)
+    doc["ok"] = False
+    write_json(run.replay_report, doc)
+    assert (
+        "<b>replay not ok</b> &mdash; 2 dataset case(s) replayed: for at least one probe, the "
+        "shipped judge or the pack's round trip gave another score; 07-replay.json names each "
+        "such probe"
+    ) in _glance(summary.run_summary(run))
+
+    run.replay_report.write_text("{not json", encoding="utf-8")
+    assert '<span class="malformed">replay report unreadable</span>' in _glance(
+        summary.run_summary(run)
+    )
 
 
 def _smoke_report(**over) -> dict:
@@ -3632,7 +3733,7 @@ def test_challenge_on_an_unreadable_suite_dir_still_tallies(tmp_path):
     """
     if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)
@@ -5802,7 +5903,7 @@ def test_render_links_a_scenario_to_its_instance_and_its_package(tmp_path):
     `yes` and the plain-text file list are what this replaces, so a renderer that
     linked one column and not the other cannot pass.
     """
-    from rubrica.emit import emit_run
+    from rubrica.emit_harbor import emit_run
 
     run = build_toy_run(tmp_path / "runs")
     emit_run(run)

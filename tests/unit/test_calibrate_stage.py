@@ -25,8 +25,10 @@ from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.errors import UsageError
+from rubrica.pack import OPTIONAL_FILES, PACK_FILES
 from rubrica.refs import check_instances
 from rubrica.validate import validate_artifact, validate_stage
+from tests.artifact_graphs import TOY_CONTEXT
 from tests.toy import build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
 
@@ -72,14 +74,25 @@ def test_it_writes_one_verdict_per_active_artifact_instance(tmp_path):
         assert verdict["ok"] is True
         assert verdict["findings"] == []
         want = [f"04-instances/{sid}/{name}" for name in TASK_FILES]
-        want += [f"00-pack/{name}" for name in pack_files]
+        # Each pack file the manifest records but a context file: no pack
+        # function reads one, so no score depends on it.
+        want += [f"00-pack/{name}" for name in pack_files if name in PACK_FILES + OPTIONAL_FILES]
         assert sorted(verdict["inputs"]) == sorted(want)
         for key, digest in verdict["inputs"].items():
             assert digest == _sha256(run.root / key), key
 
 
+def test_calibration_inputs_name_no_context_file(tmp_path):
+    """A verdict records no context file, so a change to one leaves it current."""
+    run = build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+    assert TOY_CONTEXT in read_json(run.manifest)["pack"]["files"], "the baseline"
+    verdict = read_json(run.calibration(ARTIFACT_SIDS[0]))
+    assert not [k for k in verdict["inputs"] if k.startswith("00-pack/context/")]
+
+
 def test_the_pack_inputs_are_the_files_the_manifest_records(tmp_path):
-    """The toy pack has all five files, so each of them is an input."""
+    """The toy pack has all five files, so each of them is an input. Its context
+    file is not: no pack function reads it."""
     run = _run(tmp_path)
     calibrate_run(run)
     inputs = read_json(run.calibration(PLAN))["inputs"]
@@ -92,8 +105,9 @@ def test_the_pack_inputs_are_the_files_the_manifest_records(tmp_path):
         "00-pack/target.json",
     ]
     recorded = read_json(run.manifest)["pack"]["files"]
+    assert TOY_CONTEXT in recorded
     assert {key: inputs[key] for key in pack} == {
-        f"00-pack/{name}": digest for name, digest in recorded.items()
+        f"00-pack/{name}": digest for name, digest in recorded.items() if name != TOY_CONTEXT
     }
 
 

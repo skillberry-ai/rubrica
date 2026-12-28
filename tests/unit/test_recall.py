@@ -14,7 +14,7 @@ import time
 import pytest
 
 from rubrica.artifacts import write_json
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica.recall import (

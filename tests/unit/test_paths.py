@@ -163,9 +163,34 @@ def test_per_id_paths_refuse_unsafe_ids():
         rp.verdict,
         rp.calibration,
         rp.task_dir,
+        rp.dataset_case,
     ):
         with pytest.raises(UnsafeSegment):
             call("../../etc/passwd")
+
+
+def test_run_paths_name_the_dataset(tmp_path):
+    run = RunPaths(tmp_path)
+    assert run.dataset_case("scn-plan") == tmp_path / "06-dataset" / "cases" / "scn-plan"
+    assert run.replay_report == tmp_path / "07-replay.json"
+    assert run.dataset_dir == tmp_path / "06-dataset"
+    assert run.dataset_cases_dir == tmp_path / "06-dataset" / "cases"
+    assert run.dataset_judge_dir == tmp_path / "06-dataset" / "judge"
+    assert run.dataset_index == tmp_path / "06-dataset" / "index.json"
+    assert run.dataset_groups == tmp_path / "06-dataset" / "groups.json"
+
+
+def test_scenario_ids_with_cases_lists_safe_case_folders_sorted(tmp_path):
+    """Like scenario_ids_with_tasks: folders only, unsafe names left out."""
+    run = RunPaths(tmp_path)
+    for name in UNSAFE_DIR_NAMES + ("scn-002", "scn-001"):
+        (run.dataset_cases_dir / name).mkdir(parents=True, exist_ok=True)
+    (run.dataset_cases_dir / "stray-file.json").write_text("{}", encoding="utf-8")
+    assert run.scenario_ids_with_cases() == ["scn-001", "scn-002"]
+
+
+def test_scenario_ids_with_cases_is_empty_when_emit_has_not_written_a_dataset(tmp_path):
+    assert RunPaths(tmp_path).scenario_ids_with_cases() == []
 
 
 def test_calibration_path_is_in_05_calibration():
@@ -417,8 +442,9 @@ def test_the_listing_methods_raise_a_usage_error_on_an_unreadable_directory(tmp_
     if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
     run = RunPaths(tmp_path)
-    directories = (run.instances_dir, run.suite_dir, run.contradictions_dir)
-    for directory in (run.instances_dir, run.suite_dir):
+    scenario_dirs = (run.instances_dir, run.suite_dir, run.dataset_cases_dir)
+    directories = (*scenario_dirs, run.contradictions_dir)
+    for directory in scenario_dirs:
         (directory / "scn-001").mkdir(parents=True)
     # A *.json child, not a subdirectory, because that is what 01-contradictions/
     # really holds -- and because it is what makes mode 0o444 raise here at all.
@@ -434,6 +460,7 @@ def test_the_listing_methods_raise_a_usage_error_on_an_unreadable_directory(tmp_
             run.scenario_ids_with_instances,
             run.unsafe_instance_dir_names,
             run.scenario_ids_with_tasks,
+            run.scenario_ids_with_cases,
             # The contradictions listings go through list_json, so an unreadable
             # 01-contradictions/ must be exit 2 as well -- not an empty listing
             # that reports every subject's part as missing.

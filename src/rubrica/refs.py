@@ -383,9 +383,9 @@ def drivable_cells(
     Keyed on `binding.tool` naming a tool in the world model's `services` (see
     `binding_is_drivable`; a world model with no `services` key keeps the older
     any-`binding.tool` rule). That older floor is one notch tighter than the test
-    `emit.bindings` keeps a capability by: a binding object that is not empty and
+    `emit_harbor.bindings` keeps a capability by: a binding object that is not empty and
     is of the tool kind (the `if cap.get("binding") and binding_kind(cap) == "tool"`
-    clause of its comprehension). It is tighter because `emit.call_spec` then
+    clause of its comprehension). It is tighter because `emit_harbor.call_spec` then
     reads `binding["tool"]` unguarded -- cited by function rather than by line,
     since line numbers here went stale once already -- so the denominator equals
     what the pipeline can actually ship, not merely what it retains. For a tool
@@ -2355,12 +2355,14 @@ def check_pack(run: RunPaths) -> list[Finding]:
     """The run's copy of its target pack, 00-pack/, against the manifest's `pack` field.
 
     check_inputs' counterpart for the pack. Each file the field records must be
-    in 00-pack/ with the bytes intake hashed, 00-pack/ must hold no other entry
-    but a __pycache__ (Python writes one beside a module it imports), and the
-    copy's target.json must pass pack.target_problems: the checks intake made
-    with read_pack_target, so intake and check-refs cannot disagree about a
-    target. A run with neither the field nor 00-pack/ has no pack, and that is
-    not a finding. A malformed field is one finding against the manifest for
+    in 00-pack/ with the bytes intake hashed, a file under context/ as well.
+    00-pack/ must hold no other entry but a __pycache__ (Python writes one
+    beside a module it imports) and a .DS_Store (Finder writes one), at its
+    top or under context/ (pack.SKIPPED_NAMES), and the copy's target.json
+    must pass pack.target_problems: the checks intake made with
+    read_pack_target, so intake and check-refs cannot disagree about a target.
+    A run with neither the field nor 00-pack/ has no pack, and that is not a
+    finding. A malformed field is one finding against the manifest for
     each defect (_pack_record_problems), and no file in 00-pack/ is blamed for
     it. The findings are _examine_pack's, and a pack with any of them is not
     usable (pack_state).
@@ -2393,8 +2395,9 @@ class PackState:
       the run has no 00-pack/, or there is no manifest to read.
     - PACK_USABLE: the manifest records a pack, its record is well formed,
       00-pack/ holds each file it records with the sha256 it records and no
-      other entry but a __pycache__, and the copy's target.json parses and
-      passes pack.target_problems. `target` is that target.
+      other entry but a __pycache__ and a .DS_Store (at its top or under
+      context/), and the copy's target.json parses and passes
+      pack.target_problems. `target` is that target.
     - PACK_UNUSABLE: the manifest records a pack, but one of those does not
       hold; or the run has a 00-pack/ that the manifest does not record (no
       `pack` field); or the manifest is not a JSON object. `target` is None.
@@ -2482,12 +2485,12 @@ def _examine_pack(run: RunPaths) -> PackState:
         )
         return PackState(PACK_UNUSABLE, findings=tuple(out))
     recorded = record.get("files")
-    known = pack.PACK_FILES + pack.OPTIONAL_FILES
     for name, digest in recorded.items() if isinstance(recorded, dict) else ():
-        # A name outside the pack's files is layer 1's finding (the schema's
-        # propertyNames), and it is never joined into a path here. A digest
-        # that is not a sha256 is _pack_record_problems' finding above.
-        if name not in known or not _is_sha256(digest):
+        # A name that is neither a pack file nor a valid context name is layer
+        # 1's finding (the schema's propertyNames) or _pack_record_problems'
+        # above, and it is never joined into a path here. A digest that is not
+        # a sha256 is _pack_record_problems' finding above.
+        if not _is_pack_file_name(name) or not _is_sha256(digest):
             continue
         path = run.pack_dir / name
         # exists() and not is_file(): a path that is there but is not a regular
@@ -2517,14 +2520,14 @@ def _examine_pack(run: RunPaths) -> PackState:
             )
     # With `files` not an object nothing is recorded, so no entry is called
     # unrecorded: the record's own finding above is the one line.
-    for path in entries if isinstance(recorded, dict) else ():
-        if path.name not in recorded and path.name != "__pycache__":
+    for name in _pack_copy_names(entries) if isinstance(recorded, dict) else ():
+        if name not in recorded:
             out.append(
                 Finding(
-                    path,
+                    run.pack_dir / name,
                     "refs",
                     "",
-                    f"00-pack/ holds {path.name}, which the manifest's pack field does not "
+                    f"00-pack/ holds {name}, which the manifest's pack field does not "
                     "record; intake copies only the pack's own files",
                 )
             )
@@ -2578,7 +2581,12 @@ def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
     is one problem at /pack, and a `files` that is absent or not an object one
     at /pack or /pack/files: nothing below either can be read. Otherwise each
     `files` value that is not a sha256 is one problem at its own pointer, with
-    the name escaped by RFC 6901. Each is worded as malformed, never as absent:
+    the name escaped by RFC 6901. So is each name under context/ that
+    pack.context_name_problem refuses: the schema's pattern for such a name
+    cannot refuse a `.`, `..` or `__pycache__` segment, or a reserved case
+    name as the first segment after context/, so this is the check that
+    does. A name outside context/ that is no pack file is layer 1's
+    finding alone. Each is worded as malformed, never as absent:
     the field is there. A pack with a malformed record is a pack that is not
     usable, so no checker compares the run's artifacts with its types
     (_pack_types_unknown). It never raises.
@@ -2612,15 +2620,66 @@ def _pack_record_problems(manifest: dict) -> list[tuple[str, str]]:
                 "records the sha256 of each file in 00-pack/",
             )
         ]
-    return [
-        (
-            _json_pointer(("pack", "files", name)),
-            f"{malformed}: it records {_json(digest)} for {name}, which is not a sha256 (64 "
-            "lowercase hex digits), so the copy of that file cannot be checked against it",
+    problems = []
+    for name, digest in files.items():
+        pointer = _json_pointer(("pack", "files", name))
+        if not _is_sha256(digest):
+            problems.append(
+                (
+                    pointer,
+                    f"{malformed}: it records {_json(digest)} for {name}, which is not a sha256 "
+                    "(64 lowercase hex digits), so the copy of that file cannot be checked "
+                    "against it",
+                )
+            )
+        context_problem = (
+            pack.context_name_problem(name) if name.startswith(f"{pack.CONTEXT_DIR}/") else None
         )
-        for name, digest in files.items()
-        if not _is_sha256(digest)
-    ]
+        if context_problem is not None:
+            problems.append(
+                (
+                    pointer,
+                    f"{malformed}: it records {name}, which is not a valid context file name: "
+                    f"{context_problem}; intake records no such name, so it names no file of "
+                    "00-pack/ that can be checked",
+                )
+            )
+    return problems
+
+
+def _is_pack_file_name(name: str) -> bool:
+    """Whether intake can record `name` in the manifest's pack.files: a pack file or a context file.
+
+    Only such a name is joined into a path under 00-pack/. A valid context name
+    stays inside 00-pack/context/ (pack.context_name_problem).
+    """
+    return name in pack.PACK_FILES + pack.OPTIONAL_FILES or pack.context_name_problem(name) is None
+
+
+def _pack_copy_names(entries: list[Path]) -> list[str]:
+    """-> the name of each entry of 00-pack/, as the manifest's pack.files records it, sorted.
+
+    `entries` is list_dir(run.pack_dir). Each entry is named by its own name,
+    except a context/ directory, which stands for the entries under it that are
+    not directories, each named `context/<path>`. A __pycache__ and a
+    .DS_Store are skipped, at the top and under context/ (pack.SKIPPED_NAMES),
+    as intake skips them. A link is an entry, and is never followed. A
+    directory that cannot be listed is list_dir's UsageError, exit 2. The walk
+    keeps a list of the directories it still has to read, and does not recurse,
+    so no depth of directories can raise RecursionError.
+    """
+    names: list[str] = []
+    pending = [(path, path.name) for path in entries]
+    while pending:
+        path, name = pending.pop()
+        if path.name in pack.SKIPPED_NAMES:
+            continue
+        in_context = name == pack.CONTEXT_DIR or name.startswith(f"{pack.CONTEXT_DIR}/")
+        if in_context and path.is_dir() and not path.is_symlink():
+            pending += [(child, f"{name}/{child.name}") for child in list_dir(path)]
+        else:
+            names.append(name)
+    return sorted(names)
 
 
 def _pack_types_unknown(run: RunPaths) -> bool:
@@ -7238,8 +7297,10 @@ def _pack_input_names(manifest: Any) -> list[str] | None:
 
     In the record's order, and only the names that are files of a pack
     (pack.PACK_FILES and pack.OPTIONAL_FILES), which are the only names
-    load_pack reads. Another name is layer 1's finding, and it is never joined
-    into a path. None when the manifest has no well-formed pack record: no
+    load_pack reads. So a context file is never one: no pack function reads it
+    and no score depends on it, so a change to it leaves each verdict current.
+    Another name is layer 1's finding, and it is never joined into a path.
+    None when the manifest has no well-formed pack record: no
     `pack` object, no `files` object, or a value in it that is not a sha256.
     check_pack names a malformed record against the manifest, and
     check_world_model a run whose artifact bindings have no pack. Then which
@@ -7516,20 +7577,21 @@ def _out_of_date(
     return "; and ".join(reasons) if reasons else None
 
 
-def _current_sha256(path: Path) -> str | None:
+def _current_sha256(path: Path, what: str = "a file a calibration verdict records") -> str | None:
     """-> the sha256 of the regular file at `path` now, or None when there is none.
 
     A path that is not a regular file is not opened. A regular file is read
     with pack.read_pack_file, which never opens a file for a blocking read. One
     that cannot be read is a UsageError, exit 2, as for every file of the run
-    that cannot be read: no re-dispatch makes it readable.
+    that cannot be read: no re-dispatch makes it readable. `what` names the
+    file in that error.
     """
     if not path.is_file():
         return None
     try:
         data = pack.read_pack_file(path)
     except pack.PackError as exc:
-        raise UsageError(f"cannot read a file a calibration verdict records: {exc}") from exc
+        raise UsageError(f"cannot read {what}: {exc}") from exc
     return hashlib.sha256(data).hexdigest()
 
 
@@ -7712,6 +7774,376 @@ def check_suite(run: RunPaths) -> list[Finding]:
                 )
             )
     return out
+
+
+def _reemit(run: RunPaths) -> str:
+    """The repair each check_dataset finding names: emit writes the whole dataset again."""
+    return f"re-run `rubrica emit --run {run.root} --format aeh`, which writes 06-dataset/ again"
+
+
+def check_dataset(run: RunPaths) -> list[Finding]:
+    """06-dataset/ against its index.json, and against the run it was emitted from.
+
+    `rubrica emit --run RUN --format aeh` writes the dataset as a whole, from the
+    run as it was then (emit_aeh.emit_dataset). A run can change after that: a
+    pack is changed, an instance is written again, a scenario is rejected. This
+    check names each file of the dataset that no longer matches:
+
+    1. index.json, which emit writes last. One that is absent, does not parse,
+       or does not map paths inside 06-dataset/ to sha256s is one finding on
+       it, and no file is compared with it.
+    2. Each file the index lists is there and has the sha256 the index records.
+    3. Each file under 06-dataset/ is one the index lists. A __pycache__ and a
+       .DS_Store are skipped at any depth (_dataset_files): the harness writes
+       judge/__pycache__/ when it imports the judge.
+    4. The judge's copies of the pack's parse_output.py and target.json have
+       the sha256 the manifest's pack.files records now. A copy that differs
+       was emitted with an older pack. A copy that the index check already
+       names (2, 3) gets no second finding.
+    5. Each case is one emit would write now, by the rules and the functions
+       emit_dataset uses: an active artifact scenario with an instance folder
+       (active_artifact_instances), an accept challenge verdict
+       (emit_harbor.accepted_verdict), and a current, passing calibration
+       verdict (calibration_states). A challenge verdict that is not an object
+       counts as none, and check_verdicts names its shape. Without a world
+       model and a scenario list that are objects, which cases emit writes is
+       not known, so this rule is skipped, and those documents' own checks name
+       the defect.
+    6. The task and the seed in a case's annotations.yaml are its instance's
+       task.json and seed.json as they are now. A case with no instance
+       folder is rule 5's.
+    7. What index.json's built_from records the dataset was built from is the
+       run as it is now (_built_from_findings): each pack file's sha256 is the
+       one the manifest's pack.files records now, and each case's calibration
+       verdict has the sha256 recorded for it. One finding for each pack file
+       that changed, on index.json, as a context file or render_input.py
+       changes every case. One for each case whose calibration verdict
+       changed, on the case. A pack file rule 4 names, and a case rule 5
+       names, gets no second finding.
+
+    Every finding names the stale file and ends with the command that writes
+    the dataset again (_reemit). Nothing when 06-dataset/ does not exist: emit
+    has not run with --format aeh, or had no case to write. The check does not
+    load the pack, so it does not render each case again: an input that
+    render_input would now write another way is found through its seed (6) or
+    the pack (7).
+
+    The dataset's files are not in _readable_targets. Only this check reads
+    them, a file that does not parse is a finding here, and re-running emit
+    repairs it. A file or a folder that exists and cannot be read raises, for
+    cli.py's exit 2, as in every checker here.
+    """
+    if not run.dataset_dir.is_dir():
+        return []
+    # emit_aeh and emit_harbor import this module, so importing them at module
+    # scope would be a load-time cycle, as for smoke in check_report.
+    from rubrica.emit_aeh import ANNOTATIONS, JUDGE_PACK_FILES
+    from rubrica.emit_harbor import accepted_verdict
+
+    reemit = _reemit(run)
+
+    def stale(path: Path, message: str, pointer: str = "") -> Finding:
+        return Finding(path, "refs", pointer, f"{message}; {reemit}")
+
+    out, index = _dataset_file_findings(run, stale)
+    judge_files = _judge_pack_findings(
+        run, stale, index["files"] if index is not None else None, JUDGE_PACK_FILES
+    )
+    out += judge_files
+    unwritten: set[str] = set()
+    world, scenarios = _load(run.world_model), _load(run.scenarios)
+    if isinstance(world, dict) and isinstance(scenarios, dict):
+        active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
+        states = {s.scenario_id: s.state for s in calibration_states(run, world, scenarios)}
+        for sid in run.scenario_ids_with_cases():
+            if sid not in active:
+                reason = "it is not an active artifact scenario with an instance folder"
+            elif accepted_verdict(run, sid)[0] is None:
+                # A verdict that is not an object is none to accepted_verdict,
+                # and check_verdicts names its shape.
+                reason = "it has no accept challenge verdict"
+            elif states.get(sid) != CALIBRATION_PASS:
+                reason = "it has no current, passing calibration verdict"
+            else:
+                continue
+            unwritten.add(sid)
+            out.append(
+                stale(run.dataset_case(sid), f"emit would not write the case {sid} now: {reason}")
+            )
+    out += _annotations_findings(run, stale, ANNOTATIONS)
+    if index is not None:
+        named = {finding.artifact.name for finding in judge_files}
+        out += _built_from_findings(run, stale, index, named, unwritten)
+    return out
+
+
+def _dataset_file_findings(
+    run: RunPaths, stale: Callable[..., Finding]
+) -> tuple[list[Finding], dict[str, Any] | None]:
+    """-> (findings, index.json as read): rules 1 to 3 of check_dataset.
+
+    The index is None when it cannot be used, which is then the one finding:
+    no file is compared with an index that cannot be trusted.
+    """
+    index, problem = _dataset_index(run)
+    if index is None:
+        return [stale(run.dataset_index, problem)], None
+    listed = index["files"]
+    out: list[Finding] = []
+    for rel, recorded in listed.items():
+        path = run.dataset_dir / rel
+        actual = _current_sha256(path, "a file of 06-dataset")
+        if actual is None:
+            out.append(stale(path, f"index.json lists {rel}, but 06-dataset/ has no such file"))
+        elif actual != recorded:
+            out.append(
+                stale(
+                    path,
+                    f"{rel} hashes to {actual}, but index.json records {recorded}: it changed "
+                    "after emit wrote it",
+                )
+            )
+    out += [
+        stale(run.dataset_dir / rel, f"06-dataset/ holds {rel}, which index.json does not list")
+        for rel in _dataset_files(run)
+        if rel not in listed
+    ]
+    return out, index
+
+
+def _judge_pack_findings(
+    run: RunPaths,
+    stale: Callable[..., Finding],
+    listed: dict[str, str] | None,
+    names: tuple[str, ...],
+) -> list[Finding]:
+    """-> rule 4 of check_dataset: each judge copy of a pack file the manifest records otherwise.
+
+    `names` are emit_aeh.JUDGE_PACK_FILES, and `listed` is index.json's files,
+    or None. A copy that is absent, or that the index does not list or records
+    otherwise, is rule 2's or 3's finding, so it gets no second one here. A
+    malformed pack record is check_pack's finding, on the manifest.
+    """
+    manifest = _load(run.manifest)
+    record = manifest.get("pack") if isinstance(manifest, dict) else None
+    pack_files = record.get("files") if isinstance(record, dict) else None
+    out: list[Finding] = []
+    for name in names:
+        recorded = pack_files.get(name) if isinstance(pack_files, dict) else None
+        if not _is_sha256(recorded):
+            continue
+        path = run.dataset_judge_dir / name
+        rel = path.relative_to(run.dataset_dir).as_posix()
+        actual = _current_sha256(path, "a file of 06-dataset")
+        if actual is None or actual == recorded:
+            continue
+        if listed is not None and listed.get(rel) != actual:
+            continue
+        out.append(
+            stale(
+                path,
+                f"{rel} was emitted with an older pack: it hashes to {actual}, but the manifest "
+                f"records {recorded} for {run.pack_dir.name}/{name}",
+            )
+        )
+    return out
+
+
+def _annotations_findings(
+    run: RunPaths, stale: Callable[..., Finding], annotations_name: str
+) -> list[Finding]:
+    """-> rule 6 of check_dataset: each case whose annotations copy another task or seed.
+
+    `annotations_name` is emit_aeh.ANNOTATIONS. Only a case with an instance
+    folder is compared; one without is rule 5's. An annotations file that is
+    missing, does not parse or has no `rubrica` object is layer 1's finding,
+    and the index's when it changed after emit.
+    """
+    instantiated = set(run.scenario_ids_with_instances())
+    out: list[Finding] = []
+    for sid in run.scenario_ids_with_cases():
+        if sid not in instantiated:
+            continue
+        path = run.dataset_case(sid) / annotations_name
+        document = _read_file(path)
+        contract = document.get("rubrica") if isinstance(document, dict) else None
+        if not isinstance(contract, dict):
+            continue
+        for key, source in (("task", run.artifact_task(sid)), ("seed", run.seed(sid))):
+            if key in contract and not _same_json(contract[key], _read_file(source)):
+                out.append(
+                    stale(
+                        path,
+                        f"the {key} in {annotations_name} is not {_run_relative(run, source)} as "
+                        "it is now",
+                        f"/rubrica/{key}",
+                    )
+                )
+    return out
+
+
+def _built_from_findings(
+    run: RunPaths,
+    stale: Callable[..., Finding],
+    index: dict[str, Any],
+    judge_files: set[str],
+    unwritten: set[str],
+) -> list[Finding]:
+    """-> rule 7 of check_dataset: what index.json's built_from records, against the run now.
+
+    emit records, under built_from, `pack`: the manifest's pack.files as it
+    read them, and `calibration`: each case's id -> the sha256 of its
+    calibration verdict (emit_aeh._write). An index with no built_from, or one
+    that is not that shape, is one finding on index.json. Else:
+
+    - each pack file whose sha256 there is not the one the manifest records
+      now, a file added or removed since emit among them, is one finding on
+      index.json, unless rule 4 names its judge copy (`judge_files`). A
+      malformed pack record in the manifest is check_pack's finding, so the
+      pack is not compared then;
+    - each case folder whose calibration verdict has another sha256 now, or
+      none, is one finding on the case, unless rule 5 names the case
+      (`unwritten`). A case the record does not list is rule 3's: none of its
+      files is in the index.
+    """
+    if "built_from" not in index:
+        return [
+            stale(
+                run.dataset_index,
+                "index.json records no built_from: 06-dataset/ was emitted by an older Rubrica, "
+                "so which pack and calibration verdicts it was built from is not known",
+            )
+        ]
+    built_from = index["built_from"]
+    pack_record = built_from.get("pack") if isinstance(built_from, dict) else None
+    calibrations = built_from.get("calibration") if isinstance(built_from, dict) else None
+    if not (_sha256_map(pack_record) and _sha256_map(calibrations)):
+        return [
+            stale(
+                run.dataset_index,
+                "index.json's built_from does not map each pack file and each case to a sha256, "
+                "so what 06-dataset/ was built from cannot be checked",
+            )
+        ]
+    out: list[Finding] = []
+    manifest = _load(run.manifest)
+    record = manifest.get("pack") if isinstance(manifest, dict) else None
+    pack_files = record.get("files") if isinstance(record, dict) else None
+    if _sha256_map(pack_files):
+        for name in sorted(set(pack_record) | set(pack_files)):
+            if name in judge_files or pack_record.get(name) == pack_files.get(name):
+                continue
+            shown = name if name.isprintable() else json.dumps(name)
+            out.append(
+                stale(
+                    run.dataset_index,
+                    f"06-dataset/ was emitted with an older pack ({shown} changed)",
+                )
+            )
+    for sid in run.scenario_ids_with_cases():
+        if sid in unwritten or sid not in calibrations:
+            continue
+        verdict = run.calibration(sid)
+        if _current_sha256(verdict, "a calibration verdict") != calibrations[sid]:
+            out.append(
+                stale(
+                    run.dataset_case(sid),
+                    f"the case was emitted from an older calibration of {sid} "
+                    f"({_run_relative(run, verdict)} changed)",
+                )
+            )
+    return out
+
+
+def _sha256_map(value: Any) -> bool:
+    """Whether `value` is an object whose every value is a sha256."""
+    return isinstance(value, dict) and all(_is_sha256(digest) for digest in value.values())
+
+
+def _dataset_index(run: RunPaths) -> tuple[dict[str, Any] | None, str]:
+    """-> (index.json as read, ""), or (None, why the index cannot be used).
+
+    Usable when it is a regular file that parses to an object whose `files`
+    maps each path inside 06-dataset/ (_outside_dataset) to a sha256. Its
+    built_from is _built_from_findings' to check.
+    """
+    path = run.dataset_index
+    if not path.is_file():
+        return None, "06-dataset/ has no index.json, so the dataset's files cannot be checked"
+    try:
+        index = read_json(path)
+    except ArtifactError as exc:
+        return None, str(exc)
+    files = index.get("files") if isinstance(index, dict) else None
+    if not isinstance(files, dict):
+        return None, (
+            "index.json is not an object with a files object, so the dataset's files cannot "
+            "be checked"
+        )
+    for rel, digest in files.items():
+        if _outside_dataset(run, rel):
+            return None, f"index.json lists {_json(rel)}, which is not a path inside 06-dataset/"
+        if not _is_sha256(digest):
+            return None, (
+                f"index.json records {_value_words(digest)} for {rel}, which is not a sha256"
+            )
+    return index, ""
+
+
+def _outside_dataset(run: RunPaths, rel: str) -> bool:
+    """Whether `rel`, a key of index.json, is not a path inside 06-dataset/.
+
+    A path inside is relative and POSIX, with no empty, `.` or `..` segment and
+    no NUL, as each key emit writes is, so joining it to 06-dataset/ stays
+    there. A name the OS refuses as too long is outside too, so no check raises
+    on it (_name_too_long).
+    """
+    if not rel or rel.startswith("/") or "\0" in rel:
+        return True
+    if any(segment in ("", ".", "..") for segment in rel.split("/")):
+        return True
+    return _name_too_long(run.dataset_dir / rel)
+
+
+def _dataset_files(run: RunPaths) -> list[str]:
+    """-> the path under 06-dataset/ of each entry there that is not a folder, sorted.
+
+    index.json at the top is left out: it lists every other file, and not
+    itself. A __pycache__ and a .DS_Store are skipped at any depth, as intake
+    skips them in a pack (pack.SKIPPED_NAMES): Python writes the first beside
+    a module it imports, as the harness does the judge, and Finder the second.
+    A link is an entry, and is never followed. A folder that cannot be listed
+    is list_dir's UsageError, exit 2. The walk keeps a list of the folders it
+    still has to read, as _pack_copy_names does, so no depth of folders raises
+    RecursionError.
+    """
+    names: list[str] = []
+    pending = list_dir(run.dataset_dir)
+    while pending:
+        path = pending.pop()
+        if path.name in pack.SKIPPED_NAMES:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            pending += list_dir(path)
+        else:
+            names.append(path.relative_to(run.dataset_dir).as_posix())
+    return sorted(name for name in names if name != run.dataset_index.name)
+
+
+def _same_json(first: Any, second: Any) -> bool:
+    """Whether two values read from JSON are one document: equal keys, values and types.
+
+    Compared as JSON text, so 1, 1.0 and true differ, as they do to the
+    verifier, and the order of an object's keys does not matter. A value that
+    is UNSET (_read_file), or nested too deep to write, is not the same as
+    anything.
+    """
+    if first is UNSET or second is UNSET:
+        return False
+    try:
+        return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+    except (RecursionError, ValueError, TypeError):
+        return False
 
 
 def _malformed_task_results(task: dict) -> str | None:
@@ -7944,6 +8376,91 @@ def check_report(run: RunPaths) -> list[Finding]:
     return out
 
 
+# The repair for every check_replay finding: smoke writes the replay again.
+_REPLAY_AGAIN = "run rubrica smoke again"
+
+
+def check_replay(run: RunPaths) -> list[Finding]:
+    """07-replay.json against 06-dataset/, and each `ok` in it against its scores.
+
+    smoke writes the replay (replay.replay_run). This check names:
+
+    1. A replay that does not parse, or is not an object: one finding, and
+       nothing else is checked.
+    2. Each case of 06-dataset/ the replay does not list: "the replay for
+       {sid} was never run".
+    3. Each probe whose `ok` is not what its three scores give
+       (replay.probe_ok, the function smoke used).
+    4. A top `ok` that is not true exactly when every probe's `ok` is true.
+       A probe's `ok` that is not a boolean counts as false.
+    5. A `dataset_index_sha256` that is not the sha256 of 06-dataset/index.json
+       now: the replay is of another dataset.
+
+    `.get()` throughout, as in check_report: nothing orders `validate --stage
+    smoke` before check-refs. The replay is not in _readable_targets, as
+    06-dataset's files are not: only this check reads it, and re-running smoke
+    repairs it. Nothing when there is no 07-replay.json.
+    """
+    if not run.replay_report.is_file():
+        return []
+    # replay imports this module, so importing it at module scope would be a
+    # load-time cycle, as for smoke in check_report.
+    from rubrica.replay import probe_ok
+
+    path = run.replay_report
+
+    def on_replay(pointer: str, message: str) -> Finding:
+        return Finding(path, "refs", pointer, message)
+
+    try:
+        report = read_json(path)
+    except ArtifactError as exc:
+        return [on_replay("", f"{exc}; {_REPLAY_AGAIN}")]
+    if not isinstance(report, dict):
+        return [
+            on_replay(
+                "", f"{path.name} is {_shape_name(report)}, not a JSON object; {_REPLAY_AGAIN}"
+            )
+        ]
+    out: list[Finding] = []
+    cases = dict_members(report.get("cases"))
+    listed = {case.get("scenario_id") for case in cases if _hashable(case.get("scenario_id"))}
+    for sid in run.scenario_ids_with_cases():
+        if sid not in listed:
+            out.append(on_replay("/cases", f"the replay for {sid} was never run"))
+    every = True
+    for i, case in enumerate(cases):
+        for j, probe in enumerate(dict_members(case.get("probes"))):
+            declared = probe.get("ok")
+            every = every and declared is True
+            ok = probe_ok(probe.get("calibrated"), probe.get("rescored"), probe.get("judged"))
+            if declared is not ok:
+                out.append(
+                    on_replay(
+                        f"/cases/{i}/probes/{j}/ok",
+                        f"{case.get('scenario_id')}'s probe {probe.get('name')} is ok "
+                        f"{_ok_words(declared)}, but its three scores give {_json(ok)}",
+                    )
+                )
+    if report.get("ok") is not every:
+        out.append(
+            on_replay(
+                "/ok",
+                f"the replay is ok {_ok_words(report.get('ok'))}, but its probes give "
+                f"{_json(every)}",
+            )
+        )
+    current = _current_sha256(run.dataset_index, "06-dataset/index.json")
+    if report.get("dataset_index_sha256") != current:
+        out.append(
+            on_replay(
+                "/dataset_index_sha256",
+                f"the replay predates the current 06-dataset; {_REPLAY_AGAIN}",
+            )
+        )
+    return out
+
+
 def check_all(run: RunPaths) -> list[Finding]:
     """Every layer-2 check that the run directory currently has inputs for.
 
@@ -8014,5 +8531,7 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_verdicts(run))
     findings.extend(check_calibration(run, _load(run.world_model), _load(run.scenarios)))
     findings.extend(check_suite(run))
+    findings.extend(check_dataset(run))
     findings.extend(check_report(run))
+    findings.extend(check_replay(run))
     return findings

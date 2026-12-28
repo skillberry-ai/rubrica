@@ -3544,3 +3544,51 @@ def test_job_views_and_run_cost_survive_members_added_mid_poll(tmp_path, fake, i
     # The findings file is still read, after the lock is let go.
     assert view["findings"] == ["one", "two"] and view["findings_total"] == 2
     assert console.run_cost(name) == round(20000 * 0.01, 4)
+
+
+# -- smoke on a run whose only output is the dataset -----------------------------------
+
+
+def _emitted_artifact_console(tmp_path, fake, monkeypatch, ref: Path):
+    """The toy artifact run, calibrated and emitted with --format aeh: 06-dataset/
+    holds both cases and 06-suite/ holds nothing."""
+    from rubrica.emit_aeh import emit_dataset
+
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, ref, fail=False)
+    assert emit_dataset(run) == (list(ARTIFACT_SIDS), [])
+    assert pipeline.find(console.steps(name), "smoke").status == pipeline.READY
+    return run, console, name
+
+
+def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """smoke replays the dataset, which needs no agents, so the console does not
+    refuse the step and its command has no --agents. The replay's report marks
+    the step done, so "Run to next gate" does not run it again."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    commands: list[list[str]] = []
+    cli = console._cli
+
+    def record(job, args, label):
+        commands.append(list(args))
+        return cli(job, args, label)
+
+    monkeypatch.setattr(console, "_cli", record)
+    job = console.wait(console.run_step(name, "smoke", OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert commands == [["smoke", "--run", str(run.root)]]
+    assert run.replay_report.is_file() and not run.report.exists()
+    assert pipeline.find(console.steps(name), "smoke").status == pipeline.DONE
+
+
+def test_smoke_still_needs_a_roster_when_the_suite_has_packages(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    for start in (console.run_step, console.run_to_gate):
+        args = (name, "smoke", OPTS) if start == console.run_step else (name, OPTS)
+        with pytest.raises(ConsoleError, match="smoke needs an agents roster file"):
+            start(*args)
+    assert not run.replay_report.exists()

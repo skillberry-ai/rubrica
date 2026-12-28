@@ -113,7 +113,7 @@ structurally forced to write down.
 
 Every judgment-bearing stage in Rubrica is a skill — a prompt. `emit` is the
 one stage that *looks* like judgment and is not: it is deterministic Python
-(`src/rubrica/emit.py`), invoked through a thin skill (`rb-emit`) that exists
+(`src/rubrica/emit_harbor.py`), invoked through a thin skill (`rb-emit`) that exists
 only as the human-facing entry point.
 
 The stages in `skills.CODE_ONLY_STAGES` are code as well, and the argument below
@@ -342,9 +342,9 @@ parts: an earlier run took it from extract through `rb-reconcile-services`, and
 the epic-creator artifact run kept four of those stages, extract,
 `rb-reconcile-subjects`, `rb-reconcile-contradict` and `rb-reconcile-services`,
 and ran again the five reconcile passes between the last two, then every stage
-after `rb-reconcile-services` up to `emit`'s refusal to compile an artifact
-test, from `rb-propose` on for the first time. No suite was emitted, so `smoke`
-has never run against it. That run is recorded in the `exercise.md` of
+after `rb-reconcile-services` up to `emit`, from `rb-propose` on for the first
+time. `emit` then refused to compile an artifact test, so no suite was emitted,
+and `smoke` has never run against it. That run is recorded in the `exercise.md` of
 `rb-orchestrate` and of each stage whose skill the artifact bindings changed,
 and `rb-orchestrate`'s says which stages it kept. What changes when the inputs
 are large, messy, and genuinely contradictory in ways nobody constructed on
