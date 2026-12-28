@@ -10,6 +10,7 @@ documentation names exactly three.
 """
 
 import itertools
+import os
 import subprocess
 import textwrap
 from pathlib import Path
@@ -21,12 +22,30 @@ NOTES_LIB = REPO_ROOT / "scripts" / "lib" / "release-notes.sh"
 TAG_LIB = REPO_ROOT / "scripts" / "lib" / "release-tag.sh"
 
 
+# The developer's global and system git config must not reach the throwaway repos.
+# Measured, not tidiness: a machine whose ~/.gitconfig declared config-based
+# pre-commit and post-commit hooks (a secret scan with a 120-second timeout) ran
+# them on every commit this module makes, and `make test` went past the 25-minute
+# merge limit. The fixture sets user.name and user.email in the repo's own config,
+# so nothing a case needs comes from global config. The same isolation
+# test_release.py uses; the bash snippets get it too, since the libraries run git.
+_GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+
+def _env() -> dict[str, str]:
+    # Built per call rather than at import, so a case that points the global config
+    # at a hostile file with monkeypatch is still overridden -- that is how the
+    # isolation is itself tested below.
+    return {**os.environ, **_GIT_ENV}
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-c", "commit.gpgsign=false", "-C", str(repo), *args],
         capture_output=True,
         text=True,
         check=True,
+        env=_env(),
     ).stdout
 
 
@@ -36,6 +55,7 @@ def _bash(repo: Path, lib: Path, snippet: str) -> subprocess.CompletedProcess:
         cwd=repo,
         capture_output=True,
         text=True,
+        env=_env(),
     )
 
 
@@ -325,3 +345,20 @@ def test_the_scrub_agrees_with_the_docs_guard_that_rejected_the_release(repo):
     assert out.strip(), "no notes generated; the snippet or the range is wrong"
     hits = _TRACKER_CITATION.findall(out) + _bare_citations(out)
     assert not hits, f"the generator emitted what the docs guard rejects: {hits}"
+
+
+def test_a_global_git_hook_does_not_reach_the_throwaway_repo(repo, tmp_path, monkeypatch):
+    # A global config whose pre-commit hook always fails. `core.hooksPath` rather
+    # than the config-based `hook.<name>.event` form the machine that prompted this
+    # used, because every git this suite runs on understands it; either way the
+    # hook lives in global config, which is what the isolation keeps out.
+    hooks = tmp_path / "global-hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'global hook ran' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    cfg = tmp_path / "hostile.gitconfig"
+    cfg.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
+    _commit(repo, "feat: past the hook")
+    assert _git(repo, "log", "-1", "--format=%s").strip() == "feat: past the hook"
