@@ -286,6 +286,13 @@ cannot be read, exit 2.
 `06-dataset/cases/`. Each output format carries one binding kind, so a run that
 has either output owes none of the other, and a run with neither gets one
 finding for each kind.
+`smoke` asks for what emit wrote: `07-report.json` when `06-suite/` has a
+package, and `07-replay.json` when `06-dataset/` has a case. A run with both
+owes both, so a run that smoke ran without `--agents`, on its dataset only, gets
+the finding `stage 'smoke' produced no report artifact`. A run with neither gets
+one finding for each. Once a trial is stored under `07-trials/`, `smoke` asks
+for `07-trials.json` too, and holds each stored trial's `trial.json` to its
+schema.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
@@ -367,6 +374,37 @@ model and a scenario list that are JSON objects, which cases emit would write
 is not known, so no case is named for that. A file or a folder of the dataset
 that cannot be read (`chmod 000`) is exit 2. The layout is under [The
 agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
+
+Once smoke has written `07-replay.json`, check-refs holds it to `06-dataset/`
+and to its own scores; [`replay`](artifacts.md#replay) lists the rules. A probe
+whose `ok` is not true is a finding on the file for as long as that replay is
+the one on disk, since a replay that is not ok must never pass:
+
+```
+the replay of SID's probe PROBE is not ok: the shipped judge or the pack's round trip disagrees with Rubrica's scorer; fix it, then run rubrica smoke again
+```
+
+Once a trial is stored under `07-trials/`, or `07-trials.json` exists,
+check-refs holds the trials report to what is on disk, so that it is the report
+smoke would write now: trials stored and no report; a report that does not
+parse or is not a trials report, after which nothing else is checked; a
+`run_id` that is not the manifest's; a `dataset_index_sha256` or
+`judge_sha256` that is not what `06-dataset/` holds now (`07-trials.json scored
+an older 06-dataset`); a case with no task, or a task that is not a case; a
+task's trials that are not its case's stored trials; a task's numbers that its
+trials do not give; a trial's `causes` that are not the causes that list it;
+and a `07-failures.md` that is missing or is not the failure list of the report
+(`07-failures.md does not match 07-trials.json`, on `07-failures.md`). Each
+says to run `rubrica smoke` again. [`trials`](artifacts.md#trials) gives the
+rules.
+
+Each stored trial of a case of `06-dataset/` that no longer matches is a
+finding on its `trial.json`, `trial TRIAL of SID is out of date: REASON`: it
+answered an earlier `input.yaml`, so run the case again and import it, or its
+stored files changed since the import, so import it again. A `trial.json` that
+is not a trial record is for `validate --stage smoke` to name, and the trials
+of a case no longer in `06-dataset/` are not checked. A file of the trials that
+cannot be read (`chmod 000`) is exit 2.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -1859,10 +1897,11 @@ rubrica waive --run runs/run-20260806-123005 \
 ## Emitting and smoke-testing
 
 `emit` and `smoke` below are **pipeline stages, not measurement tools.** `emit`
-*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` and
-`07-replay.json` at the run root, and `validate.STAGE_ARTIFACTS` names the
-artifact kinds of each (`suite-expected` and `dataset-annotations` for `emit`,
-`report` and `replay` for `smoke`)
+*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json`,
+`07-replay.json` and, once trials are imported, `07-trials.json` at the run
+root, and `validate.STAGE_ARTIFACTS` names the artifact kinds of each
+(`suite-expected` and `dataset-annotations` for `emit`, `report`, `replay`,
+`trials` and `trial` for `smoke`)
 — so the artifact contract does expect their output, and `validate --stage emit` and
 `validate --stage smoke` gate it exactly as every other stage's output is
 gated. Neither is left to a human to remember, either: `rb-emit` is dispatched

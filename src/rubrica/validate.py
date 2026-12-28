@@ -134,11 +134,11 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # through the judge 06-dataset ships.
     "replay": "replay-0.1.json",
     # The record of one trial smoke imported from a harness run folder:
-    # 07-trials/<trial_id>/<scenario_id>/trial.json. In no STAGE_ARTIFACTS row:
-    # a run has trials only once an operator has run agents on its dataset.
+    # 07-trials/<trial_id>/<scenario_id>/trial.json. smoke's, though a run has
+    # trials only once an operator has run agents on its dataset (_owes_none).
     "trial": "trial-0.1.json",
-    # smoke's scores of the stored trials: 07-trials.json. In no STAGE_ARTIFACTS
-    # row yet: a run owes it only once a trial is stored.
+    # smoke's scores of the stored trials: 07-trials.json, which a run owes
+    # only once a trial is stored (_owes_none).
     "trials": "trials-0.1.json",
 }
 
@@ -195,9 +195,10 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # each dataset case's annotations.yaml. A run that has one owes none of the
     # other (_owes_none), since each format carries one binding kind.
     "emit": ("suite-expected", "dataset-annotations"),
-    # smoke's two outputs, by the same rule: the report on the Harbor packages,
-    # and the replay of the dataset. A run that has one owes none of the other.
-    "smoke": ("report", "replay"),
+    # smoke's outputs, each owed by what the run has (_owes_none): the report on
+    # the Harbor packages, the replay of the dataset, and the scores of the
+    # stored trials with each stored trial's record.
+    "smoke": ("report", "replay", "trials", "trial"),
 }
 
 
@@ -603,6 +604,11 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         return [run.report] if run.report.is_file() else []
     if kind == "replay":
         return [run.replay_report] if run.replay_report.is_file() else []
+    if kind == "trials":
+        return [run.trials_report] if run.trials_report.is_file() else []
+    if kind == "trial":
+        # Every stored trial's trial.json, which is what makes it a stored trial.
+        return [run.trial(trial_id, sid) for trial_id, sid in run.stored_trials()]
     if kind == "subjects":
         # Returned even when absent, like catalogue: read_json's ArtifactError
         # names the path, so a pass that wrote nothing fails its own gate by name
@@ -739,15 +745,18 @@ def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
 def _owes_none(run: RunPaths, kind: str) -> bool:
     """True when the run owes no artifact of `kind`, so an empty list of them is clean.
 
-    Six kinds can be owed by none. The calibration verdicts: a run with no
+    Eight kinds can be owed by none. The calibration verdicts: a run with no
     active artifact instance, as every tool run is, gets no verdict from
     calibrate and needs none. The expected.json files: a run whose every
     instance belongs to an artifact scenario has none by design. emit's two
     outputs: each format carries one binding kind, so a run that has Harbor
     packages owes no dataset case, and a run that has dataset cases owes no
-    package. And smoke's two outputs, by the same rule: a run that has
-    07-report.json owes no 07-replay.json, and the other way round. A run with
-    neither of a stage's two owes both, so it gets a finding for each. Every
+    package. smoke's report and replay are owed by what emit wrote:
+    07-report.json when 06-suite/ has a package, and 07-replay.json when
+    06-dataset/ has a case, so a run with both owes both. A run with neither of
+    emit's outputs owes both of emit's kinds and both of these, so it gets a
+    finding for each. And smoke's trials: 07-trials.json and each trial.json
+    are owed once a trial is stored under 07-trials/, and not before. Every
     other kind keeps the rule that a stage which produced none of its kind has
     failed.
     """
@@ -759,10 +768,13 @@ def _owes_none(run: RunPaths, kind: str) -> bool:
         return bool(run.scenario_ids_with_cases())
     if kind == "dataset-annotations":
         return bool(run.scenario_ids_with_tasks())
-    if kind == "report":
-        return run.replay_report.is_file()
-    if kind == "replay":
-        return run.report.is_file()
+    if kind in ("report", "replay"):
+        packages, cases = bool(run.scenario_ids_with_tasks()), bool(run.scenario_ids_with_cases())
+        if not (packages or cases):
+            return False
+        return not (packages if kind == "report" else cases)
+    if kind in ("trials", "trial"):
+        return not run.stored_trials()
     return False
 
 

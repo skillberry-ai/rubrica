@@ -667,18 +667,127 @@ def test_the_smoke_stage_reports_a_run_with_no_report(tmp_path):
     ]
 
 
+def test_the_smoke_stage_gates_its_four_kinds():
+    assert STAGE_ARTIFACTS["smoke"] == ("report", "replay", "trials", "trial")
+
+
+def _smoke_inputs(run: RunPaths, *, packages: bool, cases: bool) -> None:
+    """Give the run a Harbor package under 06-suite/, a case under 06-dataset/, or both."""
+    if packages:
+        (run.suite_dir / "scn-001").mkdir(parents=True)
+    if cases:
+        (run.dataset_cases_dir / "scn-002").mkdir(parents=True)
+
+
 @pytest.mark.parametrize("present", ["report", "replay"])
-def test_a_run_with_one_smoke_output_owes_none_of_the_other(tmp_path, present):
-    from rubrica.paths import RunPaths
+def test_a_run_with_one_kind_of_output_owes_only_its_smoke_artifact(tmp_path, present):
+    """A tool run has only packages, and owes no replay; an artifact run has only cases,
+    and owes no report."""
     from rubrica.validate import _owes_none
+    from tests.builders import minimal_replay, minimal_report
 
     run = RunPaths(tmp_path)
-    run.root.mkdir(parents=True, exist_ok=True)
-    path = run.report if present == "report" else run.replay_report
-    path.write_text("{}", encoding="utf-8")
+    _smoke_inputs(run, packages=present == "report", cases=present == "replay")
+    if present == "report":
+        write_json(run.report, minimal_report())
+    else:
+        write_json(run.replay_report, minimal_replay())
     other = "replay" if present == "report" else "report"
     assert _owes_none(run, other) is True
     assert _owes_none(run, present) is False
+    assert validate_stage(run, "smoke") == []
+
+
+def test_validate_owes_the_replay_on_a_mixed_run_that_has_only_a_report(tmp_path):
+    """A run with both packages and cases owes both smoke outputs. Measured before: a
+    report alone made the run owe no replay, so the gate was clean."""
+    from tests.builders import minimal_report
+
+    run = RunPaths(tmp_path)
+    _smoke_inputs(run, packages=True, cases=True)
+    write_json(run.report, minimal_report())
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no replay artifact")
+    ]
+
+
+def test_validate_owes_the_report_on_a_mixed_run_that_has_only_a_replay(tmp_path):
+    """The other half: smoke ran the dataset only, as it does without --agents."""
+    from tests.builders import minimal_replay
+
+    run = RunPaths(tmp_path)
+    _smoke_inputs(run, packages=True, cases=True)
+    write_json(run.replay_report, minimal_replay())
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no report artifact")
+    ]
+
+
+def _scored_trials_run(tmp_path) -> RunPaths:
+    """The toy trials run with the three trials of test_trials, imported and scored."""
+    from rubrica.cli import main
+    from tests.harness_run import build_toy_trials_run
+    from tests.unit.test_trials import _three_trials
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    assert main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    return run
+
+
+def test_validate_stage_smoke_on_a_dataset_only_run_with_trials_is_clean(tmp_path, capsys):
+    from rubrica.cli import main
+    from rubrica.validate import _artifact_paths
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    plan, quiet = ARTIFACT_SIDS
+    run = _scored_trials_run(tmp_path)
+    assert _artifact_paths(run, "trials") == [run.trials_report]
+    assert _artifact_paths(run, "trial") == [
+        run.trial("t1", plan),
+        run.trial("t1", quiet),
+        run.trial("t2", plan),
+        run.trial("t3", plan),
+    ]
+    assert validate_stage(run, "smoke") == []
+    capsys.readouterr()
+    assert main(["validate", "--run", str(run.root), "--stage", "smoke"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_validate_stage_smoke_holds_each_trial_json_to_its_schema(tmp_path):
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _scored_trials_run(tmp_path)
+    path = run.trial("t2", ARTIFACT_SIDS[0])
+    write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "exit_code": "zero"})
+    assert [(f.artifact, f.pointer) for f in validate_stage(run, "smoke")] == [(path, "/exit_code")]
+
+
+def test_validate_owes_trials_only_when_a_trial_is_stored(tmp_path):
+    """A run owes 07-trials.json once a trial is stored under 07-trials/, and not before."""
+    from rubrica.harness_runs import plan_import, write_import
+    from rubrica.validate import _owes_none
+    from tests.harness_run import build_toy_trials_run
+    from tests.toy_artifact import ARTIFACT_SIDS
+    from tests.unit.test_trials import _reference_a, _write
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.stored_trials() == []
+    assert (_owes_none(run, "trials"), _owes_none(run, "trial")) == (True, True)
+    assert validate_stage(run, "smoke") == []
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _write(run, harness, "t1", {ARTIFACT_SIDS[0]: _reference_a(run)})
+    # Imported, and not scored: no 07-trials.json yet.
+    write_import(run, plan_import(run, [harness]))
+    assert not run.trials_report.exists()
+    assert (_owes_none(run, "trials"), _owes_none(run, "trial")) == (False, False)
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no trials artifact")
+    ]
 
 
 def test_an_emitted_contract_validates(tmp_path):

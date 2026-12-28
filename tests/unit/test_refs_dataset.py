@@ -13,6 +13,10 @@ with the command that writes the dataset again.
 Each test builds the toy artifact run (tests/toy_artifact.py) through calibrate,
 runs emit --format aeh, and then changes one thing. Where the change is one a
 re-run of emit repairs, the test re-runs it and asserts the dataset is clean.
+
+The last tests are of the replay of the dataset's judge: a probe the shipped
+judge or the pack's round trip does not score as Rubrica does is not `ok` in
+07-replay.json, and check-refs names each such probe (refs.replay_differences).
 """
 
 from __future__ import annotations
@@ -30,10 +34,11 @@ from rubrica.calibrate_stage import calibrate_run
 from rubrica.emit_aeh import emit_dataset
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import check_all, check_dataset
+from rubrica.refs import check_all, check_dataset, check_replay, replay_differences
 from tests.artifact_graphs import TOY_CONTEXT, copy_toy_pack
 from tests.toy import build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, edit_pack_copy
+from tests.unit.test_replay import _edit, _record_in_index
 
 PLAN, QUIET = ARTIFACT_SIDS
 
@@ -611,3 +616,77 @@ def test_a_listed_path_that_is_a_folder_is_missing_as_a_file(run):
     ]
     shutil.rmtree(path)
     _reemit_clears(run)
+
+
+# -- a replay that is not ok -------------------------------------------------------
+# A probe of scn-plan only: the shipped judge below halves its score.
+NORTH = "wrong_r-north"
+
+
+def _not_ok(run: RunPaths, i: int, j: int, sid: str, name: str) -> Finding:
+    return Finding(
+        run.replay_report,
+        "refs",
+        f"/cases/{i}/probes/{j}/ok",
+        f"the replay of {sid}'s probe {name} is not ok: the shipped judge or the pack's round "
+        "trip disagrees with Rubrica's scorer; fix it, then run rubrica smoke again",
+    )
+
+
+def test_a_replay_with_ok_false_is_a_finding(run, cli):
+    """The shipped judge halves one probe's score. Its sha256 is recorded in index.json
+    again, so 06-dataset stays current and smoke replays it (the whole-dataset rule)."""
+    _edit(
+        run.dataset_judge_dir / "rubrica_judge.py",
+        '"score": score,',
+        f'"score": score / 2 if item["name"] == "{NORTH}" else score,',
+    )
+    _record_in_index(run, "rubrica_judge.py")
+    assert cli("smoke", "--run", run.root).exit_code == 1
+    report = read_json(run.replay_report)
+    assert report["ok"] is False
+    not_ok = [
+        (i, j, case["scenario_id"], probe["name"])
+        for i, case in enumerate(report["cases"])
+        for j, probe in enumerate(case["probes"])
+        if probe["ok"] is not True
+    ]
+    assert [(sid, name) for _, _, sid, name in not_ok] == [(PLAN, NORTH)]
+    expected = [_not_ok(run, *where) for where in not_ok]
+    assert replay_differences(run) == expected
+    assert check_replay(run) == expected
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{expected[0]}\n", "")
+
+
+def test_each_probe_that_is_not_ok_is_a_finding(run, cli):
+    """A replay edited by hand: two probes not ok, with the scores that give it."""
+    assert cli("smoke", "--run", run.root).exit_code == 0
+    report = read_json(run.replay_report)
+    for i, j in ((0, 0), (1, 1)):
+        probe = report["cases"][i]["probes"][j]
+        probe.update(judged=probe["rescored"] / 2, ok=False)
+    report["ok"] = False
+    write_json(run.replay_report, report)
+    expected = [
+        _not_ok(
+            run, i, j, report["cases"][i]["scenario_id"], report["cases"][i]["probes"][j]["name"]
+        )
+        for i, j in ((0, 0), (1, 1))
+    ]
+    assert check_replay(run) == expected
+    assert replay_differences(run) == expected
+
+
+def test_replay_differences_are_the_not_ok_rule_alone(run, cli):
+    """A replay of another dataset, with a case missing, is check_replay's to name."""
+    assert replay_differences(run) == []
+    assert cli("smoke", "--run", run.root).exit_code == 0
+    assert replay_differences(run) == []
+    report = read_json(run.replay_report)
+    report["cases"].pop()
+    report["dataset_index_sha256"] = "0" * 64
+    write_json(run.replay_report, report)
+    assert len(check_replay(run)) == 2
+    assert replay_differences(run) == []
+    run.replay_report.write_text("{not json", encoding="utf-8")
+    assert replay_differences(run) == []

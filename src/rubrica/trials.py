@@ -197,15 +197,15 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
     return Stored(files, None)
 
 
-def _trial_record(run: RunPaths, trial_id: str, sid: str) -> tuple[dict | None, str | None]:
-    """-> (the trial's trial.json, None), or (None, why it is not a trial record of its folder)."""
+def trial_record(run: RunPaths, trial_id: str, sid: str) -> tuple[dict | None, str | None]:
+    """-> (the trial's trial.json, None), or (None, why it is not a trial record of its folder).
+
+    The one check, for smoke and for check-refs (refs.check_stored_trials).
+    """
     path = run.trial(trial_id, sid)
-    problems = validate_artifact(path, "trial")
-    if problems:
-        first = problems[0]
-        where = f"{first.pointer}: " if first.pointer else ""
-        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
-        return None, _not_a_record(f"{where}{first.message}{more}")
+    why = schema_problem(path, "trial")
+    if why is not None:
+        return None, _not_a_record(why)
     record = read_json(path)
     if (record["trial_id"], record["scenario_id"]) != (trial_id, sid):
         named = f"it names trial {record['trial_id']} of {record['scenario_id']}"
@@ -215,6 +215,23 @@ def _trial_record(run: RunPaths, trial_id: str, sid: str) -> tuple[dict | None, 
 
 def _not_a_record(why: str) -> str:
     return f"its trial.json is not a trial record: {why}; import the trial again"
+
+
+def schema_problem(path: Path, kind: str) -> str | None:
+    """-> why the file at `path` is not a valid `kind` artifact, on one line, or None.
+
+    The first problem validate_artifact finds, at its pointer, and how many
+    more there are. A file that cannot be parsed is its read error. The one
+    wording, for a trial.json (trial_record) and for 07-trials.json
+    (refs.check_trials).
+    """
+    problems = validate_artifact(path, kind)
+    if not problems:
+        return None
+    first = problems[0]
+    where = f"{first.pointer}: " if first.pointer else ""
+    more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+    return _one_line(f"{where}{first.message}{more}")
 
 
 def _judge_files(folder: Path, files: dict[str, bytes]) -> dict[str, Any]:
@@ -241,7 +258,7 @@ def _score_case(run: RunPaths, sid: str, trial_ids: list[str]) -> tuple[dict, li
     items: list[dict] = []
     annotations = read_json(run.dataset_case(sid) / ANNOTATIONS) if trial_ids else None
     for trial_id in trial_ids:
-        record, why = _trial_record(run, trial_id, sid)
+        record, why = trial_record(run, trial_id, sid)
         entries[trial_id] = {
             "trial_id": trial_id,
             "exit_code": None if record is None else record["exit_code"],

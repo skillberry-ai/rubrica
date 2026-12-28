@@ -2231,10 +2231,13 @@ calibration verdict is not current makes `06-dataset/` out of date, and smoke
 then replays no case: it gives `check-refs`' findings on the dataset, which say
 to emit again.
 
-`validate --stage smoke` asks for `report` and `replay`. As with emit's two
-kinds, a run that has either one owes none of the other: a run with only tool
-scenarios writes only `07-report.json`, and a run with only artifact scenarios
-writes only `07-replay.json`. A run with neither gets one finding for each kind.
+`validate --stage smoke` asks for `report` when `06-suite/` has a package, and
+for `replay` when `06-dataset/` has a case. A run with only tool scenarios owes
+only `07-report.json`, a run with only artifact scenarios owes only
+`07-replay.json`, and a run with both owes both, even one that smoke ran
+without `--agents`, on its dataset only. A run with neither gets one finding
+for each kind. Once a trial is stored, it asks for [`trials`](#trials) and
+[`trial`](#trial) as well.
 
 When the file exists, `check-refs` reports:
 
@@ -2244,7 +2247,12 @@ When the file exists, `check-refs` reports:
 - a top `ok` that does not match its probes;
 - a `dataset_index_sha256` that is not the hash of the current
   `06-dataset/index.json`: `the replay predates the current 06-dataset; run
-  rubrica smoke again`.
+  rubrica smoke again`;
+- each probe whose `ok` is not true, at its `ok`: `the replay of SID's probe
+  PROBE is not ok: the shipped judge or the pack's round trip disagrees with
+  Rubrica's scorer; fix it, then run rubrica smoke again`. smoke writes an
+  honest `ok: false`, and the file is a finding until the judge or the pack is
+  fixed and smoke runs again: a replay that is not ok never passes.
 
 ## `trial`
 
@@ -2252,7 +2260,8 @@ When the file exists, `check-refs` reports:
 - **Written by:** `smoke` (code), when it imports agent-eval-harness run
   folders (the code is in `harness_runs.py`)
 - **Read by:** `smoke`, which scores each stored trial into
-  [`trials`](#trials)
+  [`trials`](#trials); `check-refs`, which names a stored trial that no longer
+  matches its case's `input.yaml` or its own stored files
 - **Path:** `07-trials/<trial_id>/<scenario_id>/trial.json`
 
 The record of one trial: one case of `06-dataset/` as one harness run folder
@@ -2327,15 +2336,27 @@ import found it. The first reason that applies:
   than the number of files found there.
 
 A trial that timed out, exit code `-1` with no error, is not unscorable: the
-harness scores what it wrote. `trial` is in no `validate.STAGE_ARTIFACTS` row,
-since a run has trials only once an operator has run agents on its dataset.
+harness scores what it wrote.
+
+`trial` is a kind of the `smoke` row of `validate.STAGE_ARTIFACTS`, owed only
+once a trial is stored, since a run has trials only once an operator has run
+agents on its dataset. `validate --stage smoke` holds each stored `trial.json`
+to its schema. `check-refs` names each stored trial of a case of `06-dataset/`
+that no longer matches, on its `trial.json`: `trial TRIAL of SID is out of
+date: REASON`, where REASON is `it answered an earlier input.yaml; run the case
+again and import it` or `its stored files changed since import; import it
+again`. It is the check smoke scores with, so once smoke runs again the report
+gives such a trial no score, for the same reason. A `trial.json` that is not a
+trial record is not checked there, and neither are the trials of a case no
+longer in `06-dataset/`.
 
 ## `trials`
 
 - **Schema:** `src/rubrica/schema/trials-0.1.json`
 - **Written by:** `smoke` (code), whenever a trial is stored under
   `07-trials/` (the code is in `trials.py`)
-- **Read by:** a human, through `07-failures.md`; nothing downstream reads it
+- **Read by:** a human, through `07-failures.md`; `check-refs`, which holds both
+  files to `07-trials/`, `06-dataset/` and the run
 - **Path:** `07-trials.json`, and `07-failures.md` beside it
 
 smoke's scores of the stored trials ([`trial`](#trial)), case by case. Each
@@ -2393,8 +2414,33 @@ on.
 for each case, with each trial's exit code and score, then each cause, with
 each trial it is found in and what that trial shows. smoke writes it from
 `07-trials.json`, and the same report always gives the same file, so do not
-edit it. `trials` is in no `validate.STAGE_ARTIFACTS` row: a run owes it only
-once a trial is stored.
+edit it. `trials` is a kind of the `smoke` row of `validate.STAGE_ARTIFACTS`,
+and a run owes it only once a trial is stored.
+
+Once a trial is stored, or `07-trials.json` exists, `check-refs` holds the two
+files to what is on disk, so that the report is the one smoke would write now.
+Each finding is on `07-trials.json` but the last, and each says to run
+`rubrica smoke` again:
+
+- trials stored under `07-trials/` and no `07-trials.json`, which names
+  `rubrica smoke --run RUN`;
+- a file that does not parse, or is not a trials report by the schema; then
+  nothing else is checked;
+- a `run_id` that is not the manifest's;
+- a `dataset_index_sha256` or a `judge_sha256` that is not what `06-dataset/`
+  holds now, one finding: `07-trials.json scored an older 06-dataset`;
+- a case of `06-dataset/` with no task, and a task that is not a case;
+- a trial a task lists that is not stored, and a stored trial of the case that
+  the task does not list;
+- a task's `scored`, `unscored`, `mean` or `pass_k` that its trials' values do
+  not give;
+- a trial whose `causes` are not the causes that list it;
+- a `07-failures.md` that is missing, or whose bytes are not the failure list
+  of the report, on `07-failures.md`: `07-failures.md does not match
+  07-trials.json`.
+
+The report is held to the stored trials, not to what they hold: a stored trial
+that no longer matches is named on its own [`trial.json`](#trial).
 
 ## `waivers`
 

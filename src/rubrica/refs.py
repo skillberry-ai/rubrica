@@ -8393,8 +8393,9 @@ def check_report(run: RunPaths) -> list[Finding]:
     return out
 
 
-# The repair for every check_replay finding: smoke writes the replay again.
-_REPLAY_AGAIN = "run rubrica smoke again"
+# The repair for every check_replay and check_trials finding but check_trials'
+# first: smoke writes the replay, the trials report and the failure list again.
+_SMOKE_AGAIN = "run rubrica smoke again"
 
 
 def check_replay(run: RunPaths) -> list[Finding]:
@@ -8412,6 +8413,10 @@ def check_replay(run: RunPaths) -> list[Finding]:
        A probe's `ok` that is not a boolean counts as false.
     5. A `dataset_index_sha256` that is not the sha256 of 06-dataset/index.json
        now: the replay is of another dataset.
+    6. Each probe whose `ok` is not true (replay_differences): the shipped
+       judge or the pack's round trip does not score it as Rubrica's scorer
+       does. A replay that is not ok never passes, so the honest `ok: false`
+       smoke writes is a finding too, until the judge or the pack is fixed.
 
     `.get()` throughout, as in check_report: nothing orders `validate --stage
     smoke` before check-refs. The replay is not in _readable_targets, as
@@ -8432,11 +8437,11 @@ def check_replay(run: RunPaths) -> list[Finding]:
     try:
         report = read_json(path)
     except ArtifactError as exc:
-        return [on_replay("", f"{exc}; {_REPLAY_AGAIN}")]
+        return [on_replay("", f"{exc}; {_SMOKE_AGAIN}")]
     if not isinstance(report, dict):
         return [
             on_replay(
-                "", f"{path.name} is {_shape_name(report)}, not a JSON object; {_REPLAY_AGAIN}"
+                "", f"{path.name} is {_shape_name(report)}, not a JSON object; {_SMOKE_AGAIN}"
             )
         ]
     out: list[Finding] = []
@@ -8472,9 +8477,260 @@ def check_replay(run: RunPaths) -> list[Finding]:
         out.append(
             on_replay(
                 "/dataset_index_sha256",
-                f"the replay predates the current 06-dataset; {_REPLAY_AGAIN}",
+                f"the replay predates the current 06-dataset; {_SMOKE_AGAIN}",
             )
         )
+    return out + _not_ok_probes(run, report)
+
+
+def replay_differences(run: RunPaths) -> list[Finding]:
+    """-> check_replay's rule 6 alone: a finding for each probe of 07-replay.json that is not ok.
+
+    Nothing when there is no 07-replay.json, or when it does not parse or is
+    not an object: check_replay names that.
+    """
+    if not run.replay_report.is_file():
+        return []
+    try:
+        report = read_json(run.replay_report)
+    except ArtifactError:
+        return []
+    return _not_ok_probes(run, report) if isinstance(report, dict) else []
+
+
+def _not_ok_probes(run: RunPaths, report: dict) -> list[Finding]:
+    """-> a finding on 07-replay.json for each probe whose `ok` is not true, at its `ok`.
+
+    An `ok` that is not a boolean counts as false, as in check_replay's rule 4.
+    """
+    out: list[Finding] = []
+    for i, case in enumerate(dict_members(report.get("cases"))):
+        for j, probe in enumerate(dict_members(case.get("probes"))):
+            if probe.get("ok") is not True:
+                out.append(
+                    Finding(
+                        run.replay_report,
+                        "refs",
+                        f"/cases/{i}/probes/{j}/ok",
+                        f"the replay of {case.get('scenario_id')}'s probe {probe.get('name')} is "
+                        "not ok: the shipped judge or the pack's round trip disagrees with "
+                        f"Rubrica's scorer; fix it, then {_SMOKE_AGAIN}",
+                    )
+                )
+    return out
+
+
+def check_trials(run: RunPaths) -> list[Finding]:
+    """07-trials.json and 07-failures.md against 07-trials/, 06-dataset/ and the run.
+
+    smoke writes both (trials.score_trials) whenever a trial is stored. Gate 4
+    rules on the causes the report lists, so the report must be the one smoke
+    would write from what is on disk now. Each finding is on 07-trials.json
+    but the last:
+
+    1. A stored trial, and no 07-trials.json: one finding, and nothing else.
+    2. A report that does not parse, or is not a trials report
+       (schema/trials-0.1.json): one finding, and nothing else.
+    3. A `run_id` that is not the manifest's.
+    4. A `dataset_index_sha256` or `judge_sha256` that is not what 06-dataset/
+       holds now: one finding, since a judge that changed changes index.json too.
+    5. A case of 06-dataset/ with no task, and a task that is not a case.
+    6. A trial a case's task lists that is not stored, and a stored trial of
+       the case it does not list.
+    7. A task's `scored`, `unscored`, `mean` or `pass_k` that its trials'
+       values do not give (trials.task_summary, the function smoke used).
+    8. A trial whose `causes` are not the causes that list it.
+    9. A 07-failures.md that is missing, or is not trials.render_failures of
+       the report, on 07-failures.md.
+
+    A report checked against the stored trials, not their contents: a trial
+    whose input or files no longer match is check_stored_trials'. Nothing when
+    there is no 07-trials.json and no stored trial. As the replay, the report
+    is not in _readable_targets: only this check reads it, and re-running smoke
+    repairs it. A file of it that cannot be read is exit 2.
+    """
+    # trials imports this module, so importing it at module scope would be a
+    # load-time cycle, as for replay in check_replay.
+    from rubrica import harness_runs, trials
+
+    path = run.trials_report
+    stored = run.stored_trials()
+    if not path.is_file():
+        if not stored:
+            return []
+        return [
+            Finding(
+                path,
+                "refs",
+                "",
+                "07-trials/ holds imported trials, but 07-trials.json does not exist; run "
+                f"rubrica smoke --run {run.root}",
+            )
+        ]
+
+    def on_report(pointer: str, message: str) -> Finding:
+        return Finding(path, "refs", pointer, f"{message}; {_SMOKE_AGAIN}")
+
+    why = trials.schema_problem(path, "trials")
+    if why is not None:
+        return [on_report("", f"{path.name} is not a trials report: {why}")]
+    report = read_json(path)
+    out: list[Finding] = []
+    manifest = _load(run.manifest)
+    if isinstance(manifest, dict) and report["run_id"] != manifest.get("run_id"):
+        out.append(
+            on_report(
+                "/run_id",
+                f"{path.name} is filed against run {report['run_id']}, but this run is "
+                f"{manifest.get('run_id')}",
+            )
+        )
+    current = current_sha256(run.dataset_index, "06-dataset/index.json")
+    older = [
+        key
+        for key, now in (
+            ("dataset_index_sha256", current),
+            ("judge_sha256", trials.judge_digests(run)),
+        )
+        if not _same_json(report[key], now)
+    ]
+    if older:
+        out.append(on_report(f"/{older[0]}", f"{path.name} scored an older 06-dataset"))
+    cases = run.scenario_ids_with_cases()
+    listed = [task["scenario_id"] for task in report["tasks"]]
+    for sid in cases:
+        if sid not in listed:
+            out.append(
+                on_report("/tasks", f"{path.name} has no task for {sid}, a case of 06-dataset")
+            )
+    by_case: dict[str, list[str]] = {}
+    for trial_id, sid in stored:
+        by_case.setdefault(sid, []).append(trial_id)
+    for i, task in enumerate(report["tasks"]):
+        out += _task_findings(path.name, task, f"/tasks/{i}", cases, by_case, on_report)
+    expected = trials.render_failures(report).encode("utf-8")
+    if harness_runs.read_regular(run.failures) != expected:
+        out.append(
+            Finding(
+                run.failures,
+                "refs",
+                "",
+                f"{run.failures.name} does not match {path.name}; {_SMOKE_AGAIN}",
+            )
+        )
+    return out
+
+
+def _task_findings(
+    name: str,
+    task: dict,
+    at: str,
+    cases: list[str],
+    by_case: dict[str, list[str]],
+    on_report: Callable[[str, str], Finding],
+) -> list[Finding]:
+    """-> check_trials' rules 5 to 8 for one task of 07-trials.json, a valid trials report.
+
+    `at` is the task's pointer, `cases` the cases of 06-dataset/, and `by_case`
+    the stored trial ids of each case. Only a task that is a case is held to
+    the stored trials: a task that is not is named, and that is its finding.
+    """
+    from rubrica import trials
+
+    sid = task["scenario_id"]
+    out: list[Finding] = []
+    if sid not in cases:
+        out.append(
+            on_report(
+                f"{at}/scenario_id",
+                f"{name} has a task for {sid}, which is not a case of 06-dataset",
+            )
+        )
+    else:
+        listed = [trial["trial_id"] for trial in task["trials"]]
+        stored = by_case.get(sid, [])
+        for j, trial_id in enumerate(listed):
+            if trial_id not in stored:
+                out.append(
+                    on_report(
+                        f"{at}/trials/{j}",
+                        f"{name} lists trial {trial_id} of {sid}, which is not stored in "
+                        "07-trials/",
+                    )
+                )
+        for trial_id in stored:
+            if trial_id not in listed:
+                out.append(
+                    on_report(
+                        f"{at}/trials",
+                        f"trial {trial_id} of {sid} is stored in 07-trials/, but {name} does not "
+                        "list it",
+                    )
+                )
+    summary = trials.task_summary([trial["value"] for trial in task["trials"]])
+    for key, value in summary.items():
+        if not _same_json(task[key], value):
+            out.append(
+                on_report(
+                    f"{at}/{key}",
+                    f"{sid}'s {key} is {_json(task[key])}, but its trials give {_json(value)}",
+                )
+            )
+    for j, trial in enumerate(task["trials"]):
+        listing = [
+            cause["id"]
+            for cause in task["causes"]
+            if any(entry["trial_id"] == trial["trial_id"] for entry in cause["trials"])
+        ]
+        if sorted(trial["causes"]) != sorted(listing):
+            out.append(
+                on_report(
+                    f"{at}/trials/{j}/causes",
+                    f"trial {trial['trial_id']} of {sid} lists the causes "
+                    f"{_cause_ids(trial['causes'])}, but the causes that list it are "
+                    f"{_cause_ids(listing)}",
+                )
+            )
+    return out
+
+
+def _cause_ids(ids: list[str]) -> str:
+    return ", ".join(ids) or "none"
+
+
+def check_stored_trials(run: RunPaths) -> list[Finding]:
+    """Each stored trial of a case of 06-dataset/ that no longer matches, on its trial.json.
+
+    A trial no longer matches when it answered an earlier input.yaml than its
+    case's now, or when a stored file is not the one the import copied
+    (trials.read_stored, the check smoke scores with). Apart from check_trials,
+    so that `rubrica rule` can hold the report to rules 1-9 while a stale trial
+    waits to be run or imported again. A trial.json that is not a trial record
+    (trials.trial_record) is not checked: `validate --stage smoke` names it,
+    and smoke scores it as a trial with no score. Stored trials of a case that
+    is no longer in 06-dataset/, a task removed since, are not checked either:
+    the report leaves them out. A stored file that cannot be read is exit 2.
+    """
+    from rubrica import trials
+
+    cases = set(run.scenario_ids_with_cases())
+    out: list[Finding] = []
+    for trial_id, sid in run.stored_trials():
+        if sid not in cases:
+            continue
+        record, _ = trials.trial_record(run, trial_id, sid)
+        if record is None:
+            continue
+        stale = trials.read_stored(run, trial_id, sid, record).stale
+        if stale is not None:
+            out.append(
+                Finding(
+                    run.trial(trial_id, sid),
+                    "refs",
+                    "",
+                    f"trial {trial_id} of {sid} is out of date: {stale}",
+                )
+            )
     return out
 
 
@@ -8551,4 +8807,6 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_dataset(run))
     findings.extend(check_report(run))
     findings.extend(check_replay(run))
+    findings.extend(check_trials(run))
+    findings.extend(check_stored_trials(run))
     return findings
