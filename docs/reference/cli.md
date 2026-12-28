@@ -140,21 +140,23 @@ catalogue already carries their equivalents.
 ([`artifacts.md`](artifacts.md#the-target-pack)), and intake copies the pack's
 files into the run as `00-pack/` and records the sha256 of each in the
 manifest's `pack` field. `survey` takes no pack, so on the triage path the pack
-comes at admission, with `intake --run`. Intake checks the pack before it
-writes anything, and it imports none of the pack's modules. It makes the checks
+comes at admission, with `intake --run`. Intake checks the pack before it writes
+anything, and it imports none of the pack's modules. It makes the checks
 `calibrate` makes before it imports a pack, and one more: the directory holds
-only pack files and, at most, a `__pycache__`, which is not copied. A pack that
-fails a check is exit 2, naming the file at fault: a required file that is
-missing, a pack file that is not a regular file (a FIFO, a directory, or a
-device), a `target.json` that is not JSON or that a check refuses (one that
-nests too deep for the checks to walk included), or an entry that is not a pack
-file. On `--input` nothing is minted; on `--run` the run is
-left as it was. A run that already holds a `00-pack/` is exit 2 on
-`--run --pack` too, and the directory is left alone. Intake reads each pack file
-as `calibrate` does, so it never opens one for a blocking read, and a FIFO that
-no process writes to cannot hang the command. A file that stops being a regular
-file after the check is refused too, by the copy's own read. On `--input` that
-read comes before the run is minted, so then too nothing is minted.
+only pack files, a `context/` folder, and, at most, a `__pycache__` and a
+`.DS_Store`, which are not copied. A pack that fails a check is exit 2, naming
+the file at fault: a required file that is missing, a pack file that is not a
+regular file (a FIFO, a directory, or a device), a `target.json` that is not
+JSON or that a check refuses (one that nests too deep for the checks to walk
+included), an entry that is not a pack file, or an entry under `context/` that
+breaks its rules ([`artifacts.md`](artifacts.md#the-target-pack)). On `--input`
+nothing is minted; on `--run` the run is left as it was. A run that already
+holds a `00-pack/` is exit 2 on `--run --pack` too, and the directory is left
+alone. Intake reads each pack file as `calibrate` does, so it never opens one
+for a blocking read, and a FIFO that no process writes to cannot hang the
+command. A file that stops being a regular file after the check is refused too,
+by the copy's own read. On `--input` that read comes before the run is minted,
+so then too nothing is minted.
 
 `--llm-judge` (both paths, off by default) opts the run in to `llm_judge`
 assertions. It writes `"judging": {"llm_judge": true}` into `manifest.json`;
@@ -299,6 +301,11 @@ belongs to an artifact scenario, it asks for no `expected.json`, so the gate is
 clean there. It reads them only when it finds no `expected.json`. When either
 document is missing or is not a JSON object, it asks as before; when either
 cannot be read, exit 2.
+`emit` asks for `tests/expected.json` in each Harbor package under
+`06-suite/`, and for `annotations.yaml` in each dataset case under
+`06-dataset/cases/`. Each output format carries one binding kind, so a run that
+has either output owes none of the other, and a run with neither gets one
+finding for each kind.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
@@ -345,6 +352,41 @@ file the gate blamed. A scenario rejected as `failed_calibration` without a fail
 is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
 The rules are under [`calibration`](artifacts.md#calibration) in the artifact
 reference.
+
+Once `06-dataset/` exists, check-refs holds the agent-eval-harness dataset to
+its `index.json` and to the run it was emitted from, so a dataset that went
+stale after emit is named file by file. Each finding names the stale file and
+ends with the command that writes the dataset again, `rubrica emit --run RUN
+--format aeh`, with the run's path. The findings are:
+
+- an `index.json` that is missing, does not parse, or does not map paths
+  inside `06-dataset/` to sha256s; then no file is compared with it;
+- a file the index lists that is missing or has another sha256;
+- a file the index does not list;
+- a `judge/parse_output.py` or `judge/target.json` whose sha256 is not the one
+  the manifest's `pack` field records now: it `was emitted with an older
+  pack`;
+- a case that emit would not write now: its scenario is not an active artifact
+  scenario with an instance folder, or it has no `accept` challenge verdict, or
+  no current, passing calibration verdict;
+- a case whose `annotations.yaml` holds a task or a seed that is not the
+  instance's `task.json` or `seed.json` as it is now;
+- each pack file whose sha256 in the index's `built_from` is not the one the
+  manifest records now, a file added or removed among them, on `index.json`:
+  `06-dataset/ was emitted with an older pack (<name> changed)`. A judge file
+  named above is not named again;
+- each case whose calibration verdict is not the one the index's `built_from`
+  records: `the case was emitted from an older calibration of <scenario-id>`.
+  A case that emit would not write now is not named again;
+- an `index.json` with no `built_from`: the dataset `was emitted by an older
+  Rubrica`. That, or a `built_from` of another shape, is one finding.
+
+A `__pycache__` folder and a `.DS_Store` file are skipped at any depth: the
+harness writes `judge/__pycache__/` when it imports the judge. Without a world
+model and a scenario list that are JSON objects, which cases emit would write
+is not known, so no case is named for that. A file or a folder of the dataset
+that cannot be read (`chmod 000`) is exit 2. The layout is under [The
+agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -456,6 +498,18 @@ instance writes nothing and creates no `05-calibration/`. This mode is the
 `calibrate` stage, between `challenge` and gate 3: `rb-orchestrate` runs it on a
 run with an artifact scenario, and `validate --stage calibrate` checks the
 verdicts it writes.
+
+**Change notes.** When a verdict replaces an earlier one, the run mode prints
+on stderr `note: calibration of <scenario-id> changed: <probe> <old> -> <new>`
+for each probe whose score moved by more than `1e-9` (`calibrate.TOLERANCE`),
+and `note: calibration of <scenario-id> now passes`, or `now fails`, when the
+verdict's `ok` changed. A probe that one of the two verdicts lacks, or does not
+score, is `none` on that side. The notes come in the order of the scenarios,
+and within one in the order of the new verdict's probes, then any probe that
+only the earlier verdict has. An instance with no earlier verdict, or one that
+does not parse, gets no note. A note is not a finding: it changes neither
+stdout nor the exit code. After [`rubrica repack`](#rubrica-repack), the notes
+say which scores the new pack moved.
 
 | Input | Exit |
 |---|---|
@@ -783,7 +837,7 @@ capability × outcome-class cell and every goal, because round 1 has no coverage
 report and that is the normal shape rather than a missing file. Drivable, not
 declared, and the rule depends on the binding's kind. A capability with no
 binding, or a tool binding with no `binding.tool`, cannot be closed by proposing
-at all, since `emit.call_spec` has no tool name to build the call from, so
+at all, since `emit_harbor.call_spec` has no tool name to build the call from, so
 offering the cell spends a round on a scenario `emit` will drop. When the world
 model carries a `services` list (even `[]`), a `binding.tool` must also be
 exactly the name of a tool in `services[].tools[]` — no prefix or case folding —
@@ -1175,10 +1229,11 @@ rubrica decide --run runs/run-20260806-123005 \
 
 A few subcommands serve the human holding a gate rather than a stage. Most of
 them — `gate-brief`, `claim-utilisation`, `run-summary` and `target-brief` —
-only compose or report what the run already contains; `set-limit` and `waive`
-*write*, the first changing a manifest limit and the second recording a ruling
-about one finding, and both appending their reason to `decisions.md`. None of
-them is itself a gate: none can turn a readable run into a defect finding.
+only compose or report what the run already contains; `set-limit`, `repack`
+and `waive` *write*: the first changes a manifest limit, the second replaces
+the run's target pack, and the third records a ruling about one finding. All
+three append their reason to `decisions.md`. None of them is itself a gate:
+none can turn a readable run into a defect finding.
 
 ### `rubrica gate-brief`
 
@@ -1466,14 +1521,16 @@ view for anyone not driving the run from the console. It opens with an **at a
 glance** block that answers the questions a teammate opening the run asks first:
 the last stage that produced output and the next one, whether the suite works
 (the smoke verdict in words, mean reward per agent, and how many results the
-reference agent did not pass), how many scenarios were judged and emitted, the
+reference agent did not pass; for a dataset, whether smoke's replay through the
+shipped judge was `ok`), how many scenarios were judged and emitted, the
 last coverage verdict with cells and goals covered, and the world-model counts
 with claim utilisation. The rule-based flags follow, open.
 
 Every other section is collapsed under its heading and a one-line count, and
 holds the full detail: the smoke result (verdict, mean reward per role, the
 agents, the tasks the reference agent did not pass, and every task's rewards);
-the challenge tally and emitted packages; one line per scenario joined to its
+the challenge tally, the emitted Harbor packages and dataset cases, and the
+active scenarios that neither output holds; one line per scenario joined to its
 verdict and package; the coverage progression with both of `latest.json`'s
 matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
 same drivability counts gate 2 shows (drivable /
@@ -1633,6 +1690,102 @@ rubrica set-limit --run runs/run-20260806-123005 --max-scenarios 200 \
   --reason "breadth objective under-covered the tool surface at 128"
 ```
 
+### `rubrica repack`
+
+Replaces a run's copy of its target pack, `00-pack/`, after intake: for example
+after a fix to the pack's parser. It rewrites the manifest's
+[`pack` field](artifacts.md#the-manifests-pack-field) and appends the reason to
+`decisions.md`. It is the one way to change a pack after intake: `check-refs`
+reports a copy that differs from the field, and `intake --run` refuses a run
+that already has `00-pack/`.
+
+Required: `--run RUN`, `--pack DIR` (the new pack's directory) and `--reason
+REASON`.
+
+It works in this order. Every check comes before any change to `00-pack/`,
+the manifest or `decisions.md`, so a refusal leaves the run as it was:
+
+1. `--reason` follows `set-limit`'s rule: empty, whitespace only, holding a
+   line break, or not valid UTF-8 is refused.
+2. The new pack is read and checked as `intake --pack` reads and checks a pack,
+   its `context/` folder included, with the same skips: a `__pycache__` and a
+   `.DS_Store`, at the top or under `context/`, are neither copied nor
+   compared.
+3. The run must have a pack to replace: a manifest with a `pack` field, and a
+   `00-pack/` folder.
+4. The new copy is written into a temporary folder in the run, and its modules
+   must import: it is loaded there as `calibrate` loads a pack, which writes no
+   `__pycache__` into it.
+5. A new pack that changes no file changes nothing: the temporary folder is
+   removed.
+6. The temporary folder is swapped with `00-pack/`, and the manifest's `pack`
+   field is rewritten.
+7. One line is appended to `decisions.md`: `- <UTC stamp> repack: <names>
+   changed -- <reason>`, where the names are joined with `, `. Then the old
+   copy is removed.
+
+A name is a file's path in the pack, such as `parse_output.py` or
+`context/notes/area-guide.txt`. A name changed when the new pack's file differs
+from the file in `00-pack/` now, or from what the manifest records for it, and
+so a file added or removed is a changed name too. A repack with the same files
+as a `00-pack/` that was edited in place still records them, since the
+manifest recorded the files from before the edit. A name that is not
+printable, which only a hand edit gives, is written as a JSON string, so the
+`decisions.md` entry stays on one line.
+
+| Input | Exit |
+|---|---|
+| A new pack that changes a file | 0. stdout holds each changed name, one per line, sorted, and stderr the notes below. |
+| A new pack with the same files as the run's pack | 0. stdout is empty, stderr holds `note: the new pack is identical; nothing changed`, and nothing is written. |
+| A `--reason` that step 1 refuses | 2. Nothing is written. |
+| A new pack that `intake --pack` refuses, such as one with no `target.json`, or a module that does not import | 2, naming the file. The run is as it was. |
+| A run with no pack: no `pack` field in the manifest, or no `00-pack/` folder | 2: `the run has no pack; repack replaces one`. |
+| `--run` that is blank, is not a directory, or is not a run; a blank `--pack` | 2. |
+| A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. |
+| A `decisions.md` that cannot be appended to | 2. As for `set-limit`, the manifest is written first, so the new pack **is** in place. The message says the pack was replaced, and gives the line to add by hand. |
+
+After a change, stderr holds up to three notes. None changes the exit code:
+
+- `note: the calibration verdicts may be out of date; run rubrica calibrate
+  --run <run>`, when `target.json` or a module changed: those are the files a
+  calibration verdict records. No verdict records a context file, so a change
+  to `context/` alone leaves each verdict current and gives no note.
+- `note: target.json changed; run rubrica check-refs --run <run> and repair
+  what it reports`, when `target.json` changed, since every check of the run's
+  artifacts against the pack reads its types.
+- `note: 06-dataset/ was emitted with the old pack; run rubrica emit --run
+  <run> --format aeh`, when the run has a `06-dataset/`, whichever file
+  changed: the judge holds a copy of `parse_output.py` and `target.json`, every
+  case holds a copy of each context file, and its input comes from
+  `render_input.py`.
+
+The swap never leaves the run without a whole pack. `00-pack/` is renamed
+aside, and the new copy is renamed in, both in the run folder. If either rename
+or the manifest write fails, the old copy goes back. The old copy is removed
+only after the manifest records the new one. Each temporary folder is named as
+a temporary file is (`.00-pack.<...>.tmp`), so one that a killed `repack`
+leaves is listed by `run-summary`.
+
+After a repack that changed `target.json` or a module, `check-refs` names each
+calibration verdict as out of date, and
+[`rubrica calibrate --run`](#rubrica-calibrate) writes them again, with a note
+for each score that moved. A dataset that `emit --format aeh` wrote before the
+repack was written with the old pack, whichever file changed: `check-refs`
+names each changed file of the pack, a judge file that "was emitted with an
+older pack", each case whose verdict is now out of date, and each case emitted
+from a calibration verdict that `calibrate` has since written again. Run
+`emit` again after `calibrate`.
+
+The new pack is code, as for `intake --pack` and `calibrate`: `repack` imports
+its modules in its own process, with your rights. Name only a pack that a
+person has reviewed.
+
+```bash
+rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
+  --reason "the parser keeps an empty tags line"
+# parse_output.py
+```
+
 ### `rubrica waive`
 
 Records a human's ruling that one `check-refs` finding is **correct and not
@@ -1727,44 +1880,85 @@ rubrica waive --run runs/run-20260806-123005 \
 
 ## Emitting and smoke-testing
 
-The two commands below are **pipeline stages, not measurement tools.** `emit`
-*creates* `06-suite/` and `smoke` writes `07-report.json` at the run root, and
-`validate.STAGE_ARTIFACTS` names an artifact
-kind for each (`suite-expected` for `emit`, `report` for `smoke`) — so the
-artifact contract does expect their output, and `validate --stage emit` and
+`emit` and `smoke` below are **pipeline stages, not measurement tools.** `emit`
+*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` and
+`07-replay.json` at the run root, and `validate.STAGE_ARTIFACTS` names the
+artifact kinds of each (`suite-expected` and `dataset-annotations` for `emit`,
+`report` and `replay` for `smoke`)
+— so the artifact contract does expect their output, and `validate --stage emit` and
 `validate --stage smoke` gate it exactly as every other stage's output is
 gated. Neither is left to a human to remember, either: `rb-emit` is dispatched
 as stage 6 and invokes `rubrica emit`, and `rb-orchestrate`'s own `invokes`
 list names both commands — it runs `rubrica smoke` itself, since there is no
 `rb-smoke` skill.
 
+`aeh-profile`, between them, is not a stage: nothing dispatches it, and it
+writes nothing in the run. It writes the file that runs the dataset `emit
+--format aeh` wrote in agent-eval-harness.
+
 ### `rubrica emit`
 
 Compiles accepted instances into [Harbor](../concepts/glossary.md#harbor)
-packages, one `06-suite/<sid>/` directory per accepted scenario.
+packages, one `06-suite/<sid>/` directory per accepted tool scenario, or into
+an agent-eval-harness dataset, one `06-dataset/cases/<sid>/` folder per
+accepted artifact scenario.
 
-Required: `--run RUN`.
+Required: `--run RUN`. Optional: `--format FORMAT`, `harbor` (the default) or
+`aeh`.
 
 Code rather than a prompt, deliberately: two runs with identical stage-4 and
 stage-5 artifacts must produce byte-identical suites, or variance can no
 longer be attributed to a stage.
 
-Prints one task directory per emitted scenario, then findings (if any) on
-exit 1.
-A missing or unreadable suite template (`verify.py` or `test.sh` in the
-folder `RUBRICA_SUITE_DIR` names, or in the installed package data) is exit 2,
-and emit checks it before touching anything, so nothing in `06-suite/` changes.
-`emit` writes tool tests only, so a run in which an active scenario names an
-artifact-bound capability is exit 2 too. Its one line on stderr names
-`02-scenarios.json` and each such scenario, with the first artifact-bound
-capability it names ("emit does not write artifact tests yet, and no
-re-dispatch fixes this"). emit checks this right after it reads the world model
-and the scenario list, before it reads any instance file or a template, so
-nothing in `06-suite/` changes. It is not exit 1, because no stage can repair
-it until the artifact emitter exists.
+Each format carries one kind of scenario, and neither touches the other's
+folder, so a run with both kinds needs both commands. `--format harbor` writes
+a package for each active scenario that names no artifact-bound capability,
+and removes every other package under `06-suite/`. `--format aeh` writes a case
+for each active scenario whose capabilities are all artifact-bound, and
+rewrites `06-dataset/` as a whole; the layout is under
+[The agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
+
+Prints one task directory or case folder per emitted scenario, then findings
+(if any) on exit 1. A scenario the format does not carry is not a finding.
+emit names it in a note on stderr, and the exit code does not change:
+
+```
+note: --format harbor does not carry 1 artifact scenario(s): scn-plan; emit them with --format aeh
+note: --format aeh does not carry 4 tool scenario(s): scn-001, scn-002, scn-003, scn-004; emit them with --format harbor
+note: no format carries 1 scenario(s) that mix binding kinds: scn-005
+```
+
+The last note names a scenario with both a tool-bound and an artifact-bound
+capability, which neither format can test.
+
+Exit 2, with nothing in `06-suite/` or `06-dataset/` changed, when emit cannot
+use what it copies or runs. emit checks each before it writes anything:
+
+- a missing or unreadable suite template in the folder `RUBRICA_SUITE_DIR`
+  names, or in the installed package data: `verify.py` or `test.sh` for
+  `harbor`, `rubrica_judge.py` or `verify_artifacts.py` for `aeh`;
+- with `--format aeh`, a target pack that is not usable (`rubrica check-refs`
+  names why, against the manifest or `00-pack/`), pack code that fails to load,
+  a `render_input` that returns a value of the wrong type, or a context file
+  over the size limit;
+- with `--format aeh`, a pack with no `render_input.py`, since each case's
+  input comes from it;
+- with `--format aeh`, a file emit reads that cannot be read, such as a
+  calibration verdict or a seed.
 
 Each finding names the upstream artifact to change, and an instance with any
-finding gets no package. Against `04-instances/<sid>/expected.json`, a
+finding gets no package and no case. With `--format aeh`, an instance with no
+verdict or a `re-seed` verdict is a finding, as it is for `harbor`, and so is
+one with no current, passing calibration verdict: the finding names its
+`05-calibration/` verdict and says to run `rubrica calibrate`. A seed on which
+`render_input` raises, or gives a field or a path that breaks its rules (under
+[The target pack](artifacts.md#the-target-pack)), is a finding on `seed.json`.
+So is a value in the seed or in `render_input`'s fields that YAML cannot read
+back the same way; one in the task is a finding on `task.json`, and so is an
+assertion id that makes its calibration probe's name, `wrong_<id>`, too long
+to be a key in `annotations.yaml`.
+
+For `harbor`, against `04-instances/<sid>/expected.json`, a
 `tool_called` or `tool_not_called` assertion, or a trajectory operation, is
 refused when its capability declares no binding (`declares no binding`), or when
 it is bound to an artifact type or a system (`bound to an artifact type`, `bound
@@ -1784,6 +1978,7 @@ Each is exit `1`, a repairable stage defect.
 
 ```bash
 rubrica emit --run runs/run-20260806-123005
+rubrica emit --run runs/run-20260806-123005 --format aeh
 ```
 
 A run carries `llm_judge` assertions only when it was minted with
@@ -1863,13 +2058,112 @@ Each judge assertion costs one model call every time its package is graded: a
 suite run makes (judge assertions) × (trials) calls, and `smoke` makes (judge
 assertions) × (trials) × (roster agents).
 
+### `rubrica aeh-profile`
+
+Writes an agent-eval-harness profile that runs the run's dataset, the one
+`rubrica emit --format aeh` wrote, with the Rubrica judge.
+
+Required: `--run RUN`; `--base EVAL_YAML`, the target's own eval config; and
+`--out FILE`, where to write the profile.
+
+The harness runs a target with the target's own eval config, which names the
+agent, the outputs to collect and the judges. A profile is an eval config with
+an `extends:` key: the harness reads the config it extends, then lays the
+profile's keys over it. The profile this command writes looks like this:
+
+```yaml
+# Written by rubrica aeh-profile. Score with the judge folder on PYTHONPATH: "/home/me/runs/run-20260806-123005/06-dataset/judge"
+extends: "../eval.yaml"
+dataset:
+  path: "/home/me/runs/run-20260806-123005/06-dataset/cases"
+  workspace:
+    files:
+      - "brief.md"
+      - "notes"
+judges: !replace
+  - name: "rubrica"
+    module: "rubrica_judge"
+    function: "judge"
+```
+
+- `extends` is the path of `--base`, relative to the profile's folder.
+- `dataset.path` is the dataset's `cases/` folder, as an absolute path.
+- `dataset.workspace.files` names each file and folder at the top of the case
+  folders, other than `input.yaml` and `annotations.yaml`: the files
+  `render_input` returned, and the pack's context files. The harness copies
+  them into the agent's workspace, beside any files the base config names.
+- `judges: !replace` replaces the base config's judges. A plain list in a
+  profile is added to the base config's list, but a list tagged `!replace`
+  takes its place. So the target's own judges do not score these cases. Only
+  the Rubrica judge does.
+
+**Where the profile goes.** Anywhere outside the run folder. The usual place is
+beside the target's eval config, such as `eval-profiles/rubrica.yaml` in the
+target's project. The folder must exist already, because `aeh-profile` makes no
+folder. Then run the harness with the profile as its config, the way you would
+run the base config. The profile holds absolute paths on this machine, so write
+it again if the run moves, or on another machine. rubrica does not read the base
+config: it checks only that `--base` is a regular file it can read.
+
+**The PYTHONPATH line.** stdout prints the profile's path, then the line
+`score with PYTHONPATH=<judge dir>`. `<judge dir>` is the run's
+`06-dataset/judge/`, as an absolute path. The harness imports the judge by its
+module name, `rubrica_judge`, so that folder must be on `PYTHONPATH` when the
+harness scores the cases. The profile's first line says the same, as a comment.
+
+**The base config's outputs.** The base config's declared `outputs` must cover
+every path the pack's `render` writes (under
+[The target pack](artifacts.md#the-target-pack)). The harness collects a file
+the agent writes outside the declared outputs under `_modified/`, and the judge
+ignores `_modified/`. So a case whose files land there scores low.
+
+A file already at `--out` is replaced. The profile is written to a temp file in
+the same folder and then moved over it, so a write that fails leaves the old
+file as it was.
+
+Exit 2, with nothing written, when:
+
+- `--base` is not a regular file, or cannot be read;
+- the run has no dataset cases: run `rubrica emit --run RUN --format aeh`
+  first;
+- the folder of `--out` does not exist or is not a folder, or `--out` is a
+  folder;
+- `--out` is in the run folder, or leads into it through a link. A link at
+  `--out` is replaced where it sits, not followed, so a link in the run folder
+  is refused even when it points outside the run;
+- `--out` is the `--base` file;
+- a path, or the name of a file in a case, holds a character YAML cannot hold.
+
+It reports no findings, since it checks no stage's output. `check-refs` checks the
+dataset.
+
+```bash
+rubrica aeh-profile --run runs/run-20260806-123005 --base eval.yaml \
+  --out eval-profiles/rubrica.yaml
+# eval-profiles/rubrica.yaml
+# score with PYTHONPATH=/home/me/runs/run-20260806-123005/06-dataset/judge
+```
+
 ### `rubrica smoke`
 
-Runs the emitted suite against an agent roster and writes
-`07-report.json`.
+Runs the emitted suite against an agent roster and writes `07-report.json`.
+It also replays the dataset's probes through the judge the dataset ships, and
+writes `07-replay.json` (see "The replay" below). What it runs follows what
+emit wrote: the suite when `06-suite/` has a package, the replay when
+`06-dataset/` has a case, and both when the run has both.
 
-Required: `--run RUN`, `--agents PATH` — a human-authored roster the pipeline
-itself never produces. Each entry's `command` is a script that reads the task
+Required: `--run RUN`. `--agents PATH` is a human-authored roster the pipeline
+itself never produces, and smoke needs it only when `06-suite/` has a package:
+
+- With a package and no `--agents`, smoke exits 2 with
+  `error: 06-suite holds packages, and running them needs --agents`.
+- With `--agents` and no package, smoke prints
+  `note: --agents is unused: 06-suite has no packages` on stderr and goes on.
+  It still reads the roster, so a roster it cannot read is still exit 2.
+- With neither a package nor a case, smoke gives one finding: there are no
+  emitted packages to run.
+
+Each roster entry's `command` is a script that reads the task
 on stdin (or its own arguments) and writes a stream-json transcript, the same
 shape `suite/verify.py` already parses. A minimal roster:
 
@@ -1946,6 +2240,49 @@ the suite was measured and no stage re-dispatch can fix it. Each package's verif
 under the same time budget its `task.toml` gives Harbor (`120 + 30 × <judge
 assertion count>` seconds), so smoke does not time out a package the platform
 would have scored.
+
+**The replay.** On a run whose `06-dataset/` has a case, smoke checks that the
+judge the dataset ships scores as Rubrica does. It needs no roster:
+
+```bash
+rubrica smoke --run runs/run-20260806-123005
+# runs/run-20260806-123005/07-replay.json
+```
+
+For each case, smoke runs calibrate again on the instance. It renders each
+probe calibrate scored, the two references among them, into the files an agent
+would write, with the pack's own code. Rubrica's scorer scores one more parse
+of those files. Then `06-dataset/judge/rubrica_judge.py --replay` scores the
+same files in a child process, one per case. The child runs under
+`python -I -B`, with a bare `PATH`, in a temporary folder, so it writes nothing
+into `06-dataset/`. It writes no bytecode either, so the judge process changes
+nothing in the Python install that runs it, not even beside a package the
+pack's code imports. Pack code that smoke runs inside `rubrica` itself, to
+render and parse each probe, follows how `rubrica` was started: `python -B` or
+`PYTHONDONTWRITEBYTECODE=1` keeps it from writing bytecode. The child is
+stopped when it runs past the verifier timeout of a package with no `llm_judge`
+assertion, 120 seconds.
+Two scores agree when they differ by no more than calibrate's tolerance.
+
+Each finding is on the case's folder under `06-dataset/cases/`, at the probe's
+name:
+
+- `the shipped judge scores PROBE JUDGED, Rubrica's scorer RESCORED`: the
+  judge, or the pack code it imports, disagrees with Rubrica.
+- `the shipped judge raised for PROBE: ERROR`: the judge could not score those
+  files.
+- `the pack's round trip is not stable for PROBE: calibrate scored CALIBRATED,
+  one more render and parse scores RESCORED`: one more render and parse does not
+  give back the graph calibrate scored.
+- One finding for the whole case when the judge does not finish in time, exits
+  with a code other than 0, or writes no result smoke can read. The other cases
+  are still replayed.
+
+A case whose calibration verdict is not current is not replayed. Its finding
+says to emit again, then run `smoke` again. A replay finding is a suite defect,
+like a verdict other than `healthy`. The repair is in the pack or in emit,
+never a re-run of `smoke`. `07-replay.json` records the three scores of each
+probe; [`replay`](artifacts.md#replay) gives its fields.
 
 ## Measuring what a run produced
 

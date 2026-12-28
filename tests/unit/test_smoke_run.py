@@ -433,7 +433,7 @@ def test_smoke_gives_the_verifier_the_budget_emit_wrote(tmp_path, monkeypatch, j
     import tomllib
 
     import rubrica.smoke as smoke
-    from rubrica.emit import VERIFIER_TIMEOUT_SEC
+    from rubrica.emit_harbor import VERIFIER_TIMEOUT_SEC
     from rubrica.suite.verify import JUDGE_TIMEOUT
 
     monkeypatch.setenv("RUBRICA_JUDGE_API_KEY", "k")
@@ -552,3 +552,18 @@ def test_a_judge_outage_is_a_setup_error_even_when_a_cell_never_called_the_judge
     monkeypatch.setattr(smoke, "verify_package", first_cell_scored_without_a_judge_call)
     with pytest.raises(UsageError, match="judge"):
         smoke_run(run, _roster(tmp_path))
+
+
+def test_a_tool_only_run_is_smoked_as_before_and_gets_no_replay(tmp_path, capsys):
+    """06-dataset/ is absent, so the CLI runs the agents over 06-suite/ and
+    nothing else: the same stdout, no note, and no 07-replay.json."""
+    from rubrica.cli import main
+    from tests.unit.test_cli import _write_roster
+
+    run = _run(tmp_path)
+    capsys.readouterr()
+    code = main(["smoke", "--run", str(run.root), "--agents", str(_write_roster(tmp_path))])
+    out, err = capsys.readouterr()
+    assert (code, out, err) == (0, f"{run.report}\n", "")
+    assert not run.replay_report.exists()
+    assert validate_stage(run, "smoke") == []

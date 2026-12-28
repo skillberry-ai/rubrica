@@ -126,12 +126,17 @@
       "properties": {
         "files": {
           "type": "object",
-          "description": "The names are pack.PACK_FILES (required) and pack.OPTIONAL_FILES; tests/unit/test_intake_pack.py holds the two lists equal.",
+          "description": "The names are pack.PACK_FILES (required) and pack.OPTIONAL_FILES, and `context/<path>` for each file intake copied from the pack's context/ folder; tests/unit/test_intake_pack.py holds the two lists equal. The pattern cannot refuse a `.`, `..` or `__pycache__` segment, which pack.context_name_problem does, so refs.check_pack reports a recorded context name that has one.",
           "required": ["target.json", "parse_output.py", "render_output.py"],
           "propertyNames": {
-            "enum": [
-              "target.json", "parse_output.py", "render_output.py",
-              "render_echo.py", "render_input.py"
+            "anyOf": [
+              {
+                "enum": [
+                  "target.json", "parse_output.py", "render_output.py",
+                  "render_echo.py", "render_input.py"
+                ]
+              },
+              { "pattern": "\\Acontext/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\Z" }
             ]
           },
           "additionalProperties": { "$ref": "#/$defs/sha256" }

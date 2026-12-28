@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.smoke import AgentSpec, run_agent, scrubbed_env, verify_package
 from tests.unit.test_refs_states import build_state
 

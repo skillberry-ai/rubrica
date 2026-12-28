@@ -282,11 +282,33 @@ def _instance_ids(run: RunPaths) -> list[str]:
         return []
 
 
-def _suite_built(run: RunPaths) -> bool:
+def _emitted(run: RunPaths) -> bool:
+    """True when emit has written either of its outputs: a Harbor package or a dataset case.
+
+    Each format carries one binding kind, so a run with only artifact scenarios
+    has a dataset and no 06-suite/. Each folder is read on its own, so one that
+    cannot be listed does not hide the other.
+    """
+    for listing in (run.scenario_ids_with_tasks, run.scenario_ids_with_cases):
+        try:
+            if listing():
+                return True
+        except Exception:  # nosec B112 -- a folder that cannot be listed must not hide the other
+            continue
+    return False
+
+
+def smoke_needs_roster(run: RunPaths) -> bool:
+    """True when 06-suite/ has a Harbor package, the only part of smoke that runs agents.
+
+    smoke's replay of 06-dataset/ runs no agent, so a run whose only output is
+    the dataset needs no roster. A 06-suite/ that cannot be listed counts as
+    having a package, so the console asks for a roster as it always did.
+    """
     try:
         return bool(run.scenario_ids_with_tasks())
     except Exception:
-        return False
+        return True
 
 
 def _scenarios_by_status(run: RunPaths) -> dict[str, str]:
@@ -803,11 +825,11 @@ def _loop_steps(run: RunPaths, manifest) -> tuple[list[Step], bool]:
         if verdict != "continue" or r >= k:
             ended = True
             break
-        if r + 1 not in on_disk and (_instance_ids(run) or _suite_built(run)):
+        if r + 1 not in on_disk and (_instance_ids(run) or _emitted(run)):
             ended = True
             break
         r += 1
-    if not ended and (_instance_ids(run) or _suite_built(run)):
+    if not ended and (_instance_ids(run) or _emitted(run)):
         ended = True
     return steps, ended
 
@@ -908,7 +930,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             PROMPT,
             "emit",
             phase=phase,
-            done_on_disk=_suite_built(run),
+            done_on_disk=_emitted(run),
             recipe=_single("emit"),
         ),
         Step(
@@ -917,8 +939,9 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             CODE,
             "smoke",
             phase=phase,
-            done_on_disk=_exists(run.report),
-            reason="needs an agents roster file",
+            # Done from either of smoke's outputs, as emit is from either of its own.
+            done_on_disk=_exists(run.report) or _exists(run.replay_report),
+            reason="needs an agents roster file" if smoke_needs_roster(run) else "",
             recipe=[{"op": "smoke"}],
         ),
     ]
@@ -1030,8 +1053,8 @@ def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:
     spine = {row.name: row.produced for row in summary.stage_spine(run)}
     inferred = {
         1: any(spine.get(s) for s in ("propose-batches", "propose", "propose-seal")),
-        2: bool(_instance_ids(run)) or _suite_built(run),
-        3: _suite_built(run),
+        2: bool(_instance_ids(run)) or _emitted(run),
+        3: _emitted(run),
     }
     for step in out:
         if step.kind == GATE and step.gate in (1, 2, 3):

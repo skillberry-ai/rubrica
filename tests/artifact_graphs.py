@@ -40,6 +40,8 @@ TARGET = {
 # echo probe reads) and its `areas`.
 # tests/unit/test_pack.py holds the file to exactly that.
 TOY_PACK = Path(__file__).parent / "fixtures" / "toy-artifact-pack"
+# The toy pack's one context file, by the name intake records in the manifest.
+TOY_CONTEXT = "context/notes/area-guide.txt"
 
 
 def copy_toy_pack(dest):

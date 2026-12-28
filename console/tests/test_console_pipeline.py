@@ -376,6 +376,24 @@ def test_a_verdict_calibrate_rewrites_or_never_writes_is_listed_for_no_repair(tm
     assert pipeline.find(steps, "calibrate-followup").status == WAITING
 
 
+def test_emit_is_done_on_a_run_whose_only_output_is_the_dataset(tmp_path):
+    """`emit --format aeh` writes 06-dataset/ and no 06-suite/. The emit step reads
+    as done from either output, and so does gate 3, which a later stage passed."""
+    from rubrica.emit_aeh import emit_dataset
+
+    run = build_toy_artifact_run(tmp_path)
+    before = pipeline.steps(run, _artifact_ledger())
+    assert pipeline.find(before, "emit").status == WAITING
+    assert pipeline.next_step(before).id == "gate-3"
+    emit_dataset(run)
+    assert run.scenario_ids_with_cases() and not run.scenario_ids_with_tasks()
+    after = pipeline.steps(run, _artifact_ledger())
+    assert pipeline.find(after, "emit").status == DONE
+    gate = pipeline.find(after, "gate-3")
+    assert gate.status == DONE
+    assert gate.reason == "passed: a later stage already ran (no approval line recorded)"
+
+
 def test_the_instance_fanouts_calibrate_before_check_refs_once_calibrate_has_run(tmp_path):
     """Once 05-calibration/ exists, check-refs holds each verdict to its instance's
     files, so a re-dispatch of instantiate or challenge is calibrated before

@@ -7,8 +7,7 @@ import json
 import pytest
 
 from rubrica.artifacts import write_json
-from rubrica.emit import bindings, call_spec, emit_run, to_contract
-from rubrica.errors import UsageError
+from rubrica.emit_harbor import bindings, call_spec, emit_run, to_contract
 from rubrica.paths import RunPaths
 from rubrica.suite.verify import CONTRACT
 from tests.builders import (
@@ -115,7 +114,7 @@ def test_a_decisive_operation_keeps_its_mark_and_an_unmarked_one_gets_none():
 
 
 def test_the_golden_calls_carry_no_decisive_mark():
-    from rubrica.emit import _golden
+    from rubrica.emit_harbor import _golden
 
     golden = _golden({"answer_reference": "x"}, [{"tool": "t", "args": {"a": 1}, "decisive": True}])
     assert golden["tool_calls"] == [{"tool": "t", "args": {"a": 1}}]
@@ -278,7 +277,7 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
     """The golden world carries `services`, so the new rule runs over every toy
     binding. Removing the key takes the pre-rule path (`tools is None`), so the two
     suites being byte-identical is the toy suite being unchanged by the rule.
-    Also measured once against the pre-change emit.py: same sha256 over 06-suite."""
+    Also measured once against the pre-change emit_harbor.py: same sha256 over 06-suite."""
     run = build_toy_run(tmp_path / "runs")
     world = json.loads(run.world_model.read_text())
     assert "services" in world, "fixture-cannot-reach: the rule would not run"
@@ -295,9 +294,9 @@ def test_the_toy_suite_emits_byte_identically_with_the_services_rule_live(tmp_pa
 
 
 def test_an_artifact_capability_beside_the_toy_tools_changes_no_tool_test(tmp_path):
-    """emit refuses a run only when an active scenario names an artifact-bound
-    capability. One that no toy scenario names leaves every toy package byte for
-    byte as it was, and gives no finding."""
+    """emit's Harbor format leaves out only a scenario that names an
+    artifact-bound capability. One that no toy scenario names leaves every toy
+    package byte for byte as it was, and gives no finding."""
     run = build_toy_run(tmp_path / "runs")
     emitted, findings = emit_run(run)
     assert findings == []
@@ -442,10 +441,17 @@ def test_the_cli_gives_a_finding_not_an_internal_line_for_another_kind(tmp_path,
     assert "bound to a system" in out
 
 
-def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tmp_path):
-    """Any artifact-bound capability ref makes the scenario an artifact test, so a
-    run with a scenario that names one beside a tool capability is refused, exit
-    2, before its oracle is read, and gets no package."""
+def test_no_format_carries_a_scenario_that_mixes_a_tool_and_an_artifact_capability(
+    tmp_path, capsys
+):
+    """Any artifact-bound capability ref leaves a scenario out of the Harbor format,
+    and only a scenario whose capabilities are all artifact-bound is the aeh
+    format's, so a scenario that names one beside a tool capability is carried by
+    neither. emit gives it no package and no finding, reads none of its instance
+    files, and says so in one note on stderr, exit 0, whichever format is asked
+    for."""
+    from rubrica.cli import main
+
     world = _world_with_other_kind("artifact", services=True)
     run = RunPaths(tmp_path)
     run.root.mkdir(parents=True, exist_ok=True)
@@ -457,16 +463,19 @@ def test_emit_refuses_a_scenario_that_mixes_a_tool_and_an_artifact_capability(tm
     write_json(run.world_model, world)
     write_json(run.scenarios, scenarios)
     write_json(run.seed("scn-001"), minimal_seed())
-    # Not an oracle at all: the refusal comes before emit reads it.
+    # Not an oracle at all: emit never reads it.
     run.expected("scn-001").write_text("not json", encoding="utf-8")
     write_json(run.verdict("scn-001"), minimal_verdict())
-    with pytest.raises(UsageError) as raised:
-        emit_run(run)
-    message = str(raised.value)
-    assert message.startswith(f"{run.scenarios} ")
-    assert "scn-001 (cap-other)" in message
-    assert "emit does not write artifact tests yet" in message
+    assert emit_run(run) == ([], [])
     assert not run.suite_dir.exists()
+
+    note = "note: no format carries 1 scenario(s) that mix binding kinds: scn-001\n"
+    for fmt in ("harbor", "aeh"):
+        capsys.readouterr()
+        assert main(["emit", "--run", str(run.root), "--format", fmt]) == 0
+        captured = capsys.readouterr()
+        assert (captured.out, captured.err) == ("", note)
+    assert not run.suite_dir.exists() and not run.dataset_dir.exists()
 
 
 # -- llm_judge ----------------------------------------------------------------

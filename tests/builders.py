@@ -945,3 +945,58 @@ def minimal_record_graph(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_dataset_annotations(**over: Any) -> dict[str, Any]:
+    # One case's annotations.yaml, as emit --format aeh writes it: the case's
+    # contract under the one key `rubrica`, with the minimal task and seed above
+    # and one scored and one unscored probe. `over` replaces root keys, as in
+    # every builder here, so a test can add a key beside `rubrica`.
+    payload: dict[str, Any] = {
+        "rubrica": {
+            "contract": "rubrica-aeh/v1",
+            "run_id": "run-20260806-120000",
+            "scenario_id": "scn-plan",
+            "capability_refs": [{"capability_id": "cap-plan", "outcome_class_id": "oc-plan-ok"}],
+            "task": minimal_artifact_task(),
+            "seed": minimal_seed(),
+            "calibration": {"scores": {"reference_a": 1.0, "echo": None}},
+            "challenge": {"verdict": "accept"},
+        }
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_replay(**over: Any) -> dict[str, Any]:
+    # smoke's 07-replay.json: one case with one probe whose three scores agree,
+    # and one the shipped judge raised for, so its `judged` is null.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "run_id": "run-20260806-120000",
+        "dataset_index_sha256": "0" * 64,
+        "cases": [
+            {
+                "scenario_id": "scn-plan",
+                "probes": [
+                    {
+                        "name": "reference_a",
+                        "calibrated": 1.0,
+                        "rescored": 1.0,
+                        "judged": 1.0,
+                        "ok": True,
+                    },
+                    {
+                        "name": "empty",
+                        "calibrated": 0.0,
+                        "rescored": 0.0,
+                        "judged": None,
+                        "ok": False,
+                    },
+                ],
+            }
+        ],
+        "ok": False,
+    }
+    payload.update(over)
+    return payload

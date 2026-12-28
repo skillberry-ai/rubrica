@@ -84,20 +84,83 @@ def test_it_states_that_a_pruned_package_is_information_not_an_error():
     )
 
 
-def test_it_names_the_refusal_of_an_artifact_run_as_a_known_exit_2():
-    """emit writes tool tests only, and refuses a run with an active artifact
-    scenario with exit 2. That is a known refusal, not a broken harness, and the
-    exit-code list in the Method says so, so the report says what happened.
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def test_the_writes_contract_names_both_output_folders():
+    """emit writes 06-suite/ for tool scenarios and 06-dataset/ for artifact
+    scenarios, and `writes` names where the stage's output lands.
     """
-    method = re.sub(r"\s+", " ", section_body(load(SKILL), "3. Method").lower())
-    assert re.search(r"\*\*2\*\*.{0,600}known refusal.{0,300}artifact scenario", method), (
-        "the Method's exit 2 must name emit's refusal of an artifact run"
-    )
+    assert set(load(SKILL).contract["writes"]) == {"task_dir", "dataset_dir"}
 
 
-def test_the_exit_2_refusal_names_the_refusal_of_an_artifact_run():
+def test_the_method_runs_each_format_for_its_kind_of_scenario():
+    """A run with artifact scenarios needs `--format aeh`: the default format
+    carries tool scenarios only, so a skill that ran just the one command would
+    ship no artifact test and report no defect.
+    """
+    method = _norm(section_body(load(SKILL), "3. Method"))
+    assert re.search(
+        r"`rubrica emit --run <run>` when the run has tool scenarios.{0,40}"
+        r"`rubrica emit --run <run> --format aeh` when it has artifact scenarios",
+        method,
+    ), "step 1 must run the default format for tool scenarios and aeh for artifact ones"
+
+
+def _exit_2_text(section: str, bullet: str) -> str:
+    """The one paragraph of `section` that starts with `bullet`, whitespace folded."""
+    match = re.search(re.escape(bullet) + r"(.*?)(?:\n\n|\Z)", section, re.S)
+    assert match, f"no paragraph starts with {bullet!r}"
+    return _norm(match.group(1))
+
+
+# Each pattern allows the wordings a meaning-preserving edit would reach for.
+_KNOWN_REFUSALS = (
+    ("an unusable pack", r"pack.{0,60}(not usable|unusable)|unusable.{0,30}pack"),
+    ("a pack without render_input.py", r"(no|without) `?render_input\.py"),
+    ("missing suite templates", r"suite template"),
+    ("pack code that fails to load", r"fails? to load"),
+    ("a render_input result of the wrong type", r"`?render_input`?.{0,40}wrong type"),
+    ("a context file over the size limit", r"context file.{0,40}(size limit|too large)"),
+)
+
+
+def test_the_method_names_emits_known_exit_2_refusals():
+    """emit's exit 2 has known causes that no stage repair fixes: an unusable
+    target pack, pack code that fails to load, a render_input result of the
+    wrong type, a context file over the size limit and a pack without
+    render_input.py (`--format aeh`), and a suite template folder missing a file
+    it copies (either format), as emit_aeh's docstring lists them. The Method's
+    exit-2 item names each, so the report says what happened.
+    """
+    text = _exit_2_text(section_body(load(SKILL), "3. Method"), "- **2**")
+    assert "known refusal" in text
+    for what, pattern in _KNOWN_REFUSALS:
+        assert re.search(pattern, text), f"the Method's exit 2 must name {what}"
+
+
+def test_the_exit_2_refusal_names_the_same_known_refusals():
     """The refusal condition for exit 2 says the same, in its own words."""
-    refusals = re.sub(r"\s+", " ", section_body(load(SKILL), "5. Refusal conditions").lower())
-    assert re.search(r"exits 2.{0,900}known refusal.{0,300}artifact scenario", refusals), (
-        "the exit-2 refusal condition must name emit's refusal of an artifact run"
+    text = _exit_2_text(
+        section_body(load(SKILL), "5. Refusal conditions"), "- **`rubrica emit` exits 2.**"
     )
+    assert "known refusal" in text
+    for what, pattern in _KNOWN_REFUSALS:
+        assert re.search(pattern, text), f"the exit-2 refusal condition must name {what}"
+
+
+def test_the_internal_finding_refusal_names_every_stage_emit_needs_validated():
+    """emit's precondition is layer 1 of every stage it reads from, as emit_aeh's
+    docstring lists it. An [internal] finding means one of them was skipped, so
+    the refusal condition tells the model to run each, calibrate's too."""
+    from rubrica import emit_aeh
+
+    needed = re.findall(r"--stage (\w+)", emit_aeh.__doc__)
+    assert needed == ["instantiate", "challenge", "calibrate"]
+    text = _exit_2_text(
+        section_body(load(SKILL), "5. Refusal conditions"),
+        "- **Emit exits 1 with an `[internal]` finding",
+    )
+    for stage in needed:
+        assert f"`rubrica validate --stage {stage} --run <run>`" in text, stage

@@ -42,7 +42,7 @@ def test_the_agent_timeout_defaults_to_the_one_the_package_declares(tmp_path):
     does not time out on the platform, or the reverse -- the same suite scoring
     two ways depending on who ran it.
     """
-    from rubrica.emit import AGENT_TIMEOUT_SEC
+    from rubrica.emit_harbor import AGENT_TIMEOUT_SEC
 
     assert load_agents(_roster(tmp_path))[0].timeout_sec == AGENT_TIMEOUT_SEC
 

@@ -105,10 +105,19 @@ action, and each command's log.
   dispatches it will start and, once the run has some history, what they have cost
   on average.
 - **Run to next gate** runs steps in order and stops at the next human gate, at any
-  check that reports findings, at a step that exits 2, or at anything that needs you
-  (smoke needs an agents roster file). A round's later steps are only known once the
-  round before them finishes, so the confirmation is a lower bound across the round
-  loop.
+  check that reports findings, at a step that exits 2, or at anything that needs you.
+  It stops at smoke for an agents roster file only when `06-suite/` has a package,
+  since only the packages run agents; a `06-suite/` that cannot be listed counts as
+  having one. On a run whose only output is `06-dataset/`, a chain that started
+  before smoke, at emit for example, runs smoke's replay with no roster. A round's
+  later steps are only known once the round before them finishes, so the
+  confirmation is a lower bound across the round loop.
+- **When smoke is the next step**, the page asks for an agents roster file on every
+  run, even one with no package. It offers no **Run to next gate** then: it says
+  that smoke needs a roster file and sends you to the step, whose **Run** will not
+  start without one. On a run with no package, give it a valid roster file anyway:
+  smoke still reads and checks it, then notes that the roster is unused and replays
+  the dataset.
 - **Model, effort and cap** in the top bar are passed to each dispatch as
   `RUBRICA_MODEL`, `RUBRICA_EFFORT` and `RUBRICA_BUDGET`, and recorded with
   `record-stage`. They are remembered per browser. One exception: once some of a

@@ -359,10 +359,13 @@ ROWS: list[dict] = [
         name="emit",
         runs="rb-emit · thin wrapper over rubrica emit",
         art=[
-            "06-suite/<sid>/",
+            "06-suite/<sid>/ (harbor: the tool scenarios)",
             "task.toml · instruction.md · seed.json",
             "golden.json · provenance.md",
             "tests/{expected.json,verify.py,test.sh}",
+            "06-dataset/ (aeh: the artifact scenarios)",
+            "cases/<sid>/{input.yaml,annotations.yaml}",
+            "judge/ · groups.json · index.json",
         ],
         gates=["validate", "check-refs"],
         note="the compiler is code: same inputs, same bytes",
@@ -371,10 +374,13 @@ ROWS: list[dict] = [
         kind="stage",
         dir="07",
         name="smoke",
-        runs="code · runs the suite against the roster",
-        art=["07-report.json"],
+        runs="code · runs the suite, replays the judge",
+        art=[
+            "07-report.json (06-suite/ has a package)",
+            "07-replay.json (06-dataset/ has a case)",
+        ],
         gates=["validate", "check-refs"],
-        note="a reporter and a gate: any verdict but healthy stops",
+        note="a gate: an unhealthy verdict or a replay finding stops",
     ),
 ]
 
@@ -404,8 +410,13 @@ def lay_out(rows: list[dict]) -> int:
             box_h = BOX_H + (2 * FAN_OFF + 14 if row.get("fan") else 0)
             art_h = 20 + 15 * len(row["art"])
             gate_h = 46 if row.get("note") else 26
-            row["h"] = max(box_h, art_h, gate_h)
-            row["y"] = y + (18 if row.get("barrier") else 0)
+            # The artifact chip is centred on the box, so a chip taller than the
+            # box would reach above the row, into the row before it. Such a row
+            # starts lower by that much, inside the same height, so no other row
+            # moves.
+            over = max(0, (12 + 15 * len(row["art"]) - BOX_H + 1) // 2)
+            row["h"] = max(box_h, art_h, gate_h) - over
+            row["y"] = y + (18 if row.get("barrier") else 0) + over
             y = row["y"] + row["h"] + ROW_GAP
     return y + 6
 

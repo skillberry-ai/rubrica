@@ -47,7 +47,7 @@ import pytest
 
 from rubrica import cli
 from rubrica.calibrate_stage import calibrate_run
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.refs import UNSET, resolve_pointer
 from tests.toy import build_toy_run
 from tests.toy_artifact import build_toy_artifact_run

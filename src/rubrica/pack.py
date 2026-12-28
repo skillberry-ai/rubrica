@@ -4,9 +4,11 @@ A pack is `target.json` and a few small Python modules. `parse_output.py`
 defines parse(files, seed), files to a record graph; `render_output.py` defines
 render(graph, seed), a record graph to files, and new_id(graph, record, seed).
 Two modules are optional: `render_echo.py` defines echo(seed), and
-`render_input.py` defines render_input(seed), a seed to the input files the
-target reads. `files` maps POSIX relative paths to text, and a parser never
-touches the disk.
+`render_input.py` defines render_input(seed), a seed to one case's input:
+{"fields": {name: text}, "files": {path: text}} (input_problems gives the
+rules). `files` maps POSIX relative paths to text, and a parser never
+touches the disk. A pack may also hold a `context/` folder of fixed files,
+which no pack function reads (CONTEXT_DIR, context_name_problem).
 
 `target.json` is the verifier's target document, with keys the verifier does
 not read. An artifact type may have a `role`, `output` or `input`, and it is
@@ -42,6 +44,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import stat
 import sys
 from collections.abc import Callable
@@ -50,10 +53,49 @@ from pathlib import Path
 from types import ModuleType
 
 from rubrica.errors import UsageError
+from rubrica.paths import segment_key
 from rubrica.suite import verify_artifacts as va
 
 PACK_FILES = ("target.json", "parse_output.py", "render_output.py")
 OPTIONAL_FILES = ("render_echo.py", "render_input.py")
+
+# A pack may also hold a folder of fixed files, for example notes that an agent
+# reads. intake copies each file in it and records its sha256 under the name
+# `context/<path>` (context_name_problem gives the rule). No pack function reads
+# these files, so load_pack neither reads nor hashes them, and a calibration
+# verdict does not record them. The limits keep what intake copies small: a
+# later stage copies every context file into every case.
+CONTEXT_DIR = "context"
+CONTEXT_MAX_FILES = 256
+CONTEXT_MAX_BYTES = 1_048_576  # per file
+# Entries that tools write into a folder by themselves, so intake skips them at
+# the top of a pack and at any depth under context/: it does not copy, record
+# or hash them, and check-refs does not call them unrecorded. repack skips them
+# as intake does. Python writes __pycache__ beside a module it imports, and
+# macOS Finder writes .DS_Store into a folder it shows.
+SKIPPED_NAMES = ("__pycache__", ".DS_Store")
+_CONTEXT_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+# Segments a context name may not have. `.` and `..` would name another folder,
+# and intake skips __pycache__ (SKIPPED_NAMES).
+_CONTEXT_RESERVED = (".", "..", "__pycache__")
+
+# What render_input returns for one case: `fields`, which fill the case's
+# input.yaml, and `files`, which are written into the case folder at paths
+# relative to the agent's workspace root (input_problems gives the rules).
+_INPUT_PARTS = ("fields", "files")
+# The names the harness reads in a case folder, so no render_input file may
+# have one as its first segment, and no context file as its first segment after
+# context/ (context_name_problem).
+RESERVED_CASE_NAMES = (
+    "input.yaml",
+    "input.yml",
+    "input.json",
+    "answers.yaml",
+    "annotations.yaml",
+)
+_RESERVED_KEYS = {segment_key(name): name for name in RESERVED_CASE_NAMES}
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CASE_IGNORED = "when case is ignored, as on macOS"
 
 # The functions each module must define, keyed by every module PACK_FILES and
 # OPTIONAL_FILES name. A module that imports but lacks one is refused at load,
@@ -110,7 +152,7 @@ class Pack:
     render: Callable[[dict, dict], dict[str, str]]
     new_id: Callable[[dict, dict, dict], str]
     echo: Callable[[dict], dict] | None
-    render_input: Callable[[dict], dict[str, str]] | None
+    render_input: Callable[[dict], dict[str, dict[str, str]]] | None
     single_valued_edges: frozenset[str]
     # The sha256 hex of each file load_pack read, by its name: target.json and
     # each module it imported. The bytes hashed are the bytes that were parsed or
@@ -252,6 +294,214 @@ def read_pack_file(path: Path) -> bytes:
     same way, and none of them opens a pack file for a blocking read.
     """
     return _read_regular(Path(path))
+
+
+def context_name_problem(name: str) -> str | None:
+    """-> None when `name` is a valid name for a context file, or what is wrong with it.
+
+    A valid name is `context/` and then one or more segments joined by `/`. A
+    segment is made of ASCII letters, digits, `.`, `_` and `-`, and is not `.`,
+    `..` or `__pycache__`. So the name is a relative POSIX path that stays
+    inside context/, and any system can write it. The first segment after
+    context/ is not one of RESERVED_CASE_NAMES, compared with
+    paths.segment_key, since each case holds a context file at its name
+    without context/. intake refuses a context file whose name breaks the
+    rule, and check-refs a manifest that records one.
+    """
+    prefix = f"{CONTEXT_DIR}/"
+    if not name.startswith(prefix):
+        return f"it does not start with {prefix}"
+    segments = name[len(prefix) :].split("/")
+    for segment in segments:
+        if not segment:
+            return "it has an empty segment"
+        if segment in _CONTEXT_RESERVED:
+            return (
+                f"its segment {segment!r} is not allowed: no segment of a context name "
+                "may be '.', '..' or '__pycache__'"
+            )
+        if not _CONTEXT_SEGMENT.fullmatch(segment):
+            return (
+                f"its segment {segment!r} holds a character that is not an ASCII letter, "
+                "a digit, '.', '_' or '-'"
+            )
+    reserved = _reserved_name(segments[0])
+    return None if reserved is None else f"its segment {segments[0]!r} after {prefix} {reserved}"
+
+
+def input_type_problem(result: object) -> str | None:
+    """-> what is wrong with the type of what render_input returned, or None.
+
+    The contract names one type: a dict with the keys `fields` and `files` and
+    no other, each a dict whose keys and values are strings. The problem is
+    worded to follow "returned", and it is the first one found. calibrate's
+    guard gives it as a PackError, since no correct pack returns such a value
+    for any seed. input_problems gives it as its one problem.
+    """
+
+    def kind(value: object) -> str:
+        return type(value).__name__
+
+    if not isinstance(result, dict):
+        return f"a value of type {kind(result)}, not a dict with fields and files"
+    for key in result:
+        if key not in _INPUT_PARTS:
+            return f"the key {key!r}, which is not 'fields' or 'files'"
+    for part, key_name in zip(_INPUT_PARTS, ("name", "path"), strict=True):
+        if part not in result:
+            return f"no {part}"
+        entries = result[part]
+        if not isinstance(entries, dict):
+            return f"{part} of type {kind(entries)}, not a dict of strings"
+        for key, text in entries.items():
+            if not isinstance(key, str):
+                return f"a {key_name} of type {kind(key)} in {part}, not a string"
+            if not isinstance(text, str):
+                return f"a value of type {kind(text)} for {part}[{key!r}], not a string"
+    return None
+
+
+def input_problems(result: object, context_paths: frozenset[str]) -> list[str]:
+    """-> one plain message for each problem with what render_input returned; [] when none.
+
+    `context_paths` are the paths of the pack's context files in a case: each
+    manifest name without its leading `context/`. A result of the wrong type
+    gets one problem (input_type_problem), and nothing else is checked.
+    Otherwise these are the rules:
+
+    - A field name is an ASCII letter or `_`, then ASCII letters, digits and `_`.
+    - A file path is POSIX and relative, with no empty, `.` or `..` segment, no
+      backslash and no NUL, so it names a file inside the case folder.
+    - Its first segment is not one of RESERVED_CASE_NAMES.
+    - No two paths collide, among the files or between a file and a context
+      file: they are not one path, and neither is a folder of the other.
+
+    Paths are compared segment by segment under paths.segment_key, the
+    reserved names too, since macOS takes two names that differ only in case
+    as one. A collision names both paths. The problems come in this order:
+    field names, file paths, then collisions, each in the result's order. A
+    folder that holds more than one context file is named by its first file
+    in sorted order, so the messages are the same in every run.
+
+    A file path can be built from a seed's data, so a caller makes each
+    problem a finding on the seed, not a pack error.
+    """
+    wrong = input_type_problem(result)
+    if wrong is not None:
+        return [f"render_input returned {wrong}"]
+    found = [
+        f"render_input returned the field name {name!r}, which is not an ASCII letter "
+        "or '_' followed by ASCII letters, digits or '_'"
+        for name in result["fields"]
+        if not _FIELD_NAME.fullmatch(name)
+    ]
+    paths = []
+    for path in result["files"]:
+        problem = _file_path_problem(path)
+        if problem is None:
+            paths.append(path)
+        else:
+            found.append(f"render_input returned the file path {path!r}: {problem}")
+    return found + _collisions(paths, context_paths)
+
+
+def _file_path_problem(path: str) -> str | None:
+    """-> what keeps `path` from naming a file of its own in a case folder, or None."""
+    if not path:
+        return "it is empty"
+    if "\0" in path:
+        return "it holds a NUL character"
+    if "\\" in path:
+        return "it holds a backslash"
+    if path.startswith("/"):
+        return "it is absolute"
+    segments = path.split("/")
+    for segment in segments:
+        if not segment:
+            return "it has an empty segment"
+        if segment in (".", ".."):
+            return f"it has the segment {segment!r}"
+    reserved = _reserved_name(segments[0])
+    return None if reserved is None else f"its first segment {segments[0]!r} {reserved}"
+
+
+def _reserved_name(first: str) -> str | None:
+    """-> why `first`, the first segment of a path in a case, is reserved, or None when it is not.
+
+    The reason names the reserved name, and it is worded to follow the
+    segment. The names are compared with paths.segment_key, so `Input.yaml`
+    is input.yaml.
+    """
+    reserved = _RESERVED_KEYS.get(segment_key(first))
+    if reserved is None:
+        return None
+    if first == reserved:
+        return "is a name the harness reads in each case folder"
+    return f"is {reserved!r} {_CASE_IGNORED}, and the harness reads that name in each case folder"
+
+
+def _collisions(paths: list[str], context_paths: frozenset[str]) -> list[str]:
+    """-> one problem for each two paths that one case folder cannot hold.
+
+    `paths` are the file paths that _file_path_problem accepts, in the result's
+    order. Each pair is found once: two paths that are one, at the later file,
+    and a path inside another, at the deeper one.
+    """
+    context: dict[tuple[str, ...], str] = {}
+    # Each folder that holds a context file, by its key, to its first such file.
+    context_folders: dict[tuple[str, ...], str] = {}
+    for name in sorted(context_paths):
+        key = _path_key(name)
+        context.setdefault(key, name)
+        for depth in range(1, len(key)):
+            context_folders.setdefault(key[:depth], name)
+    first_file: dict[tuple[str, ...], str] = {}
+    for path in paths:
+        first_file.setdefault(_path_key(path), path)
+    file_path, context_file = "the file path", "the pack's context file"
+    found = []
+    for path in paths:
+        key = _path_key(path)
+        if first_file[key] != path:
+            found.append(_collision(path, file_path, first_file[key]))
+        if key in context:
+            found.append(_collision(path, context_file, context[key]))
+        for depth in range(1, len(key)):
+            if key[:depth] in first_file:
+                found.append(_collision(path, file_path, first_file[key[:depth]]))
+            if key[:depth] in context:
+                found.append(_collision(path, context_file, context[key[:depth]]))
+        if key in context_folders:
+            found.append(_collision(path, context_file, context_folders[key]))
+    return found
+
+
+def _path_key(path: str) -> tuple[str, ...]:
+    """-> `path` as one segment_key per segment, so two keys are equal when macOS sees one path."""
+    return tuple(segment_key(segment) for segment in path.split("/"))
+
+
+def _collision(path: str, other_kind: str, other: str) -> str:
+    """-> the problem of the file `path` and the path `other`, which collide.
+
+    `other_kind` says what `other` is: another file path, or a context file.
+    """
+    mine, theirs = path.split("/"), other.split("/")
+    named = f"{other_kind} {other!r}"
+    if len(mine) == len(theirs):
+        if path == other:
+            return f"render_input returned the file path {path!r}, which is the path of {named} too"
+        return (
+            f"render_input returned the file path {path!r}, which differs only in case "
+            f"from {named}, and a disk that ignores case, as on macOS, makes the two one file"
+        )
+    if len(mine) < len(theirs):
+        relation = f"would have to be a folder to hold {named}"
+    else:
+        relation = f"would have to be inside {named}, as if that file were a folder"
+    exact = mine == theirs[: len(mine)] or theirs == mine[: len(theirs)]
+    note = "" if exact else f", {_CASE_IGNORED}"
+    return f"render_input returned the file path {path!r}, which {relation}{note}"
 
 
 def _parse_target(path: Path, data: bytes) -> dict:

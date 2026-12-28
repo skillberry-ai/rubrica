@@ -54,6 +54,11 @@ from rubrica.brief import (
     drivability_counts,
 )
 
+# Which active scenarios emit's two formats carry, for the emit counts: the split
+# `emit` itself prints its notes from, so the page and emit's stderr cannot
+# disagree about which scenario belongs to which format.
+from rubrica.emit_aeh import carried_by
+
 # The one sort in this module that is not local to it. `dispositions` lists the
 # admits in the order `admit_from_triage` will materialise them, and that order is
 # `intake`'s to define: `_unique_artifact_id`'s collision suffixes depend on it and
@@ -302,8 +307,12 @@ def _stage_evidence(run: RunPaths) -> dict[str, tuple[Path, ...]]:
         # scenario gets none, so calibrate shows absent there, as
         # synthesise-interfaces does on a run with no service.
         "calibrate": (run.calibration_dir,),
-        "emit": (run.suite_dir,),
-        "smoke": (run.report,),
+        # emit's two outputs: a Harbor package per tool scenario, and a dataset
+        # case per artifact scenario. A run with only one kind has only one.
+        "emit": (run.suite_dir, run.dataset_cases_dir),
+        # smoke's two outputs, one for each of emit's: the report of the Harbor
+        # suite, and the replay of the dataset through its shipped judge.
+        "smoke": (run.report, run.replay_report),
     }
 
 
@@ -1553,10 +1562,14 @@ class Challenge:
     judged: int
     packages: int
     incomplete_packages: list[str]
+    # Folders under 06-dataset/cases/, which `emit --format aeh` writes.
+    cases: int
+    # Each active scenario with an instance that neither output holds.
+    not_carried: list[str]
 
 
 def challenge(run: RunPaths) -> Challenge | Marker:
-    """Verdict tallies and what actually landed in the emitted suite.
+    """Verdict tallies and what actually landed in emit's two outputs.
 
     Two counts that a reader will assume agree and that diverge for real reasons:
     `judged` counts `05-verdicts/`, `packages` counts `06-suite/`. A re-seeded
@@ -1564,6 +1577,14 @@ def challenge(run: RunPaths) -> Challenge | Marker:
     between the two stages is emitted and pruned. They are read from separate
     directories rather than one being derived from the other, so the divergence is
     visible instead of being averaged away.
+
+    `cases` counts `06-dataset/cases/`, emit's other output, for artifact
+    scenarios. `not_carried` names each active scenario with an instance that has
+    neither a package nor a case, grouped by the format that would carry it
+    (emit_aeh.carried_by), then those no format carries. It is not a finding: a
+    scenario can be there because emit has not run in its format yet, because
+    its verdict or its calibration kept it out, or because it mixes binding kinds.
+    emit's own findings and notes say which.
 
     `incomplete_packages` is the third state, and the one `_suite_files` exists to
     expose: a directory under `06-suite/` holding some of `SUITE_FILES` but not
@@ -1608,7 +1629,16 @@ def challenge(run: RunPaths) -> Challenge | Marker:
         package_ids = run.scenario_ids_with_tasks()
     except Exception:  # deliberate: UsageError again, on an unreadable 06-suite/
         package_ids = []
+    try:
+        case_ids = run.scenario_ids_with_cases()
+    except Exception:  # deliberate: UsageError again, on an unreadable 06-dataset/
+        case_ids = []
     incomplete = [sid for sid in package_ids if len(_suite_files(run, sid)) != len(SUITE_FILES)]
+    try:
+        split = carried_by(run, _quietly(run.world_model), _quietly(run.scenarios))
+    except Exception:  # deliberate: an unreadable 04-instances/ raises UsageError there
+        split = {"harbor": [], "aeh": [], "neither": []}
+    emitted = set(package_ids) | set(case_ids)
     return Challenge(
         # Sorted for `dispositions`' reason: two runs over the same verdicts must
         # render the same table for the page to be diffable, and a dict keyed in
@@ -1617,6 +1647,10 @@ def challenge(run: RunPaths) -> Challenge | Marker:
         judged=len(verdict_paths),
         packages=len(package_ids),
         incomplete_packages=incomplete,
+        cases=len(case_ids),
+        not_carried=[
+            sid for fmt in ("harbor", "aeh", "neither") for sid in split[fmt] if sid not in emitted
+        ],
     )
 
 
@@ -1740,6 +1774,30 @@ def smoke(run: RunPaths) -> Smoke | Marker:
         agents=agents,
         tasks=tasks,
     )
+
+
+@dataclass(frozen=True)
+class Replay:
+    """07-replay.json as the page shows it: smoke's replay of the dataset's probes."""
+
+    # As written: true when every probe's three scores agree. Not coerced, for
+    # Smoke's reason: a hand-edited report is still shown as what it holds.
+    ok: object
+    cases: int
+
+
+def replay(run: RunPaths) -> Replay | Marker:
+    """smoke's replay report, or a marker when there is none or it cannot be read.
+
+    smoke writes it on a run whose 06-dataset/ has a case, beside or in place of
+    07-report.json, so it is the evidence of smoke on a dataset-only run.
+    """
+    payload = _mapping(_quietly(run.replay_report))
+    if not payload:
+        return _absent_or_malformed(
+            run.replay_report, "07-replay.json", "nothing could be read from it"
+        )
+    return Replay(ok=payload.get("ok"), cases=len(_dicts(payload.get("cases"))))
 
 
 def orphaned_temp_files(run: RunPaths) -> list[str]:
@@ -1955,7 +2013,10 @@ def flags(run: RunPaths) -> list[Flag]:
         # verdict that counts rules is compared through `minimum_rules_found`, and
         # its flag says so. The two rules flags come after their tool siblings, so
         # a tool-only run lists exactly the flags it always did. Their detail does
-        # not say "shipped": emit does not write an artifact test yet.
+        # not say "shipped", as the tool flag's does: it was worded when emit wrote
+        # no artifact test, and it is kept. These flags read the scenario list, not
+        # emit's outputs; whether a scenario shipped is `challenge`'s to say, which
+        # counts the packages and the dataset cases.
         understated = [
             r.id_ for r in rows if r.difficulty_understated and r.min_found_unit == "tool_calls"
         ]

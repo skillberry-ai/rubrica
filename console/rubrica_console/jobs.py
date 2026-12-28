@@ -1103,6 +1103,18 @@ class Console:
         ).start()
         return job
 
+    def _smoke_needs_roster(self, name: str, step: pipeline.Step, opts: Options) -> bool:
+        """True when `step` is smoke, no roster was given, and the run's 06-suite/ has a package.
+
+        Only the packages run agents. smoke replays 06-dataset/ with no roster, so
+        a run whose only output is the dataset is not refused.
+        """
+        return (
+            step.id == "smoke"
+            and not opts.agents
+            and pipeline.smoke_needs_roster(self.run_paths(name))
+        )
+
     def _check_runnable(self, name: str, step: pipeline.Step, opts: Options, *, repair: bool):
         if self.active_job(name) is not None:
             raise ConsoleError("this run already has a job running; wait or cancel it")
@@ -1112,7 +1124,7 @@ class Console:
             raise ConsoleError(f"{step.title} is not ready: an earlier step is not done")
         if step.calls_model and not self.prompt_ready():
             raise ConsoleError(self.prompt_unavailable_reason())
-        if step.id == "smoke" and not opts.agents:
+        if self._smoke_needs_roster(name, step, opts):
             raise ConsoleError("smoke needs an agents roster file; the console never invents one")
         state = self._state(name)
         if repair:
@@ -1360,7 +1372,7 @@ class Console:
                     break
                 if step.status == pipeline.FAILED:
                     raise _Stop(FAILED, f"stopped: {step.title} has open findings")
-                if step.id == "smoke" and not opts.agents:
+                if self._smoke_needs_roster(job.run, step, opts):
                     job.message = f"ran {ran} step(s); smoke needs an agents roster file"
                     break
                 marker = Entry(f"step: {step.title}", status=RUNNING)
@@ -1668,9 +1680,10 @@ class Console:
         elif kind == "calibrate-followup":
             self._calibrate_followup(job, run, step, op, opts)
         elif kind == "smoke":
-            self._gate(
-                job, ["smoke", *rid, "--agents", str(opts.agents)], "smoke", repairable=False
-            )
+            # --agents only with a roster: a run whose only output is 06-dataset/
+            # is replayed with none (_smoke_needs_roster).
+            agents = ["--agents", str(opts.agents)] if opts.agents else []
+            self._gate(job, ["smoke", *rid, *agents], "smoke", repairable=False)
         else:
             raise _Stop(HALTED, f"unknown recipe op {kind!r}")
 

@@ -266,7 +266,7 @@ def seal(run: RunPaths, *, denominator_version: int = 1) -> tuple[Path | None, l
             # target pack) -- the cells this suite can
             # actually be scored against, not every cell the model declares. A
             # capability with no binding cannot be driven through the target:
-            # emit.bindings drops it outright, so a cell on one is a target no
+            # emit_harbor.bindings drops it outright, so a cell on one is a target no
             # emitted test could ever hit. Measured on run-20260827-070444, before
             # this narrowed: 37 of 56 cells (66%) sat on unbound capabilities and
             # both gate layers exited 0 on the result.

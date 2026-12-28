@@ -191,11 +191,26 @@ def write_json(path: Path | str, payload: Any) -> None:
     Serialization happens before any filesystem mutation, so an unserializable
     payload leaves the previous content and the directory untouched. The file
     lands with the mode a plain open() would give it (see _FILE_MODE), not
-    mkstemp's 0600.
+    mkstemp's 0600. The write is write_text_atomic's.
+    """
+    body = canonical_bytes(payload).decode("utf-8")
+    write_text_atomic(path, body)
+
+
+def write_text_atomic(path: Path | str, text: str, *, make_parents: bool = True) -> None:
+    """Write `text` at `path` as UTF-8, atomically: whole, or not at all.
+
+    The text goes to a temp file in `path`'s folder, named by temp_affixes so
+    run-summary can find one that a killed write leaves, and the temp file is
+    then moved over `path`. On any error the temp file is removed, and `path`
+    keeps what it held. The file lands with the mode a plain open() would give
+    it (see _FILE_MODE), not mkstemp's 0600. A link at `path` is replaced, not
+    followed. With `make_parents`, the missing folders on the way are made
+    first. Without it, a missing folder is mkstemp's OSError.
     """
     path = Path(path)
-    body = canonical_bytes(payload).decode("utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if make_parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
     prefix, suffix = temp_affixes(path.name)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=prefix, suffix=suffix)
     try:
@@ -203,7 +218,7 @@ def write_json(path: Path | str, payload: Any) -> None:
             # fchmod on the fd, before the write and the replace, so the file is
             # never visible at its final path with the wrong mode.
             os.fchmod(fh.fileno(), _FILE_MODE)
-            fh.write(body)
+            fh.write(text)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

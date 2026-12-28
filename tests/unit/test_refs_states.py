@@ -33,7 +33,7 @@ import pytest
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.cli import main
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.paths import RunPaths
 from rubrica.recall import compare_run
 from rubrica.refs import check_all

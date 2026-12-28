@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from rubrica.emit import emit_run
+from rubrica.emit_harbor import emit_run
 from rubrica.refs import check_all
 from rubrica.smoke import ORACLE_FLOOR, WEAK_BASELINE_CEILING, smoke_run
 from rubrica.validate import validate_stage
@@ -99,7 +99,7 @@ def test_emit_produces_one_complete_package_per_scenario(toy_run):
     suite_template_dir(); this is the multi-package half of that claim, which
     a single-scenario fixture cannot exercise.
     """
-    from rubrica.emit import suite_template_dir
+    from rubrica.emit_harbor import suite_template_dir
 
     emitted, findings = emit_run(toy_run)
     assert (emitted, findings) == (sorted(SIDS), [])
@@ -216,7 +216,7 @@ def test_each_package_carries_its_own_scenarios_everything(toy_run):
     """
     import tomllib
 
-    from rubrica.emit import bindings, call_spec
+    from rubrica.emit_harbor import bindings, call_spec
     from tests.toy import toy_expected, toy_scenarios, toy_seed, toy_world_model
 
     scenarios_by_id = {s["id"]: s for s in toy_scenarios()["scenarios"]}

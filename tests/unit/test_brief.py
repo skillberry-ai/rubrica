@@ -1900,7 +1900,7 @@ def test_gate_zero_reports_an_unreadable_dispositions_directory_as_a_broken_run(
 # one. `seal_score` writes an `unreachable` hole per undrivable cell
 # (rounds.py:1343-1361, seal_score's `undrivable`/`injected` block) and `emit`
 # names one capability per instance
-# (emit.py:101-108, `to_contract`'s `unbound` closure),
+# (emit_harbor.py:101-108, `to_contract`'s `unbound` closure),
 # but the first is read at gate 2 and the second at stage 06, by which point the
 # loop has already spent its rounds against the narrowed denominator. The spec's
 # paired `check-refs` finding was removed in 11a6c25 because `check-refs` runs
@@ -2164,7 +2164,7 @@ def test_gate_one_makes_a_wholly_undrivable_world_model_impossible_to_miss(tmp_p
 
 def test_gate_one_names_the_remedy_without_promising_a_re_dispatch(tmp_path):
     """The removed check-refs finding was criticised for stating the exclusion
-    with no action, and emit.py's late report is the one that names it. A reader
+    with no action, and emit_harbor.py's late report is the one that names it. A reader
     at gate 1 is the only person who can still act, and the one action that does
     NOT work has to be named too: rb-reconcile-capabilities section 5 tells the
     pass to leave `binding` off rather than guess a tool name, so spending a

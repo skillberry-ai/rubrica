@@ -3,6 +3,17 @@
 Terms used across the artifact contract, the schemas, and the CLI, defined
 from what actually produces or consumes them. Alphabetical.
 
+## aeh
+
+Short for agent-eval-harness, and the name of the second output format of
+stage 6 (`emit`): `rubrica emit --format aeh` writes the run's artifact
+scenarios as an agent-eval-harness dataset in `06-dataset/`
+(`src/rubrica/emit_aeh.py`). The dataset holds one case folder per emitted
+scenario under `cases/`, and a `judge/` folder with the judge the harness runs,
+`rubrica_judge.py`. **Harbor**, the default format, carries the tool
+scenarios, and each format carries only its own kind. The layout is under
+"The agent-eval-harness dataset" in `docs/reference/artifacts.md`.
+
 ## binding kind
 
 What a capability's `binding` says the agent does to drive it: `tool`,
@@ -264,23 +275,25 @@ that the seed holds only inside a longer text cannot be grounded;
 
 ## Harbor
 
-The external task-package format that stage 6 (`emit`) targets — `rubrica
---help` describes the `emit` subcommand as compiling "accepted instances into
-Harbor packages" (`src/rubrica/cli.py`). `emit.py` pins `HARBOR_SCHEMA_VERSION
-= "1.3"` into every package's `task.toml` as `schema_version`, because a suite
-emitted against one Harbor task schema and scored against another would be a
-silent mismatch; `emit.py`'s module docstring states it is "the only
-Harbor-aware module in the project" — every stage upstream of it is
-platform-neutral, so retargeting a second evaluation platform means writing a
-second emitter, not re-running the pipeline. Harbor takes the reward from
-`/logs/verifier/`: `reward.json` when it exists, treating every key in it as a
-numeric reward, else the bare float in `reward.txt`. `verify.py` writes both
-with the same `reward`, and only numbers into `reward.json`;
-`reward-detail.json`, written beside them for a human to read, is never read
-by the platform. `emit_run` writes one `06-suite/<sid>/` directory per
-accepted scenario, containing `task.toml`, `instruction.md`, `seed.json`,
-`golden.json`, `provenance.md`, and a `tests/` subdirectory holding
-`expected.json`, `verify.py`, and `test.sh` (`src/rubrica/emit.py`). The
+The external task-package format in which stage 6 (`emit`) writes the tool
+scenarios — `rubrica --help` describes the `emit` subcommand as compiling
+"accepted instances into Harbor packages or an agent-eval-harness dataset" (`src/rubrica/cli.py`); the
+Harbor packages are the default format, `--format harbor`. `emit_harbor.py` pins
+`HARBOR_SCHEMA_VERSION = "1.3"` into every package's `task.toml` as
+`schema_version`, because a suite emitted against one Harbor task schema and
+scored against another would be a silent mismatch; `emit_harbor.py`'s module
+docstring states it is "the only Harbor-aware module in the project" — every
+stage upstream of it is platform-neutral, so retargeting a second evaluation
+platform means writing a second emitter, not re-running the pipeline.
+`emit_aeh.py` is that second emitter, for the artifact scenarios (**aeh**).
+Harbor takes the reward from `/logs/verifier/`: `reward.json` when it exists,
+treating every key in it as a numeric reward, else the bare float in
+`reward.txt`. `verify.py` writes both with the same `reward`, and only numbers
+into `reward.json`; `reward-detail.json`, written beside them for a human to
+read, is never read by the platform. `emit_run` writes one `06-suite/<sid>/`
+directory per accepted tool scenario, containing `task.toml`, `instruction.md`,
+`seed.json`, `golden.json`, `provenance.md`, and a `tests/` subdirectory
+holding `expected.json`, `verify.py`, and `test.sh` (`src/rubrica/emit_harbor.py`). The
 package itself has no `agent/` or `verifier/` children; those are Harbor's
 runtime log paths (`/logs/agent`, `/logs/verifier`) inside the container that
 actually runs the task, which `smoke.py`'s local `smoke_dir` mirrors so the
@@ -327,8 +340,10 @@ scenario becomes an instance only if
 `rb-score` left it `active`, and from there the run's later stages address
 instances rather than scenarios: `rb-challenge` writes one verdict per instance,
 and `emit` compiles one Harbor package per tool instance whose verdict accepted
-it. `emit` refuses, with exit 2, a run in which an active scenario names an
-artifact-bound capability, since the artifact emitter is not built yet.
+it. With `--format aeh` it writes one dataset case per artifact instance whose
+verdict accepted it and whose calibration verdict is current and passing. A
+scenario that names both a tool-bound and an artifact-bound capability gets
+neither, and emit says so in a note on stderr.
 `RunPaths.scenario_ids_with_instances` is how the rest of the run asks which
 scenarios got that far.
 
@@ -694,8 +709,10 @@ that objective at all.
 
 The directory that holds everything specific to one target: its
 `target.json`, a parser (`parse_output.py`), a renderer (`render_output.py`),
-and, optionally, `render_echo.py` for the `echo` **probe** and
-`render_input.py`, which turns a seed into the input files the target reads.
+and, optionally, `render_echo.py` for the `echo` **probe**,
+`render_input.py`, which turns a seed into one case's input (the fields of
+its `input.yaml` and the files written into its folder), and a `context/`
+folder of fixed files, such as notes an agent reads.
 The parser turns the files of a run into a **record graph**, and the renderer
 turns a record graph into files. `pack.load_pack` loads it, and
 `rubrica calibrate --pack` names it. `rubrica intake --pack` copies it into a

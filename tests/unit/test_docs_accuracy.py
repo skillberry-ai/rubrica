@@ -1146,7 +1146,7 @@ def test_cli_md_states_the_judge_defaults_the_code_uses():
     the per-judge share of the verifier budget. Each is a constant in code, so a
     change there must fail here rather than leave the reference describing an
     older package."""
-    from rubrica.emit import JUDGE_ALLOWED_HOSTS, JUDGE_CALL_BUDGET_SEC, VERIFIER_TIMEOUT_SEC
+    from rubrica.emit_harbor import JUDGE_ALLOWED_HOSTS, JUDGE_CALL_BUDGET_SEC, VERIFIER_TIMEOUT_SEC
     from rubrica.suite.verify import JUDGE_DEFAULT_MODEL, JUDGE_DEFAULT_URL
 
     text = " ".join(_read(CLI_REF).split())

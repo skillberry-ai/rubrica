@@ -31,7 +31,7 @@ still exits 1: content errors are `ArtifactError`, `KeyError`, `UnsafeSegment`,
 never `OSError`.
 
 **A 1 must never mean "no information".** An unexpected exception from a
-checking layer is a layer-1 precondition violation (refs.py and emit.py both
+checking layer is a layer-1 precondition violation (refs.py and emit_harbor.py both
 document it): a malformed artifact indexed directly. That is a repairable stage
 defect, so it exits 1 -- but an exception printed nowhere left stdout empty, and
 an orchestrator branching on 1 then retried blind with no findings to act on. It
@@ -67,6 +67,7 @@ from rubrica import (
     interfaces,
     reconcile,
     refs,
+    repack,
     rounds,
     seal,
     skills,
@@ -77,18 +78,21 @@ from rubrica import (
     triage,
     waivers,
 )
-from rubrica.artifacts import ArtifactError, read_json, write_json
+from rubrica.artifacts import ArtifactError, read_json, read_json_or_none, write_json
 from rubrica.calibrate import OUTCOME_CLASSES, REFERENCES, TASK_FILES, calibrate, read_task
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.dedupe import candidate_pairs
-from rubrica.emit import emit_run
+from rubrica.emit_aeh import FORMATS, carried_by, emit_dataset, not_carried_notes
+from rubrica.emit_harbor import emit_run
 from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.intake import admit_from_triage, intake
 from rubrica.manifest import decide, is_encodable, record_stage, set_limit
 from rubrica.pack import load_pack
 from rubrica.paths import STAGES, RunPaths
+from rubrica.profile import judge_dir, write_profile
 from rubrica.recall import compare_run, render
+from rubrica.replay import replay_run
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
 from rubrica.smoke import load_agents, preflight, smoke_run
 from rubrica.stability import diff_runs
@@ -132,8 +136,19 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
         "hold artifact tasks' references and probes to the mechanical gate: every artifact "
         "instance of a run, or one task directory",
     ),
-    ("emit", "compile accepted instances into Harbor packages"),
-    ("smoke", "run the emitted suite against the agent roster"),
+    (
+        "emit",
+        "compile accepted instances into Harbor packages or an agent-eval-harness dataset",
+    ),
+    (
+        "aeh-profile",
+        "write the agent-eval-harness profile that runs a run's dataset with the Rubrica judge",
+    ),
+    (
+        "smoke",
+        "run the emitted suite against the agent roster, and replay the dataset's probes "
+        "through its judge",
+    ),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
     ("diff-runs", "per-stage stability across two runs"),
     ("sample-for-review", "write a stratified review packet for the emitted suite"),
@@ -146,6 +161,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("run-summary", "render one run as a single self-contained HTML page"),
     ("target-brief", "render one run's description of the target for its owners"),
     ("set-limit", "change a manifest limit, with the reason recorded in decisions.md"),
+    ("repack", "replace a run's target pack, with the reason recorded in decisions.md"),
 )
 
 
@@ -354,6 +370,35 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_emit = parsers["emit"]
     p_emit.add_argument("--run", required=True)
+    # One format per call, so each writes one folder and neither touches the
+    # other's: harbor, the default, writes the tool scenarios into 06-suite/, and
+    # aeh the artifact scenarios into 06-dataset/. A run with both is emitted
+    # once in each.
+    p_emit.add_argument(
+        "--format",
+        choices=list(FORMATS),
+        default=FORMATS[0],
+        help="harbor: a Harbor package per tool scenario, in 06-suite/ (the default); aeh: an "
+        "agent-eval-harness case per artifact scenario, in 06-dataset/",
+    )
+
+    # All three required: the profile is written for one run's dataset, over one
+    # base eval config, to one file the caller names. Nothing is defaulted, since
+    # the profile never goes in the run folder and the base is the target's.
+    p_profile = parsers["aeh-profile"]
+    p_profile.add_argument("--run", required=True)
+    p_profile.add_argument(
+        "--base",
+        required=True,
+        metavar="EVAL_YAML",
+        help="the target's own eval config, which the profile extends",
+    )
+    p_profile.add_argument(
+        "--out",
+        required=True,
+        metavar="FILE",
+        help="where to write the profile: in an existing folder outside the run",
+    )
 
     # Two modes. --run is the stage: every active artifact instance of a run,
     # with the run's pack and each scenario's own outcome class. --pack and
@@ -426,9 +471,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_score_seal.add_argument("--run", required=True)
     p_score_seal.add_argument("--round", type=_round_number, required=True)
 
+    # --agents runs the Harbor packages in 06-suite/, so it is needed only when
+    # there are some: the replay of 06-dataset/ runs no agent. _smoke refuses a
+    # run with packages and no --agents, which argparse cannot know of.
     p_smoke = parsers["smoke"]
     p_smoke.add_argument("--run", required=True)
-    p_smoke.add_argument("--agents", required=True, metavar="PATH")
+    p_smoke.add_argument(
+        "--agents",
+        default=None,
+        metavar="PATH",
+        help="the agent roster that runs 06-suite/'s packages; needed when 06-suite/ has any",
+    )
 
     p_gold = parsers["compare-gold"]
     p_gold.add_argument("--run", required=True)
@@ -511,6 +564,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_set_limit.add_argument("--max-scenarios", type=int, default=None)
     p_set_limit.add_argument("--max-scenario-part-bytes", type=int, default=None)
     p_set_limit.add_argument("--reason", required=True)
+
+    p_repack = parsers["repack"]
+    p_repack.add_argument("--run", required=True)
+    p_repack.add_argument(
+        "--pack",
+        required=True,
+        metavar="DIR",
+        help="the new target pack's directory, which replaces the run's 00-pack/",
+    )
+    p_repack.add_argument("--reason", required=True)
     return parser
 
 
@@ -700,6 +763,52 @@ def _backstop_crash(run_arg: str, command: str, exc: BaseException) -> int:
     return _report([_crash_finding(root, command, exc, BACKSTOP_LAYER, _backstop_advice(root))])
 
 
+AGENTS_NEEDED = "06-suite holds packages, and running them needs --agents"
+AGENTS_UNUSED = "note: --agents is unused: 06-suite has no packages"
+
+
+def _smoke(args: argparse.Namespace) -> int:
+    """-> the exit code of `rubrica smoke`, with each path it wrote and its findings printed.
+
+    smoke has two halves, one for each of emit's outputs. With packages in
+    06-suite/, it runs them against the --agents roster and writes
+    07-report.json (smoke.smoke_run). With cases in 06-dataset/, it replays each
+    case's calibrated probes through the shipped judge and writes 07-replay.json
+    (replay.replay_run). A run with both runs both. A run with neither gets
+    smoke_run's finding that there is nothing to run, as before the replay.
+
+    A run with packages and no --agents is a usage error: exit 2, before
+    anything runs. A roster that is given is always read and checked, so a bad
+    one is exit 2 here as it was, and one that no package needs is a note on
+    stderr. The inner catch handles a roster failure next to the call that
+    raises it; the shared catch in main() is the backstop.
+    """
+    run = _real_run(args.run)
+    packages = run.scenario_ids_with_tasks()
+    try:
+        if packages and args.agents is None:
+            raise UsageError(AGENTS_NEEDED)
+        specs = None if args.agents is None else preflight(load_agents(Path(args.agents)))
+    except UsageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return USAGE
+    if specs is not None and not packages:
+        print(AGENTS_UNUSED, file=sys.stderr)
+    cases = run.scenario_ids_with_cases()
+    findings: list[Finding] = []
+    if packages or not cases:
+        report, found = smoke_run(run, specs or ())
+        if report is not None:
+            print(run.report)
+        findings += found
+    if cases:
+        replay, found = replay_run(run)
+        if replay is not None:
+            print(run.replay_report)
+        findings += found
+    return _report(findings)
+
+
 # The verdict's file name when --out is not given. In the task directory, beside
 # the four files it was computed from, and not one of them.
 CALIBRATION = "calibration.json"
@@ -748,11 +857,17 @@ def _calibrate_run(raw: str) -> int:
     calibrate_stage.calibrate_run writes the verdicts and returns the findings.
     They print one per line, sorted, as every run command prints them, and each
     message is folded onto its one line (_one_line). A clean run prints nothing.
-    No catch of its own: the shared except in main() maps what calibrate_run
-    raises (an unreadable world model or scenario list, an unusable pack, a
-    PackError, an instance file that cannot be read) to 2.
+    Its change notes, what moved since the verdicts it replaced, go to stderr
+    first: they are not findings. No catch of its own: the shared except in
+    main() maps what calibrate_run raises (an unreadable world model or
+    scenario list, an unusable pack, a PackError, an instance file that cannot
+    be read) to 2.
     """
-    return _report([_one_line(f) for f in calibrate_run(_real_run(raw))])
+    notes: list[str] = []
+    findings = calibrate_run(_real_run(raw), notes=notes)
+    for note in notes:
+        print(note, file=sys.stderr)
+    return _report([_one_line(f) for f in findings])
 
 
 def _calibrate_task_dir(args: argparse.Namespace) -> int:
@@ -1311,12 +1426,37 @@ def main(argv: list[str] | None = None) -> int:
             )
             return CLEAN
 
+        # A scenario the chosen format does not carry is a note on stderr, not a
+        # finding: no re-dispatch of a stage changes which format a scenario needs,
+        # and a 1 would tell the orchestrator that one can. Each format's own
+        # finding paths are its writer's (emit_harbor.py, emit_aeh.py).
         if args.command == "emit":
             run = _real_run(args.run)
-            emitted, findings = emit_run(run)
-            for sid in emitted:
-                print(run.task_dir(sid))
+            if args.format == "aeh":
+                emitted, findings = emit_dataset(run)
+                written = [run.dataset_case(sid) for sid in emitted]
+            else:
+                emitted, findings = emit_run(run)
+                written = [run.task_dir(sid) for sid in emitted]
+            for path in written:
+                print(path)
+            split = carried_by(
+                run, read_json_or_none(run.world_model), read_json_or_none(run.scenarios)
+            )
+            for note in not_carried_notes(split, args.format):
+                print(note, file=sys.stderr)
             return _report(findings)
+
+        # Not a stage, and no finding: the profile is a file for the harness, written
+        # outside the run. Every refusal is write_profile's UsageError and every
+        # failed write an OSError, both exit 2 through the shared except below.
+        if args.command == "aeh-profile":
+            _refuse_blank("--base", args.base)
+            _refuse_blank("--out", args.out)
+            run = _real_run(args.run)
+            print(write_profile(run, Path(args.base), Path(args.out)))
+            print(f"score with PYTHONPATH={judge_dir(run)}")
+            return CLEAN
 
         # No catch of its own but the --task-dir mode's removal and write, on emit's
         # model: the shared except below maps a mix of the two modes, a blank or
@@ -1389,22 +1529,7 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "smoke":
-            run = _real_run(args.run)
-            # An inner catch so the failure is handled next to the call that
-            # can produce it. The shared catch below now also maps UsageError to
-            # exit 2, so this is a localisation rather than the only thing
-            # standing between a typo'd roster path and a fabricated exit-1
-            # finding -- which is what it was when that catch excluded every
-            # ValueError, UsageError included.
-            try:
-                specs = preflight(load_agents(Path(args.agents)))
-            except UsageError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return USAGE
-            report, findings = smoke_run(run, specs)
-            if report is not None:
-                print(run.report)
-            return _report(findings)
+            return _smoke(args)
 
         if args.command == "compare-gold":
             run = _real_run(args.run)
@@ -1534,6 +1659,23 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
             print(run.manifest)
+            return CLEAN
+
+        # Not a stage, and no finding: the new pack is a person's input. Every
+        # refusal is a UsageError (a PackError among them), an OSError, or an
+        # ArtifactError for a manifest that does not parse: exit 2 through the
+        # shared except below. Each leaves the run as it was, but for a
+        # decisions.md that cannot be appended to, whose UsageError says so.
+        if args.command == "repack":
+            _refuse_blank("--pack", args.pack)
+            run = _real_run(args.run)
+            changed = repack.repack(run, Path(args.pack), args.reason)
+            if not changed:
+                print(repack.IDENTICAL, file=sys.stderr)
+            for name in changed:
+                print(name)
+            for note in repack.notes(run, changed):
+                print(note, file=sys.stderr)
             return CLEAN
 
         if args.command == "diff-runs":
@@ -1699,7 +1841,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         # Anything else is a malformed artifact indexed directly by a checking
         # layer, in violation of the layer-1 precondition both refs.py and
-        # emit.py document -- a repairable stage defect. Exit 1, with a
+        # emit_harbor.py document -- a repairable stage defect. Exit 1, with a
         # finding-shaped line so the orchestrator has something to act on
         # instead of a bare 1 and an empty stdout.
         traceback.print_exc(file=sys.stderr)
