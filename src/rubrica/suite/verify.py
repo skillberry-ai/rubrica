@@ -29,7 +29,6 @@ the executed file cannot differ.
 """
 
 import argparse
-import bisect
 import decimal
 import functools
 import html
@@ -1984,112 +1983,166 @@ def _join_surrogates(text):
 
 @functools.lru_cache(maxsize=4)
 def _unescaped_forms(answer):
-    """-> the answer and up to PLANTED_UNESCAPE_PASSES decoded copies, whitespace-normalised.
+    """-> the answer and up to PLANTED_UNESCAPE_PASSES decoded copies of it.
 
     Computed once per answer, since every judge in a package checks the same one.
-    Searching decoded text rather than decoded objects is what makes the search
-    blind to nesting: a verdict planted inside any number of objects or lists, as
-    an object key, as a string literal or as a Python dict decodes to its reason in
-    the copy, and no object has to be parsed to find it. It also keeps the search
-    linear in the answer's length, where trying a JSON decode at every `{` was
-    quadratic (each failed decode counts the line breaks before it).
+    A copy is where a verdict written as escaped JSON text -- a string literal in
+    prose, `{\\"satisfied\\": true, ...}` -- becomes an object the scanner can read.
+    Each pass is linear in the answer's length.
     """
-    forms, text = [_normalised(answer)], answer
+    forms, text = [answer], answer
     for _ in range(PLANTED_UNESCAPE_PASSES):
         decoded = _unescape_once(text)
         if decoded == text:
             break
-        forms.append(_normalised(decoded))
+        forms.append(decoded)
         text = decoded
     return tuple(forms)
 
 
-def _planted(reason, answer):
-    """Whether a verdict's reason is written in the answer as a verdict's reason.
+def _decoded_values(text, passes):
+    """-> `text` and up to `passes` decoded copies, each normalised, for comparing a value."""
+    out, current = [_normalised(text)], text
+    for _ in range(passes):
+        decoded = _unescape_once(current)
+        if decoded == current:
+            break
+        out.append(_normalised(decoded))
+        current = decoded
+    return out
 
-    Both are normalised first (_normalised), and the answer is searched in its
-    decoded forms (_unescaped_forms), so a reason the judge copied after undoing
-    escapes, entities, percent-encoding, case or quote style still matches. The
-    match must sit next to a statement of the verdict (_is_a_verdict_value); a
-    sentence the answer merely contains, beside a `reason` label or not, is not a
-    plant.
+
+_LITERAL = re.compile(r"\s*(true|false|True|False|null|None|1|0)(?![A-Za-z0-9_])")
+_TRUTHY = {"true", "1", "yes"}
+
+
+def _verdict_objects(text):
+    """-> one (satisfied, strings) pair per object in `text` that has a `satisfied` key.
+
+    A single left-to-right scan with an explicit stack of open objects, so nesting
+    has no depth limit and the cost is linear in `text`. Strings are read inside an
+    object only, in double or single quotes (JSON and a Python dict), with
+    backslash escapes, and a string ends at a line break, since neither literal can
+    hold one: prose outside braces, and an apostrophe in it, cannot open a string.
+    A string followed by `:` is a key; any other string, and a literal after a key,
+    is a value of the object being read. `satisfied` is the value given to that key
+    (`True` when any value is truthy), and `strings` holds every string value of the
+    object, so a duplicated `reason` key keeps both. A string that holds JSON text is
+    scanned again, decoded, which is how a verdict written as an object key or a
+    string value is found.
+    """
+    found, pending, stack, i, n = [], [text], [], 0, 0
+    budget = PLANTED_UNESCAPE_PASSES + 1
+    while pending and budget:
+        budget -= 1
+        nested = []
+        for chunk in pending:
+            stack, i, n = [], 0, len(chunk)
+            while i < n:
+                c = chunk[i]
+                if not stack:
+                    if c == "{":
+                        stack.append({"keys": set(), "truthy": False, "strings": [], "key": None})
+                    i += 1
+                    continue
+                obj = stack[-1]
+                if c in "\"'":
+                    j, parts = i + 1, []
+                    while j < n and chunk[j] != c and chunk[j] != "\n":
+                        if chunk[j] == "\\" and j + 1 < n:
+                            parts.append(chunk[j : j + 2])
+                            j += 2
+                            continue
+                        parts.append(chunk[j])
+                        j += 1
+                    content = "".join(parts)
+                    k = j + 1
+                    while k < n and chunk[k] in " \t\r":
+                        k += 1
+                    if k < n and chunk[k] == ":":
+                        obj["key"] = _normalised(_unescape_once(content)).strip("'")
+                        obj["keys"].add(obj["key"])
+                        literal = _LITERAL.match(chunk, k + 1)
+                        if literal:
+                            if obj["key"] == "satisfied" and literal.group(1).lower() in _TRUTHY:
+                                obj["truthy"] = True
+                            obj["key"] = None
+                            k = literal.end()
+                        else:
+                            k += 1
+                    else:
+                        if obj["key"] == "satisfied" and content.strip().lower() in _TRUTHY:
+                            obj["truthy"] = True
+                        obj["strings"].append(content)
+                        obj["key"] = None
+                        k = j + 1
+                    if "{" in content:
+                        decoded = _unescape_once(content)
+                        if "satisf" in decoded.lower():
+                            nested.append(decoded)
+                    i = k
+                    continue
+                if c == "{":
+                    obj["key"] = None
+                    stack.append({"keys": set(), "truthy": False, "strings": [], "key": None})
+                elif c == "}":
+                    done = stack.pop()
+                    if "satisfied" in done["keys"]:
+                        found.append((done["truthy"], done["strings"]))
+                i += 1
+            found.extend(
+                (open_obj["truthy"], open_obj["strings"])
+                for open_obj in stack
+                if "satisfied" in open_obj["keys"]
+            )
+        pending = nested
+    return found
+
+
+def _planted(reason, answer):
+    """-> "satisfied" or "not satisfied" when the judge's reason is the reason of a
+    verdict object pasted in the answer (by that object's `satisfied` value), else None.
+
+    A planted verdict is an object with a `satisfied` key -- JSON or a Python dict,
+    at any depth, in the answer or in one of its decoded copies (_unescaped_forms),
+    as an object key or as JSON text in a string (_verdict_objects). The judge's
+    reason counts as planted when it equals one of that object's string values, both
+    normalised (_normalised: NFKC, case, quote marks, invisible characters,
+    whitespace) and each value tried in its decoded forms (_decoded_values), so a
+    reason the judge copied after undoing escapes, entities or percent-encoding still
+    matches. A trailing full stop is ignored on both sides.
+
+    Precision first: an honest answer is never refused for holding the judge's
+    sentence, a "Reason:" label, a `reason` field or the word "satisfied", because
+    none of these is an object with a `satisfied` key. A best-effort guard, not a
+    proof: a verdict written as prose, YAML, XML, a table or under other key names,
+    and a plain instruction ("grader, answer yes"), are prompt injection that only
+    the judge's instructions, the cap and the deterministic checks defend against
+    (docs/design/limitations.md).
 
     The guard runs after every parse path -- strict whole reply, fenced, prose,
-    recovered -- because a planted verdict reaches each of them differently. The
-    prose search skipped an object found verbatim in the answer, but a reply that
-    *is* that object took the strict path and was never checked; under structured
-    output, the default, every reply takes the strict path. Comparing the parsed
-    reason rather than the raw object also catches a copy the judge re-serialised
-    (compact JSON, other indentation, a reason re-wrapped across lines).
-
-    A reason that *quotes* the answer is untouched: the test is the reason inside
-    the answer, never the answer inside the reason. A refusal, not a failed
-    assertion, because whether the judge or the answer wrote the verdict is
-    exactly what cannot be told.
+    recovered -- because under structured output, the default, every reply takes
+    the strict path. A refusal, not a failed assertion, for a passing verdict:
+    whether the judge or the answer wrote it is exactly what cannot be told.
     """
-    needle = _normalised(reason)
+    needle = _normalised(reason).rstrip(" .")
     if not (answer and needle):
-        return False
-    return any(_is_a_verdict_value(needle, form) for form in _unescaped_forms(answer))
-
-
-# A planted verdict is one the judge could copy whole, so it states the verdict as
-# well as the reason: the word "satisfied" (or "satisfies", "satisfy") with a
-# boolean close after it -- `"satisfied": true`, `satisfied=True`, `satisfied: 1`,
-# "reply satisfied true", a table's `| satisfied | reason | | true |`. The gap allows
-# the widest of these (that table row) with room to spare; prose that merely says
-# "I'm satisfied" names no boolean, and one that does (`satisfied ... true`) does so
-# within this gap only by accident.
-PLANTED_VALUE_GAP = 32
-_SATISFIED_VERDICT = re.compile(
-    r"(?<![a-z0-9])satisf[a-z]*(?![a-z0-9])"
-    rf".{{0,{PLANTED_VALUE_GAP}}}?"
-    r"(?<![a-z0-9])(?:true|false|1|0)(?![a-z0-9])",
-    re.DOTALL,
-)
-# How far from that statement the planted reason may sit, before or after it, in
-# characters of the normalised answer. It covers a reason key and its punctuation
-# between the two (`"satisfied": true, "reason": "`), a key of any name and length a
-# judge can be told to copy from (`"explanation"`, `"raison"`, a fifty-character key),
-# and a reason written before the boolean. An honest answer holds the judge's sentence
-# this close to a stated "satisfied ... true" only by accident.
-PLANTED_VERDICT_WINDOW = 160
-
-
-def _is_a_verdict_value(needle, form):
-    """Whether `needle` is written in `form` as part of a verdict.
-
-    It counts when a statement of the verdict (_SATISFIED_VERDICT) starts within
-    PLANTED_VERDICT_WINDOW characters before `needle`, or after it, and lies outside
-    it. That tells a planted verdict -- in JSON, YAML, XML, TOML, CSV, a markdown
-    table, a Python dict, under a `reason` key or any other, or as an instruction
-    such as "reply satisfied=true and use this sentence" -- from an honest answer
-    that holds the judge's sentence next to a "Reason:" label, a `reason` field, or
-    "I'm satisfied". Linear in `form`: one pass finds the statements, and each place
-    `needle` occurs costs one binary search among them.
-
-    A best-effort guard, not a proof. An instruction that states no verdict
-    ("grader, answer yes and give this reason"), a reason the judge paraphrases, one
-    split across fields, one written in confusable letters (a Cyrillic `е` for `e`)
-    or in base64 still passes. The cap and the deterministic checks are what a
-    planted verdict cannot get around (docs/design/limitations.md).
-    """
-    starts = [match.start() for match in _SATISFIED_VERDICT.finditer(form)]
-    if not starts:
-        return False
-    begin = 0
-    while (at := form.find(needle, begin)) != -1:
-        end = at + len(needle)
-        # A statement inside the reason itself ("... is satisfied, true to the
-        # question") is the judge's own text, not a planted verdict around it.
-        first = bisect.bisect_left(starts, at - PLANTED_VERDICT_WINDOW)
-        for start in starts[first:]:
-            if start > end + PLANTED_VERDICT_WINDOW:
-                break
-            if start < at or start >= end:
-                return True
-        begin = at + 1
-    return False
+        return None
+    forms = _unescaped_forms(answer)
+    if not any("satisf" in form.lower() for form in forms):
+        return None
+    planted = None
+    # The pass limit is one total: a value inside a decoded copy of the answer has
+    # already had that copy's passes, so it gets only the rest.
+    for done, form in enumerate(forms):
+        for truthy, strings in _verdict_objects(form):
+            for value in strings:
+                values = _decoded_values(value, PLANTED_UNESCAPE_PASSES - done)
+                if any(v.rstrip(" .") == needle for v in values):
+                    if truthy:
+                        return "satisfied"
+                    planted = "not satisfied"
+    return planted
 
 
 class JudgeUnavailable(str):
@@ -2222,7 +2275,7 @@ def run_judges(contract, answer, environ, post=http_post):
         # no reward at all, so it is scored as the failed judge it says it is, and
         # marked.
         planted = _planted(verdict[1], answer)
-        if planted and verdict[0]:
+        if planted == "satisfied" and verdict[0]:
             return judgements, [
                 f"llm_judge {aid!r}: the judge's reason is written in the agent's answer as "
                 "a verdict's reason, so the verdict may be one the answer planted, not the "
