@@ -261,9 +261,11 @@ def _inside_longer_number(haystack, index, end, needle):
     ("3,4,5", "1.2.3") or is zero-padded ("0042"), which has no value to compare
     a token against. A "." counts as part of the number only with a digit on its
     far side, which keeps a sentence-ending "the count is 3." delimited. A ","
-    counts only when it is a real thousands separator (_thousands_comma), the
-    rule _NUMBER_TOKEN uses: T-260 sent zero-padded values down this path, and
-    counting any "," with a digit beyond it made "02134" fail in "02134,02135".
+    counts only when it is a real thousands separator (_thousands_comma): T-260
+    sent zero-padded values down this path, and counting any "," with a digit
+    beyond it made "02134" fail in "02134,02135". _NUMBER_TOKEN alone joins any
+    "," before three digits, which is looser; _has_number cuts its matches at
+    every "," _thousands_comma rejects, so both paths now share this one rule.
     A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a letter or
     digit sits before it, as in the id "job-42" or the range "10-40".
     """
@@ -383,20 +385,57 @@ def _has_number(haystack, want):
     is not 40 -- unless a letter or digit sits before it, as in the id "job-42"
     or the range "10-40". One left-to-right scan, so a long answer costs one
     pass however many numbers it holds.
+
+    A _NUMBER_TOKEN match is cut at every "," _thousands_comma rejects, and
+    each piece is compared on its own. The regex joins any "," before exactly
+    three digits, so on its own it read "007,123" as one token, which
+    _PROSE_NUMBER then rejected for its leading "0" -- and a correct answer
+    listing 123 after a zero-padded id failed (T-265). "1,300" and "1,007" pass
+    _thousands_comma and stay one number.
+
+    Each comma's verdict is carried forward rather than asked afresh: a ","
+    that follows exactly three digits and another "," inside the same match
+    shares its chain's opening group with that earlier ",", so it gets the
+    same answer. Asking _thousands_comma every time walked the whole chain
+    back from each "," and made a 3,000-id list take seconds (T-265 review);
+    carried forward, each digit is looked at a fixed number of times.
     """
     for match in _NUMBER_TOKEN.finditer(haystack):
-        start, stop = match.start(), match.end()
-        if (
-            start > 0
-            and haystack[start - 1] in "-+"
-            and not (start > 1 and haystack[start - 2].isalnum())
-        ):
-            start -= 1
-        if _touches(haystack, start, stop):
-            continue
-        if _number_value(haystack[start:stop]) == want:
+        cut = match.start()
+        joins = False  # the verdict for the previous "," in this match
+        for comma in range(match.start(), match.end()):
+            if haystack[comma] != ",":
+                continue
+            if (
+                comma - 4 >= match.start()
+                and haystack[comma - 4] == ","
+                and _digit_run(haystack, comma - 1, -1) == 3
+            ):
+                # Same chain as the "," four places back, so the same opener.
+                pass
+            else:
+                # Not inside a ","-chain, so _thousands_comma does not walk.
+                joins = _thousands_comma(haystack, comma)
+            if not joins:
+                if _piece_has(haystack, cut, comma, want):
+                    return True
+                cut = comma + 1
+        if _piece_has(haystack, cut, match.end(), want):
             return True
     return False
+
+
+def _piece_has(haystack, start, stop, want):
+    """Whether the number haystack[start:stop], with any sign before it, is `want`."""
+    if (
+        start > 0
+        and haystack[start - 1] in "-+"
+        and not (start > 1 and haystack[start - 2].isalnum())
+    ):
+        start -= 1
+    if _touches(haystack, start, stop):
+        return False
+    return _number_value(haystack[start:stop]) == want
 
 
 def _delimited(answer, value):

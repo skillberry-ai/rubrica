@@ -347,6 +347,15 @@ VALUE_EQUALS_RULE = [
     ("ids 001,002,003", "003", True),
     ("codes 007,123", "007", True),
     ("codes 1,007", "007", False),
+    # T-265: a number listed after a zero-padded id. _NUMBER_TOKEN joined
+    # "007,123" into one token that _PROSE_NUMBER rejects, so 123 was never
+    # compared; _has_number now cuts at the "," _thousands_comma rejects. The
+    # two False rows hold "1,007" and "1,300" together as single numbers.
+    ("codes 007,123", "123", True),
+    ("ids 0042,123", "123", True),
+    ("ids 001,100", "100", True),
+    ("codes 1,007", "7", False),
+    ("12,1,300", "300", False),
     # "0" alone and a "0." decimal are still numbers.
     ("the balance is 0", "0", True),
     ("the balance is 0.00", "0", True),
