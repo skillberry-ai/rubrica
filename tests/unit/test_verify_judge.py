@@ -2476,3 +2476,55 @@ def test_many_near_miss_calls_against_the_worst_decisive_write_stay_in_budget(sh
     reward, detail = verify.compute_reward(contract, calls, "ans", True, judgements)
     assert time.monotonic() - started < 30.0
     assert detail["judge_cap"]["capped_by"]
+
+
+def test_each_distinct_decisive_comparison_is_made_once_past_1024_calls(monkeypatch):
+    """compute_reward compares the calls twice (the trajectory, then the unmatched
+    decisive writes), and a memo keeps the second pass free. A cache of 1,024
+    entries was evicted by its own second pass past that many distinct calls, so
+    every comparison was paid twice; the memo is per reward and unbounded, so each
+    distinct call is compared once and looked up once."""
+    import time
+
+    lookups, stores = [], []
+
+    class Counting(dict):
+        def __contains__(self, key):
+            lookups.append(key)
+            return super().__contains__(key)
+
+        def __setitem__(self, key, value):
+            stores.append(key)
+            super().__setitem__(key, value)
+
+    monkeypatch.setattr(verify, "_DECISIVE_MEMO", Counting())
+    want = {"items": [{"id": 1, "q": 1}] * 5}
+    calls = [
+        ("x", {"items": [{"id": 1, "q": 1}] * 4 + [{"id": 2 + k, "q": 1}]}) for k in range(1_100)
+    ]
+    contract = _contract(_judge("a1"))
+    contract["trajectory"] = {
+        "match": "subset",
+        "operations": [{"tool": "x", "decisive": True, "args": want}],
+    }
+    started = time.monotonic()
+    verify.compute_reward(
+        contract, calls, "ans", True, {"a1": {"satisfied": True, "reason": "The answer is right."}}
+    )
+    assert len(stores) == len(calls)
+    assert len(lookups) >= 2 * len(calls)
+    assert time.monotonic() - started < 10
+
+
+def test_a_list_at_the_size_bound_is_compared_order_free():
+    """Every list in an operation check-refs accepts is compared order-free:
+    DECISIVE_ORDER_FREE_MAX equals DECISIVE_ARGS_MAX_LEAVES, so a reordered list of
+    that many one-field objects matches, and one past the bound is compared exactly."""
+    n = verify.DECISIVE_ARGS_MAX_LEAVES
+    assert n == verify.DECISIVE_ORDER_FREE_MAX
+    want = [{"id": f"R{i}"} for i in range(n)]
+    spec = {"tool": "t", "decisive": True, "args": {"items": want}}
+    assert verify.call_matches(spec, ("t", {"items": list(reversed(want))}), lenient=True)
+    past = [{"id": f"R{i}"} for i in range(n + 1)]
+    spec = {"tool": "t", "decisive": True, "args": {"items": past}}
+    assert not verify.call_matches(spec, ("t", {"items": list(reversed(past))}), lenient=True)

@@ -316,6 +316,14 @@ def call_matches(spec, call, lenient=False):
     return True
 
 
+# _decisive_match_memo's results, emptied at the start of each compute_reward.
+# Unbounded within one reward, which is the point: a bounded cache (an lru_cache
+# of 1,024 entries) was evicted by its own second pass once a transcript held more
+# distinct calls than that, and every comparison was paid twice again. Its size is
+# at most the operations times the distinct calls of one transcript.
+_DECISIVE_MEMO = {}
+
+
 def _decisive_match_memo(want_args, got_args):
     """_decisive_args_match, computed once per distinct (operation, call) pair.
 
@@ -330,12 +338,17 @@ def _decisive_match_memo(want_args, got_args):
         )
     except (TypeError, ValueError):
         return _decisive_args_match(want_args, got_args)
-    return _decisive_match_cached(key)
+    if key not in _DECISIVE_MEMO:
+        _DECISIVE_MEMO[key] = _decisive_args_match(want_args, got_args)
+    return _DECISIVE_MEMO[key]
 
 
-@functools.lru_cache(maxsize=1024)
-def _decisive_match_cached(key):
-    return _decisive_args_match(json.loads(key[0]), json.loads(key[1]))
+def decisive_values_equal(want, got):
+    """Whether `got` matches `want` the way a decisive write's args are compared.
+
+    The verifier's own rule (_deep_equal), so check-refs can ask the same question
+    it asks: whether an operation's arg is one every call to the tool carries."""
+    return _deep_equal(want, got)
 
 
 def _deep_equal(want, got, in_list=False):
@@ -368,11 +381,11 @@ def _deep_equal(want, got, in_list=False):
 # Past this many elements, a list holding objects or lists is compared in the
 # order given, not order-free. The order-free comparison is a bipartite matching
 # over every pair of elements, so its cost grows with the square of the length,
-# paid once per call to the tool. Half of DECISIVE_ARGS_MAX_LEAVES: a list of
-# one-field objects at the size bound is still order-free, and a decisive arg is
-# meant to hold only what picks the record (rb-instantiate step 5), so no oracle
-# rubrica writes lists anywhere near this many.
-DECISIVE_ORDER_FREE_MAX = 50
+# paid once per distinct call (_DECISIVE_MEMO). Equal to DECISIVE_ARGS_MAX_LEAVES:
+# every list in an operation check-refs accepts has at most that many elements,
+# so every list such an operation holds is compared order-free; the constant only
+# acts past the bound, on a hand-edited package.
+DECISIVE_ORDER_FREE_MAX = DECISIVE_ARGS_MAX_LEAVES
 
 
 def _scalar_key(value):
@@ -1001,6 +1014,7 @@ def compute_reward(contract, calls, answer, ok, judgements=None):
     judge at all -- gets no `judge_cap` key, so a judge-free package's
     reward.json and reward-detail.json keep exactly the bytes they had.
     """
+    _DECISIVE_MEMO.clear()
     gate = completion_gate(contract, answer, ok)
 
     assertion_score, assertion_detail = score_assertions(

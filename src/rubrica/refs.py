@@ -74,6 +74,7 @@ from rubrica.suite.verify import (
     JUDGE_KINDS,
     TRAJECTORY_KINDS,
     decisive_args_shape,
+    decisive_values_equal,
 )
 from rubrica.utilisation import claim_utilisation
 
@@ -6901,7 +6902,11 @@ def decisive_args_defects(operations: object, world: object = None) -> list[tupl
         # A malformed id gets its own finding from the reachability check; here it
         # only means there are no fixed_args to merge, never a lookup that raises.
         fixed = fixed_args.get(capability_id, {}) if isinstance(capability_id, str) else {}
-        if fixed and all(key in fixed and fixed[key] == value for key, value in args.items()):
+        # The verifier's comparison, not ==: it keeps `true` and 1 apart and reads
+        # "1" as 1, so an arg counts as fixed exactly when the verifier would.
+        if fixed and all(
+            key in fixed and decisive_values_equal(value, fixed[key]) for key, value in args.items()
+        ):
             defects.append(
                 (
                     i,

@@ -1064,6 +1064,32 @@ def test_a_decisive_operation_that_names_only_fixed_args_is_one_finding(tmp_path
     assert "fixed" in findings[0].message
 
 
+@pytest.mark.parametrize(
+    ("fixed", "args", "reported"),
+    [
+        ({"action": "find_jobs", "flag": True}, {"flag": 1}, False),
+        ({"action": "find_jobs", "mode": 1}, {"mode": "1"}, True),
+        ({"action": "find_jobs", "mode": 1}, {"mode": 1.0}, True),
+    ],
+    ids=["true-is-not-1", "string-1-is-1", "float-1-is-1"],
+)
+def test_an_arg_counts_as_fixed_exactly_when_the_verifier_reads_it_so(
+    tmp_path, fixed, args, reported
+):
+    """The fixed-args-only test compares as the verifier does (values_equal), not
+    with ==: `true` and 1 are different values to it, while "1" and 1.0 equal 1. So
+    an arg the verifier tells apart from the fixed one still picks the record."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = True
+    operation["args"] = args
+    world = minimal_world_model(judging=JUDGING_ON)
+    world["capabilities"][0]["binding"]["fixed_args"] = fixed
+    run = _run(tmp_path, expected={**expected, "judging": JUDGING_ON}, world=world)
+    findings = [f for f in check_instances(run) if "fixed_args" in f.message]
+    assert bool(findings) is reported
+
+
 @pytest.mark.parametrize("empty", [{}, []], ids=["empty-object", "empty-list"])
 def test_an_empty_fixed_arg_does_not_refuse_the_decisive_operation(tmp_path, empty):
     """An empty value among the binding's fixed_args is the world model's, which no
