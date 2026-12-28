@@ -1057,3 +1057,25 @@ def minimal_trials(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_rulings(**over: Any) -> dict[str, Any]:
+    # A human's 07-rulings.json: one ruling that the timed-out trial of
+    # minimal_trials' task is the agent's error. Only a pack_defect records a
+    # pack digest, so this one's is null.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "run_id": "run-20260806-120000",
+        "rulings": [
+            {
+                "scenario_id": "scn-plan",
+                "cause_id": "incomplete",
+                "ruling": "agent_error",
+                "reason": "the agent stopped early",
+                "recorded_at": "2026-12-28T09:00:00Z",
+                "pack_sha256": None,
+            }
+        ],
+    }
+    payload.update(over)
+    return payload

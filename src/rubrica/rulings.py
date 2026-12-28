@@ -1,0 +1,159 @@
+"""rulings: a human's ruling on each cause of a failed trial, and 07-rulings.json.
+
+smoke scores each imported trial and lists the causes of each task's scores in
+07-trials.json and the failure list, 07-failures.md (trials.py). At gate 4 a
+person rules on each cause:
+
+- `agent_error`: the agent was wrong. The task stays as it is.
+- `task_defect`: the task is wrong, and it is removed. Only an assertion cause
+  can be a task defect: an incomplete run and a validity penalty come from the
+  agent or the pack, never from the task's assertions.
+- `pack_defect`: the target pack is wrong. The ruling records the pack digest
+  (trials.pack_digest), so a later pack can be told from this one.
+
+`rubrica rule --run RUN --scenario SID --cause ID --ruling RULING --reason TEXT`
+records one (record). 07-rulings.json (schema/rulings-0.1.json) keeps every
+ruling in the order it was made and is never rewritten, so a cause ruled again
+gets a new entry: the last entry for a (scenario, cause) is the one in force
+(in_force). Each ruling also gets one line in decisions.md.
+
+Only a person writes this file, as for waivers.json, so a file that is not a
+rulings document is a usage error (exit 2) wherever it is read (load), not a
+finding: there is no stage to hand a repair to.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from rubrica import refs
+from rubrica.artifacts import append_decision, read_json, write_json
+from rubrica.errors import UsageError
+from rubrica.manifest import checked_line, read_run_id, utc_stamp
+from rubrica.paths import RunPaths
+from rubrica.trials import ASSERTION, pack_digest, schema_problem
+
+# pack_digest, imported from trials above, is also rulings.pack_digest: one
+# implementation, and the digest 07-trials.json records.
+
+SCHEMA_VERSION = "0.1"
+# The three rulings a cause can get. The module docstring says what each means.
+RULINGS = ("agent_error", "task_defect", "pack_defect")
+AGENT_ERROR, TASK_DEFECT, PACK_DEFECT = RULINGS
+
+
+def not_an_assertion_cause(cause: str) -> str:
+    """-> why a task_defect ruling on `cause`, a cause that is not an assertion cause, is refused.
+
+    The one text, for rule's refusal and for check-refs' finding on such a
+    ruling in 07-rulings.json.
+    """
+    return (
+        f"a task_defect ruling must name an assertion cause; {cause} is not an assertion "
+        "cause: it comes from the agent or the pack"
+    )
+
+
+def load(run: RunPaths) -> list[dict]:
+    """-> every ruling in 07-rulings.json, in the order made, or [] when the file is absent.
+
+    A file that does not parse, or is not a rulings document by the schema, is
+    a UsageError that names it (exit 2), as for waivers.load.
+    """
+    path = run.rulings
+    if not path.exists():
+        return []
+    why = schema_problem(path, "rulings")
+    if why is not None:
+        raise UsageError(f"{path} is not a rulings document: {why}")
+    return read_json(path)["rulings"]
+
+
+def in_force(entries: list[dict]) -> dict[tuple[str, str], dict]:
+    """-> {(scenario id, cause id): the ruling in force}: the last entry for each pair."""
+    return {(entry["scenario_id"], entry["cause_id"]): entry for entry in entries}
+
+
+def task_defect_ids(run: RunPaths) -> list[str]:
+    """-> the sorted ids of the scenarios with a task_defect in force on any cause.
+
+    Read from 07-rulings.json alone, not from 07-trials.json: once a task ruled
+    a task defect is removed, its causes leave the report, and the ruling is
+    still what the removal rests on.
+    """
+    return sorted(
+        {sid for (sid, _), entry in in_force(load(run)).items() if entry["ruling"] == TASK_DEFECT}
+    )
+
+
+def record(
+    run: RunPaths,
+    sid: str,
+    cause: str,
+    ruling: str,
+    reason: str,
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Append one ruling to 07-rulings.json, and a line to decisions.md. -> what rule prints.
+
+    Every check comes before either write, so a refusal (a UsageError, exit 2)
+    leaves both files as they were. The ruling and the texts are checked first,
+    before anything is read. The reason ends the decisions.md line, and the
+    cause is written into it, so each is held to manifest.checked_line. Then
+    07-trials.json must be the report smoke would write now (refs.check_trials),
+    `sid` one of its tasks, and `cause` one of the task's causes. A task_defect
+    must name an assertion cause.
+
+    07-rulings.json is written first, then the line is appended. When the append
+    fails, the ruling is recorded and in force, and the UsageError says so and
+    gives the line to add by hand.
+    """
+    if ruling not in RULINGS:
+        raise UsageError(f"unknown ruling {ruling!r}; expected one of {', '.join(RULINGS)}")
+    text = checked_line(reason, "rule's reason (--reason)")
+    # Only checked: the cause is matched as given. A cause id in 07-trials.json
+    # holds no CR or LF, but may hold another line break.
+    checked_line(cause, "rule's cause (--cause)")
+    if not run.trials_report.is_file() or refs.check_trials(run):
+        raise UsageError(
+            f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first"
+        )
+    report = read_json(run.trials_report)
+    task = next((task for task in report["tasks"] if task["scenario_id"] == sid), None)
+    if task is None:
+        raise UsageError(f"{sid} is not a case in 07-trials.json")
+    found = next((entry for entry in task["causes"] if entry["id"] == cause), None)
+    if found is None:
+        ids = ", ".join(entry["id"] for entry in task["causes"]) or "none"
+        raise UsageError(f"{sid} has no cause {cause} in 07-trials.json; its causes are {ids}")
+    if ruling == TASK_DEFECT and found["kind"] != ASSERTION:
+        raise UsageError(not_an_assertion_cause(cause))
+    # Through load, so a malformed file is refused before anything is added to it.
+    entries = load(run)
+    stamp = utc_stamp(now)
+    entries.append(
+        {
+            "scenario_id": sid,
+            "cause_id": cause,
+            "ruling": ruling,
+            "reason": text,
+            "recorded_at": stamp,
+            "pack_sha256": pack_digest(run) if ruling == PACK_DEFECT else None,
+        }
+    )
+    write_json(
+        run.rulings,
+        {"schema_version": SCHEMA_VERSION, "run_id": read_run_id(run), "rulings": entries},
+    )
+    line = f"- {stamp} ruled {sid} {cause} {ruling}: {text}"
+    try:
+        append_decision(run.decisions, line)
+    except OSError as exc:
+        # As in waivers.record: the file a gate reads is written first, and a
+        # failed append must not read as "nothing happened".
+        raise UsageError(
+            f"the ruling was recorded in {run.rulings} and is in force, but {run.decisions} "
+            f"could not be appended to: {exc}. Add this line by hand: {line}"
+        ) from exc
+    return f"recorded: {sid} {cause} {ruling}"

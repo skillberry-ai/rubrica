@@ -218,6 +218,26 @@ def is_encodable(text: str) -> bool:
     return True
 
 
+def checked_line(text: str, what: str) -> str:
+    """-> `text` without its outer white space, or a UsageError: a text for a decisions.md line.
+
+    The text must not be empty or white space only, must hold no line break
+    (has_line_break, on the raw text), and must be valid UTF-8 (is_encodable).
+    `what` names the text and its flag, as in "repack's reason (--reason)", and
+    each refusal starts with it. repack and rule share it. set_limit, decide and
+    waivers.record keep their own checks, since their texts name the flag in
+    other places.
+    """
+    stripped = text.strip()
+    if not stripped:
+        raise UsageError(f"{what} cannot be empty")
+    if has_line_break(text):
+        raise UsageError(f"{what} cannot contain a line break; decisions.md is one line per entry")
+    if not is_encodable(text):
+        raise UsageError(f"{what} is not valid UTF-8; decisions.md is a UTF-8 file")
+    return stripped
+
+
 def set_limit(
     run: RunPaths,
     *,

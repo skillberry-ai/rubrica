@@ -8,6 +8,8 @@ from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
 from rubrica.validate import (
     ARTIFACT_SCHEMAS,
+    CONFIG_KINDS,
+    HUMAN_RUN_KINDS,
     STAGE_ARTIFACTS,
     UnknownStage,
     schema_dir,
@@ -41,6 +43,7 @@ from tests.builders import (
     minimal_replay,
     minimal_report,
     minimal_rules_verdict,
+    minimal_rulings,
     minimal_scenarios,
     minimal_scenarios_part,
     minimal_score_part,
@@ -67,6 +70,16 @@ def test_every_stage_has_an_artifact_mapping():
 def test_every_mapped_kind_has_a_registered_schema():
     mapped = {k for kinds in STAGE_ARTIFACTS.values() for k in kinds}
     assert mapped <= set(ARTIFACT_SCHEMAS)
+
+
+def test_the_human_run_kinds_are_registered_and_belong_to_no_stage():
+    """waivers.json and 07-rulings.json: a person writes each, through a command,
+    inside a run. So no `validate --stage X` may hunt for one, and neither is a
+    config kind, which is never joined into a run path."""
+    mapped = {k for kinds in STAGE_ARTIFACTS.values() for k in kinds}
+    assert {"waivers", "rulings"} == HUMAN_RUN_KINDS
+    assert HUMAN_RUN_KINDS.issubset(ARTIFACT_SCHEMAS)
+    assert HUMAN_RUN_KINDS.isdisjoint(mapped | CONFIG_KINDS)
 
 
 def test_this_tasks_schemas_exist_on_disk():
@@ -141,6 +154,7 @@ MINIMAL_BUILDERS = {
     "replay": minimal_replay,
     "trial": minimal_trial,
     "trials": minimal_trials,
+    "rulings": minimal_rulings,
 }
 
 

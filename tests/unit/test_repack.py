@@ -315,6 +315,29 @@ def test_a_reason_that_is_blank_not_one_line_or_not_utf_8_is_2(run, tmp_path, cl
     assert _snapshot(run) == before
 
 
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        ("   ", "repack's reason (--reason) cannot be empty"),
+        (
+            "two\nlines",
+            "repack's reason (--reason) cannot contain a line break; decisions.md is one line "
+            "per entry",
+        ),
+        (
+            "caf\udce9",
+            "repack's reason (--reason) is not valid UTF-8; decisions.md is a UTF-8 file",
+        ),
+    ],
+    ids=["blank", "newline", "not-utf-8"],
+)
+def test_repack_reason_texts_are_unchanged(run, tmp_path, cli, reason, text):
+    """repack's reason is checked by manifest.checked_line, which rule shares,
+    and its three texts are the ones repack gave before."""
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    assert _repack(cli, run, pack, reason) == Result(2, "", f"error: {text}\n")
+
+
 # -- a failure on the way ------------------------------------------------------------
 
 

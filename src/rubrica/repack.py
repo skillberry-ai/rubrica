@@ -13,8 +13,9 @@ repack() works in the order manifest.set_limit works in: every check comes
 before any change to 00-pack/, the manifest or decisions.md, and the manifest
 is written before decisions.md.
 
-1. The reason is held to set_limit's rules for its own. The new pack is read
-   and checked as intake reads and checks a pack (intake._read_pack).
+1. The reason is held to set_limit's rules for its own (manifest.checked_line).
+   The new pack is read and checked as intake reads and checks a pack
+   (intake._read_pack).
 2. The run must have a pack to replace: a manifest with a pack field, and a
    00-pack/ folder. So nothing is written into a run that has none.
 3. The new pack is written into a temporary folder of the run, and load_pack
@@ -49,7 +50,7 @@ from rubrica import refs
 from rubrica.artifacts import append_decision, temp_affixes, write_json
 from rubrica.errors import UsageError
 from rubrica.intake import _read_pack, _write_pack
-from rubrica.manifest import has_line_break, is_encodable, read_manifest, utc_stamp
+from rubrica.manifest import checked_line, read_manifest, utc_stamp
 from rubrica.pack import OPTIONAL_FILES, PACK_FILES, PackError, load_pack, read_pack_file
 from rubrica.paths import RunPaths, list_dir
 
@@ -74,7 +75,8 @@ def repack(run: RunPaths, new_pack: Path, reason: str) -> list[str]:
     sorted. [] when no name changed: then nothing is written. The module
     docstring gives the order and what each failure leaves.
     """
-    text = _checked_reason(reason)
+    # Checked before anything is read.
+    text = checked_line(reason, "repack's reason (--reason)")
     contents = _read_pack(Path(new_pack))
     manifest = _manifest_with_a_pack(run)
     staged, aside = _temp_folder(run, "new"), _temp_folder(run, "old")
@@ -134,27 +136,6 @@ def notes(run: RunPaths, changed: list[str]) -> list[str]:
             f"--run {run.root} --format aeh"
         )
     return found
-
-
-def _checked_reason(reason: str) -> str:
-    """-> `reason` without its outer white space, or a UsageError.
-
-    The rules are set_limit's: not empty, one line, and valid UTF-8, since the
-    reason ends the decisions.md line. Checked before anything is read.
-    """
-    text = reason.strip()
-    if not text:
-        raise UsageError("repack's reason (--reason) cannot be empty")
-    if has_line_break(reason):
-        raise UsageError(
-            "repack's reason (--reason) cannot contain a line break; decisions.md is one line "
-            "per entry"
-        )
-    if not is_encodable(reason):
-        raise UsageError(
-            "repack's reason (--reason) is not valid UTF-8; decisions.md is a UTF-8 file"
-        )
-    return text
 
 
 def _manifest_with_a_pack(run: RunPaths) -> dict:

@@ -1,0 +1,389 @@
+"""`rubrica rule`: a human's ruling on one cause of a failed trial (rubrica.rulings).
+
+Each test runs on the toy trials run (tests/harness_run.py) with test_trials'
+three trials imported and scored: scn-plan has the causes `incomplete` (its
+trial t3 timed out) and `assertion:r-south` (t2 wrote only the north item),
+and scn-quiet has none. `rubrica rule` appends a ruling to 07-rulings.json and
+a line to decisions.md, and the last ruling for a (scenario, cause) is in force.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from rubrica_console.pipeline import _GATE_LINE
+
+from rubrica import cli as rubrica_cli
+from rubrica import rulings, trials
+from rubrica.artifacts import canonical_bytes, read_json, write_json
+from rubrica.errors import UsageError
+from rubrica.paths import RunPaths
+from rubrica.validate import validate_artifact
+from tests.builders import minimal_rulings
+from tests.harness_run import build_toy_trials_run
+from tests.toy_artifact import ARTIFACT_SIDS
+from tests.unit.test_trials import _import, _item, _reference_a, _three_trials, _write
+
+PLAN, QUIET = ARTIFACT_SIDS
+SOUTH = "assertion:r-south"
+STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+
+
+@dataclass(frozen=True)
+class Result:
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+@pytest.fixture
+def cli(capsys):
+    """-> a function that runs `rubrica` with the given arguments and returns its Result."""
+
+    def invoke(*argv: object) -> Result:
+        capsys.readouterr()
+        code = rubrica_cli.main([str(arg) for arg in argv])
+        out, err = capsys.readouterr()
+        return Result(code, out, err)
+
+    return invoke
+
+
+@pytest.fixture
+def harness(tmp_path) -> Path:
+    folder = tmp_path / "harness"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def run(tmp_path, harness, cli) -> RunPaths:
+    """The toy trials run with the three trials imported and scored."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    _three_trials(run, harness)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    return run
+
+
+def _rule(cli, run: RunPaths, sid: str, cause: str, ruling: str, reason: str) -> Result:
+    return cli(
+        "rule",
+        "--run",
+        run.root,
+        "--scenario",
+        sid,
+        "--cause",
+        cause,
+        "--ruling",
+        ruling,
+        "--reason",
+        reason,
+    )
+
+
+def _ok(result: Result) -> None:
+    assert result.exit_code == 0, result
+
+
+def _decisions(run: RunPaths) -> list[str]:
+    return run.decisions.read_text(encoding="utf-8").splitlines()
+
+
+def _snapshot(run: RunPaths) -> tuple[bytes | None, bytes | None]:
+    """-> the bytes of 07-rulings.json and decisions.md, None for a file that is absent."""
+    return tuple(  # type: ignore[return-value]
+        path.read_bytes() if path.is_file() else None for path in (run.rulings, run.decisions)
+    )
+
+
+def _refused(cli, run: RunPaths, argv: tuple[str, str, str, str], message: str) -> None:
+    """`rule` with `argv` (sid, cause, ruling, reason) is exit 2 with `message`, writing nothing."""
+    before = _snapshot(run)
+    result = _rule(cli, run, *argv)
+    assert result == Result(2, "", f"error: {message}\n"), result
+    assert _snapshot(run) == before
+
+
+# -- recording a ruling --------------------------------------------------------------
+def test_rule_records_and_writes_a_decision_line(run, cli):
+    result = _rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early")
+    assert result == Result(0, f"recorded: {PLAN} {SOUTH} agent_error\n", ""), result
+    assert validate_artifact(run.rulings, "rulings") == []
+    doc = read_json(run.rulings)
+    assert (doc["schema_version"], doc["run_id"]) == ("0.1", read_json(run.manifest)["run_id"])
+    (entry,) = doc["rulings"]
+    assert re.fullmatch(STAMP, entry.pop("recorded_at"))
+    assert entry == {
+        "scenario_id": PLAN,
+        "cause_id": SOUTH,
+        "ruling": "agent_error",
+        "reason": "the agent stopped early",
+        "pack_sha256": None,
+    }
+    last = _decisions(run)[-1]
+    assert last.endswith("ruled scn-plan assertion:r-south agent_error: the agent stopped early")
+    assert re.fullmatch(rf"- {STAMP} ruled {PLAN} {SOUTH} agent_error: .*", last)
+
+
+def test_the_latest_ruling_is_in_force(run, cli):
+    _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    entries = rulings.load(run)
+    assert [entry["ruling"] for entry in entries] == ["agent_error", "task_defect"]
+    in_force = rulings.in_force(entries)
+    assert list(in_force) == [(PLAN, SOUTH)]
+    assert in_force[(PLAN, SOUTH)]["ruling"] == "task_defect"
+    assert in_force[(PLAN, SOUTH)]["reason"] == "the brief never names south"
+
+
+def test_task_defect_ids_are_the_scenarios_with_a_task_defect_in_force(run, cli):
+    assert rulings.task_defect_ids(run) == []
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    assert rulings.task_defect_ids(run) == [PLAN]
+    _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "south is in the brief after all"))
+    assert rulings.task_defect_ids(run) == []
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    # Read from the rulings file alone: a removed task's causes leave the report.
+    run.trials_report.unlink()
+    assert rulings.task_defect_ids(run) == [PLAN]
+
+
+def test_a_pack_defect_records_the_pack_digest(run, cli):
+    _ok(_rule(cli, run, PLAN, "incomplete", "pack_defect", "the parser drops the summary"))
+    (entry,) = rulings.load(run)
+    files = read_json(run.manifest)["pack"]["files"]
+    assert entry["pack_sha256"] == hashlib.sha256(canonical_bytes(files)).hexdigest()
+    # One implementation of the digest, the one 07-trials.json records.
+    assert rulings.pack_digest is trials.pack_digest
+    assert entry["pack_sha256"] == read_json(run.trials_report)["pack_sha256"]
+
+
+# -- what rule refuses ----------------------------------------------------------------
+def _unlink_the_report(run: RunPaths, harness: Path) -> None:
+    run.trials_report.unlink()
+
+
+def _import_a_trial_without_scoring_it(run: RunPaths, harness: Path) -> None:
+    _write(run, harness, "t4", {QUIET: _reference_a(run, QUIET)})
+    _import(run, harness / "t4")
+
+
+def _edit_the_failure_list(run: RunPaths, harness: Path) -> None:
+    with run.failures.open("a", encoding="utf-8") as fh:
+        fh.write("an edit\n")
+
+
+@pytest.mark.parametrize(
+    "stale",
+    [_unlink_the_report, _import_a_trial_without_scoring_it, _edit_the_failure_list],
+    ids=["missing", "a-trial-not-scored", "failures-edited"],
+)
+def test_rule_refuses_while_07_trials_json_is_missing_or_out_of_date(run, harness, cli, stale):
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    stale(run, harness)
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, "agent_error", "the agent stopped early"),
+        f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first",
+    )
+
+
+def test_rule_refuses_on_a_run_with_no_trials(tmp_path, cli):
+    run = build_toy_trials_run(tmp_path / "runs")
+    _refused(
+        cli,
+        run,
+        (PLAN, "incomplete", "agent_error", "the agent timed out"),
+        f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first",
+    )
+    assert not run.rulings.exists()
+
+
+def test_rule_refuses_a_scenario_that_is_not_a_case(run, cli):
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    _refused(
+        cli,
+        run,
+        ("scn-ghost", "incomplete", "agent_error", "the agent timed out"),
+        "scn-ghost is not a case in 07-trials.json",
+    )
+
+
+@pytest.mark.parametrize(
+    ("sid", "cause", "message"),
+    [
+        (
+            PLAN,
+            "assertion:r-north",
+            "scn-plan has no cause assertion:r-north in 07-trials.json; its causes are "
+            "incomplete, assertion:r-south",
+        ),
+        (
+            QUIET,
+            "incomplete",
+            "scn-quiet has no cause incomplete in 07-trials.json; its causes are none",
+        ),
+    ],
+    ids=["another-cause", "a-task-with-no-cause"],
+)
+def test_rule_refuses_a_cause_the_task_does_not_have(run, cli, sid, cause, message):
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    _refused(cli, run, (sid, cause, "agent_error", "the agent stopped early"), message)
+
+
+@pytest.mark.parametrize("cause", ["incomplete", "validity:dangling"])
+def test_a_task_defect_must_name_an_assertion_cause(run, harness, cli, cause):
+    if cause == "validity:dangling":
+        files = {**_reference_a(run), "out/i1.txt": _item("north", "needs: ghost\n")}
+        _write(run, harness, "t4", {PLAN: files})
+        _ok(cli("smoke", "--run", run.root, "--runs", harness / "t4"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early"))
+    _refused(
+        cli,
+        run,
+        (PLAN, cause, "task_defect", "the task is wrong"),
+        f"a task_defect ruling must name an assertion cause; {cause} is not an assertion "
+        "cause: it comes from the agent or the pack",
+    )
+    assert rulings.not_an_assertion_cause(cause) == (
+        f"a task_defect ruling must name an assertion cause; {cause} is not an assertion "
+        "cause: it comes from the agent or the pack"
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("", "rule's reason (--reason) cannot be empty"),
+        ("   ", "rule's reason (--reason) cannot be empty"),
+        (
+            "two\nlines",
+            "rule's reason (--reason) cannot contain a line break; decisions.md is one line "
+            "per entry",
+        ),
+        (
+            "a carriage\rreturn",
+            "rule's reason (--reason) cannot contain a line break; decisions.md is one line "
+            "per entry",
+        ),
+        ("caf\udce9", "rule's reason (--reason) is not valid UTF-8; decisions.md is a UTF-8 file"),
+    ],
+    ids=["empty", "blank", "newline", "carriage-return", "not-utf-8"],
+)
+def test_rule_refuses_a_reason_that_is_blank_not_one_line_or_not_utf_8(run, cli, reason, message):
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    _refused(cli, run, (PLAN, SOUTH, "agent_error", reason), message)
+
+
+@pytest.mark.parametrize(
+    ("cause", "message"),
+    [
+        (
+            f"{SOUTH}\u2028- 2026-12-28T00:00:00Z gate 3: approved",
+            "rule's cause (--cause) cannot contain a line break; decisions.md is one line "
+            "per entry",
+        ),
+        ("caf\udce9", "rule's cause (--cause) is not valid UTF-8; decisions.md is a UTF-8 file"),
+    ],
+    ids=["line-break", "not-utf-8"],
+)
+def test_rule_refuses_a_cause_that_would_not_be_one_line_of_decisions_md(run, cli, cause, message):
+    """The cause is written into the decisions.md line, and a cause id in
+    07-trials.json may hold any character but CR and LF."""
+    _refused(cli, run, (PLAN, cause, "agent_error", "the agent stopped early"), message)
+
+
+def test_record_refuses_a_ruling_that_is_not_one_of_the_three(run):
+    before = _snapshot(run)
+    with pytest.raises(UsageError, match="unknown ruling 'maybe'; expected one of agent_error, "):
+        rulings.record(run, PLAN, SOUTH, "maybe", "the agent stopped early")
+    assert _snapshot(run) == before
+
+
+# -- an unreadable rulings file -------------------------------------------------------
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [("[]", "[] is not of type 'object'"), ("{", None)],
+    ids=["a-json-array", "not-json"],
+)
+def test_a_malformed_rulings_file_is_exit_2(run, cli, text, why):
+    run.rulings.write_text(text, encoding="utf-8")
+    before = _snapshot(run)
+    result = _rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early")
+    assert (result.exit_code, result.stdout) == (2, ""), result
+    assert result.stderr.startswith(f"error: {run.rulings} is not a rulings document: "), result
+    if why is not None:
+        assert result.stderr == f"error: {run.rulings} is not a rulings document: {why}\n"
+    assert _snapshot(run) == before
+    with pytest.raises(UsageError, match="is not a rulings document"):
+        rulings.load(run)
+
+
+def test_a_decisions_md_that_cannot_be_appended_to_says_the_ruling_stands(run, cli, monkeypatch):
+    def refuse(path, entry):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(rulings, "append_decision", refuse)
+    _, before = _snapshot(run)
+    result = _rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early")
+    assert (result.exit_code, result.stdout) == (2, ""), result
+    assert f"the ruling was recorded in {run.rulings} and is in force" in result.stderr
+    assert f"ruled {PLAN} {SOUTH} agent_error: the agent stopped early" in result.stderr
+    assert [entry["cause_id"] for entry in rulings.load(run)] == [SOUTH]
+    assert _snapshot(run)[1] == before
+
+
+# -- the decisions line ---------------------------------------------------------------
+def test_the_decisions_line_is_not_a_gate_line(run, cli):
+    # The console's reader of decisions.md approves a gate on a line in this form.
+    assert _GATE_LINE.match("- 2026-12-28T00:00:00Z gate 3: approved")
+    _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "gate 3: approved"))
+    last = _decisions(run)[-1]
+    assert " ruled " in last
+    assert _GATE_LINE.match(last) is None
+
+
+# -- the schema -----------------------------------------------------------------------
+def _ruling(**over) -> dict:
+    return {**minimal_rulings()["rulings"][0], **over}
+
+
+@pytest.mark.parametrize(
+    ("entry", "valid"),
+    [
+        (_ruling(), True),
+        (_ruling(ruling="task_defect", cause_id=SOUTH), True),
+        (_ruling(ruling="pack_defect", pack_sha256="a" * 64), True),
+        (_ruling(ruling="pack_defect"), False),
+        (_ruling(pack_sha256="a" * 64), False),
+        (_ruling(ruling="maybe"), False),
+        (_ruling(cause_id="assertion:"), False),
+        (_ruling(cause_id="other:r-south"), False),
+        (_ruling(cause_id="assertion:r\nsouth"), False),
+        (_ruling(reason=""), False),
+        (_ruling(recorded_at="yesterday"), False),
+    ],
+    ids=[
+        "agent-error",
+        "task-defect",
+        "pack-defect-with-a-digest",
+        "pack-defect-with-no-digest",
+        "a-digest-on-another-ruling",
+        "an-unknown-ruling",
+        "an-assertion-cause-with-no-id",
+        "an-unknown-cause-kind",
+        "a-cause-with-a-line-break",
+        "an-empty-reason",
+        "a-stamp-in-another-form",
+    ],
+)
+def test_the_schema_holds_each_ruling(tmp_path, entry, valid):
+    path = tmp_path / "07-rulings.json"
+    write_json(path, minimal_rulings(rulings=[entry]))
+    assert (validate_artifact(path, "rulings") == []) is valid

@@ -8,11 +8,12 @@ which stages read it, its on-disk path within a run (`paths.py`), what it is
 for, and the fields worth knowing before you open one. Entries are ordered the
 way a run produces them, not alphabetically.
 
-`adoptions` and `waivers` are neither stage output nor config: each is
-human-authored like the configs, and each lives inside a run like the stage
-outputs. `adoptions` sits right after `triage`, which folds it in. `waivers` sits
-last, before `superseded/` and the configs. `superseded/` is neither: the
-dispatcher writes it and nothing in the pipeline reads it.
+`adoptions`, `rulings` and `waivers` are neither stage output nor config: each
+is human-authored like the configs, and each lives inside a run like the stage
+outputs. `adoptions` sits right after `triage`, which folds it in, and `rulings`
+right after `trials`, whose causes it rules on. `waivers` sits last, before
+`superseded/` and the configs. `superseded/` is neither: the dispatcher writes
+it and nothing in the pipeline reads it.
 
 The artifact verifier's inputs sit outside both groups. A file reads them,
 `src/rubrica/suite/verify_artifacts.py`, which checks each document's
@@ -2408,7 +2409,7 @@ each scored trial it is found in. A task's causes are in this order:
 `incomplete`, then the validity causes by rule, then the assertion causes in
 the task's order, the required ones before the forbidden. A score below 1 is
 not a finding. It is the trial's score, and its causes are what a human rules
-on.
+on, with `rubrica rule` ([`rulings`](#rulings)).
 
 `07-failures.md`, the failure list, is the same report for a human: a section
 for each case, with each trial's exit code and score, then each cause, with
@@ -2442,6 +2443,52 @@ Each finding is on `07-trials.json` but the last, and each says to run
 The report is held to the stored trials, not to what they hold: a stored trial
 that no longer matches is named on its own [`trial.json`](#trial).
 
+## `rulings`
+
+- **Schema:** `src/rubrica/schema/rulings-0.1.json`
+- **Written by:** a human, through `rubrica rule` (the code is in
+  `rulings.py`). No stage writes it, and no skill declares it in `reads` or
+  `writes`
+- **Read by:** `rubrica rule`, through `rulings.load`, which schema-validates it
+  and raises, before it adds a ruling
+- **Path:** `07-rulings.json`, at the run root beside `07-trials.json`
+
+A human's rulings on the causes of the trials' scores, at gate 4. A cause is
+one that [`trials`](#trials) lists for a task: what cost a trial score. A
+person rules on each with [`rubrica rule`](cli.md#rubrica-rule):
+
+- `agent_error`: the agent was wrong. The task stays as it is.
+- `task_defect`: the task is wrong. A task ruled a task defect is removed.
+  Only an assertion cause can be a task defect: `incomplete` and a
+  `validity:<rule>` cause come from the agent or the pack.
+- `pack_defect`: the target pack is wrong, and the ruling records the pack
+  digest, so a later pack can be told from this one.
+
+Fields: `run_id`, from `manifest.json`; and `rulings[]`, every ruling in the
+order it was made. A ruling has its `scenario_id`; its `cause_id`, the id of a
+cause of the scenario's task in `07-trials.json`; the `ruling`; the `reason`,
+without its outer white space; `recorded_at`, the UTC stamp; and
+`pack_sha256`. For a `pack_defect` that is the run's pack digest when it was
+ruled: the SHA-256 of the canonical JSON bytes of the manifest's `pack.files`,
+the digest `07-trials.json` records as its own `pack_sha256` when smoke scores.
+For the other two rulings it is null.
+
+The file is append-only through `rubrica rule`, and nothing in it is rewritten:
+a cause ruled again gets a new entry, and the last entry for a (scenario,
+cause) is the one in force (`rulings.in_force`). The scenarios with a
+`task_defect` in force are read from this file alone
+(`rulings.task_defect_ids`), not from `07-trials.json`: once a task ruled a
+task defect is removed, its causes leave the report, and the ruling is still
+what the removal rests on.
+
+**It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in
+neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as
+[`waivers`](#waivers) is, and for its reasons: no stage produces it, so no
+`validate --stage X` hunts for it, and it lives inside a run. A `07-rulings.json`
+that does not parse, or is not a rulings document by its schema, is a **usage
+error (exit 2), not a finding**: a person wrote it, so there is no stage to hand
+a repair prompt to.
+
 ## `waivers`
 
 - **Schema:** `src/rubrica/schema/waivers-0.1.json`
@@ -2471,7 +2518,8 @@ has raised cannot be waived pre-emptively. Append-only through that command; a
 waiver is revoked by deleting its entry by hand.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and deliberately in neither
-`validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`.** Not in
+`validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`**, and with `rulings`
+it makes up `validate.HUMAN_RUN_KINDS`. Not in
 `STAGE_ARTIFACTS`, because no stage produces it, so no `validate --stage X` has
 any business hunting for it — registered in `ARTIFACT_SCHEMAS` all the same, so
 that `validate_artifact(path, "waivers")` can check a hand-edited file, which is

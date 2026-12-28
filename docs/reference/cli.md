@@ -1245,11 +1245,12 @@ rubrica decide --run runs/run-20260806-123005 \
 
 A few subcommands serve the human holding a gate rather than a stage. Most of
 them — `gate-brief`, `claim-utilisation`, `run-summary` and `target-brief` —
-only compose or report what the run already contains; `set-limit`, `repack`
-and `waive` *write*: the first changes a manifest limit, the second replaces
-the run's target pack, and the third records a ruling about one finding. All
-three append their reason to `decisions.md`. None of them is itself a gate:
-none can turn a readable run into a defect finding.
+only compose or report what the run already contains; `set-limit`, `repack`,
+`waive` and `rule` *write*: `set-limit` changes a manifest limit, `repack`
+replaces the run's target pack, `waive` records a waiver of one finding, and
+`rule` records a ruling on one cause of a failed trial. Each appends its reason
+to `decisions.md`. None of them is itself a gate: none can turn a readable run
+into a defect finding.
 
 ### `rubrica gate-brief`
 
@@ -1894,6 +1895,70 @@ rubrica waive --run runs/run-20260806-123005 \
 # wv-0001
 ```
 
+### `rubrica rule`
+
+Records a human's ruling on one cause of a failed trial, for gate 4. smoke
+lists the causes of each task's scores in `07-trials.json` and in the failure
+list, `07-failures.md` ("The trials" under [`rubrica smoke`](#rubrica-smoke)):
+what cost a trial score. A person rules on each cause:
+
+- `agent_error`: the agent was wrong. The task stays as it is.
+- `task_defect`: the task is wrong. A task ruled a task defect is removed.
+  Only an assertion cause can be a task defect: `incomplete` and a
+  `validity:<rule>` cause come from the agent or the pack.
+- `pack_defect`: the target pack is wrong. The ruling records the run's pack
+  digest when it is made, the digest `07-trials.json` records as
+  `pack_sha256` when smoke scores, so a later pack can be told from this one.
+  [`rubrica repack`](#rubrica-repack) is how a pack is fixed.
+
+Required: `--run RUN`, `--scenario SID`, `--cause ID`, `--ruling RULING` and
+`--reason REASON`. `--cause` is a cause id of the scenario's task in
+`07-trials.json`: `incomplete`, `validity:<rule>` or `assertion:<assertion id>`.
+`--ruling` is one of the three above. It prints `recorded: SID CAUSE RULING`.
+
+It appends the ruling to [`07-rulings.json`](artifacts.md#rulings), with the
+reason without its outer white space, and one line to `decisions.md`:
+
+```
+- <UTC stamp> ruled <sid> <cause> <ruling>: <reason>
+```
+
+A cause can be ruled again. Each ruling is a new entry, nothing is rewritten,
+and the last ruling for a (scenario, cause) is the one in force.
+
+It refuses each of these at exit 2, with nothing written, in this order:
+
+| Input | Message |
+|---|---|
+| A `--reason` that is empty, whitespace only, holds a line break, or is not valid UTF-8 | `rule's reason (--reason) cannot be empty`, `... cannot contain a line break; decisions.md is one line per entry` or `... is not valid UTF-8; decisions.md is a UTF-8 file` |
+| A `--cause` that is empty, holds a line break, or is not valid UTF-8, since it is written into the `decisions.md` line | the same texts, for `rule's cause (--cause)` |
+| No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
+| A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
+| A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
+| A `07-rulings.json` that does not parse, or is not a rulings document by its schema | `PATH is not a rulings document: WHY` |
+
+`07-trials.json` is out of date when it is not the report smoke would write
+now, by `check-refs`' rules for it ([`trials`](artifacts.md#trials)): a trial
+imported since it was scored, a dataset emitted since, or a failure list
+edited by hand. Run `rubrica smoke --run RUN` to score the trials again, then
+rule. A `--run` that is blank, is not a directory, or is not a run is exit 2
+too, and so is a `--ruling` that is not one of the three.
+
+`07-rulings.json` is written first, then `decisions.md`. If the append fails,
+the command exits 2, and the message says that the ruling was recorded and is
+in force, and gives the line to add by hand.
+
+Only a person runs it: a ruling is a human's, as a waiver is, and no skill
+invokes `rule`.
+
+```bash
+rubrica rule --run runs/run-20260806-123005 --scenario scn-plan \
+  --cause assertion:r-south --ruling agent_error \
+  --reason "the agent stopped after the north item"
+# recorded: scn-plan assertion:r-south agent_error
+```
+
 ## Emitting and smoke-testing
 
 `emit` and `smoke` below are **pipeline stages, not measurement tools.** `emit`
@@ -2286,7 +2351,8 @@ is stored, and removes them when none is. Stored trials of a case that is no
 longer in `06-dataset/` stay on disk and are left out, with a note on stderr.
 
 A score below 1 is not a finding. It is the trial's score, and its causes are
-what a human rules on. smoke's findings about the trials (exit 1) are:
+what a human rules on, with [`rubrica rule`](#rubrica-rule). smoke's findings
+about the trials (exit 1) are:
 
 - the import's, on `07-trials/<trial_id>/<scenario_id>`: a case folder with no
   `input.yaml`, which the harness did not run, and one whose `input.yaml` is not

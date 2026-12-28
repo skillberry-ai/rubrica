@@ -71,6 +71,7 @@ from rubrica import (
     repack,
     replay,
     rounds,
+    rulings,
     seal,
     skills,
     slices,
@@ -158,6 +159,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("record-stage", "record a stage's model, effort, and skill hash in the manifest"),
     ("decide", "append one orchestrator decision to the run's decisions.md"),
     ("waive", "record a human's waiver of one finding whose remedy lives elsewhere"),
+    ("rule", "record a human's ruling on one cause of a failed trial, for gate 4"),
     ("claim-utilisation", "per-artifact share of claims the world model cites"),
     ("gate-brief", "compose the existing reports into the human surface at one gate"),
     ("run-summary", "render one run as a single self-contained HTML page"),
@@ -526,6 +528,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_waive.add_argument("--subject", required=True)
     p_waive.add_argument("--remedy", required=True, choices=waivers.remedy_choices())
     p_waive.add_argument("--reason", required=True)
+
+    p_rule = parsers["rule"]
+    p_rule.add_argument("--run", required=True)
+    p_rule.add_argument("--scenario", required=True, metavar="SID")
+    p_rule.add_argument(
+        "--cause",
+        required=True,
+        metavar="ID",
+        help="a cause of the task in 07-trials.json: incomplete, validity:<rule> or "
+        "assertion:<assertion id>",
+    )
+    # rulings.RULINGS, not a literal, for the reason --check and --remedy above
+    # read theirs from the registry.
+    p_rule.add_argument("--ruling", required=True, choices=rulings.RULINGS)
+    p_rule.add_argument("--reason", required=True)
 
     p_utilisation = parsers["claim-utilisation"]
     p_utilisation.add_argument("--run", required=True)
@@ -1836,6 +1853,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
             print(waiver_id)
+            return CLEAN
+
+        # Not a stage, and no finding: a ruling is a person's. Every refusal is a
+        # UsageError, exit 2 through the shared except below, and leaves the run as
+        # it was, but for a decisions.md that cannot be appended to, whose
+        # UsageError says the ruling stands.
+        if args.command == "rule":
+            run = _real_run(args.run)
+            print(rulings.record(run, args.scenario, args.cause, args.ruling, args.reason))
             return CLEAN
     except (OSError, UsageError, ArtifactError, UnknownStage) as exc:
         # A run directory that cannot be read, an artifact that is absent or is

@@ -104,15 +104,16 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # `validate --stage X` must never look for them.
     "agents": "agents-0.1.json",
     "gold": "gold-0.1.json",
-    # A fourth category, and deliberately in neither set below. Human-authored
-    # like the config kinds, but it *does* live in a run directory, which is what
-    # CONFIG_KINDS' "never joined into a run path" excludes. No stage produces it,
-    # so it stays out of STAGE_ARTIFACTS and `validate --stage X` never hunts for
-    # it. Registered here so `validate_artifact(path, "waivers")` can check a
-    # hand-edited file. If a second kind ever lands in this category, give it a
-    # named constant -- the comment above CONFIG_KINDS records what restating the
-    # literal cost the last time.
+    # A fourth category, HUMAN_RUN_KINDS below, and deliberately in neither of
+    # the two sets beside it. Human-authored like the config kinds, but each
+    # *does* live in a run directory, which is what CONFIG_KINDS' "never joined
+    # into a run path" excludes. No stage produces either, so both stay out of
+    # STAGE_ARTIFACTS and `validate --stage X` never hunts for them. Registered
+    # here so `validate_artifact(path, kind)` can check a hand-edited file:
+    # waivers.json, which `rubrica waive` writes, and 07-rulings.json, which
+    # `rubrica rule` writes.
     "waivers": "waivers-0.1.json",
+    "rulings": "rulings-0.1.json",
     # calibrate's verdict for one artifact task: 05-calibration/<id>.json, which the
     # calibrate stage writes for each active artifact instance.
     "calibration": "calibration-0.1.json",
@@ -148,6 +149,13 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
 # restating the literal, which is how {"agents", "gold"} drifted out of sync
 # with ARTIFACT_SCHEMAS before this constant existed.
 CONFIG_KINDS: frozenset[str] = frozenset({"agents", "gold"})
+
+# Human run kinds: human-authored like the config kinds, and kept inside a run
+# like the stage outputs, so in neither CONFIG_KINDS nor STAGE_ARTIFACTS. A
+# person writes each through a command (`rubrica waive`, `rubrica rule`), and the
+# module that reads it validates it there, since no `validate --stage X` does. The
+# one definition of this set, for the reason CONFIG_KINDS gives.
+HUMAN_RUN_KINDS: frozenset[str] = frozenset({"waivers", "rulings"})
 
 # Which artifact kinds each stage must produce. Every stage now has a real
 # gate: a stage that produced none of its required kinds fails layer 1
