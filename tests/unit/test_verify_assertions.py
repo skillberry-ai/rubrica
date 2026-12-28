@@ -369,6 +369,16 @@ VALUE_EQUALS_RULE = [
     ("the balance is 0.00", "0", True),
     ("a rate of 0.50", "0.5", True),
     ("a rate of 0.5", "0", False),
+    # T-267: a "," after a decimal part is never a thousands separator, so these
+    # are lists. _thousands_comma took the decimal digits as the opening group,
+    # joined "51.5,100.2" into one token _PROSE_NUMBER rejects, and matched none.
+    ("location 51.5,100.2", "51.5", True),
+    ("location 51.5,100.2", "100.2", True),
+    ("scores 9.99,120", "120", True),
+    ("scores 9.99,120,300", "300", True),
+    ("scores 9.99,120", "99,120", False),
+    # A decimal after the thousands groups is still one number.
+    ("a total of 1,300.00", "1300", True),
 ]
 
 NEAR_MISSES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RULE if not expected]

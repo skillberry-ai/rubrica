@@ -307,6 +307,13 @@ def _thousands_comma(haystack, comma):
     three-digit groups each preceded by a ","; looking only at the run right
     before this comma made "002" in "001,002,003" read as a thousands group
     (T-264), so a correct answer listing zero-padded ids failed to match one.
+
+    An opening group that is itself a decimal part -- a "." with an ASCII digit
+    before it -- never joins either (T-267). A number is its sign, digits,
+    thousands groups and then one decimal part, in that order, so a "," after
+    the decimal part cannot be a thousands separator: "51.5,100.2" and
+    "9.99,120" are lists. Joining them made one token _PROSE_NUMBER rejected,
+    so a correct answer matched none of the numbers it listed.
     """
     if _digit_run(haystack, comma + 1, 1) != 3:
         return False
@@ -320,7 +327,11 @@ def _thousands_comma(haystack, comma):
         end, width = end - 4, prior
     if not 1 <= width <= 3:
         return False
-    return haystack[end - width] != "0"
+    opener = end - width
+    # The opener is a decimal part: "5" in "51.5,100", "99" in "9.99,120".
+    if opener >= 2 and haystack[opener - 1] == "." and haystack[opener - 2] in "0123456789":
+        return False
+    return haystack[opener] != "0"
 
 
 # One number as prose writes it: ASCII digits, "," thousands groups and "."
