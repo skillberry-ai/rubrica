@@ -1533,7 +1533,10 @@ passes with a `decisions.md` line when no finding is open. A `07-trials.json`
 that is not a readable trials report gives one line in place of the failure list
 and the rulings, and the open findings name it. The brief reads
 `07-rulings.json` only for the rulings, as `check-refs` reads it only once
-`07-trials.json` is a trials report.
+`07-trials.json` is a trials report. When the OS will not read `07-trials.json`,
+or a file under `07-trials/` such as a stored trial, one line takes the place of
+the four parts and the closing lines: it names that file and
+`rubrica check-refs --run RUN`, and the brief exits 0.
 
 Every gate after gate 0 leads with **the waivers in force**, on a run that carries
 any: each waiver's id, the check and subject it suppresses, where its remedy lies,
@@ -1569,8 +1572,15 @@ a `claims` value that is not an array, an array holding bare ids where claim
 records belong, or a claim record with no `id` — still raises out of the
 utilisation report this brief reads, taking both commands to exit 1. See
 [`docs/design/limitations.md`](../design/limitations.md). Gate 4 adds one exit 2
-on purpose: a `07-rulings.json` that is not a rulings document, as for
-`check-refs`. A person writes that file, and no stage can repair it.
+on purpose: a `07-rulings.json` that is not a rulings document, or that cannot
+be read, as for `check-refs`. A person writes that file, and no stage can repair
+it. That exit 2 comes only when `07-trials.json` is a readable trials report:
+with no report, or one that is not a trials report, the brief does not read
+`07-rulings.json`, as `check-refs` does not. A file under `07-trials/`, or
+`07-trials.json` itself, that the OS will not read is no exit 2: it gets the one
+line above. Any other file the open findings are read from, such as
+`07-replay.json` or `06-dataset/index.json`, still exits 2 on the shared catch
+when it cannot be read.
 
 ```bash
 rubrica gate-brief --run runs/run-20260806-123005 --gate 1

@@ -134,18 +134,28 @@ exception to that promise is open and on the record, and it arrives through this
 module's own unguarded `claim_utilisation(run)` call in `_gate_1`: three
 hand-edited `01-claims/` shapes raise out of that report, taking
 `gate-brief --gate 1` to exit 1 with them. `docs/design/limitations.md` records
-which shapes and why the half that was closed did not reach this one. Gate 4
-raises on one shape on purpose: a 07-rulings.json that is not a rulings document
-is a UsageError, exit 2, as it is for check-refs (`rulings.load`). A person
-writes that file, and no stage can repair it. A run
+which shapes and why the half that was closed did not reach this one.
+
+Gate 4 exits 2 on one file on purpose: a 07-rulings.json that is not a rulings
+document, or that cannot be read, raises out of `rulings.load`, exit 2 as it is
+for check-refs. That happens only when 07-trials.json is a readable trials
+report: with no report, or one that is not a trials report, the brief does not
+read 07-rulings.json, as check-refs does not. A person writes that file, and no
+stage can repair it. 07-trials.json, or a file under 07-trials/, that the OS
+will not read is content instead, as gate 3's calibration input is: one line
+names the file and `rubrica check-refs`, and the brief exits 0. A run
 directory that cannot be read at all is a different failure (the harness pointed
 at something broken), and is left to raise -- `cli.py`'s shared catch maps that
-to exit 2 like every other subcommand's.
+to exit 2 like every other subcommand's. So, at gate 4, is any other file the
+open findings are read from (refs.gate_4_findings), such as 07-replay.json or
+06-dataset/index.json, when it cannot be read.
 """
 
 from __future__ import annotations
 
+import os
 import textwrap
+from pathlib import Path
 
 from rubrica import phase, rulings
 
@@ -298,16 +308,21 @@ CALIBRATION_UNREADABLE = (
 )
 CALIBRATION_REJECTED = "Rejected as failed_calibration:"
 
-# Gate 4's texts: what a run with no artifact scenario gets, the headers of its parts
-# and the line that takes the place of two of them. Named here for the reason the
-# constants above give: a reader and a test both use them, so a reword lands in one
-# place.
+# Gate 4's texts: what a run with no artifact scenario gets, the headers of its parts,
+# the line that takes the place of two of them and the one that takes the place of
+# all four. Named here for the reason the constants above give: a reader and a test
+# both use them, so a reword lands in one place.
 GATE_4_NONE = "This run has no artifact task, so it has no gate 4."
 RULINGS_HEADER = "Rulings in force"
 UNTRIED_HEADER = "Tasks that need real runs"
 OPEN_FINDINGS_HEADER = "Open gate-4 findings"
 TRIALS_UNREADABLE = (
     "07-trials.json is not a readable trials report; the open findings below name it."
+)
+# check-refs, as in CALIBRATION_UNREADABLE: it reads the same trials files
+# (refs.gate_4_findings) and names the one it stops on.
+TRIALS_FILE_UNREADABLE = (
+    "{where} could not be read -- `rubrica check-refs --run {root}` names the defect."
 )
 GATE_4_PASSES = "Gate 4 passes with a decisions.md line, when the open findings are none."
 
@@ -2263,7 +2278,11 @@ def _gate_4(run: RunPaths) -> str:
     of parts 1 and 2, since neither can be read from it; part 4 names the
     report. 07-rulings.json is read only for part 2, as check-refs reads it
     only once 07-trials.json is a trials report, and one that is not a rulings
-    document is a UsageError, exit 2 (rulings.load).
+    document, or that cannot be read, raises out of rulings.load: exit 2.
+    07-trials.json, or a file under 07-trials/, that the OS will not read gives
+    one line in place of all four parts and the two closing lines
+    (_trials_file_unreadable): with a file unread, no part is whole and gate 4
+    cannot pass.
     """
     lines = [f"GATE 4 -- {run.root}", ""]
     lines.extend(_waiver_lines(run))
@@ -2278,21 +2297,51 @@ def _gate_4(run: RunPaths) -> str:
             f"06-dataset/, then rubrica smoke --run {run.root} --runs <their folders>."
         )
         return "\n".join(lines) + "\n"
-    report = trials_report(run)
+    try:
+        report = trials_report(run)
+    except OSError as exc:
+        return _trials_file_unreadable(run, lines, exc)
+    # Outside any catch: a 07-rulings.json that is not a rulings document, or that
+    # the OS will not read, is exit 2, as it is for check-refs.
+    force = {} if report is None else rulings.in_force(rulings.load(run))
+    try:
+        untried = [finding.message for finding in untried_tasks(run)]
+        findings = [str(finding) for finding in gate_4_findings(run)]
+    except OSError as exc:
+        return _trials_file_unreadable(run, lines, exc)
     if report is None:
         lines.append(TRIALS_UNREADABLE)
     else:
         # One element, not split into lines: the failure list is printed as it is.
         lines.append(render_failures(report).removesuffix("\n"))
-        lines += ["", RULINGS_HEADER, *_ruling_lines(report, rulings.in_force(rulings.load(run)))]
-    lines += ["", UNTRIED_HEADER, *_listed([finding.message for finding in untried_tasks(run)])]
-    lines += ["", OPEN_FINDINGS_HEADER, *_listed([str(f) for f in gate_4_findings(run)])]
+        lines += ["", RULINGS_HEADER, *_ruling_lines(report, force)]
+    lines += ["", UNTRIED_HEADER, *_listed(untried)]
+    lines += ["", OPEN_FINDINGS_HEADER, *_listed(findings)]
     lines += [
         "",
         f"Rule a cause: rubrica rule --run {run.root} --scenario SID --cause CAUSE --ruling "
         f"{'|'.join(rulings.RULINGS)} --reason TEXT",
         GATE_4_PASSES,
     ]
+    return "\n".join(lines) + "\n"
+
+
+def _trials_file_unreadable(run: RunPaths, lines: list[str], exc: OSError) -> str:
+    """-> the gate-4 brief, `lines` and then the one line for `exc`'s file.
+
+    For 07-trials.json, or a file under 07-trials/, that the OS will not read
+    (refs.trials_report, refs.check_stored_trials). Gate 3's pattern for input
+    that cannot be read: one line names the file and the command that names the
+    defect, and the brief exits 0. `lines` already holds the waivers in force.
+    An OSError on any other file, or one that names no file, is raised again:
+    exit 2 on cli.py's shared catch, as for every subcommand.
+    """
+    name = exc.filename
+    path = Path(os.fsdecode(name)) if isinstance(name, (str, bytes, os.PathLike)) else None
+    if path is None or not (path == run.trials_report or path.is_relative_to(run.trials_dir)):
+        raise exc
+    where = path.relative_to(run.root).as_posix()
+    lines.append(TRIALS_FILE_UNREADABLE.format(where=where, root=run.root))
     return "\n".join(lines) + "\n"
 
 

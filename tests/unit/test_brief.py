@@ -1105,6 +1105,67 @@ def test_gate_4_leads_with_the_waivers_in_force_in_every_branch(tmp_path, make):
     )
 
 
+@pytest.mark.parametrize("locked", ["stored-trial", "report"])
+def test_gate_4_names_a_trials_file_the_os_will_not_read_instead_of_raising(
+    tmp_path, capsys, locked
+):
+    """Gate 3's pattern for input that cannot be read
+    (test_gate_3_names_unreadable_calibration_input_instead_of_raising): one line
+    names the file and check-refs in place of every part, under the waivers in
+    force, and the brief exits 0. The OSError came from check_stored_trials for
+    the trial and from refs.trials_report for the report."""
+    if os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _scored_trials_run(tmp_path)
+    _waive(run)
+    failures = trials.render_failures(read_json(run.trials_report))
+    head = brief.gate_brief(run, 4).partition(failures)[0]
+    assert head.startswith(f"GATE 4 -- {run.root}\n\n{brief.WAIVERS_HEADER}: 1\n")
+    if locked == "stored-trial":
+        path, where = run.trial("t1", PLAN), f"07-trials/t1/{PLAN}/trial.json"
+    else:
+        path, where = run.trials_report, "07-trials.json"
+    path.chmod(0o000)
+    try:
+        expected = (
+            f"{head}{where} could not be read -- `rubrica check-refs --run {run.root}` "
+            "names the defect.\n"
+        )
+        assert brief.gate_brief(run, 4) == expected
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+        # print() adds its own newline after the brief.
+        assert capsys.readouterr().out == expected + "\n"
+    finally:
+        path.chmod(0o644)
+
+
+@pytest.mark.parametrize("locked", ["rulings", "replay", "dataset-index"])
+def test_gate_4_on_another_file_the_os_will_not_read_is_exit_2(tmp_path, capsys, locked):
+    """Only the trials files get the line. 07-rulings.json is read when 07-trials.json
+    is a readable trials report, and it raises as for check-refs; any other file
+    stays exit 2 on cli.py's shared catch, an OSError for 07-replay.json and a
+    UsageError for 06-dataset/index.json (refs.current_sha256)."""
+    if os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _scored_trials_run(tmp_path)
+    _rule_every_cause(run)
+    path = {
+        "rulings": run.rulings,
+        "replay": run.replay_report,
+        "dataset-index": run.dataset_index,
+    }[locked]
+    path.chmod(0o000)
+    try:
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert path.name in err
+    finally:
+        path.chmod(0o644)
+
+
 @pytest.mark.parametrize("label", ["malformed", "non-object", "locked-file"])
 def test_gate_one_names_an_unreadable_claims_file_instead_of_dropping_its_row(tmp_path, label):
     """Gate 1 used to lose a claims file that was not a readable JSON object: a
