@@ -1123,9 +1123,11 @@ Fields worth knowing: `capability_refs[]` (each pairs a `capability_id` with
 an `outcome_class_id` — the coverage cell this scenario is meant to close);
 `duplicate_of` (required when `status` is `duplicate`); `rejected_reason`
 (required when `status` is `rejected` — one of `ambiguous`, `not_derivable`,
-`wrong_label`, `out_of_scope`, `blocked_by_gap` and `failed_calibration`. The
-last is for an artifact scenario whose instance still fails
-[calibration](#calibration) after its one repair). `id` must be unique across
+`wrong_label`, `out_of_scope`, `blocked_by_gap`, `failed_calibration` and
+`task_defect`. `failed_calibration` is for an artifact scenario whose instance
+still fails [calibration](#calibration) after its one repair, and `task_defect`
+for an artifact task that a person ruled a task defect at gate 4
+([`rulings`](#rulings))). `id` must be unique across
 the document, compared ignoring
 case: each id becomes an `04-instances/` folder, a `05-verdicts/` file, a
 `05-calibration/` file for an artifact scenario, and a suite task folder, and on a
@@ -1177,8 +1179,10 @@ shape, per goal; a goal's row counts only the scenarios of the goal's
 `hop_unit`, as the [`scenarios`](#scenarios) entry says, and `check-refs`
 reports a row that lists a scenario of the other unit), a list of uncovered
 `holes` (each with a `reason` — `not_yet_attempted`, `unreachable`,
-`out_of_scope`, or `blocked_by_gap`, the last requiring a `gap_id`), `progress`
-counters, and the round's `verdict`. Whether a cell is drivable depends on its
+`out_of_scope`, `blocked_by_gap` or `task_defect`; `blocked_by_gap` requires a
+`gap_id`, and `task_defect` is a row whose only task was removed at gate 4),
+`progress` counters, and the round's `verdict`. Only a `not_yet_attempted` hole
+is one a later round can close. Whether a cell is drivable depends on its
 capability's binding kind. A tool binding's cell is drivable when the binding
 declares a `binding.tool` that, when the world model carries a `services` list,
 is exactly the name of a tool in it. An artifact binding's cell is drivable when
@@ -1968,11 +1972,19 @@ finding names the file whose writer can fix it.
   parse (below). The stage never removes a verdict, and a rejected scenario's
   last one is the evidence for its rejection.
 
-One rule holds whether or not `05-calibration/` exists. A scenario rejected
+Two rules hold whether or not `05-calibration/` exists. A scenario rejected
 with `failed_calibration` must be an artifact scenario whose verdict has
 `ok: false`. Otherwise it is a finding on `02-scenarios.json`, at
 `/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
-the evidence the rejection cites.
+the evidence the rejection cites. A scenario rejected with `task_defect` must
+be an artifact scenario with a task defect to remove in force for it in
+[`07-rulings.json`](#rulings) (`rulings.task_defect_ids`). Otherwise it is a
+finding at the same pointer: "scenario SID is rejected as task_defect, but
+07-rulings.json has no task_defect ruling in force for it; that reason records
+a gate-4 ruling", or, for a scenario that is not artifact-bound, "... but it is
+not an artifact scenario; ...". `07-rulings.json` is read for this rule only
+when a scenario is rejected with `task_defect`, and one that is not a rulings
+document is exit 2 then.
 
 A verdict that does not parse is a finding on it, and every other check still
 runs: `check_readable`, which stops every other check, does not read
@@ -2454,7 +2466,9 @@ that no longer matches is named on its own [`trial.json`](#trial).
   `writes`
 - **Read by:** `rubrica rule`, through `rulings.load`, which schema-validates it
   and raises, before it adds a ruling; `check-refs`, through `rulings.load` too,
-  once `07-trials.json` is a trials report, for gate 4's rules
+  once `07-trials.json` is a trials report, for gate 4's rules, and whenever a
+  scenario is rejected with `task_defect`; `scripts/dispatch-stage.sh`, through
+  `rulings.load`, for the task_defect notice of a `score` re-dispatch
 - **Path:** `07-rulings.json`, at the run root beside `07-trials.json`
 
 A human's rulings on the causes of the trials' scores, at gate 4. A cause is
@@ -2485,6 +2499,15 @@ cause) is the one in force (`rulings.in_force`). The scenarios with a
 task defect is removed, its causes leave the report, and the ruling is still
 what the removal rests on. A `task_defect` on another cause, which only a
 hand edit can write, removes nothing.
+
+A task is removed through `rb-score`: dispatched with `RUBRICA_REJECT=<sid>`,
+it gets the task_defect notice, which quotes the rulings in force that remove
+the task ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
+the scenario with `rejected_reason` `task_defect`. Each row only that scenario
+covered gets a `task_defect` hole, which no later round closes. Then
+`propose-seal` and `score-seal`, `rubrica emit --format aeh`, which writes the
+dataset without the case, and `rubrica smoke`, which leaves the case's stored
+trials out of `07-trials.json` with one note.
 
 Once `07-trials.json` exists and is a trials report, `check-refs` holds gate 4
 to it and to this file (`refs.check_rulings`; [`rubrica

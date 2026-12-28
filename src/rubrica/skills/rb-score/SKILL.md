@@ -89,6 +89,14 @@ findings of the scenario's calibration verdict. Method step 3 says how to rule
 on it. You never open `05-calibration/` either, for the same reason as
 `05-verdicts/`: the quoted findings are what you were given.
 
+It can carry a third notice too, the task_defect notice. It is for an artifact
+task that a person ruled a task defect at gate 4, once its real runs were
+scored: a `task_defect` ruling on one of its assertion causes, in force in
+`07-rulings.json`. A person found that defect, not the adversary, so this notice
+names its reason, `task_defect`, and quotes the rulings in force. Method step 3
+says how to rule on it. You never open `07-rulings.json` either, for the same
+reason as `05-verdicts/`: the quoted rulings are what you were given.
+
 The manifest is in your `reads` for one number and one field. The number is
 `limits.max_rounds`, which you need for exactly two purposes -- the
 `halted_round_cap` verdict in Method step 9, and Invariant 8 -- and for nothing
@@ -130,8 +138,8 @@ appended to *this* dispatch -- those four and nothing else. On an ordinary
 scoring dispatch the first three are the whole of it. The fourth is there
 because of the one thing you may be asked to do that your artifacts genuinely
 cannot tell you: a rejection lives in a file you do not read, a `rb-challenge`
-verdict or a calibration verdict, so it reaches you as appended text or it does
-not reach you at all. In particular,
+verdict, a calibration verdict or a gate-4 ruling, so it reaches you as appended
+text or it does not reach you at all. In particular,
 **nobody tells you which round this is**: the round you are scoring is the
 highest-numbered `round-<N>.json` under `02-batches/`, and that document's own
 `round` field states it. That is the rule each `rb-propose` member follows for
@@ -203,9 +211,9 @@ number that could be computed from the artifacts you read.
 `rejected`, and those three only -- plus the field that status requires:
 `duplicate_of` on a fold, naming the survivor, and `rejected_reason` (one of
 `ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`, `blocked_by_gap`,
-`failed_calibration`) on a rejection. Both are schema-required for their
-status, so a fold without a survivor named is a validation failure rather than
-a partial ruling.
+`failed_calibration`, `task_defect`) on a rejection. Both are schema-required
+for their status, so a fold without a survivor named is a validation failure
+rather than a partial ruling.
 
 A scenario you rule on nothing about is absent from `rulings` and keeps the
 status its propose member gave it, which is `proposed`. `proposed` is
@@ -370,6 +378,19 @@ belongs in what you report back to the orchestrator, which records it in
    `failed_calibration` rejection names an artifact scenario whose calibration
    verdict failed.
 
+   **A task_defect notice is ruled in the same step, and its reason is fixed
+   too.** The notice says that a person ruled the scenario a task defect at
+   gate 4, names `task_defect` as the reason to record, and quotes the rulings
+   in force for it. For each `scenario_id` in it, set `status: "rejected"` with
+   `rejected_reason: "task_defect"`, and no other reason. There is nothing to
+   choose here either: a person ruled on the task's own scored runs, and
+   `task_defect` is the one reason that records that ruling, even when a quoted
+   reason reads like an ambiguity or a wrong label. Each row that the scenario
+   alone covered reopens, and its hole's reason is `task_defect` (step 7).
+   `check-refs` holds the reason to that evidence: it requires that a
+   `task_defect` rejection names an artifact scenario with a `task_defect`
+   ruling in force in `07-rulings.json`.
+
    Settle the rulings **before** you work out which rows come out uncovered,
    because steps 4 through 7 read the statuses your rulings leave and Invariant
    5 depends on it. Both halves belong to this one part: the ruling that
@@ -485,7 +506,7 @@ belongs in what you report back to the orchestrator, which records it in
    names a `ref` (`cell:<capability_id>/<outcome_class_id>` or
    `goal:<goal_id>`), a `reason`, and a `justification` a reader can act on.
 
-   The `reason` vocabulary is four values, and choosing among them is a real
+   The `reason` vocabulary is five values, and choosing among them is a real
    judgment because `rb-propose` reads it as a worklist:
 
    - `not_yet_attempted` -- nobody has proposed against this row yet, and a
@@ -513,6 +534,10 @@ belongs in what you report back to the orchestrator, which records it in
      scenario here would need. This one additionally requires `gap_id`,
      naming a real entry in the world model's `gaps`; `refs.check_coverage`
      reports a `gap_id` that resolves to nothing.
+   - `task_defect` -- the row's only task was removed at gate 4: a person
+     ruled it a task defect, and a task_defect notice (step 3) rejected it.
+     No later round closes the row, and `rounds.closable_holes` keeps it out
+     of the worklist.
 
    When every row is covered, the honest `holes` is the empty array. Do not
    invent a hole to look thorough: a hole naming a covered row is a finding,
@@ -566,8 +591,8 @@ belongs in what you report back to the orchestrator, which records it in
    so that the same state always produces the same verdict:
 
    - `converged` -- no closable hole remains. Every hole left is
-     `unreachable`, `out_of_scope`, or `blocked_by_gap`, so no further round
-     could close anything, whether or not the matrices read 100%.
+     `unreachable`, `out_of_scope`, `blocked_by_gap` or `task_defect`, so no
+     further round could close anything, whether or not the matrices read 100%.
    - `halted_no_progress` -- a closable hole remains but this round added no
      new cell (`new_cells_this_round` is 0). Proposing again against the
      same holes is what an unbounded loop looks like.

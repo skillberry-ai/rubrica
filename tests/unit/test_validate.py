@@ -1362,7 +1362,12 @@ def test_the_schema_holds_each_answer_to_a_boolean_and_an_id(tmp_path, change, p
 
 @pytest.mark.parametrize(
     "reason,expected_findings",
-    [("out_of_scope", False), ("failed_calibration", False), ("because_i_said_so", True)],
+    [
+        ("out_of_scope", False),
+        ("failed_calibration", False),
+        ("task_defect", False),
+        ("because_i_said_so", True),
+    ],
 )
 def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, expected_findings):
     """score-part's rejected_reason $refs the sealed scenario's own enum.
@@ -1373,8 +1378,9 @@ def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, exp
     it constrains. Before this predicate existed nothing reached the enum at all
     -- every other score-part case here rules `active`, and minimal_score_part
     carries no rejected_reason -- so the values could have been a copy that
-    had silently fallen behind scenarios-0.1.json. `failed_calibration` is the
-    newest value, so it shows the part follows an edit to the scenario's enum.
+    had silently fallen behind scenarios-0.1.json. `failed_calibration` and
+    `task_defect` are the newest values, so they show the part follows an edit to
+    the scenario's enum.
 
     The drift this closes is concrete: score-seal writes a ruling's
     rejected_reason straight onto the scenario it names, so a new value on one

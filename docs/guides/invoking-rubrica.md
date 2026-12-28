@@ -261,7 +261,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, and from the calibration verdict when challenge accepted and that verdict is current and failing (§5) |
+| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration does not fail, and a task defect to remove is in force for the scenario (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
 | `RUBRICA_PRINT_TRANSCRIPT` | unset | as above, then print the transcript path this dispatch would write, dispatch nothing |
@@ -441,23 +441,25 @@ by whoever dispatches:
 |---|---|---|
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
-| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration` |
+| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that has a task defect to remove in force in `07-rulings.json`, those rulings and the reason `task_defect` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
 third, and `rb-score`'s own Inputs section is what names it — "a whole kind of
 dispatch rather than an edge case" — because `score`'s `reads` excludes
 `05-verdicts/`, so quoted text is the only way a rejection reaches it. All three
-are **verbatim machine text**: each is a file, or a `jq` projection of an
-artifact, so a paraphrase is not something the harness declines to write, it is
-something it cannot express. What is deliberately *not* in a challenge
-rejection's payload is `rejected_reason` — that enum is `score`'s to choose from
-the quoted evidence, and a notice that had already picked from it would be the
-conclusion-passing the orchestrator's own rules forbid. An empty or missing
-`RUBRICA_FINDINGS_FILE` is exit `2` rather than a silent no-append, because a
-repair dispatch carrying nothing is indistinguishable from a first dispatch.
+are **verbatim machine text**: each is a file, or a projection of an artifact
+by `jq` or by Rubrica's own code, so a paraphrase is not something the harness
+declines to write, it is something it cannot express. What is deliberately
+*not* in a challenge rejection's payload is `rejected_reason` — that enum is
+`score`'s to choose from the quoted evidence, and a notice that had already
+picked from it would be the conclusion-passing the orchestrator's own rules
+forbid. An empty or missing `RUBRICA_FINDINGS_FILE` is exit `2` rather than a
+silent no-append, because a repair dispatch carrying nothing is
+indistinguishable from a first dispatch.
 
-A calibration rejection is the one notice that names its reason. It is for an
+A calibration rejection names its reason, as a task_defect rejection does
+(below); a challenge rejection does not. A calibration rejection is for an
 artifact instance that still fails calibration after its one re-dispatch, and
 challenge can accept such an instance. The challenge verdict decides first. A
 `reject` or `re-seed` gives the challenge notice, whatever `05-calibration/`
@@ -476,6 +478,24 @@ failure, not a judging stage, and `failed_calibration` is the only reason that
 describes it. check-refs holds that reason to a failing verdict too. The script
 does not count the re-dispatch: the caller keeps that budget, so the script says
 on stderr that it carries the caller's ruling.
+
+A task_defect rejection removes a task that a person ruled a task defect at
+gate 4. `check-refs` names a task defect to remove in force on a scenario that
+is still active, and says to dispatch `score` with `RUBRICA_REJECT=<sid>`. Such
+a task's challenge verdict is `accept`, and the calibration check above comes
+first. When calibration passes, or says nothing about the scenario, and
+`07-rulings.json` has a task defect to remove in force for it, the notice quotes
+those rulings, in the file's order, under the heading "The following scenarios
+were ruled task defects at gate 4. The reason to record for each is
+`task_defect`. For each, the rulings in force:". A task defect to remove is a
+`task_defect` on an assertion cause (`rulings.removes_its_task`), and the one in
+force is the last entry for its cause (`rulings.in_force`): these are the rules
+`check-refs` uses, read in the same Python call as the calibration state. An
+entry overruled since, or a `task_defect` on another cause, is none, and an
+`accept` with none is refused as it always was. A `07-rulings.json` that is not
+a rulings document, or cannot be read, is exit `2` with one line that names it.
+A person made the ruling, not a judging stage, and `task_defect` is the one
+reason that records it. check-refs holds that reason to a ruling in force too.
 
 One thing a re-dispatch *loses* rather than gains: before it dispatches a
 `challenge` or `instantiate` member, the script moves that member's own earlier

@@ -498,10 +498,13 @@ A person's ruling on one **cause** of a task's trial scores, at gate 4, which
 `rubrica rule` records in `07-rulings.json` (`src/rubrica/rulings.py`):
 `agent_error`, the agent was wrong; `task_defect`, the task is wrong, and it
 is removed; or `pack_defect`, the target pack is wrong. Only an assertion cause
-can be a task defect. A cause can be ruled again, and its last ruling is the
-one in force. Elsewhere in these documents the word keeps its plain sense, as
-for a **disposition** (`rb-triage-rule`'s ruling on a candidate) or a
-**verdict** (`rb-challenge`'s ruling on a scenario).
+can be a task defect. `rb-score` removes the task: it rejects the scenario with
+the reason `task_defect`, and each row only that scenario covered becomes a
+`task_defect` **hole**, which no later round closes. A cause can be ruled
+again, and its last ruling is the one in force. Elsewhere in these documents
+the word keeps its plain sense, as for a **disposition** (`rb-triage-rule`'s
+ruling on a candidate) or a **verdict** (`rb-challenge`'s ruling on a
+scenario).
 
 ## run
 

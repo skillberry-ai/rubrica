@@ -4628,14 +4628,16 @@ fields from it — `uniquely_determined`, `derivable_without_guessing` and `note
 All three are the adversary's own judgment fields, and none of them encodes a
 *rejection reason*. So `rb-score` cannot choose a value from `rejected_reason`'s
 enum (`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`,
-`blocked_by_gap`, `failed_calibration`) for a re-seed that has been escalated
-to a rejection. On the one occasion this arose, `rb-score` reported that back
-rather than guessing, which is the correct behaviour and also a stall.
+`blocked_by_gap`, `failed_calibration`, `task_defect`) for a re-seed that has
+been escalated to a rejection. On the one occasion this arose, `rb-score`
+reported that back rather than guessing, which is the correct behaviour and
+also a stall.
 
 The notice for a failed calibration does name its reason, `failed_calibration`,
-because code found that failure and no other reason describes it. That does not
-help here: an escalated re-seed is a challenge verdict, not a calibration
-failure.
+because code found that failure and no other reason describes it, and the notice
+for a task ruled a task defect at gate 4 names `task_defect`. That does not help
+here: an escalated re-seed is a challenge verdict, not a calibration failure or
+a gate-4 ruling.
 
 Parked with the entry above it, because both are the same missing concept: the
 verdict vocabulary can express what the adversary concluded and not what the

@@ -208,18 +208,19 @@ about the three header fields you *do* write.
    every ref in your `hole_refs` is a hole a new scenario can close. Check it
    anyway against `coverage_latest`, because a ref whose `reason` there is not
    closable is a defect in the plan you were dispatched with rather than work
-   you may do. A hole's `reason` is one of exactly four values:
-   `not_yet_attempted`, `unreachable`, `out_of_scope`, or
-   `blocked_by_gap`. Only `not_yet_attempted` is something a new scenario can
+   you may do. A hole's `reason` is one of exactly five values:
+   `not_yet_attempted`, `unreachable`, `out_of_scope`, `blocked_by_gap`, or
+   `task_defect`. Only `not_yet_attempted` is something a new scenario can
    close -- it means nobody has proposed against that cell or goal yet, and a
-   well-formed scenario closes it. The other three are not closable by
+   well-formed scenario closes it. The other four are not closable by
    proposing, no matter how good the scenario: `unreachable` and
    `out_of_scope` mean the cell is not one this suite is trying to cover at
-   all, and `blocked_by_gap` means the world model itself does not yet have
+   all, `blocked_by_gap` means the world model itself does not yet have
    enough information to support a scenario there -- some earlier stage's
    gap has to be resolved first, and proposing anyway produces a scenario
-   `rb-instantiate` cannot honestly seed. Do not propose against a hole whose
-   `reason` is any of those three.
+   `rb-instantiate` cannot honestly seed -- and `task_defect` means the row's
+   only task was ruled a task defect at gate 4 and removed. Do not propose
+   against a hole whose `reason` is any of those four.
 
    Among the closable holes, an absence- or error-shaped outcome class
    (`not_found`, `empty`, `error`, `underspecified`) is a cell in the

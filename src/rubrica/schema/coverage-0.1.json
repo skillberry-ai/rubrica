@@ -101,7 +101,9 @@
       "properties": {
         "ref": { "$ref": "#/$defs/hole_ref" },
         "reason": {
-          "enum": ["not_yet_attempted", "unreachable", "out_of_scope", "blocked_by_gap"]
+          "enum": [
+            "not_yet_attempted", "unreachable", "out_of_scope", "blocked_by_gap", "task_defect"
+          ]
         },
         "justification": { "type": "string", "minLength": 1 },
         "gap_id": { "$ref": "#/$defs/id" }

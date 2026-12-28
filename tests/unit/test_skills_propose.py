@@ -68,10 +68,12 @@ def test_it_has_the_five_sections():
 def test_it_names_every_hole_reason_so_it_can_tell_closable_from_not():
     """A hole whose reason is blocked_by_gap is not closable by proposing. A
     skill that does not know the vocabulary cannot make that distinction and
-    will propose against a gap.
+    will propose against a gap. Nor is a task_defect hole: its cell's only task
+    was ruled a task defect at gate 4 and removed.
     """
     schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["coverage"])
     enum = schema["$defs"]["hole"]["properties"]["reason"]["enum"]
+    assert "task_defect" in enum
     body = load(SKILL).body
     missing = [reason for reason in enum if reason not in body]
     assert not missing, f"the skill never mentions hole reason(s) {missing}"

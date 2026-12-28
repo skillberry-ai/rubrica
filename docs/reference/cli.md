@@ -336,7 +336,10 @@ check. A verdict or a `05-calibration/` that cannot be read (`chmod 000`) is
 exit 2, as for any file of the run that cannot be read. A
 current verdict that fails is one finding per recorded finding, on the instance
 file the gate blamed. A scenario rejected as `failed_calibration` without a failing verdict
-is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
+is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists. So
+is a scenario rejected as `task_defect` that is not an artifact scenario, or
+that has no task defect to remove in force for it in `07-rulings.json`; a
+`07-rulings.json` that is not a rulings document is exit 2 then.
 The rules are under [`calibration`](artifacts.md#calibration) in the artifact
 reference.
 

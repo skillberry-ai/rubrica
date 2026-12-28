@@ -7171,19 +7171,25 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
     - A scenario rejected as `failed_calibration` must be an artifact scenario
       whose verdict has `ok: false`. Otherwise the finding is on
       02-scenarios.json, at the scenario's rejected_reason.
+    - A scenario rejected as `task_defect` must be an artifact scenario with a
+      task defect to remove in force for it in 07-rulings.json
+      (_task_defect_findings). Otherwise the finding is on 02-scenarios.json,
+      at the scenario's rejected_reason.
 
     The first four need 05-calibration/. While it does not exist, calibrate
     has not run, and reporting every instance as missing its verdict would spend
     the orchestrator's one repair attempt on a phantom, as check_verdicts says
-    of 05-verdicts/. The last rule holds whether or not 05-calibration/ exists:
-    with no verdict, the rejection's reason cannot be true.
+    of 05-verdicts/. The last two rules hold whether or not 05-calibration/
+    exists: with no verdict or no ruling, the rejection's reason cannot be true.
 
     The verdict of a rejected scenario is not held to being current or passing,
     only to parsing. The stage never removes a verdict, and a rejected
     scenario's last one is the evidence for its rejection.
 
-    It never raises on the content of a file. A file that exists and cannot be
-    read raises, for cli.py's exit 2, as in every checker here.
+    It never raises on the content of a file, but for a 07-rulings.json that
+    is not a rulings document, read for a task_defect rejection: a person wrote
+    it, so it is a UsageError, exit 2 (rulings.load). A file that exists and
+    cannot be read raises, for cli.py's exit 2, as in every checker here.
     """
     out: list[Finding] = []
     if run.calibration_dir.is_dir():
@@ -7193,6 +7199,7 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
         out.extend(_unparsed_verdict_findings(run, states))
         out.extend(_stray_calibration_findings(run, world, scenarios))
     out.extend(_failed_calibration_findings(run, world, scenarios))
+    out.extend(_task_defect_findings(run, world, scenarios))
     return out
 
 
@@ -7747,6 +7754,58 @@ def _no_failing_verdict(run: RunPaths, world: Any, scenario: dict, sid: str) -> 
 def _ok_words(ok: Any) -> str:
     """How a message shows a verdict's `ok`: true or false, else its shape."""
     return _json(ok) if isinstance(ok, bool) else _shape_name(ok)
+
+
+def _task_defect_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Finding]:
+    """-> a finding on 02-scenarios.json per task_defect rejection with no ruling for it.
+
+    A scenario with status `rejected` and rejected_reason `task_defect` must be
+    an artifact scenario that rulings.task_defect_ids names: a task defect to
+    remove (rulings.removes_its_task) is in force for it. That set is read from
+    07-rulings.json alone, as gate 4's rule 6 reads it (check_rulings), since a
+    removed task's causes leave 07-trials.json. The pointer, the skipped ids
+    and an unknown binding kind are as in _failed_calibration_findings.
+
+    07-rulings.json is read only when a scenario is rejected as `task_defect`,
+    so a run with no such rejection is not held to that file here. One that is
+    not a rulings document is a UsageError (rulings.load), exit 2.
+    """
+    # rulings imports this module, so importing it at module scope would be a
+    # load-time cycle, as in check_rulings.
+    from rubrica import rulings
+
+    members = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
+    ruled: list[str] | None = None
+    out: list[Finding] = []
+    for i, scenario in enumerate(members if isinstance(members, list) else []):
+        if not (
+            isinstance(scenario, dict)
+            and scenario.get("status") == "rejected"
+            and scenario.get("rejected_reason") == "task_defect"
+        ):
+            continue
+        sid = _str_or_none(scenario.get("id"))
+        if sid is None:
+            continue
+        kind = scenario_binding_kind(world, scenario) if isinstance(world, dict) else None
+        if kind is not None and kind != "artifact":
+            problem = "it is not an artifact scenario"
+        else:
+            if ruled is None:
+                ruled = rulings.task_defect_ids(run)
+            if sid in ruled:
+                continue
+            problem = "07-rulings.json has no task_defect ruling in force for it"
+        out.append(
+            Finding(
+                run.scenarios,
+                "refs",
+                f"/scenarios/{i}/rejected_reason",
+                f"scenario {sid} is rejected as task_defect, but {problem}; that reason records "
+                "a gate-4 ruling",
+            )
+        )
+    return out
 
 
 _PACKAGE_FILES = (
@@ -9011,13 +9070,15 @@ def check_all(run: RunPaths) -> list[Finding]:
     broken -- and the orchestrator's single bounded repair attempt then rewrites
     the wrong file.
 
-    Two checkers are the exception, and it is deliberate: `check_claim_utilisation`
-    reads the human-authored `waivers.json`, and an unreadable one *raises* rather
-    than reading as absent, which cli.py turns into an exit 2. The comment at its
-    call below carries the ruling, and
+    The checkers that read a human-authored file are the exception, and it is
+    deliberate: `check_claim_utilisation` reads `waivers.json`, and an unreadable
+    one *raises* rather than reading as absent, which cli.py turns into an exit 2.
+    The comment at its call below carries the ruling, and
     `test_an_unreadable_waivers_file_is_exit_two` is where it is pinned.
     `check_rulings` does the same for the human-authored `07-rulings.json`
-    (rulings.load), once `07-trials.json` is a trials report.
+    (rulings.load), once `07-trials.json` is a trials report, and
+    `check_calibration` for the same file once a scenario is rejected as
+    `task_defect` (_task_defect_findings).
     """
     unreadable = check_readable(run)
     if unreadable:
@@ -9072,6 +9133,8 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_coverage(run))
     findings.extend(check_instances(run))
     findings.extend(check_verdicts(run))
+    # May raise on a 07-rulings.json that is not a rulings document, read for a
+    # task_defect rejection, for waivers.json's reason above.
     findings.extend(check_calibration(run, _load(run.world_model), _load(run.scenarios)))
     findings.extend(check_suite(run))
     findings.extend(check_dataset(run))
@@ -9079,7 +9142,7 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_replay(run))
     findings.extend(check_trials(run))
     findings.extend(check_stored_trials(run))
-    # The other checker that may raise: a 07-rulings.json that is not a rulings
+    # The other checker that reads 07-rulings.json: one that is not a rulings
     # document is exit 2, for waivers.json's reason above.
     findings.extend(check_rulings(run))
     return findings
