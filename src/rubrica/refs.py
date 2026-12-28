@@ -2790,21 +2790,37 @@ def pack_not_usable(run: RunPaths, world: Any) -> list[str]:
     return ids
 
 
-def refuse_an_unusable_pack(run: RunPaths, world: Any, *, writer: str) -> None:
+def refuse_an_unusable_pack(
+    run: RunPaths, world: Any, *, writer: str, scores: bool = False
+) -> None:
     """Raise UsageError when the run's pack is not usable and a capability is artifact-bound.
 
-    For a writer that counts artifact cells (reconcile-seal, propose-batches,
-    score-seal), called before it writes anything. Without it each counted no
-    artifact cell as drivable and wrote a count, a worklist or a matrix that is
-    wrong once the pack is repaired, with nothing to say why. Exit 2 and not a
-    finding: the cause is the pack, which no re-dispatch of a stage repairs, and
-    check-refs names it against the manifest or 00-pack/.
+    Each writer calls it before it writes anything. The callers:
+
+    - the writers that count artifact cells: reconcile-seal (reconcile.seal),
+      propose-batches (rounds.closable_holes) and score-seal
+      (rounds.seal_score). Without it each counted no artifact cell as
+      drivable and wrote a count, a worklist or a matrix that is wrong once
+      the pack is repaired, with nothing to say why. The text says the writer
+      cannot tell whether the cells are drivable.
+    - the writers that run the pack's code on the tasks, with `scores`:
+      calibrate (calibrate_stage.calibrate_run), emit --format aeh
+      (emit_aeh.emit_dataset) and smoke (replay.replay_run). The text says the
+      writer cannot score the tasks.
+
+    Exit 2 and not a finding: the cause is the pack, which no re-dispatch of a
+    stage repairs, and check-refs names it against the manifest or 00-pack/.
     """
     ids = pack_not_usable(run, world)
     if ids:
+        capabilities = f"artifact-bound capability {_and_join(ids)}"
+        cannot = (
+            f"score the tasks of {capabilities}"
+            if scores
+            else f"tell whether the cells of {capabilities} are drivable"
+        )
         raise UsageError(
-            f"{run.pack_dir}: the run's target pack is not usable, so {writer} cannot tell "
-            f"whether the cells of artifact-bound capability {_and_join(ids)} are drivable, "
+            f"{run.pack_dir}: the run's target pack is not usable, so {writer} cannot {cannot}, "
             f"and writes nothing; `rubrica check-refs --run {run.root}` names why, against "
             "the manifest or 00-pack/"
         )
@@ -7562,7 +7578,7 @@ def _out_of_date(
     changed = []
     for key, path in expected:
         if path not in current:
-            current[path] = _current_sha256(path)
+            current[path] = current_sha256(path)
         if verdict["inputs"][key] != current[path]:
             changed.append(key)
     reasons = []
@@ -7577,7 +7593,7 @@ def _out_of_date(
     return "; and ".join(reasons) if reasons else None
 
 
-def _current_sha256(path: Path, what: str = "a file a calibration verdict records") -> str | None:
+def current_sha256(path: Path, what: str = "a file a calibration verdict records") -> str | None:
     """-> the sha256 of the regular file at `path` now, or None when there is none.
 
     A path that is not a regular file is not opened. A regular file is read
@@ -7776,7 +7792,7 @@ def check_suite(run: RunPaths) -> list[Finding]:
     return out
 
 
-def _reemit(run: RunPaths) -> str:
+def reemit(run: RunPaths) -> str:
     """The repair each check_dataset finding names: emit writes the whole dataset again."""
     return f"re-run `rubrica emit --run {run.root} --format aeh`, which writes 06-dataset/ again"
 
@@ -7822,7 +7838,7 @@ def check_dataset(run: RunPaths) -> list[Finding]:
        names, gets no second finding.
 
     Every finding names the stale file and ends with the command that writes
-    the dataset again (_reemit). Nothing when 06-dataset/ does not exist: emit
+    the dataset again (reemit). Nothing when 06-dataset/ does not exist: emit
     has not run with --format aeh, or had no case to write. The check does not
     load the pack, so it does not render each case again: an input that
     render_input would now write another way is found through its seed (6) or
@@ -7840,10 +7856,10 @@ def check_dataset(run: RunPaths) -> list[Finding]:
     from rubrica.emit_aeh import ANNOTATIONS, JUDGE_PACK_FILES
     from rubrica.emit_harbor import accepted_verdict
 
-    reemit = _reemit(run)
+    repair = reemit(run)
 
     def stale(path: Path, message: str, pointer: str = "") -> Finding:
-        return Finding(path, "refs", pointer, f"{message}; {reemit}")
+        return Finding(path, "refs", pointer, f"{message}; {repair}")
 
     out, index = _dataset_file_findings(run, stale)
     judge_files = _judge_pack_findings(
@@ -7892,7 +7908,7 @@ def _dataset_file_findings(
     out: list[Finding] = []
     for rel, recorded in listed.items():
         path = run.dataset_dir / rel
-        actual = _current_sha256(path, "a file of 06-dataset")
+        actual = current_sha256(path, "a file of 06-dataset")
         if actual is None:
             out.append(stale(path, f"index.json lists {rel}, but 06-dataset/ has no such file"))
         elif actual != recorded:
@@ -7934,7 +7950,7 @@ def _judge_pack_findings(
             continue
         path = run.dataset_judge_dir / name
         rel = path.relative_to(run.dataset_dir).as_posix()
-        actual = _current_sha256(path, "a file of 06-dataset")
+        actual = current_sha256(path, "a file of 06-dataset")
         if actual is None or actual == recorded:
             continue
         if listed is not None and listed.get(rel) != actual:
@@ -8044,7 +8060,7 @@ def _built_from_findings(
         if sid in unwritten or sid not in calibrations:
             continue
         verdict = run.calibration(sid)
-        if _current_sha256(verdict, "a calibration verdict") != calibrations[sid]:
+        if current_sha256(verdict, "a calibration verdict") != calibrations[sid]:
             out.append(
                 stale(
                     run.dataset_case(sid),
@@ -8175,12 +8191,12 @@ def _malformed_task_results(task: dict) -> str | None:
         if result.get("scored"):
             if "reward" not in result:
                 return "a scored result has no reward"
-            if not _finite_number(result["reward"]):
+            if not finite_number(result["reward"]):
                 return "a scored result's reward is not a finite number"
     return None
 
 
-def _finite_number(value: object) -> bool:
+def finite_number(value: object) -> bool:
     """Whether `value` is an int or float, not a bool, and neither NaN nor infinite."""
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -8450,7 +8466,7 @@ def check_replay(run: RunPaths) -> list[Finding]:
                 f"{_json(every)}",
             )
         )
-    current = _current_sha256(run.dataset_index, "06-dataset/index.json")
+    current = current_sha256(run.dataset_index, "06-dataset/index.json")
     if report.get("dataset_index_sha256") != current:
         out.append(
             on_replay(

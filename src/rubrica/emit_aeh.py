@@ -70,7 +70,7 @@ from rubrica.artifacts import (
     temp_affixes,
     write_json,
 )
-from rubrica.calibrate import _CopyFailed, _guarded, _PackRaised
+from rubrica.calibrate import CopyFailed, PackRaised, guarded
 from rubrica.emit_harbor import (
     accepted_verdict,
     artifact_capabilities,
@@ -171,7 +171,7 @@ class _Source:
     """What every case is built from: read once, before any case, and before any write."""
 
     run_id: str
-    pack: Pack  # guarded, so what a pack function raises is a _PackRaised
+    pack: Pack  # guarded, so what a pack function raises is a PackRaised
     # The manifest's pack.files as read: each pack file's name -> its sha256.
     # index.json's built_from records it as the pack the dataset was built from.
     pack_files: dict[str, Any]
@@ -242,8 +242,8 @@ def _read_source(run: RunPaths, world: Any) -> _Source:
     of them to the sha256 the manifest records, and each name to
     pack.context_name_problem, so a name joined into a path stays in context/.
     """
-    refs.refuse_an_unusable_pack(run, world, writer="emit")
-    pack = _guarded(load_pack(run.pack_dir))
+    refs.refuse_an_unusable_pack(run, world, writer="emit", scores=True)
+    pack = guarded(load_pack(run.pack_dir))
     if pack.render_input is None:
         raise UsageError(
             f"{run.pack_dir} has no render_input.py; --format aeh needs it to write each case's "
@@ -363,7 +363,7 @@ def _case(
 
     try:
         result = source.pack.render_input(seed)
-    except (_PackRaised, _CopyFailed) as exc:
+    except (PackRaised, CopyFailed) as exc:
         # render_input's one input is the seed, so the finding is the seed's, as
         # calibrate files what the echo probe raises against seed.json. The pack's
         # message can hold a newline, and the contract is one finding per line.

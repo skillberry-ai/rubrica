@@ -13,6 +13,7 @@ it, so nothing here imports it.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import signal
@@ -26,14 +27,17 @@ from pathlib import Path
 import pytest
 
 from rubrica import cli as rubrica_cli
-from rubrica import emit_harbor
+from rubrica import emit_harbor, judge_child, replay
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.emit_aeh import ANNOTATIONS, emit_dataset
 from rubrica.findings import Finding
+from rubrica.judge_child import Failure
+from rubrica.pack import PackError, load_pack
 from rubrica.paths import RunPaths
-from rubrica.refs import check_all, check_replay
+from rubrica.refs import check_all, check_dataset, check_replay
 from rubrica.replay import replay_run
 from rubrica.validate import validate_artifact, validate_stage
+from tests.artifact_graphs import TOY_CONTEXT
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
 from tests.unit.test_cli import _write_roster
 from tests.unit.test_refs_states import build_state
@@ -97,8 +101,13 @@ def _replace_judge(run: RunPaths, source: str) -> None:
     (run.dataset_judge_dir / JUDGE).write_text(source, encoding="utf-8")
 
 
-def _smoke(run: RunPaths, message: str, pointer: str = "", sid: str = PLAN) -> str:
-    return str(Finding(run.dataset_case(sid), "smoke", pointer, message))
+def _smoke(run: RunPaths, message: str, sid: str = PLAN) -> str:
+    """-> a replay finding as smoke prints it: on the case's folder, with no pointer."""
+    return str(_on_case(run, message, sid))
+
+
+def _on_case(run: RunPaths, message: str, sid: str = PLAN) -> Finding:
+    return Finding(run.dataset_case(sid), "smoke", "", message)
 
 
 def _reemit(run: RunPaths) -> str:
@@ -213,7 +222,7 @@ def test_a_judge_whose_verifier_halves_the_score_is_a_finding_per_probe(run, cli
                     f"the shipped judge scores {name} {probe['judged']}, Rubrica's scorer "
                     f"{probe['rescored']}"
                 )
-                expected.append(_smoke(run, message, name, sid))
+                expected.append(_smoke(run, message, sid=sid))
     assert len(expected) > len(ARTIFACT_SIDS), "fixture-cannot-reach: too few scored probes"
     assert result.stdout.splitlines() == [str(run.replay_report), *sorted(expected)]
 
@@ -231,7 +240,7 @@ def test_a_judge_that_raises_for_a_probe_is_a_finding_on_that_probe(run, cli):
     assert result.stdout.splitlines() == [
         str(run.replay_report),
         *[
-            _smoke(run, f"the shipped judge raised for empty: {error}", "empty", sid)
+            _smoke(run, f"the shipped judge raised for empty: {error}", sid=sid)
             for sid in ARTIFACT_SIDS
         ],
     ]
@@ -264,7 +273,7 @@ def test_a_judge_that_hangs_is_killed_and_is_one_finding_for_the_case(
     """Review focus: a pack parser in a loop. The judge, and the process it
     started, are killed at the timeout; each case is one finding that names it,
     and smoke does not crash."""
-    monkeypatch.setattr(emit_harbor, "VERIFIER_TIMEOUT_SEC", 1.5)
+    monkeypatch.setattr(emit_harbor, "VERIFIER_TIMEOUT_SEC", 3)
     pids = tmp_path / "pids.txt"
     _replace_judge(run, _HANGS.format(pids=str(pids)))
     result = cli("smoke", "--run", run.root)
@@ -275,7 +284,7 @@ def test_a_judge_that_hangs_is_killed_and_is_one_finding_for_the_case(
         *[
             _smoke(
                 run,
-                f"the shipped judge did not finish within 1.5 s, so no probe of {sid} was judged",
+                f"the shipped judge did not finish within 3 s, so no probe of {sid} was judged",
                 sid=sid,
             )
             for sid in ARTIFACT_SIDS
@@ -334,7 +343,15 @@ def test_stopping_smoke_while_the_judge_hangs_kills_the_judge_and_its_child(
     """The console cancels a job by sending SIGTERM to the CLI's process group
     (jobs.Console.cancel), and Ctrl-C sends SIGINT to the terminal's group. The
     judge runs in a session of its own, so neither signal reaches it: smoke must
-    kill the judge, and the process it started, before smoke itself ends."""
+    kill the judge, and the process it started, before smoke itself ends.
+
+    An ignored SIGINT is passed on to each process started, and Python keeps
+    it ignored, so a CLI that inherited one would wait out the 30 s and fail.
+    The CLI's process gets the default SIGINT, whatever this process has. A
+    test process that ignores SIGINT (a background job, or `trap "" INT`)
+    skips the ctrl-c case: no Ctrl-C reaches a rubrica it starts."""
+    if sig == signal.SIGINT and signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        pytest.skip("this test process ignores SIGINT, so no Ctrl-C reaches what it starts")
     pids = tmp_path / "pids.txt"
     _replace_judge(run, _HANGS.format(pids=str(pids)))
     # As jobs.Console._cli starts the CLI: this interpreter, a session of its own.
@@ -344,6 +361,7 @@ def test_stopping_smoke_while_the_judge_hangs_kills_the_judge_and_its_child(
         stderr=subprocess.PIPE,
         start_new_session=True,
         env={**os.environ, "PYTHONPATH": str(_SRC)},
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     )
     try:
         started = _first_judge(pids)
@@ -527,7 +545,6 @@ def test_a_stored_score_the_round_trip_does_not_give_again_is_a_finding(run, cli
             run,
             "the pack's round trip is not stable for reference_a: calibrate scored 0.5, one "
             "more render and parse scores 1.0",
-            "reference_a",
         ),
     ]
     [probe] = [p for p in _probes(read_json(run.replay_report), PLAN) if p["name"] == "reference_a"]
@@ -553,7 +570,6 @@ def test_a_stored_probe_calibrate_does_not_score_again_is_a_finding(run, cli):
             run,
             "the pack's round trip is not stable for wrong_zz: calibrate scored 0.5, one more "
             "render and parse scores none: calibrate, run again, scored no such probe",
-            "wrong_zz",
         ),
     ]
     [probe] = [p for p in _probes(read_json(run.replay_report), PLAN) if p["name"] == "wrong_zz"]
@@ -643,6 +659,131 @@ def test_a_world_model_that_is_not_an_object_is_exit_2(run, cli):
     assert result.stdout == ""
     assert str(run.world_model) in result.stderr
     assert not run.replay_report.exists()
+
+
+def test_replay_refuses_an_unusable_pack_with_exit_2(run, cli):
+    """A context file of 00-pack/ changed after intake, so the pack is not what
+    the manifest records. No calibration verdict and no part of the dataset
+    records the file on disk, so both are current and the replay refuses."""
+    path = run.pack_dir / TOY_CONTEXT
+    path.write_text(path.read_text(encoding="utf-8") + "one more line\n", encoding="utf-8")
+    assert check_dataset(run) == []
+    result = cli("smoke", "--run", run.root)
+    assert result == Result(
+        2,
+        "",
+        f"error: {run.pack_dir}: the run's target pack is not usable, so smoke cannot score the "
+        "tasks of artifact-bound capability cap-plan, and writes nothing; "
+        f"`rubrica check-refs --run {run.root}` names why, against the manifest or 00-pack/\n",
+    )
+    assert not run.replay_report.exists()
+
+
+def _does_not_load(root: Path) -> None:
+    raise PackError(f"{root / 'parse_output.py'}: the pack does not load")
+
+
+def _renders_a_number(root: Path):
+    """-> the pack at `root`, with a render that returns what no correct render returns."""
+    return dataclasses.replace(load_pack(root), render=lambda graph, seed: 5)
+
+
+@pytest.mark.parametrize(
+    ("loader", "module", "said"),
+    [
+        (_does_not_load, "parse_output.py", "the pack does not load"),
+        (
+            _renders_a_number,
+            "render_output.py",
+            "render() returned a value of type int, not its files (a dict of paths to texts)",
+        ),
+    ],
+    ids=["does-not-load", "guard"],
+)
+def test_replay_pack_error_is_exit_2(run, cli, monkeypatch, loader, module, said):
+    """A pack that does not load, and a PackError from calibrate's guard."""
+    monkeypatch.setattr(replay, "load_pack", loader)
+    result = cli("smoke", "--run", run.root)
+    assert result == Result(2, "", f"error: {run.pack_dir / module}: {said}\n")
+    assert not run.replay_report.exists()
+
+
+# -- the replay's texts, as they were before judge_child --------------------------------
+_TEXTS = {
+    "timeout": (
+        Failure("timeout", None, "", 3.0),
+        "the shipped judge did not finish within 3.0 s, so no probe of {sid} was judged",
+    ),
+    "exit": (
+        Failure("exit", 3, "the judge broke", 3.0),
+        "the shipped judge exited 3, so no probe of {sid} was judged: the judge broke",
+    ),
+    "result": (
+        Failure("result", None, "it wrote no result file", 3.0),
+        "the shipped judge wrote no readable result, so no probe of {sid} was judged: it wrote "
+        "no result file",
+    ),
+    "raised": (None, "the shipped judge raised for {name}: rubrica judge: it broke"),
+}
+
+
+@pytest.mark.parametrize("kind", list(_TEXTS))
+def test_replay_texts_are_unchanged(run, monkeypatch, kind):
+    """One finding per case for a judge process that failed, and one per probe
+    for an item the judge raised for. judge_child.run_judge is replaced, so each
+    comes from what it returns."""
+    failure, text = _TEXTS[kind]
+    calls: list[tuple[Path, dict]] = []
+
+    def run_judge(judge_dir, items, **kwargs):
+        calls.append((judge_dir, kwargs))
+        if failure is not None:
+            return failure
+        return [{"name": i["name"], "error": "rubrica judge: it broke"} for i in items]
+
+    monkeypatch.setattr(judge_child, "run_judge", run_judge)
+    _, findings = replay_run(run)
+    if failure is None:
+        expected = [
+            _on_case(run, text.format(name=probe["name"]), sid)
+            for sid in ARTIFACT_SIDS
+            for probe in _built(run, sid)
+        ]
+    else:
+        expected = [_on_case(run, text.format(sid=sid), sid) for sid in ARTIFACT_SIDS]
+    assert findings == expected
+    kwargs = {"timeout": emit_harbor.VERIFIER_TIMEOUT_SEC, "prefix": "rubrica-replay-"}
+    assert calls == [(run.dataset_judge_dir, kwargs)] * len(ARTIFACT_SIDS)
+
+
+def test_replay_pointers_are_empty(run, monkeypatch):
+    """A probe's name is no JSON Pointer into a case's folder, so each replay
+    finding has the pointer "", and its message names the probe."""
+    verdict = read_json(run.calibration(PLAN))
+    [reference_a] = [p for p in verdict["probes"] if p["name"] == "reference_a"]
+    reference_a["score"] = 0.5
+    write_json(run.calibration(PLAN), verdict)
+
+    def run_judge(judge_dir, items, **kwargs):
+        return [
+            {"name": "empty", "error": "it broke"}
+            if i["name"] == "empty"
+            else {"name": i["name"], "score": 0.25, "rationale": ""}
+            for i in items
+        ]
+
+    monkeypatch.setattr(judge_child, "run_judge", run_judge)
+    _, findings = replay_run(run)
+    messages = [f.message for f in findings]
+    for start in (
+        "the pack's round trip is not stable for reference_a: ",
+        "the shipped judge raised for empty: ",
+        "the shipped judge scores reference_b 0.25, ",
+    ):
+        assert any(m.startswith(start) for m in messages), start
+    assert {(f.artifact, f.layer, f.pointer) for f in findings} == {
+        (run.dataset_case(sid), "smoke", "") for sid in ARTIFACT_SIDS
+    }
 
 
 # -- --agents ------------------------------------------------------------------------

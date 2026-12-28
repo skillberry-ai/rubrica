@@ -589,7 +589,9 @@ def test_an_unusable_pack_is_exit_2(run, cli):
     result = cli("emit", "--run", run.root, "--format", "aeh")
     assert result.exit_code == 2, result
     assert result.stderr.startswith(f"error: {run.pack_dir}: the run's target pack is not usable")
-    assert "so emit cannot tell" in result.stderr
+    assert "so emit cannot score the tasks of artifact-bound capability cap-plan, " in (
+        result.stderr
+    )
     assert _tree(run.dataset_dir) == before
 
 

@@ -498,7 +498,7 @@ say which scores the new pack moved.
 | An instance file that is missing, does not parse as JSON, or is not an object, or a `seed.json` that fails the `seed` schema | 1, naming the file. That instance gets no verdict, and every other instance still gets its own. `rb-instantiate` writes these files, so a re-dispatch can repair them. |
 | `--run` that is blank, is not a directory, or is not a run | 2. |
 | A world model or a scenario list that is missing, cannot be read, does not parse, or has the wrong shape (not an object, or a `capabilities` or `scenarios` that is not an array of objects with a string `id`), or a scenario id that is not a safe path segment | 2, naming the file. Both are code output, so no re-dispatch repairs them. |
-| A run pack that is not usable, while a capability is artifact-bound: its record in the manifest is malformed, or `00-pack/` is not what the manifest records (a file changed after intake, for example) | 2, naming `00-pack/`. `rubrica check-refs` names the cause. |
+| A run pack that is not usable, while a capability is artifact-bound: its record in the manifest is malformed, or `00-pack/` is not what the manifest records (a file changed after intake, for example) | 2, naming `00-pack/`: calibrate cannot score the tasks of those artifact-bound capabilities, and writes nothing. `rubrica check-refs` names the cause. |
 | A pack that does not load, a pack function that returns what no correct pack returns, or a pack function that raises `ModuleNotFoundError` for `yaml` or for a module the pack itself imports | 2, as in the task directory mode below. No verdict is written. |
 | An instance file that exists but cannot be read (`chmod 000`), or is not a regular file, or an instance directory that cannot be read | 2. |
 | The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
@@ -1915,10 +1915,12 @@ use what it copies or runs. emit checks each before it writes anything:
 - a missing or unreadable suite template in the folder `RUBRICA_SUITE_DIR`
   names, or in the installed package data: `verify.py` or `test.sh` for
   `harbor`, `rubrica_judge.py` or `verify_artifacts.py` for `aeh`;
-- with `--format aeh`, a target pack that is not usable (`rubrica check-refs`
-  names why, against the manifest or `00-pack/`), pack code that fails to load,
-  a `render_input` that returns a value of the wrong type, or a context file
-  over the size limit;
+- with `--format aeh`, a target pack that is not usable: the line names
+  `00-pack/` and says that emit cannot score the tasks of the artifact-bound
+  capabilities, and writes nothing (`rubrica check-refs` names why, against the
+  manifest or `00-pack/`);
+- with `--format aeh`, pack code that fails to load, a `render_input` that
+  returns a value of the wrong type, or a context file over the size limit;
 - with `--format aeh`, a pack with no `render_input.py`, since each case's
   input comes from it;
 - with `--format aeh`, a file emit reads that cannot be read, such as a
@@ -2144,11 +2146,12 @@ pack's code imports. Pack code that smoke runs inside `rubrica` itself, to
 render and parse each probe, follows how `rubrica` was started: `python -B` or
 `PYTHONDONTWRITEBYTECODE=1` keeps it from writing bytecode. The child is
 stopped when it runs past the verifier timeout the suite's packages use, 120
-seconds.
+seconds, and when smoke itself is stopped (Ctrl-C, or the console's cancel).
+Each process the child started is stopped with it, and when the child ends.
 Two scores agree when they differ by no more than calibrate's tolerance.
 
-Each finding is on the case's folder under `06-dataset/cases/`, at the probe's
-name:
+Each finding is on the case's folder under `06-dataset/cases/`, with no
+pointer. A finding about one probe names it in its text:
 
 - `the shipped judge scores PROBE JUDGED, Rubrica's scorer RESCORED`: the
   judge, or the pack code it imports, disagrees with Rubrica.
@@ -2166,6 +2169,21 @@ says to emit again, then run `smoke` again. A replay finding is a suite defect,
 like a verdict other than `healthy`. The repair is in the pack or in emit,
 never a re-run of `smoke`. `07-replay.json` records the three scores of each
 probe; [`replay`](artifacts.md#replay) gives its fields.
+
+The replay exits 2, writes no `07-replay.json` and prints one line on stderr
+when the run's world model or scenario list is not a JSON object, or when the
+pack cannot be used. No re-dispatch of a stage repairs either. When the run's
+target pack is not usable and a capability is artifact-bound, the line names
+`00-pack/` and says:
+
+```
+the run's target pack is not usable, so smoke cannot score the tasks of artifact-bound capability CAPABILITY, and writes nothing
+```
+
+`rubrica check-refs` names why, against the manifest or `00-pack/`. Pack code
+that does not load, and a pack function that returns what no correct pack
+returns, are exit 2 too, with the line naming the pack file, as for
+[`rubrica calibrate`](#rubrica-calibrate).
 
 ## Measuring what a run produced
 
