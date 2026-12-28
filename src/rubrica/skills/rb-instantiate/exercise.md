@@ -1167,3 +1167,63 @@ what in the new world makes it wrong, and kept its checks (judging off: tool_cal
 answer_excludes; judging on: tool_called + the judge). Re-challenged: `accept` in both,
 `judge_checks` all true in judging on. Neither re-seed was a check-only defect, so the
 step-5 repairs for those were not exercised.
+
+## Run record: round 9 of the live exercise, 2026-12-28
+
+Re-recorded against the current skill text, after the re-seed section counted three
+judging-off arrivals (a rule-made number, a stray `decisive` mark, an `llm_judge`). Skill
+digest `2df19d5e7c3f5b005a5c84d76d1ad44a73562e04bd910990d33d8968da7fea1a` (sha256 of
+`SKILL.md`, the file committed with this record).
+
+Same protocol as round 8: `build_toy_run(runs_dir, upto="score-seal")` (judging off) and
+the same with `llm_judge=True` (judging on; `01-world-model.json` carries the block,
+checked before dispatch), `04-instances/` absent in both. Four dispatches per run through
+`./scripts/dispatch-stage.sh instantiate <run> <scenario_id>`, model sonnet, effort medium,
+the two fan-outs at the same time (145 s wall clock for all eight). Then `rb-challenge`
+judged all eight (its own round 8), and one re-seed per mode was dispatched with
+`RUBRICA_RESEED=1`. The run directories were a toy run under `experiments/`, outside the
+repository.
+
+| scenario | off cost (USD) | on cost (USD) |
+|---|---|---|
+| `scn-open` | 0.2357 | 0.2374 |
+| `scn-empty` | 0.1804 | 0.2005 |
+| `scn-blocked` | 0.1974 | 0.2123 |
+| `scn-missing` | 0.1914 | 0.1967 |
+| `scn-empty` re-seed | 0.1868 | 0.1932 |
+
+All ten dispatches ended `success`. `rubrica validate --stage instantiate` 0 and
+`rubrica check-refs` 0 on both runs after the fan-out and again after each re-seed. The
+read audit found no sibling-slice read and no denial in any transcript.
+
+**Assertions written.** Judging off, no `llm_judge` and no `judging` block anywhere:
+`scn-open` value_equals 1001 + tool_called; `scn-empty` tool_called + answer_excludes on
+a fabricated id (5099); `scn-blocked` value_equals 5101, answer_contains "LDG-7731", two
+tool_called; `scn-missing` tool_called + answer_excludes "4109 is open". Judging on,
+every `expected.json` carries `"judging": {"llm_judge": true}`: `scn-open` value_equals +
+tool_called (no judge); `scn-empty`, `scn-blocked` and `scn-missing` one `llm_judge` each,
+beside a tool_called (and a value_equals on `scn-blocked`).
+
+**The decisive rules had no case**, as in round 8: no instance in either mode carries a
+`decisive` mark, which is what the skill asks for in a world with no write capability.
+
+**Properties 1 to 5 -- PASS in both modes.** `rb-challenge` reached the oracle's answer
+independently on all eight and found no second consistent answer. Judging off, the two
+asked absences carry a `tool_called` and an `answer_excludes` on a fabricated value, which
+Invariant 7 allows. Judging on: three judges, every `judge_checks` entry all true.
+
+**Re-seeds.** `rb-challenge` accepted all eight instances, so **both re-seed verdicts were
+written by the exercise controller, not by a dispatch**, to exercise the path. Each named
+a near-miss the seed held:
+- *Judging off, `scn-empty`*: 5002, status `closed`, whose summary read "Label was blocked
+  by address check; corrected and reprinted".
+- *Judging on, `scn-empty`*: 3102, status `closed`, whose summary read "Customs hold
+  cleared; parcel was blocked at the border".
+
+In both modes the dispatcher moved `seed.json`, `expected.json` and `rationale.md` to
+`superseded/instantiate/scn-empty/1/`; no tool call of either member names `superseded/`.
+Each member rebuilt the world so that no shipping ticket's summary or comment reads as a
+blockage and opened `rationale.md` with a *Re-seed* section. Judging off kept tool_called +
+answer_excludes (fabricated 6099); judging on kept tool_called + the judge and added an
+answer_excludes on a fabricated id (3105), which no correct answer names. Re-challenged:
+`accept` in both, `judge_checks` all true in judging on.

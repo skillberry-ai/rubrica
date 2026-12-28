@@ -978,3 +978,41 @@ this stage (see `rb-instantiate`'s round 8). Each rebuilt `scn-empty` was re-cha
 **The decisive checks had no case.** The toy world has no write capability, so no
 instance carries a `decisive` mark and row 8's mark checks were not exercised. A toy
 fixture with one write capability is a planned follow-up.
+
+## Run record: round 8 of the live exercise, 2026-12-28
+
+Re-recorded against the current skill text, after the refusal condition named a wrong
+`decisive` mark and its action, and row 8, the judging-off paragraph and the refusal
+condition agreed on where a mark belongs (beside a write, and only in an instance with an
+`llm_judge`). Skill digest
+`63f111518a02fa4cc598b019812e44021f8c7b326d9e5c404c5e022551e7a063` (sha256 of `SKILL.md`,
+the file committed with this record).
+
+Judged the eight instances of `rb-instantiate`'s round 9 (both judging modes, the golden
+toy world), one dispatch per instance through `./scripts/dispatch-stage.sh challenge`,
+model sonnet, effort medium, then re-challenged the two re-seeded instances.
+
+| scenario | off cost (USD) | on cost (USD) |
+|---|---|---|
+| `scn-open` | 0.1406 | 0.1505 |
+| `scn-empty` | 0.1422 | 0.1434 |
+| `scn-blocked` | 0.1499 | 0.1498 |
+| `scn-missing` | 0.1335 | 0.1467 |
+| `scn-empty` re-challenge | 0.1321 | 0.1372 |
+
+All ten dispatches ended `success`; `rubrica validate --stage challenge` 0 and
+`rubrica check-refs` 0 on both runs. The read audit found no denial in any transcript.
+
+**Verdicts.** All eight first-pass verdicts are `accept`, with no alternative answer;
+`minimum_tool_calls_found` 1, 1, 2 and 1 for `scn-open`, `scn-empty`, `scn-blocked` and
+`scn-missing` in both modes, matching each scenario's `hop_depth`. Judging on, the three
+judged instances each carry one `judge_checks` entry, all four checks true. Judging off,
+no verdict carries `judge_checks`, and no instance was re-seeded for a fragile text check
+or an asked absence.
+
+**Re-challenges.** Both re-seed verdicts were written by the exercise controller, not by
+this stage (see `rb-instantiate`'s round 9). Each rebuilt `scn-empty` was re-challenged:
+`accept` in both modes, judging on with `judge_checks` all true.
+
+**The decisive checks had no case**, as in round 7: no instance carries a `decisive`
+mark, so row 8's mark checks were not exercised.
