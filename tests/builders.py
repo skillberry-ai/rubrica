@@ -994,3 +994,25 @@ def minimal_replay(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_trial(**over: Any) -> dict[str, Any]:
+    # One imported trial's 07-trials/<tid>/<sid>/trial.json: a run that exited 0,
+    # with one output file, that the judge can score.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "trial_id": "t1",
+        "scenario_id": "scn-plan",
+        "source": "/harness/runs/t1",
+        "exit_code": 0,
+        "error": None,
+        "error_class": None,
+        "duration_s": 1.0,
+        "cost_usd": 0.01,
+        "token_usage": {"input": 10, "output": 5},
+        "input_sha256": "0" * 64,
+        "files": [{"path": "out/i1.txt", "sha256": "1" * 64}],
+        "unscorable": None,
+    }
+    payload.update(over)
+    return payload

@@ -9,6 +9,7 @@ from tests.builders import (
     minimal_manifest,
     minimal_scenarios,
     minimal_seed,
+    minimal_trial,
     minimal_verdict,
 )
 from tests.toy import toy_world_model
@@ -390,3 +391,39 @@ def test_the_canonical_created_utc_is_accepted(tmp_path):
     path = tmp_path / "manifest.json"
     write_json(path, minimal_manifest(created_utc="2026-08-06T12:00:00Z"))
     assert validate_artifact(path, "manifest") == []
+
+
+# -- trial.json ------------------------------------------------------------------
+def test_minimal_trial_is_valid(tmp_path):
+    assert _findings(tmp_path, "trial", minimal_trial()) == []
+
+
+@pytest.mark.parametrize("trial_id", ["bad name", ".hidden", "-leading", "t1\n"])
+def test_a_trial_id_that_is_not_a_safe_segment_is_rejected(tmp_path, trial_id):
+    """The trial id is the harness run folder's name, and a folder of 07-trials/."""
+    assert _findings(tmp_path, "trial", minimal_trial(trial_id=trial_id))
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"exit_code": 1.5},
+        {"exit_code": None},
+        {"error": 1},
+        {"duration_s": "1.0"},
+        {"token_usage": [10, 5]},
+        {"input_sha256": "not-a-digest"},
+        {"files": [{"path": "out/i1.txt"}]},
+        {"files": [{"path": "out/i1.txt", "sha256": "0" * 64, "size": 1}]},
+        {"unscorable": ""},
+    ],
+)
+def test_a_trial_field_of_the_wrong_shape_is_rejected(tmp_path, over):
+    assert _findings(tmp_path, "trial", minimal_trial(**over))
+
+
+def test_each_field_the_harness_may_not_write_can_be_null(tmp_path):
+    payload = minimal_trial(
+        error=None, error_class=None, duration_s=None, cost_usd=None, token_usage=None
+    )
+    assert _findings(tmp_path, "trial", payload) == []

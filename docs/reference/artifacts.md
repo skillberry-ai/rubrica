@@ -2244,6 +2244,88 @@ When the file exists, `check-refs` reports:
   `06-dataset/index.json`: `the replay predates the current 06-dataset; run
   rubrica smoke again`.
 
+## `trial`
+
+- **Schema:** `src/rubrica/schema/trial-0.1.json`
+- **Written by:** `smoke` (code), when it imports agent-eval-harness run
+  folders (the code is in `harness_runs.py`)
+- **Read by:** `smoke`, which scores each stored trial
+- **Path:** `07-trials/<trial_id>/<scenario_id>/trial.json`
+
+The record of one trial: one case of `06-dataset/` as one harness run folder
+ran it. An operator runs agents on the dataset with agent-eval-harness, and
+each harness run writes a run folder: `run_result.json`, with an entry in
+`per_case` for each case it ran; `collection.json`, with the number of files
+the harness collected under each declared output of each case; and
+`cases/<case_id>/`, with the case's copy of `input.yaml` and the files the
+agent wrote. The case id is the dataset case's folder name. smoke copies each
+case it imports into the run:
+
+```
+07-trials/
+  <trial_id>/              the harness run folder's name, which is its run id
+    <scenario_id>/         the case, cases/<scenario_id>/ in the run folder
+      trial.json           this record
+      files/
+        <path>             each file the judge is given, at its path in the case folder
+```
+
+A run folder is a folder with a regular `run_result.json` and a `cases/`
+folder. smoke is given paths, and takes a path that is a run folder alone, and
+otherwise the run folders directly inside it, by name. One harness run runs a
+case once at most, and each repeat of a case is a run folder of its own, so a
+trial's id is its run folder's name. Exit 2, before anything is written: a path
+with no run folder; a run folder name that is not a safe path segment; two run
+folders whose names are one trial id (names that differ only in case are one
+folder on a case-insensitive disk); and a `run_result.json` or
+`collection.json` that is missing, is not JSON, or has the wrong shape.
+
+The files are the ones the harness gives a function judge as its `files`
+record, copied byte for byte. For each declared output path that
+`collection.json` lists for the case, in its order, every regular file under
+it, in sorted order; then every regular file under `_modified/`, except a path
+that starts with `.work`, `subagents` or `hooks`, which the harness prunes. A
+link is skipped and never followed, and so is a FIFO. The harness copies a
+declared output that is one file into a folder of that name, so an output
+`report.md` is stored as `report.md/report.md`, the path the judge sees.
+
+A case folder in a run folder that is not imported:
+
+- a folder that is not a case of `06-dataset/`, or that `run_result.json`
+  does not list, is skipped. One note on stderr per run folder names them.
+- a case with no `input.yaml` (the harness did not run it), and a case whose
+  `input.yaml` is not byte for byte the dataset case's, are findings on
+  `07-trials/<trial_id>/<scenario_id>`, which say to run the case again and
+  import it.
+
+Each trial id's folder is built under a temporary name in `07-trials/` and
+then moved into place, so a copy that fails leaves the trial imported before as
+it was. A trial id imported again is replaced whole, with a note on stderr: a
+case the new run folder does not have is gone with it.
+
+Fields: `trial_id` and `scenario_id`; `source`, the absolute path of the run
+folder when it was imported; `exit_code`, the case's in `run_result.json`
+(`-1` for a timeout); `error`, `error_class`, `duration_s`, `cost_usd` and
+`token_usage`, the case's in `run_result.json`, each null when the harness
+wrote none; `input_sha256`, the SHA-256 of the case's `input.yaml`; `files`,
+`[{path, sha256}]`, each stored file in the order the judge's record has it;
+and `unscorable`.
+
+`unscorable` is null, or why the judge would not run on the trial, as the
+import found it. The first reason that applies:
+
+- the harness recorded an `error` or an `error_class` for the case, which the
+  harness's own rollouts count as an infrastructure error and do not score;
+- `collection.json` lists paths the harness could not collect for the case;
+- a declared output path leaves the case folder: it is absolute, has a `..`
+  part, or resolves outside the folder. Its files are not copied;
+- `collection.json` counts a number of files under a declared output other
+  than the number of files found there.
+
+A trial that timed out, exit code `-1` with no error, is not unscorable: the
+harness scores what it wrote. `trial` is in no `validate.STAGE_ARTIFACTS` row,
+since a run has trials only once an operator has run agents on its dataset.
+
 ## `waivers`
 
 - **Schema:** `src/rubrica/schema/waivers-0.1.json`

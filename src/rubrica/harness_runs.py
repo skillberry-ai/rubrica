@@ -1,0 +1,541 @@
+"""harness_runs: import agent-eval-harness run folders into a run, as trials.
+
+An operator runs agents on 06-dataset/ with agent-eval-harness. Each harness
+run writes a run folder:
+
+- `run_result.json`, whose `per_case` has an entry for each case the run
+  selected: its `exit_code` (-1 for a timeout), and `error`, `error_class`,
+  `duration_s`, `cost_usd` and `token_usage` when the harness wrote them;
+- `collection.json`, with an entry for each case that collect copied files
+  for: the number of files under each declared output path, `_modified` (the
+  number of changed files it copied), and `_unlistable` (the paths it could
+  not copy);
+- `cases/<case_id>/`, with the case's copy of `input.yaml`, the harness's own
+  logs, the files under each declared output, and `_modified/`.
+
+A case id is the name of the dataset case folder, so the case of
+06-dataset/cases/<sid>/ is cases/<sid>/ in a run folder. A trial is one case of
+one run folder, and its id is the run folder's name, the harness's run id. The
+harness has no trials inside one run: each repeat of a case is a run folder of
+its own.
+
+smoke imports run folders in three steps, and only the last writes anything:
+
+1. find_run_folders takes each PATH that is a run folder (a folder with a
+   regular run_result.json and a cases/ folder) alone, and otherwise the run
+   folders directly inside it, by name. A PATH with no run folder, a run
+   folder name that cannot be a trial id, and two run folders with one name
+   (compared as paths.segment_key compares ids) are a UsageError, exit 2.
+2. plan_import reads every run folder and changes nothing. A run_result.json
+   or collection.json that is missing, is not JSON or has the wrong shape is a
+   UsageError, exit 2. Each case folder is then, in name order: skipped, when
+   it is not a case of 06-dataset/ or run_result.json does not list it (one
+   note per run folder names them); a finding, when it has no input.yaml (the
+   harness did not run the case) or one that is not byte for byte the dataset
+   case's (the agent answered another input); or a planned trial.
+3. write_import copies each planned trial into 07-trials/<tid>/<sid>/: the
+   files under files/, at their paths in the harness case folder, and then
+   trial.json (schema/trial-0.1.json). Each trial id's folder is built aside
+   and then moved into place, so a copy that fails leaves the old trial whole.
+   A trial id imported before is replaced whole, with a note.
+
+A planned trial's files are the ones the harness's score.py gives a judge: for
+each declared output path that collection.json lists for the case, in its
+order, every regular file under it, links skipped, in sorted order, each at its
+path relative to the harness case folder. The harness copies a declared output
+that is one file into a folder of that name, so `report.md` is stored as
+`report.md/report.md`, as score.py has it. Then each regular file under
+_modified/, as `_modified/<rel>`, except a `rel` that starts with `.work`,
+`subagents` or `hooks`, which score.py prunes. No file is read through a link,
+and a FIFO is never opened for a blocking read.
+
+A planned trial is unscorable when the import already knows the judge would not
+run on it. trial.json records the first reason that applies: the harness
+recorded an error or an error class for the case; collection.json lists paths
+the harness could not collect; a declared output path leaves the case folder
+(it is absolute, has a `..` part, or resolves outside it), whose files are not
+copied; or collection.json counts other than the number of files found under a
+declared output. A timeout, exit code -1 with no error, is scored, as the
+harness's own rollouts score it.
+
+The findings are on 07-trials/<tid>/<sid>, with the pointer "". The notes are
+lines a caller prints to stderr.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import json
+import math
+import os
+import secrets
+import shutil
+import stat
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from rubrica.artifacts import NOT_JSON_ERRORS, temp_affixes, write_json
+from rubrica.emit_aeh import INPUT
+from rubrica.errors import UsageError
+from rubrica.findings import Finding
+from rubrica.paths import RunPaths, is_safe_segment, safe_segment, segment_key
+
+SCHEMA_VERSION = "0.1"
+# The layer of every finding of the import: smoke imports the trials.
+LAYER = "smoke"
+RUN_RESULT = "run_result.json"
+COLLECTION = "collection.json"
+CASES = "cases"
+# collection.json's two keys in a case's entry that are not declared output paths.
+MODIFIED = "_modified"
+UNLISTABLE = "_unlistable"
+# The paths under _modified/ that score.py prunes, by a string prefix: so
+# `hooksX.md` is pruned too.
+PRUNED = (".work", "subagents", "hooks")
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_object(value: Any) -> bool:
+    return isinstance(value, dict)
+
+
+# The per_case fields a trial records beside exit_code. Each is null in trial.json
+# when the harness wrote none, and otherwise must be what is named here.
+_CASE_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "error": (_is_text, "text"),
+    "error_class": (_is_text, "text"),
+    "duration_s": (_is_number, "a number"),
+    "cost_usd": (_is_number, "a number"),
+    "token_usage": (_is_object, "an object"),
+}
+
+
+@dataclass(frozen=True)
+class PlannedFile:
+    """One file of a planned trial, at its path relative to the harness case folder."""
+
+    path: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class PlannedTrial:
+    """One trial plan_import read and checked: its files, and the trial.json to write."""
+
+    trial_id: str
+    scenario_id: str
+    files: tuple[PlannedFile, ...]
+    record: dict[str, Any]
+
+
+@dataclass
+class ImportPlan:
+    """What plan_import found: the trials to write, the findings, and the notes for stderr."""
+
+    trials: list[PlannedTrial] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def find_run_folders(paths: Sequence[Path]) -> list[Path]:
+    """-> the harness run folders of `paths`, each PATH's in name order, the PATHs in order.
+
+    A folder that two PATHs both give, by its resolved path, is taken once. Each
+    is named as the PATH names it. A UsageError for a PATH with no run folder,
+    for a run folder name that is not a safe path segment, and for two run
+    folders whose names are one trial id.
+    """
+    folders: list[Path] = []
+    seen: set[Path] = set()
+    by_name: dict[str, Path] = {}
+    for path in map(Path, paths):
+        found = (
+            [path] if _is_run_folder(path) else [p for p in _children(path) if _is_run_folder(p)]
+        )
+        if not found:
+            raise UsageError(
+                f"{path} holds no harness run folder (a folder with {RUN_RESULT} and {CASES}/)"
+            )
+        for folder in found:
+            real = folder.resolve()
+            if real in seen:
+                continue
+            seen.add(real)
+            if not is_safe_segment(folder.name):
+                raise UsageError(
+                    f"the harness run folder name {folder.name!r} cannot be a trial id: use "
+                    "letters, digits, '.', '_' and '-', starting with a letter or digit"
+                )
+            first = by_name.setdefault(segment_key(folder.name), folder)
+            if first is not folder:
+                raise UsageError(
+                    f"two harness run folders are named {first.name}: {first} and {folder}; "
+                    "each trial needs its own run id"
+                )
+            folders.append(folder)
+    return folders
+
+
+def plan_import(run: RunPaths, paths: Sequence[Path]) -> ImportPlan:
+    """-> the import of the run folders of `paths` into `run`, read and checked; nothing written.
+
+    A UsageError for find_run_folders' refusals, and for a run_result.json or a
+    collection.json that is missing, is not JSON or has the wrong shape. An
+    OSError for a file that cannot be read.
+    """
+    plan = ImportPlan()
+    sids = set(run.scenario_ids_with_cases())
+    inputs: dict[str, bytes | None] = {}
+    for folder in find_run_folders(paths):
+        _plan_folder(run, folder, sids, inputs, plan)
+    return plan
+
+
+def write_import(run: RunPaths, plan: ImportPlan) -> list[str]:
+    """Write each trial of `plan` under 07-trials/, and -> the notes, one line each.
+
+    Each trial id's folder is built aside, under a temporary name in 07-trials/,
+    and then moved into place: a trial id imported before is replaced whole,
+    with a note. Any error removes what was built aside and leaves the old
+    trial as it was.
+    """
+    by_id: dict[str, list[PlannedTrial]] = {}
+    for trial in plan.trials:
+        by_id.setdefault(trial.trial_id, []).append(trial)
+    notes: list[str] = []
+    for trial_id, trials in by_id.items():
+        target = run.trials_dir / safe_segment(trial_id)
+        replaces = target.exists() or target.is_symlink()
+        _write_trial_id(run, target, trials)
+        if replaces:
+            notes.append(f"note: trial {trial_id} replaces the one imported before")
+    return notes
+
+
+# -- reading a run folder --------------------------------------------------------
+def _plan_folder(
+    run: RunPaths,
+    folder: Path,
+    sids: set[str],
+    inputs: dict[str, bytes | None],
+    plan: ImportPlan,
+) -> None:
+    """Add the trials, findings and note of one run folder to `plan`.
+
+    `inputs` holds each dataset case's input.yaml once it is read, for the next
+    run folder.
+    """
+    trial_id = folder.name
+    per_case = _read_record(folder / RUN_RESULT).get("per_case")
+    if not isinstance(per_case, dict):
+        raise _unusable(folder / RUN_RESULT, "its per_case is not an object")
+    collection = _read_record(folder / COLLECTION)
+    skipped: list[str] = []
+    for case in _case_folders(folder / CASES):
+        sid = case.name
+        if sid not in sids or sid not in per_case:
+            skipped.append(sid)
+            continue
+        entry = _case_entry(folder / RUN_RESULT, sid, per_case[sid])
+        counts, unlistable = _collected(folder / COLLECTION, sid, collection.get(sid, {}))
+        where = run.trial_dir(trial_id, sid)
+        data = _read_regular(case / INPUT)
+        if data is None:
+            error = entry["error"]
+            said = f" ({_one_line(error)})" if error else ""
+            message = (
+                f"trial {trial_id} of {sid} has no {INPUT}: the harness did not run the "
+                f"case{said}; run the case again and import it"
+            )
+            plan.findings.append(Finding(where, LAYER, "", message))
+            continue
+        if sid not in inputs:
+            inputs[sid] = _read_regular(run.dataset_case(sid) / INPUT)
+        if data != inputs[sid]:
+            message = (
+                f"trial {trial_id} of {sid} answered a different {INPUT} than "
+                f"06-dataset/cases/{sid}/{INPUT}; run the case again and import it"
+            )
+            plan.findings.append(Finding(where, LAYER, "", message))
+            continue
+        files, unscorable = _files(case, counts, unlistable, entry)
+        record = {
+            "schema_version": SCHEMA_VERSION,
+            "trial_id": trial_id,
+            "scenario_id": sid,
+            "source": str(folder.resolve()),
+            **entry,
+            "input_sha256": _sha256(data),
+            "files": [{"path": f.path, "sha256": _sha256(f.data)} for f in files],
+            "unscorable": unscorable,
+        }
+        plan.trials.append(PlannedTrial(trial_id, sid, files, record))
+    if skipped:
+        plan.notes.append(
+            f"note: {folder}: skipped {len(skipped)} case folder(s) that are not imported: "
+            f"{', '.join(skipped)}"
+        )
+
+
+def _files(
+    case: Path, counts: dict[str, int], unlistable: list[str], entry: dict[str, Any]
+) -> tuple[tuple[PlannedFile, ...], str | None]:
+    """-> (the files score.py gives the judge for `case`, in its order; why it would not run).
+
+    A path two declared outputs both hold is listed once, where it first comes,
+    as in score.py's dict.
+    """
+    root = case.resolve()
+    files: dict[str, bytes] = {}
+    leaves = mismatch = None
+    for key, count in counts.items():
+        declared, top = Path(key), case / key
+        # `..` is refused as written too: a path that resolves inside only
+        # through a link would, as a stored path, climb out of files/.
+        outside = not top.resolve().is_relative_to(root)
+        if declared.is_absolute() or ".." in declared.parts or outside:
+            leaves = leaves or f"the declared output {key} leaves the case folder"
+            continue
+        kept = [(p.relative_to(case).as_posix(), data) for p, data in _regular_files(top)]
+        if len(kept) != count and mismatch is None:
+            mismatch = (
+                f"{COLLECTION} counts {count} file(s) under {key}, and the run folder holds "
+                f"{len(kept)}"
+            )
+        for rel, data in kept:
+            files.setdefault(rel, data)
+    modified = case / MODIFIED
+    # A _modified/ that is a link is not read: what it points at is not the case's.
+    if not modified.is_symlink():
+        for path, data in _regular_files(modified):
+            rel = path.relative_to(modified).as_posix()
+            if not rel.startswith(PRUNED):
+                files.setdefault(f"{MODIFIED}/{rel}", data)
+    lost = None
+    if unlistable:
+        lost = f"{COLLECTION} lists paths the harness could not collect: {', '.join(unlistable)}"
+    reasons = (_harness_error(entry), lost, leaves, mismatch)
+    unscorable = next((reason for reason in reasons if reason), None)
+    return tuple(PlannedFile(rel, data) for rel, data in files.items()), unscorable
+
+
+def _harness_error(entry: dict[str, Any]) -> str | None:
+    """-> why a case the harness recorded an error or an error class for is not scored, or None.
+
+    The harness's own rollouts count a case as an infrastructure error when
+    either is set, and do not score it.
+    """
+    error, error_class = entry["error"], entry["error_class"]
+    if not error and not error_class:
+        return None
+    text = "the harness recorded an error for this case"
+    if error_class:
+        text += f" (error_class {error_class})"
+    if error:
+        text += f": {_one_line(error)}"
+    return text
+
+
+def _regular_files(top: Path) -> list[tuple[Path, bytes]]:
+    """-> (path, bytes) for every regular file under `top`, in sorted order, links skipped.
+
+    score.py's walk: `sorted(top.rglob("*"))`, which does not go into a linked
+    folder. [] for a `top` that does not exist or is not a folder.
+    """
+    found = []
+    for path in sorted(top.rglob("*")):
+        data = _read_regular(path)
+        if data is not None:
+            found.append((path, data))
+    return found
+
+
+def _case_entry(path: Path, sid: str, value: Any) -> dict[str, Any]:
+    """-> the fields of `sid`'s per_case entry that a trial records, or a UsageError."""
+    if not isinstance(value, dict):
+        raise _unusable(path, f"its per_case entry for {sid} is not an object")
+    exit_code = value.get("exit_code")
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        raise _unusable(path, f"its per_case entry for {sid} has no integer exit_code")
+    entry: dict[str, Any] = {"exit_code": exit_code}
+    for key, (check, what) in _CASE_FIELDS.items():
+        found = value.get(key)
+        if found is not None and not check(found):
+            raise _unusable(
+                path, f"the {key} of its per_case entry for {sid} is not {what} or null"
+            )
+        entry[key] = found
+    return entry
+
+
+def _collected(path: Path, sid: str, value: Any) -> tuple[dict[str, int], list[str]]:
+    """-> ({declared output path: count}, the paths not collected) of `sid`'s entry."""
+    if not isinstance(value, dict):
+        raise _unusable(path, f"its entry for {sid} is not an object")
+    counts: dict[str, int] = {}
+    for key, count in value.items():
+        if key == UNLISTABLE:
+            if not isinstance(count, list) or not all(isinstance(p, str) for p in count):
+                raise _unusable(path, f"its {UNLISTABLE} for {sid} is not a list of strings")
+        elif not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise _unusable(path, f"its count of {key} for {sid} is not a whole number")
+        elif key != MODIFIED:
+            counts[key] = count
+    return counts, value.get(UNLISTABLE, [])
+
+
+def _read_record(path: Path) -> dict[str, Any]:
+    """-> the JSON object in the harness file `path`, or a UsageError that says what is wrong."""
+    data = _read_regular(path)
+    if data is None:
+        there = path.exists() or path.is_symlink()
+        raise _unusable(path, "it is not a regular file" if there else "it is missing")
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except NOT_JSON_ERRORS as exc:
+        raise _unusable(path, f"it is not JSON: {_one_line(str(exc))}") from exc
+    if not isinstance(document, dict):
+        raise _unusable(path, "it is not a JSON object")
+    return document
+
+
+def _unusable(path: Path, why: str) -> UsageError:
+    return UsageError(
+        f"{path}: {why}; the harness wrote no usable run record here, so collect the run "
+        "again or leave the folder out"
+    )
+
+
+def _read_regular(path: Path) -> bytes | None:
+    """-> the bytes of the regular file at `path`, or None: no file, a link, a FIFO, a folder.
+
+    The approach of pack._read_regular: open with O_NONBLOCK, then fstat what
+    was opened, so a FIFO never blocks the open or the read. O_NOFOLLOW makes a
+    link at `path` fail the open, so no link is followed. Any other error, an
+    unreadable file above all, is raised.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP):
+            return None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
+def _is_run_folder(path: Path) -> bool:
+    """Whether `path` is a folder with a regular run_result.json and a cases/ folder."""
+    try:
+        regular = stat.S_ISREG((path / RUN_RESULT).lstat().st_mode)
+    except OSError:
+        return False
+    return regular and (path / CASES).is_dir()
+
+
+def _children(path: Path) -> list[Path]:
+    """-> the entries directly inside `path`, sorted, or [] when it is not a folder."""
+    if not path.is_dir():
+        return []
+    try:
+        return sorted(path.iterdir())
+    except OSError as exc:
+        raise UsageError(f"cannot read {path}: {exc}") from exc
+
+
+def _case_folders(cases: Path) -> list[Path]:
+    """-> the folders in a run folder's cases/, by name."""
+    try:
+        return [p for p in sorted(cases.iterdir()) if p.is_dir()]
+    except OSError as exc:
+        raise UsageError(f"cannot read {cases}: {exc}") from exc
+
+
+# -- writing ---------------------------------------------------------------------
+def _write_trial_id(run: RunPaths, target: Path, trials: list[PlannedTrial]) -> None:
+    """Build the folder of one trial id aside, with each of its trials, and move it to `target`."""
+    run.trials_dir.mkdir(parents=True, exist_ok=True)
+    prefix, suffix = temp_affixes(target.name)
+    staging = run.trials_dir / f"{prefix}import.{secrets.token_hex(8)}{suffix}"
+
+    def staged(path: Path) -> Path:
+        return staging / path.relative_to(target)
+
+    try:
+        staging.mkdir()
+        for trial in trials:
+            files = staged(run.trial_files(trial.trial_id, trial.scenario_id))
+            files.mkdir(parents=True)
+            for planned in trial.files:
+                path = files / planned.path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(planned.data)
+            write_json(staged(run.trial(trial.trial_id, trial.scenario_id)), trial.record)
+        _move_in(target, staging)
+    except BaseException:
+        _remove(staging)
+        raise
+
+
+def _move_in(target: Path, staging: Path) -> None:
+    """Make the folder `staging` the folder `target`, by the swap emit makes for 06-dataset/.
+
+    The old `target`, when there is one, is renamed aside, and `staging` is
+    renamed in. If the second rename fails, the old one is renamed back. Only
+    then is the old copy removed. A removal that fails leaves it under a
+    temporary name, which no listing reads as a trial. A rename back that fails
+    is a UsageError that says where the old trial is.
+    """
+    if not (target.exists() or target.is_symlink()):
+        os.rename(staging, target)
+        return
+    prefix, suffix = temp_affixes(target.name)
+    aside = target.parent / f"{prefix}old.{secrets.token_hex(8)}{suffix}"
+    os.rename(target, aside)
+    try:
+        os.rename(staging, target)
+    except BaseException:
+        try:
+            os.rename(aside, target)
+        except OSError as exc:
+            raise UsageError(
+                f"smoke could not put the old trial back in {target}: {exc}. The old trial is "
+                f"in {aside}; move it back to {target.name} by hand"
+            ) from exc
+        raise
+    with contextlib.suppress(OSError):
+        _remove(aside)
+
+
+def _remove(path: Path) -> None:
+    """Remove the file or folder at `path`, if there is one. A link is removed, not followed."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _one_line(text: str) -> str:
+    """-> `text` with each run of white space as one space: one finding is one line."""
+    return " ".join(text.split())

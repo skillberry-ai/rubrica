@@ -50,6 +50,7 @@ from tests.builders import (
     minimal_subjects,
     minimal_suite_expected,
     minimal_triage,
+    minimal_trial,
     minimal_verdict,
     minimal_waivers,
     minimal_world_model,
@@ -137,6 +138,7 @@ MINIMAL_BUILDERS = {
     "reference": minimal_record_graph,
     "dataset-annotations": minimal_dataset_annotations,
     "replay": minimal_replay,
+    "trial": minimal_trial,
 }
 
 

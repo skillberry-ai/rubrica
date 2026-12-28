@@ -133,6 +133,10 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # smoke's second output: 07-replay.json, its replay of each calibrated probe
     # through the judge 06-dataset ships.
     "replay": "replay-0.1.json",
+    # The record of one trial smoke imported from a harness run folder:
+    # 07-trials/<trial_id>/<scenario_id>/trial.json. In no STAGE_ARTIFACTS row:
+    # a run has trials only once an operator has run agents on its dataset.
+    "trial": "trial-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never
