@@ -2850,3 +2850,41 @@ def test_gate_brief_exits_clean_on_a_null_max_scenarios(tmp_path, gate):
     manifest["limits"]["max_scenarios"] = None
     write_json(run.manifest, manifest)
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", str(gate)]) == 0
+
+
+def _implied_size_line(text: str) -> str:
+    """The one line under gate 1's "Implied suite size" heading."""
+    lines = text.splitlines()
+    return lines[lines.index("Implied suite size") + 1]
+
+
+def test_gate_one_implied_size_line_names_the_manifest_for_a_string_ceiling(tmp_path):
+    """T-272: with a readable world model and `max_scenarios: "8"` the line
+    used to blame the world model; it must name manifest.json instead."""
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    manifest = read_json(run.manifest)
+    manifest["limits"]["max_scenarios"] = "8"
+    write_json(run.manifest, manifest)
+    line = _implied_size_line(brief.gate_brief(run, 1))
+    assert "manifest.json" in line
+    assert "no world model" not in line
+    assert "01-world-model.json" not in line
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
+
+
+def test_gate_one_implied_size_line_names_coverage_when_it_is_malformed(tmp_path):
+    """T-272: a malformed 03-coverage/latest.json is named as itself, not as
+    the world model."""
+    run = build_toy_run(tmp_path / "runs")
+    run.coverage_latest.write_text("{not valid json", encoding="utf-8")
+    line = _implied_size_line(brief.gate_brief(run, 1))
+    assert "03-coverage/latest.json" in line
+    assert "no world model" not in line
+    assert "01-world-model.json" not in line
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "1"]) == 0
+
+
+def test_gate_one_implied_size_line_still_says_no_world_model_when_absent(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    line = _implied_size_line(brief.gate_brief(run, 1))
+    assert line == "  (implied size unavailable -- no world model yet)"

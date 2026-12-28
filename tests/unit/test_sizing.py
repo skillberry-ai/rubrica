@@ -365,3 +365,46 @@ def test_implied_size_is_none_when_max_scenarios_is_not_an_integer(tmp_path, cei
     manifest["limits"]["max_scenarios"] = ceiling
     write_json(run.manifest, manifest)
     assert sizing.implied_size(run) is None
+
+
+def test_implied_size_or_reason_names_no_world_model_when_none_exists(tmp_path):
+    """T-272: the genuinely-absent case keeps its own reason."""
+    run = build_toy_run(tmp_path / "runs", upto="extract")
+    assert sizing.implied_size_or_reason(run) == sizing.REASON_NO_WORLD_MODEL
+
+
+def test_implied_size_or_reason_names_the_world_model_when_it_is_malformed(tmp_path):
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    world = read_json(run.world_model)
+    del world["denominator"]
+    write_json(run.world_model, world)
+    reason = sizing.implied_size_or_reason(run)
+    assert reason == sizing.REASON_WORLD_MODEL
+    assert "01-world-model.json" in reason
+
+
+def test_implied_size_or_reason_names_coverage_when_it_is_malformed(tmp_path):
+    """T-272: a readable world model and a bad 03-coverage/latest.json used to
+    share the world model's reason; the reason must name the coverage file."""
+    run = build_toy_run(tmp_path / "runs")
+    run.coverage_latest.write_text("{not valid json", encoding="utf-8")
+    reason = sizing.implied_size_or_reason(run)
+    assert reason == sizing.REASON_COVERAGE
+    assert "03-coverage/latest.json" in reason
+
+
+@pytest.mark.parametrize("ceiling", [None, "8", True], ids=["null", "string", "bool"])
+def test_implied_size_or_reason_names_the_manifest_for_a_bad_ceiling(tmp_path, ceiling):
+    run = build_toy_run(tmp_path / "runs", upto="reconcile-seal")
+    manifest = read_json(run.manifest)
+    manifest["limits"]["max_scenarios"] = ceiling
+    write_json(run.manifest, manifest)
+    reason = sizing.implied_size_or_reason(run)
+    assert reason == sizing.REASON_MANIFEST
+    assert "manifest.json" in reason
+
+
+def test_implied_size_or_reason_returns_the_same_dict_as_implied_size(tmp_path):
+    run = build_toy_run(tmp_path / "runs")
+    assert sizing.implied_size_or_reason(run) == sizing.implied_size(run)
+    assert isinstance(sizing.implied_size(run), dict)

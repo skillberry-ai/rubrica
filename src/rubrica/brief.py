@@ -190,7 +190,14 @@ from rubrica.refs import (
     scenario_binding_kind,
     service_tool_names,
 )
-from rubrica.sizing import implied_size
+from rubrica.sizing import (
+    REASON_COVERAGE,
+    REASON_MANIFEST,
+    REASON_NO_WORLD_MODEL,
+    REASON_WORLD_MODEL,
+    implied_size,
+    implied_size_or_reason,
+)
 from rubrica.utilisation import claim_utilisation
 
 # The one definition of what `--remedy` accepts, derived from paths.STAGES. Imported
@@ -1918,14 +1925,24 @@ def _gate_1(run: RunPaths) -> str:
     lines.append("")
 
     lines.append("Implied suite size")
-    size = implied_size(run)
-    if size is None:
-        # None means either "no world model yet" or "one exists but could not
-        # be read" (sizing.implied_size's own guard) -- this report cannot
-        # tell those apart without re-reading what implied_size already
-        # decided not to raise on, so it says both rather than picking one
-        # and being wrong half the time.
-        lines.append("  (implied size unavailable -- no world model yet, or it could not be read)")
+    size = implied_size_or_reason(run)
+    if size == REASON_NO_WORLD_MODEL:
+        lines.append("  (implied size unavailable -- no world model yet)")
+    elif isinstance(size, str):
+        # The reason names the file that stopped the number. One shared line used
+        # to blame the world model for a `"8"` ceiling in manifest.json or a
+        # malformed 03-coverage/latest.json (T-272); this report must name the
+        # right artifact, and `validate` is what reports the defect itself.
+        # The stage is the one whose `validate.STAGE_ARTIFACTS` row owns the file.
+        stage = {
+            REASON_WORLD_MODEL: "reconcile-seal",
+            REASON_COVERAGE: "score-seal",
+            REASON_MANIFEST: "intake",
+        }.get(size)
+        where = f" --stage {stage}" if stage else ""
+        lines.append(
+            f"  (implied size unavailable -- {size}; `rubrica validate{where}` names the defect)"
+        )
     else:
         binding_note = (
             " -- ABOVE the ceiling; this target may want splitting across runs"
