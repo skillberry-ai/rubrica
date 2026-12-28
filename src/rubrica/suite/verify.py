@@ -257,6 +257,25 @@ def _contains(answer, value):
 _NUMBER_SHAPED = re.compile(r"[+-]?\.?[0-9]+(?:[.,][0-9]+)*")
 
 
+def _char(text, i):
+    """text[i], or "" off either end -- never a wrapped negative index.
+
+    One spelling of the edge check every neighbour lookup below needs, so an
+    off-by-one in a bound cannot hide in one hand-written copy of it.
+    """
+    return text[i] if 0 <= i < len(text) else ""
+
+
+def _sign_at(text, i):
+    """Whether a "-" or "+" at text[i] is a sign: no letter or digit before it.
+
+    "-40" is signed; "job-42" and "10-40" are not. The tuple, not the string
+    "-+", is deliberate: "" is "in" every string, so off the edge would read
+    as a sign.
+    """
+    return _char(text, i) in ("-", "+") and not _char(text, i - 1).isalnum()
+
+
 def _inside_longer_number(haystack, index, end, needle):
     """Whether the match haystack[index:end] is part of a longer number.
 
@@ -272,15 +291,15 @@ def _inside_longer_number(haystack, index, end, needle):
     A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a letter or
     digit sits before it, as in the id "job-42" or the range "10-40".
     """
-    before = haystack[index - 1] if index > 0 else ""
-    before2 = haystack[index - 2] if index > 1 else ""
-    after = haystack[end] if end < len(haystack) else ""
-    after2 = haystack[end + 1] if end + 1 < len(haystack) else ""
+    before = _char(haystack, index - 1)
+    before2 = _char(haystack, index - 2)
+    after = _char(haystack, end)
+    after2 = _char(haystack, end + 1)
     if before == "." and before2.isdigit():
         return True
     if before == "," and _thousands_comma(haystack, index - 1):
         return True
-    if before in "-+" and before and needle[0].isdigit() and not before2.isalnum():
+    if _sign_at(haystack, index - 1) and needle[0].isdigit():
         return True
     if after == "," and _thousands_comma(haystack, end):
         return True
@@ -341,7 +360,7 @@ def _thousands_comma(haystack, comma):
     # "5" in ".5,100", whose "." opens the number (T-269). An explicit check
     # for the start of the text, since "" is "in" every string.
     if opener >= 1 and haystack[opener - 1] == ".":
-        prior = haystack[opener - 2] if opener >= 2 else ""
+        prior = _char(haystack, opener - 2)
         if (prior != "" and prior in "0123456789") or _dot_opens_decimal(haystack, opener - 1):
             return False
     return haystack[opener] != "0"
@@ -375,7 +394,7 @@ def _dot_opens_decimal(haystack, dot):
     it as one made "1..10" fail to satisfy 10 and "5...10" satisfy 0.1.
     _has_number and _thousands_comma both ask here, so they read a dot alike.
     """
-    prior = haystack[dot - 1] if dot > 0 else ""
+    prior = _char(haystack, dot - 1)
     return not prior.isalnum() and prior != "."
 
 
@@ -414,12 +433,12 @@ def _touches(haystack, start, stop):
     with a non-ASCII digit, not a 3 followed by punctuation. str.isalnum is
     Unicode-aware, which is what covers every script's digits here.
     """
-    before = haystack[start - 1] if start > 0 else ""
-    after = haystack[stop] if stop < len(haystack) else ""
+    before = _char(haystack, start - 1)
+    after = _char(haystack, stop)
     if before.isalnum() or after.isalnum():
         return True
-    before2 = haystack[start - 2] if start > 1 else ""
-    after2 = haystack[stop + 1] if stop + 1 < len(haystack) else ""
+    before2 = _char(haystack, start - 2)
+    after2 = _char(haystack, stop + 1)
     # An ASCII digit beyond a "," is a list item ("3,4,5", "12,1,300"); the
     # regex already took any "." with an ASCII digit after it.
     if before in ".," and before2.isdigit() and not ("0" <= before2 <= "9" and before == ","):
@@ -485,11 +504,7 @@ def _has_number(haystack, want):
 
 def _piece_has(haystack, start, stop, want):
     """Whether the number haystack[start:stop], with any sign before it, is `want`."""
-    if (
-        start > 0
-        and haystack[start - 1] in "-+"
-        and not (start > 1 and haystack[start - 2].isalnum())
-    ):
+    if _sign_at(haystack, start - 1):
         start -= 1
     if _touches(haystack, start, stop):
         return False
@@ -525,9 +540,9 @@ def _delimited(answer, value):
         index = haystack.find(needle, start)
         if index < 0:
             return False
-        before = haystack[index - 1] if index > 0 else ""
+        before = _char(haystack, index - 1)
         after_index = index + len(needle)
-        after = haystack[after_index] if after_index < len(haystack) else ""
+        after = _char(haystack, after_index)
         if not before.isalnum() and not after.isalnum():
             if not numeric:
                 return True

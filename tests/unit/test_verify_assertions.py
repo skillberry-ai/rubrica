@@ -12,8 +12,10 @@ import pytest
 
 from rubrica.suite.verify import (
     CONTRACT,
+    _char,
     _delimited,
     _inside_longer_number,
+    _sign_at,
     call_matches,
     main,
     parse_transcript,
@@ -527,3 +529,21 @@ def test_answer_excludes_with_an_empty_value_is_not_satisfied():
     kind fails rather than scores."""
     score, _ = score_assertions("anything", [], [_assertion("answer_excludes", value="")])
     assert score == 0.0
+
+
+def test_char_reads_inside_and_is_empty_off_either_end():
+    """_char never wraps a negative index: off the start is "", not the last char."""
+    text = "abc"
+    assert _char(text, -1) == ""
+    assert _char(text, 0) == "a"
+    assert _char(text, len(text) - 1) == "c"
+    assert _char(text, len(text)) == ""
+
+
+def test_sign_at_is_a_sign_only_with_no_letter_or_digit_before_it():
+    assert _sign_at("-40", 0)  # a "-" at index 0 has nothing before it
+    assert _sign_at("is -40", 3)
+    assert not _sign_at("job-42", 3)  # an id, not a sign
+    assert not _sign_at("10-40", 2)  # a range, not a sign
+    assert not _sign_at("40", -1)  # off the edge is "", which is no sign
+    assert not _sign_at("40", 0)
