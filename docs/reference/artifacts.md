@@ -1261,8 +1261,10 @@ satisfies `3.5`, "2.0" satisfies `2.00` and "1,300.00" satisfies `1,300`, while
 "1,300" does not satisfy `300`, "3.5" does not satisfy `3` and "-40" does not
 satisfy `40`. A number touching a letter or a digit of any script is not a number
 at all, so "job13" never satisfies `13` and "3.٥" never satisfies `3`. A "," is a
-thousands separator only before exactly three digits, so "3,4,5" is a list and
-satisfies `3`; a version such as "1.2.3" is not one readable number, so none of
+thousands separator only before exactly three digits, and only when the number it
+belongs to opens with one to three digits that do not start with "0" (unless the
+opening group is "0" alone), so "3,4,5" is a list and satisfies `3`, the list
+"001,002,003" satisfies `002`, and "1,007" is one number that does not satisfy `007`; a version such as "1.2.3" is not one readable number, so none of
 its parts counts; a sign is part of the number unless a letter or digit sits
 before it, so "job-42" and the range "10-40" satisfy `42` and `40`. A number
 with leading zeros, such as the id "0042" or the zip code "02134", is not read as

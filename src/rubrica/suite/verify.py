@@ -295,13 +295,28 @@ def _thousands_comma(haystack, comma):
     """Whether the "," at haystack[comma] joins two groups of one number.
 
     It does when exactly three digits follow it (then a non-digit or the end)
-    and one to three digits precede it, so "1,300" is one number while "3,4,5"
-    and "0042,0043" are lists. A preceding run longer than three cannot open a
-    thousands number, which is what keeps a zero-padded id in a list findable.
+    and the chain of ","-joined groups it belongs to opens with a valid leading
+    group: one to three digits, not starting with "0" unless it is the single
+    digit "0" -- the integer-part rule _PROSE_NUMBER holds a number to. So
+    "1,300" and "1,007" are one number while "3,4,5", "0042,0043" and
+    "001,002,003" are lists. The opening group is found by stepping back over
+    three-digit groups each preceded by a ","; looking only at the run right
+    before this comma made "002" in "001,002,003" read as a thousands group
+    (T-264), so a correct answer listing zero-padded ids failed to match one.
     """
-    return 1 <= _digit_run(haystack, comma - 1, -1) <= 3 and (
-        _digit_run(haystack, comma + 1, 1) == 3
-    )
+    if _digit_run(haystack, comma + 1, 1) != 3:
+        return False
+    # Step back to the group that opens the chain this comma belongs to.
+    end = comma
+    width = _digit_run(haystack, end - 1, -1)
+    while width == 3 and end - 4 >= 0 and haystack[end - 4] == ",":
+        prior = _digit_run(haystack, end - 5, -1)
+        if prior == 0:
+            break
+        end, width = end - 4, prior
+    if not 1 <= width <= 3:
+        return False
+    return width == 1 or haystack[end - width] != "0"
 
 
 # One number as prose writes it: ASCII digits, "," thousands groups and "."

@@ -338,6 +338,15 @@ VALUE_EQUALS_RULE = [
     ("1,300", "300", False),
     ("1,300", "1", False),
     ("-40", "40", False),
+    # T-264: a zero-padded value of three digits or fewer in a comma list. A
+    # chain opening with "001" or "007" cannot be one thousands number, but the
+    # T-261 rule looked only at the run before each "," and failed all four True
+    # rows below. "1,007" still opens validly, so it stays one number.
+    ("ids 001,002,003", "001", True),
+    ("ids 001,002,003", "002", True),
+    ("ids 001,002,003", "003", True),
+    ("codes 007,123", "007", True),
+    ("codes 1,007", "007", False),
     # "0" alone and a "0." decimal are still numbers.
     ("the balance is 0", "0", True),
     ("the balance is 0.00", "0", True),
