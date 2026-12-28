@@ -1,4 +1,4 @@
-"""`gate-brief`: the human surface at all four human gates.
+"""`gate-brief`: the human surface at every human gate.
 
 A composer, not a new analysis -- it renders reports
 that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
@@ -87,12 +87,15 @@ that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
   also shows each active artifact instance's calibration verdict, with the
   findings check-refs gives for it, and each `failed_calibration` rejection
   (`_calibration_lines`). A tool run's gate 3 does not change.
+- **Gate 4** exists only on a run with an artifact scenario. It shows the failure
+  list, the ruling in force on each cause of a failed trial, the tasks that
+  still need real runs and the findings gate 4 is held to (`_gate_4`).
 
-Gates 1, 2 and 3 lead with the **waivers in force**, on the runs that carry any.
-A waiver is a standing ruling rather than a note taken at one gate, so a reader at
-gate 3 has as much reason to re-read it as the person who recorded it at gate 1 --
-and a clean `check-refs` on a run carrying one is clean *because a human said so*,
-which changes how every number below it reads.
+Every gate after gate 0 leads with the **waivers in force**, on the runs that
+carry any. A waiver is a standing ruling rather than a note taken at one gate, so a
+reader at gate 3 has as much reason to re-read it as the person who recorded it at
+gate 1 -- and a clean `check-refs` on a run carrying one is clean *because a human
+said so*, which changes how every number below it reads.
 
 **Gate 0 renders it under the verdict instead, and the ten-line promise above is
 the whole reason.** It led the gate for one draft, and that promise is measurably
@@ -131,7 +134,10 @@ exception to that promise is open and on the record, and it arrives through this
 module's own unguarded `claim_utilisation(run)` call in `_gate_1`: three
 hand-edited `01-claims/` shapes raise out of that report, taking
 `gate-brief --gate 1` to exit 1 with them. `docs/design/limitations.md` records
-which shapes and why the half that was closed did not reach this one. A run
+which shapes and why the half that was closed did not reach this one. Gate 4
+raises on one shape on purpose: a 07-rulings.json that is not a rulings document
+is a UsageError, exit 2, as it is for check-refs (`rulings.load`). A person
+writes that file, and no stage can repair it. A run
 directory that cannot be read at all is a different failure (the harness pointed
 at something broken), and is left to raise -- `cli.py`'s shared catch maps that
 to exit 2 like every other subcommand's.
@@ -141,7 +147,7 @@ from __future__ import annotations
 
 import textwrap
 
-from rubrica import phase
+from rubrica import phase, rulings
 
 # `_dicts` and `_strings` keep their private names here because target_brief.py
 # and summary.py import them from this module; the guards themselves, and the
@@ -184,13 +190,17 @@ from rubrica.refs import (
     binding_kind,
     calibration_states,
     drivable_cells,
+    gate_4_findings,
+    has_artifact_scenario,
     narrowed_cells,
     pack_not_usable,
     run_output_types,
-    scenario_binding_kind,
     service_tool_names,
+    trials_report,
+    untried_tasks,
 )
 from rubrica.sizing import implied_size
+from rubrica.trials import render_failures
 from rubrica.utilisation import claim_utilisation
 
 # The one definition of what `--remedy` accepts, derived from paths.STAGES. Imported
@@ -199,7 +209,7 @@ from rubrica.utilisation import claim_utilisation
 # value stale, which is the opposite of the mistake the marker exists to catch.
 from rubrica.waivers import remedy_choices
 
-GATES = (0, 1, 2, 3)
+GATES = (0, 1, 2, 3, 4)
 
 # Gate 0's three staged-triage section headers, named once. Each is the anchor a
 # reader -- and a test -- scopes to, so a rewording that only lands in one of
@@ -276,7 +286,7 @@ WAIVERS_UNREADABLE = "Waivers: waivers.json could not be read."
 # run with an artifact scenario (_calibration_lines).
 CALIBRATION_HEADER = "Calibration verdicts"
 CALIBRATION_NOT_RUN = (
-    "calibration not run: 05-calibration/ does not exist; `rubrica calibrate --run` "
+    "calibration not run: 05-calibration/ is not a directory; `rubrica calibrate --run` "
     "writes a verdict for each active artifact instance"
 )
 # check-refs, not `validate --stage`: the file that cannot be read may be a verdict,
@@ -288,12 +298,25 @@ CALIBRATION_UNREADABLE = (
 )
 CALIBRATION_REJECTED = "Rejected as failed_calibration:"
 
+# Gate 4's texts: what a run with no artifact scenario gets, the headers of its parts
+# and the line that takes the place of two of them. Named here for the reason the
+# constants above give: a reader and a test both use them, so a reword lands in one
+# place.
+GATE_4_NONE = "This run has no artifact task, so it has no gate 4."
+RULINGS_HEADER = "Rulings in force"
+UNTRIED_HEADER = "Tasks that need real runs"
+OPEN_FINDINGS_HEADER = "Open gate-4 findings"
+TRIALS_UNREADABLE = (
+    "07-trials.json is not a readable trials report; the open findings below name it."
+)
+GATE_4_PASSES = "Gate 4 passes with a decisions.md line, when the open findings are none."
+
 
 def gate_brief(run: RunPaths, gate: int) -> str:
     """Plain text (a human reads this, not a machine), never JSON."""
     if gate not in GATES:
         raise UsageError(f"unknown gate {gate!r}; expected one of {GATES}")
-    return {0: _gate_0, 1: _gate_1, 2: _gate_2, 3: _gate_3}[gate](run)
+    return {0: _gate_0, 1: _gate_1, 2: _gate_2, 3: _gate_3, 4: _gate_4}[gate](run)
 
 
 def _quietly(path):
@@ -909,7 +932,8 @@ def _waiver_lines(run: RunPaths) -> list[str]:
     as much reason to re-read it as the person who recorded it at gate 1. It
     also changes how every number below it reads -- a clean `check-refs` on a
     run carrying a waiver is clean *because a human said so* -- which is why it
-    leads gates 1 through 3 rather than sitting beneath the content it qualifies.
+    leads every gate after gate 0 rather than sitting beneath the content it
+    qualifies.
     Gate 0 is the exception and renders it under the verdict: this module's
     docstring carries the measurement, and `_gate_0` the comment.
 
@@ -2142,10 +2166,11 @@ def _calibration_lines(run: RunPaths) -> list[str]:
     """Gate 3's calibration block, or [] on a run with no artifact scenario.
 
     An artifact scenario is one in 02-scenarios.json, of any status, whose
-    capabilities are all artifact-bound (refs.scenario_binding_kind). A tool run
-    has none, so its gate 3 is the same, byte for byte, as before this block. A
-    world model that cannot be read also gives [], since no binding kind can be
-    known then; `validate` names that defect.
+    capabilities are all artifact-bound (refs.has_artifact_scenario, the rule
+    that gives a run its gate 4). A tool run has none, so its gate 3 is the
+    same, byte for byte, as before this block. A world model that cannot be
+    read also gives [], since no binding kind can be known then; `validate`
+    names that defect.
 
     The block has a count line, then one line per active artifact instance with
     its state, in the order of refs.calibration_states. Under each instance come
@@ -2167,11 +2192,9 @@ def _calibration_lines(run: RunPaths) -> list[str]:
     """
     world = _quietly(run.world_model)
     listed = _quietly(run.scenarios)
-    scenarios = _dicts(_mapping(listed).get("scenarios"))
-    if not isinstance(world, dict) or not any(
-        scenario_binding_kind(world, scenario) == "artifact" for scenario in scenarios
-    ):
+    if not has_artifact_scenario(world, listed):
         return []
+    scenarios = _dicts(_mapping(listed).get("scenarios"))
 
     lines = ["", CALIBRATION_HEADER]
     if not run.calibration_dir.is_dir():
@@ -2216,3 +2239,75 @@ def _calibration_state_lines(run: RunPaths, states: list[CalibrationState]) -> l
             pointer = f"#{finding.pointer}" if finding.pointer else ""
             lines.append(f"    {where}{pointer}: {finding.message}")
     return lines
+
+
+def _gate_4(run: RunPaths) -> str:
+    """Gate 4: the failure list, a ruling on each of its causes, and what is still open.
+
+    Gate 4 exists only on a run with an artifact scenario
+    (refs.has_artifact_scenario, the rule gate 3's calibration block uses), and
+    another run's brief says it has none. Until smoke writes 07-trials.json, the
+    brief says how to run the cases and import them. Then it has four parts:
+
+    1. the failure list: trials.render_failures of the report, the text smoke
+       writes to 07-failures.md;
+    2. one line per cause of the report, tasks then causes in report order, with
+       the ruling in force on it (rulings.in_force) or "no ruling";
+    3. the tasks that need real runs: check-refs' rule-1 tasks, in its words
+       (refs.untried_tasks);
+    4. the findings gate 4 is held to (refs.gate_4_findings), each as check-refs
+       prints it.
+
+    It ends with how to rule a cause and how gate 4 passes. A 07-trials.json
+    that is not a trials report (refs.trials_report) gives one line in place
+    of parts 1 and 2, since neither can be read from it; part 4 names the
+    report. 07-rulings.json is read only for part 2, as check-refs reads it
+    only once 07-trials.json is a trials report, and one that is not a rulings
+    document is a UsageError, exit 2 (rulings.load).
+    """
+    lines = [f"GATE 4 -- {run.root}", ""]
+    lines.extend(_waiver_lines(run))
+    if not has_artifact_scenario(_quietly(run.world_model), _quietly(run.scenarios)):
+        lines.append(GATE_4_NONE)
+        return "\n".join(lines) + "\n"
+    # is_file, the test check_trials and refs.trials_report make: a folder by that
+    # name is no report to them either.
+    if not run.trials_report.is_file():
+        lines.append(
+            "No real runs are imported yet. Gate 4 needs the harness to run each case of "
+            f"06-dataset/, then rubrica smoke --run {run.root} --runs <their folders>."
+        )
+        return "\n".join(lines) + "\n"
+    report = trials_report(run)
+    if report is None:
+        lines.append(TRIALS_UNREADABLE)
+    else:
+        # One element, not split into lines: the failure list is printed as it is.
+        lines.append(render_failures(report).removesuffix("\n"))
+        lines += ["", RULINGS_HEADER, *_ruling_lines(report, rulings.in_force(rulings.load(run)))]
+    lines += ["", UNTRIED_HEADER, *_listed([finding.message for finding in untried_tasks(run)])]
+    lines += ["", OPEN_FINDINGS_HEADER, *_listed([str(f) for f in gate_4_findings(run)])]
+    lines += [
+        "",
+        f"Rule a cause: rubrica rule --run {run.root} --scenario SID --cause CAUSE --ruling "
+        f"{'|'.join(rulings.RULINGS)} --reason TEXT",
+        GATE_4_PASSES,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _ruling_lines(report: dict, force: dict[tuple[str, str], dict]) -> list[str]:
+    """One line per cause of `report`, a trials report, with the ruling in force on it."""
+    lines = []
+    for task in report["tasks"]:
+        sid = task["scenario_id"]
+        for cause in task["causes"]:
+            entry = force.get((sid, cause["id"]))
+            ruled = "no ruling" if entry is None else f"{entry['ruling']}: {entry['reason']}"
+            lines.append(f"  {sid} {cause['id']}: {ruled}")
+    return lines or ["  None."]
+
+
+def _listed(items: list[str]) -> list[str]:
+    """`items` one per line under a part's header, or "None." when there is none."""
+    return [f"  {item}" for item in items] or ["  None."]

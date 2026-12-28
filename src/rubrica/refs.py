@@ -7316,6 +7316,23 @@ def active_artifact_scenarios(world: Any, scenarios: Any) -> list[tuple[str, dic
     return found
 
 
+def has_artifact_scenario(world: Any, scenarios: Any) -> bool:
+    """-> whether 02-scenarios.json has an artifact scenario, of any status.
+
+    An artifact scenario is one whose capabilities are all artifact-bound
+    (scenario_binding_kind), as in active_artifact_scenarios, but whatever its
+    status. A run with one has gate 4, and a calibration block at gate 3
+    (brief.py). `world` and `scenarios` are as active_artifact_scenarios takes
+    them, and a world model that is not an object gives False. It never raises.
+    """
+    if not isinstance(world, dict):
+        return False
+    return any(
+        scenario_binding_kind(world, scenario) == "artifact"
+        for scenario in _scenario_members(scenarios)
+    )
+
+
 def _scenario_members(scenarios: Any) -> list[dict]:
     """-> the object members of 02-scenarios.json's `scenarios`, or [] for a wrong shape."""
     return dict_members(scenarios.get("scenarios")) if isinstance(scenarios, dict) else []
@@ -8733,7 +8750,7 @@ def check_stored_trials(run: RunPaths) -> list[Finding]:
     """
     from rubrica import trials
 
-    report = _trials_report(run)
+    report = trials_report(run)
     # None: no report scores the trials, so each one that no longer matches is named.
     scored: set[tuple[str, str]] | None = None
     if report is not None:
@@ -8764,11 +8781,12 @@ def check_stored_trials(run: RunPaths) -> list[Finding]:
     return out
 
 
-def _trials_report(run: RunPaths) -> dict | None:
+def trials_report(run: RunPaths) -> dict | None:
     """-> 07-trials.json, or None when it is absent, does not parse or is not a trials report.
 
     check_trials names a report that is not one. A report that cannot be read
-    is exit 2.
+    is exit 2. The one reading, for check_stored_trials, check_rulings and gate
+    4's brief (brief.py).
     """
     from rubrica import trials
 
@@ -8786,9 +8804,9 @@ def check_rulings(run: RunPaths) -> list[Finding]:
     The rules:
 
     1. Each active artifact scenario (active_artifact_scenarios) with no stored
-       trial, on 07-trials.json. The text says what it lacks: a trial; a case
-       in 06-dataset/ and a trial; or an instance, a case and a trial, as a
-       duplicate made active after a rejection does.
+       trial, on 07-trials.json (untried_tasks). The text says what it lacks: a
+       trial; a case in 06-dataset/ and a trial; or an instance, a case and a
+       trial, as a duplicate made active after a rejection does.
     2. Each trial the report gives no score, on its trial.json: smoke's line
        (trials.null_trial_finding), in this layer.
     3. Each cause the report lists with no ruling in force (rulings.in_force),
@@ -8822,12 +8840,12 @@ def check_rulings(run: RunPaths) -> list[Finding]:
     # would be a load-time cycle, as for replay in check_replay.
     from rubrica import rulings, trials
 
-    report = _trials_report(run)
+    report = trials_report(run)
     if report is None:
         return []
     entries = rulings.load(run)
     force = rulings.in_force(entries)
-    out = _untried_tasks(run)
+    out = untried_tasks(run)
     kinds: dict[tuple[str, str], str] = {}
     for i, task in enumerate(report["tasks"]):
         sid = task["scenario_id"]
@@ -8854,8 +8872,12 @@ def check_rulings(run: RunPaths) -> list[Finding]:
     return out + _ruling_findings(run, report, entries, force, kinds)
 
 
-def _untried_tasks(run: RunPaths) -> list[Finding]:
-    """-> check_rulings' rule 1: each active artifact scenario with no stored trial."""
+def untried_tasks(run: RunPaths) -> list[Finding]:
+    """-> check_rulings' rule 1: each active artifact scenario with no stored trial.
+
+    The one source of these tasks and their texts, for check_rulings and gate
+    4's brief (brief.py), so both name the same tasks in the same words.
+    """
     tried = {sid for _, sid in run.stored_trials()}
     cases = set(run.scenario_ids_with_cases())
     instances = set(run.scenario_ids_with_instances())

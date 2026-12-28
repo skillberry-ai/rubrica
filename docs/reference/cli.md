@@ -1299,13 +1299,14 @@ into a defect finding.
 
 ### `rubrica gate-brief`
 
-Composes the existing reports into the reading surface at one of the four
-human gates: the objective verdict and grouped declines at gate 0; the reconcile
-sweep, the capabilities the coverage denominator excludes, claim utilisation per
-input, read coverage per reconcile pass, the implied suite size and one block per
-service at gate 1; the coverage matrix and the drivability counts at gate 2; the
-verdict tally at gate 3, and on a run with an artifact scenario, the calibration
-verdicts.
+Composes the existing reports into the reading surface at a human gate: the
+objective verdict and grouped declines at gate 0; the reconcile sweep, the
+capabilities the coverage denominator excludes, claim utilisation per input, read
+coverage per reconcile pass, the implied suite size and one block per service at
+gate 1; the coverage matrix and the drivability counts at gate 2; the verdict
+tally at gate 3, and on a run with an artifact scenario, the calibration verdicts;
+and at gate 4, which only a run with an artifact scenario has, the failure list of
+the real runs and the ruling on each of its causes.
 
 Gate 2's **drivability** block splits the world model's capabilities into
 classes — drivable (bound to a tool an agent has), bound but not to an agent
@@ -1500,20 +1501,43 @@ instances and the number in each state: pass, fail, out of date, missing and
 malformed. Then each instance has one line with its state, and under it the
 findings `check-refs` gives for it. For a failing verdict, that is each finding
 the verdict records, on the instance file to repair. For a verdict that is out of
-date, missing or malformed, they are the findings on the verdict's own path (a
-malformed verdict has one per problem), which
-[`rubrica calibrate --run`](#rubrica-calibrate) fixes. Last come the scenarios
-rejected as `failed_calibration`. They are not active, so they have no instance
-line. While `05-calibration/` is not a directory, the block says "calibration
-not run" in place of the count and instance lines, because `check-refs` asks for
-no verdict until calibrate has run. When a verdict, or a file it records, exists
-and cannot be read, one line says so in place of the count and instance lines.
-It names `rubrica check-refs`, which stops on that file and names it. The brief
-still exits 0.
+date, missing or malformed, they are the findings on the verdict's own path,
+which [`rubrica calibrate --run`](#rubrica-calibrate) fixes; a malformed verdict
+has one per problem. Last come the scenarios rejected as `failed_calibration`.
+They are not active, so they have no instance line. While `05-calibration/` is
+not a directory, the block says "calibration not run: 05-calibration/ is not a
+directory" in place of the count and instance lines, because `check-refs` asks
+for no verdict until calibrate has run. When a verdict, or a file it records,
+exists and cannot be read, one line says so in place of the count and instance
+lines. It names `rubrica check-refs`, which stops on that file and names it. The
+brief still exits 0.
 
-Gates 1, 2 and 3 lead with **the waivers in force**, on a run that carries any:
-each waiver's id, the check and subject it suppresses, where its remedy lies, and
-the reason recorded for it. Rendered at all four gates rather than only at the one
+Gate 4 exists only on a run with an artifact scenario, of any status: the rule
+that gives gate 3 its calibration block. On another run the brief says the run
+has no gate 4. Until [`rubrica smoke`](#rubrica-smoke) has written
+`07-trials.json`, it says that no real runs are imported yet, and how to run the
+cases of `06-dataset/` with the harness and import them. Then it has four parts,
+in this order:
+
+- the failure list, rendered from the report as smoke renders `07-failures.md`;
+- **Rulings in force**: one line per cause of the report, task by task in report
+  order, with the ruling in force on it and its reason, or "no ruling";
+- **Tasks that need real runs**: each active artifact task with no imported
+  trial, in the words `check-refs` uses for it;
+- **Open gate-4 findings**: each finding gate 4 is held to, as `check-refs`
+  prints it.
+
+A part with nothing in it says "None." The brief ends with the
+[`rubrica rule`](#rubrica-rule) command that rules a cause, and says that gate 4
+passes with a `decisions.md` line when no finding is open. A `07-trials.json`
+that is not a readable trials report gives one line in place of the failure list
+and the rulings, and the open findings name it. The brief reads
+`07-rulings.json` only for the rulings, as `check-refs` reads it only once
+`07-trials.json` is a trials report.
+
+Every gate after gate 0 leads with **the waivers in force**, on a run that carries
+any: each waiver's id, the check and subject it suppresses, where its remedy lies,
+and the reason recorded for it. Rendered at every gate rather than only at the one
 where it was written, because a waiver is a standing ruling — and a clean
 `check-refs` on a run carrying one is clean because a human said so, which changes
 how every number under it reads. **Gate 0 renders it under the verdict rather than
@@ -1525,7 +1549,7 @@ a reader revisits, and only the moment gate 0 is *held* is waiver-free, since th
 precedes `intake` and the one waivable check's finding needs claims and a world
 model to be raised at all. **On a run whose triage record has not landed yet**,
 where gate 0 has no verdict to render, the block leads the brief as it does at the
-other three gates. A `remedy` of `none` renders as an acceptance rather than
+other gates. A `remedy` of `none` renders as an acceptance rather than
 as a deferral, and one that is no longer a stage name renders with a marker
 saying so, since a stage renamed after a waiver was written leaves a stale
 pointer that nothing rejects. A run with no waivers renders no such section at
@@ -1533,7 +1557,7 @@ all, and a `waivers.json` that cannot be read renders one line saying so: this
 command reads that file without validating it, on the standing ruling that a
 report is never a gate, and `check-refs` is where its exit 2 comes from.
 
-Required: `--run RUN`, `--gate {0,1,2,3}`.
+Required: `--run RUN`, `--gate {0,1,2,3,4}`.
 
 Like `claim-utilisation` below, it always exits clean on a readable run — it
 renders what it finds, including a stated absence, rather than raising, and
@@ -1544,7 +1568,9 @@ to that promise is open and on the record: a hand-edited `01-claims/` document �
 a `claims` value that is not an array, an array holding bare ids where claim
 records belong, or a claim record with no `id` — still raises out of the
 utilisation report this brief reads, taking both commands to exit 1. See
-[`docs/design/limitations.md`](../design/limitations.md).
+[`docs/design/limitations.md`](../design/limitations.md). Gate 4 adds one exit 2
+on purpose: a `07-rulings.json` that is not a rulings document, as for
+`check-refs`. A person writes that file, and no stage can repair it.
 
 ```bash
 rubrica gate-brief --run runs/run-20260806-123005 --gate 1

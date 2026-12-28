@@ -238,7 +238,7 @@ and reviews it, `values` included.
 
 ## Why gate 0 cannot be triage's own gate
 
-Rubrica has four human gates. Gates 1 through 3 all share a shape: each
+Of Rubrica's human gates, gates 1 through 3 share a shape: each
 reviews a judgment made *from* evidence that is already sitting in the run —
 a world model, a scenario list, a set of verdicts. A human overturning one of
 them is correcting an inference about the target system, using the same
