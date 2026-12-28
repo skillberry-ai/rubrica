@@ -64,10 +64,12 @@ from pathlib import Path
 
 from rubrica import (
     brief,
+    harness_runs,
     interfaces,
     reconcile,
     refs,
     repack,
+    replay,
     rounds,
     seal,
     skills,
@@ -76,6 +78,7 @@ from rubrica import (
     survey,
     target_brief,
     triage,
+    trials,
     waivers,
 )
 from rubrica.artifacts import ArtifactError, read_json, read_json_or_none, write_json
@@ -92,7 +95,6 @@ from rubrica.pack import load_pack
 from rubrica.paths import STAGES, RunPaths
 from rubrica.profile import judge_dir, write_profile
 from rubrica.recall import compare_run, render
-from rubrica.replay import replay_run
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
 from rubrica.smoke import load_agents, preflight, smoke_run
 from rubrica.stability import diff_runs
@@ -146,8 +148,8 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ),
     (
         "smoke",
-        "run the emitted suite against the agent roster, and replay the dataset's probes "
-        "through its judge",
+        "run the emitted suite against the agent roster, replay the dataset's probes "
+        "through its judge, and score the harness trials of the dataset",
     ),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
     ("diff-runs", "per-stage stability across two runs"),
@@ -465,15 +467,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p_score_seal.add_argument("--round", type=_round_number, required=True)
 
     # --agents runs the Harbor packages in 06-suite/, so it is needed only when
-    # there are some: the replay of 06-dataset/ runs no agent. _smoke refuses a
-    # run with packages and no --agents, which argparse cannot know of.
+    # there are some and 06-dataset/ has no case: the replay and the trials run
+    # no agent. _smoke refuses a run with packages, no case and no --agents,
+    # which argparse cannot know of. --runs imports harness run folders, so it
+    # needs the cases of 06-dataset/, which _smoke checks too.
     p_smoke = parsers["smoke"]
     p_smoke.add_argument("--run", required=True)
     p_smoke.add_argument(
         "--agents",
         default=None,
         metavar="PATH",
-        help="the agent roster that runs 06-suite/'s packages; needed when 06-suite/ has any",
+        help="the agent roster that runs 06-suite/'s packages; needed when 06-suite/ has any "
+        "and 06-dataset/ has no case",
+    )
+    p_smoke.add_argument(
+        "--runs",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="a harness run folder, or a folder of them, to import as trials of 06-dataset/'s "
+        "cases; give it again for more",
     )
 
     p_gold = parsers["compare-gold"]
@@ -758,6 +771,7 @@ def _backstop_crash(run_arg: str, command: str, exc: BaseException) -> int:
 
 AGENTS_NEEDED = "06-suite holds packages, and running them needs --agents"
 AGENTS_UNUSED = "note: --agents is unused: 06-suite has no packages"
+PACKAGES_NOT_RUN = f"note: {AGENTS_NEEDED}; smoke ran 06-dataset only"
 
 
 def _smoke(args: argparse.Namespace) -> int:
@@ -766,20 +780,27 @@ def _smoke(args: argparse.Namespace) -> int:
     smoke has two halves, one for each of emit's outputs. With packages in
     06-suite/, it runs them against the --agents roster and writes
     07-report.json (smoke.smoke_run). With cases in 06-dataset/, it replays each
-    case's calibrated probes through the shipped judge and writes 07-replay.json
-    (replay.replay_run). A run with both runs both. A run with neither gets
-    smoke_run's finding that there is nothing to run, as before the replay.
+    case's calibrated probes through the shipped judge, imports the harness run
+    folders --runs names, and scores every stored trial (trials.smoke_dataset).
+    A run with both runs both. A run with neither gets smoke_run's finding that
+    there is nothing to run, as before the replay.
 
-    A run with packages and no --agents is a usage error: exit 2, before
-    anything runs. A roster that is given is always read and checked, so a bad
+    A run with packages, no case and no --agents is a usage error: exit 2,
+    before anything runs. With cases too, smoke runs 06-dataset/ only, and says
+    so on stderr. A roster that is given is always read and checked, so a bad
     one is exit 2 here as it was, and one that no package needs is a note on
     stderr. The inner catch handles a roster failure next to the call that
     raises it; the shared catch in main() is the backstop.
+
+    Each refusal comes before anything runs or is written: the roster, --runs
+    with no case, the run folders' import plan (harness_runs.plan_import), and
+    the replay's own (replay.preflight). The plan's notes go to stderr.
     """
     run = _real_run(args.run)
     packages = run.scenario_ids_with_tasks()
+    cases = run.scenario_ids_with_cases()
     try:
-        if packages and args.agents is None:
+        if packages and not cases and args.agents is None:
             raise UsageError(AGENTS_NEEDED)
         specs = None if args.agents is None else preflight(load_agents(Path(args.agents)))
     except UsageError as exc:
@@ -787,18 +808,28 @@ def _smoke(args: argparse.Namespace) -> int:
         return USAGE
     if specs is not None and not packages:
         print(AGENTS_UNUSED, file=sys.stderr)
-    cases = run.scenario_ids_with_cases()
+    if packages and specs is None:
+        print(PACKAGES_NOT_RUN, file=sys.stderr)
+    plan = None
+    if args.runs:
+        if not cases:
+            raise UsageError(
+                f"--runs needs the cases of 06-dataset; run rubrica emit --run {run.root} "
+                "--format aeh first"
+            )
+        plan = harness_runs.plan_import(run, [Path(path) for path in args.runs])
+        for note in plan.notes:
+            print(note, file=sys.stderr)
+    if cases:
+        replay.preflight(run)
     findings: list[Finding] = []
-    if packages or not cases:
+    if (packages and specs is not None) or not (packages or cases):
         report, found = smoke_run(run, specs or ())
         if report is not None:
             print(run.report)
         findings += found
     if cases:
-        replay, found = replay_run(run)
-        if replay is not None:
-            print(run.replay_report)
-        findings += found
+        findings += trials.smoke_dataset(run, plan)
     return _report(findings)
 
 

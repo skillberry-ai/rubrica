@@ -2226,8 +2226,10 @@ Fields: `run_id`, from `manifest.json`; `dataset_index_sha256`, the SHA-256 of
 `cases[]`, one entry for each case that was replayed, each with its
 `scenario_id` and a `probes[]` of `{name, calibrated, rescored, judged, ok}`.
 `cases[]` requires at least one entry, so when no case can be replayed, smoke
-writes no file. A case whose calibration verdict is not current is not replayed
-and not listed: smoke gives a finding that says to emit again.
+writes no file, and removes one an earlier smoke wrote. A case whose
+calibration verdict is not current makes `06-dataset/` out of date, and smoke
+then replays no case: it gives `check-refs`' findings on the dataset, which say
+to emit again.
 
 `validate --stage smoke` asks for `report` and `replay`. As with emit's two
 kinds, a run that has either one owes none of the other: a run with only tool
@@ -2249,7 +2251,8 @@ When the file exists, `check-refs` reports:
 - **Schema:** `src/rubrica/schema/trial-0.1.json`
 - **Written by:** `smoke` (code), when it imports agent-eval-harness run
   folders (the code is in `harness_runs.py`)
-- **Read by:** `smoke`, which scores each stored trial
+- **Read by:** `smoke`, which scores each stored trial into
+  [`trials`](#trials)
 - **Path:** `07-trials/<trial_id>/<scenario_id>/trial.json`
 
 The record of one trial: one case of `06-dataset/` as one harness run folder
@@ -2301,7 +2304,8 @@ A case folder in a run folder that is not imported:
 Each trial id's folder is built under a temporary name in `07-trials/` and
 then moved into place, so a copy that fails leaves the trial imported before as
 it was. A trial id imported again is replaced whole, with a note on stderr: a
-case the new run folder does not have is gone with it.
+case the new run folder does not import is gone with it, even when it imports
+none.
 
 Fields: `trial_id` and `scenario_id`; `source`, the absolute path of the run
 folder when it was imported; `exit_code`, the case's in `run_result.json`
@@ -2325,6 +2329,72 @@ import found it. The first reason that applies:
 A trial that timed out, exit code `-1` with no error, is not unscorable: the
 harness scores what it wrote. `trial` is in no `validate.STAGE_ARTIFACTS` row,
 since a run has trials only once an operator has run agents on its dataset.
+
+## `trials`
+
+- **Schema:** `src/rubrica/schema/trials-0.1.json`
+- **Written by:** `smoke` (code), whenever a trial is stored under
+  `07-trials/` (the code is in `trials.py`)
+- **Read by:** a human, through `07-failures.md`; nothing downstream reads it
+- **Path:** `07-trials.json`, and `07-failures.md` beside it
+
+smoke's scores of the stored trials ([`trial`](#trial)), case by case. Each
+trial is scored by the judge `06-dataset/` ships, as the harness scores a case
+(`rubrica smoke` in [`cli.md`](cli.md#rubrica-smoke) says how it runs), and
+the judge's breakdown of each score gives the causes: what cost the trial
+score. smoke writes the file whenever a trial is stored, and removes it when
+none is.
+
+Fields: `run_id`, from `manifest.json`; `dataset_index_sha256`, the SHA-256 of
+`06-dataset/index.json` when smoke scored, or null when there was none;
+`judge_sha256`, `{path: sha256}` for each file of `06-dataset/judge/`, by its
+path there (a `__pycache__` and a `.DS_Store` are not judge files);
+`pack_sha256`, the pack digest, the SHA-256 of the canonical JSON bytes of the
+manifest's `pack.files`; and `tasks[]`, one for each case of `06-dataset/`, in
+order, a case with no stored trial too. Stored trials of a case that is not in
+`06-dataset/` are left out.
+
+A task has its `scenario_id`; `trials[]`, each stored trial of the case, by
+id; `scored` and `unscored`, how many trials have a score and how many have
+none; `mean`, the mean of the scores, rounded to 6 places, or null when none is
+scored; `pass_k`, true only when the case has a trial, each trial has a score,
+and every score is 1; and `causes[]`.
+
+A trial has its `trial_id`; `exit_code`, the one `trial.json` records, or null
+when that is not a trial record; `value`, its score, or null; `error`, null
+when it has a score, and otherwise why it has none; and `causes`, the id of each
+cause of its score. A trial has no score when its `trial.json` is not a trial
+record of its own folder; when the import found it `unscorable`; when its
+`input_sha256` is not the SHA-256 of the case's `input.yaml` now, so it
+answered an earlier input and the case must be run again; when a stored file is
+gone, is a link, or no longer has the SHA-256 `files` lists, so it must be
+imported again; when the judge raised for it; and when the judge process failed
+for its case. Each is a smoke finding on its `trial.json`.
+
+A cause is listed only when it cost a scored trial score:
+
+- `incomplete`: the run is incomplete, so it scores 0 whatever else is true, and
+  the trial lists this cause alone. Each trial gives its `problems`.
+- `validity:<rule>`: a validity rule whose penalty is above 0. Its `key` is the
+  rule. Each trial gives the `records`, the `amount` and the `messages`.
+- `assertion:<id>`: a required assertion that did not hold, or a forbidden one
+  that held, whose weight is above 0. Its `key` is the assertion's id, and the
+  cause has the assertion's `polarity`, `weight` and `rationale`. Each trial
+  gives the `detail`, and the ids each selector `selected`.
+
+A cause is `{id, kind, key, trials[]}`, one for each cause id in a task, with
+each scored trial it is found in. A task's causes are in this order:
+`incomplete`, then the validity causes by rule, then the assertion causes in
+the task's order, the required ones before the forbidden. A score below 1 is
+not a finding. It is the trial's score, and its causes are what a human rules
+on.
+
+`07-failures.md`, the failure list, is the same report for a human: a section
+for each case, with each trial's exit code and score, then each cause, with
+each trial it is found in and what that trial shows. smoke writes it from
+`07-trials.json`, and the same report always gives the same file, so do not
+edit it. `trials` is in no `validate.STAGE_ARTIFACTS` row: a run owes it only
+once a trial is stored.
 
 ## `waivers`
 

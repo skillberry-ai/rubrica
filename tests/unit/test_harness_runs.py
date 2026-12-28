@@ -558,6 +558,23 @@ def test_a_second_import_replaces_the_trial(run, tmp_path):
     assert sorted(p.name for p in run.trials_dir.iterdir()) == ["t1"]
 
 
+def test_a_run_folder_with_only_findings_still_replaces_its_trial(run, tmp_path):
+    """A run folder that was read replaces its trial id even when no case of it is
+    a trial: the trial imported before is not scored beside the new folder's finding."""
+    _import(run, _write(run, tmp_path / "first"))
+    assert run.stored_trials() == [("t1", PLAN)]
+    second = _write(run, tmp_path / "second", inputs={PLAN: b'{"title": "An earlier brief"}\n'})
+    plan, notes = _import(run, second)
+    assert (plan.trials, [f.artifact for f in plan.findings]) == ([], [run.trial_dir("t1", PLAN)])
+    assert notes == ["note: trial t1 replaces the one imported before"]
+    assert run.stored_trials() == []
+    assert list(run.trials_dir.iterdir()) == []
+    # A trial id that was not imported before gets no note.
+    _, notes = _import(run, _write(run, tmp_path / "third", "t2", inputs={PLAN: None}))
+    assert notes == []
+    assert not (run.trials_dir / "t2").exists()
+
+
 def test_a_failed_import_leaves_the_old_trial_whole(run, tmp_path, monkeypatch):
     _import(run, _write(run, tmp_path / "first"))
     before = _tree(run.trials_dir)

@@ -63,9 +63,9 @@
       "additionalProperties": false,
       "properties": {
         "path": {
-          "description": "The file's path relative to the harness case folder, cases/<scenario_id>/.",
+          "description": "The file's path relative to the harness case folder, cases/<scenario_id>/, and so to files/ beside this record, where smoke reads it. A relative POSIX path that stays inside files/: no leading '/', no '.' or '..' segment, and no backslash.",
           "type": "string",
-          "minLength": 1
+          "pattern": "\\A(?!/)(?![\\s\\S]*\\\\)(?!(?:[\\s\\S]*/)?\\.\\.?(?:/|\\Z))[\\s\\S]+\\Z"
         },
         "sha256": { "$ref": "calibration-0.1.json#/$defs/sha256" }
       }

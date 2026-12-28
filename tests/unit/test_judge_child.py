@@ -228,6 +228,19 @@ def test_read_items_says_why_a_result_cannot_be_used(tmp_path, text, why):
     assert str(raised.value) == why
 
 
+def test_the_items_are_named_by_the_noun_given(tmp_path):
+    """The replay's items are probes, by default; the trials' are trials."""
+    path = _result(tmp_path, {"items": []})
+    with pytest.raises(Unreadable) as raised:
+        read_items(path, NAMES, breakdown=False, noun="trials")
+    assert str(raised.value) == "its items are not the trials of the request, in order"
+    folder = _judge(tmp_path, item="None")
+    assert _run(folder, noun="trials") == Failure(
+        "result", None, "its items are not the trials of the request, in order", TIMEOUT
+    )
+    assert _run(folder) == Failure("result", None, NOT_THE_PROBES, TIMEOUT)
+
+
 def test_without_breakdown_the_breakdown_is_not_read(tmp_path):
     items = [{"name": "a", "score": 1.0, "breakdown": "anything"}, {"name": "b", "score": 0.0}]
     assert read_items(_result(tmp_path, {"items": items}), NAMES, breakdown=False) == items

@@ -14,7 +14,9 @@ For each case of 06-dataset/cases/, in the order of the folder names:
 1. A case is replayed only when its calibration verdict is current and passing
    (refs.calibration_states). For any other case the dataset is out of date,
    and check-refs names why (refs.check_dataset): the replay gives one finding
-   on the case that names the command which writes the dataset again.
+   on the case that names the command which writes the dataset again. smoke
+   itself replays nothing while check_dataset has a finding
+   (trials.smoke_dataset), so this guards a caller that runs the replay alone.
 2. calibrate runs again on the instance, with the run's pack and the scenario's
    outcome class, and gives the parsed graph that each probe was scored on
    (calibrate's `graphs`).
@@ -50,21 +52,24 @@ Rubrica's own process, to render and parse each probe, follows how Rubrica was
 started: -B or PYTHONDONTWRITEBYTECODE keeps it from writing bytecode.
 
 The report, 07-replay.json (schema/replay-0.1.json), lists each case that was
-replayed. With no case replayed, no report is written. The report records the
-sha256 of 06-dataset/index.json, so check-refs can tell a replay of an older
-dataset (refs.check_replay). A probe is `ok` when its three scores are numbers
-that agree within calibrate.TOLERANCE (probe_ok), and the report is `ok` when
-every probe is.
+replayed. With no case replayed, no report is written, and one from an earlier
+replay is removed: its `ok` would stand for a replay that did not run. The
+report records the sha256 of 06-dataset/index.json, so check-refs can tell a
+replay of an older dataset (refs.check_replay). A probe is `ok` when its three
+scores are numbers that agree within calibrate.TOLERANCE (probe_ok), and the
+report is `ok` when every probe is.
 
 What no re-dispatch repairs is a UsageError, exit 2: a run that is not a run
 (manifest.read_run_id), a world model or a scenario list that is not a JSON
 object, a pack that is not usable or does not load, and a PackError from
-calibrate's guard. Each is raised before 07-replay.json is written.
+calibrate's guard. Each is raised before 07-replay.json is written. preflight
+raises all but the last, and smoke calls it before it runs anything, so a run
+that has Harbor packages too gets its exit 2 before any agent runs.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from rubrica import emit_harbor, judge_child, refs
 from rubrica.artifacts import ArtifactError, read_json, read_json_or_none, write_json
@@ -94,23 +99,47 @@ LAYER = "smoke"
 EMPTY = "empty"
 
 
+class Ready(NamedTuple):
+    """What preflight read: what the replay of a run needs, checked."""
+
+    run_id: str
+    world: dict
+    scenarios: dict
+    pack: Pack
+
+
+def preflight(run: RunPaths) -> Ready | None:
+    """The replay's exit-2 checks. -> what the replay needs, or None for a run with no case.
+
+    The run is a run (read_run_id), its world model and scenario list are JSON
+    objects (_documents), and its pack is usable (refs.refuse_an_unusable_pack)
+    and loads (load_pack). Each refusal is a UsageError. smoke calls this before
+    it runs anything, and replay_run calls it again.
+    """
+    if not run.scenario_ids_with_cases():
+        return None
+    run_id = read_run_id(run)
+    world, scenarios = _documents(run)
+    refs.refuse_an_unusable_pack(run, world, writer="smoke", scores=True)
+    return Ready(run_id, world, scenarios, load_pack(run.pack_dir))
+
+
 def replay_run(run: RunPaths) -> tuple[dict | None, list[Finding]]:
     """Replay every current case of 06-dataset/ and write 07-replay.json.
 
     -> (the report, or None when no case was replayed, findings). (None, [])
-    for a run with no dataset case.
+    for a run with no dataset case. With no case replayed, an old
+    07-replay.json is removed.
     """
-    run_id = read_run_id(run)
-    sids = run.scenario_ids_with_cases()
-    if not sids:
+    ready = preflight(run)
+    if ready is None:
         return None, []
-    world, scenarios = _documents(run)
+    run_id, world, scenarios, pack = ready
     states = {s.scenario_id: s.state for s in refs.calibration_states(run, world, scenarios)}
     instances = dict(refs.active_artifact_instances(run, world, scenarios))
     findings: list[Finding] = []
     cases: list[dict] = []
-    pack: Pack | None = None
-    for sid in sids:
+    for sid in run.scenario_ids_with_cases():
         if states.get(sid) != refs.CALIBRATION_PASS:
             findings.append(
                 _on_case(
@@ -121,15 +150,12 @@ def replay_run(run: RunPaths) -> tuple[dict | None, list[Finding]]:
                 )
             )
             continue
-        if pack is None:
-            # Once, for every case, and only when a case is replayed.
-            refs.refuse_an_unusable_pack(run, world, writer="smoke", scores=True)
-            pack = load_pack(run.pack_dir)
         case, found = _replay_case(run, sid, instances[sid], world, pack)
         findings += found
         if case is not None:
             cases.append(case)
     if not cases:
+        run.replay_report.unlink(missing_ok=True)
         return None, findings
     report = {
         "schema_version": SCHEMA_VERSION,

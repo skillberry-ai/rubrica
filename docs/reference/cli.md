@@ -2051,15 +2051,23 @@ rubrica aeh-profile --run runs/run-20260806-123005 --base eval.yaml \
 
 Runs the emitted suite against an agent roster and writes `07-report.json`.
 It also replays the dataset's probes through the judge the dataset ships, and
-writes `07-replay.json` (see "The replay" below). What it runs follows what
-emit wrote: the suite when `06-suite/` has a package, the replay when
-`06-dataset/` has a case, and both when the run has both.
+writes `07-replay.json` (see "The replay" below). And it imports the runs an
+operator made of the dataset with agent-eval-harness as trials, scores each
+with the same judge, and writes `07-trials.json` and `07-failures.md` (see "The
+trials" below). What it runs follows what emit wrote: the suite when
+`06-suite/` has a package, the replay and the trials when `06-dataset/` has a
+case, and both when the run has both.
 
-Required: `--run RUN`. `--agents PATH` is a human-authored roster the pipeline
-itself never produces, and smoke needs it only when `06-suite/` has a package:
+Required: `--run RUN`. `--runs PATH`, which may be given more than once, names
+harness run folders to import as trials ("The trials" below). `--agents PATH`
+is a human-authored roster the pipeline itself never produces, and smoke needs
+it only to run the packages:
 
-- With a package and no `--agents`, smoke exits 2 with
+- With a package, no case and no `--agents`, smoke exits 2 with
   `error: 06-suite holds packages, and running them needs --agents`.
+- With a package, a case and no `--agents`, smoke runs `06-dataset/` only, and
+  says so on stderr:
+  `note: 06-suite holds packages, and running them needs --agents; smoke ran 06-dataset only`.
 - With `--agents` and no package, smoke prints
   `note: --agents is unused: 06-suite has no packages` on stderr and goes on.
   It still reads the roster, so a roster it cannot read is still exit 2.
@@ -2145,14 +2153,21 @@ nothing in the Python install that runs it, not even beside a package the
 pack's code imports. Pack code that smoke runs inside `rubrica` itself, to
 render and parse each probe, follows how `rubrica` was started: `python -B` or
 `PYTHONDONTWRITEBYTECODE=1` keeps it from writing bytecode. The child is
-stopped when it runs past the verifier timeout the suite's packages use, 120
-seconds, and when smoke itself is stopped (Ctrl-C, or the console's cancel).
-Each process the child started is stopped with it, and when the child ends.
-Two scores agree when they differ by no more than calibrate's tolerance.
+stopped when it runs past the verifier timeout the suite's packages use
+(`emit_harbor.VERIFIER_TIMEOUT_SEC`), and when smoke itself is stopped
+(Ctrl-C, or the console's cancel). Each process the child started is stopped
+with it, and when the child ends. Two scores agree when they differ by no more
+than calibrate's tolerance.
 
-Each finding is on the case's folder under `06-dataset/cases/`, with no
-pointer. A finding about one probe names it in its text:
+Each finding but the first below is on the case's folder under
+`06-dataset/cases/`, with no pointer. A finding about one probe names it in its
+text:
 
+- `SID's calibration verdict does not give each probe it built a name and a
+  score, so SID was not replayed`, on `05-calibration/<sid>.json` at `/probes`:
+  run `calibrate` again, then emit and smoke.
+- `SID's annotations.yaml cannot be read, so SID was not replayed: WHY`, which
+  says to emit again.
 - `the shipped judge scores PROBE JUDGED, Rubrica's scorer RESCORED`: the
   judge, or the pack code it imports, disagrees with Rubrica.
 - `the shipped judge raised for PROBE: ERROR`: the judge could not score those
@@ -2163,12 +2178,15 @@ pointer. A finding about one probe names it in its text:
 - One finding for the whole case when the judge does not finish in time, exits
   with a code other than 0, or writes no result smoke can read. The other cases
   are still replayed.
+- None, and exit 2, for the refusals below.
 
-A case whose calibration verdict is not current is not replayed. Its finding
-says to emit again, then run `smoke` again. A replay finding is a suite defect,
-like a verdict other than `healthy`. The repair is in the pack or in emit,
-never a re-run of `smoke`. `07-replay.json` records the three scores of each
-probe; [`replay`](artifacts.md#replay) gives its fields.
+A case whose calibration verdict is not current makes `06-dataset/` out of
+date, and smoke then replays nothing (see "The whole-dataset rule" below). A
+replay finding is a suite defect, like a verdict other than `healthy`. The
+repair is in the pack or in emit, never a re-run of `smoke`. `07-replay.json`
+records the three scores of each probe; [`replay`](artifacts.md#replay) gives
+its fields. With no case replayed, smoke writes no `07-replay.json`, and
+removes one an earlier smoke wrote.
 
 The replay exits 2, writes no `07-replay.json` and prints one line on stderr
 when the run's world model or scenario list is not a JSON object, or when the
@@ -2183,7 +2201,85 @@ the run's target pack is not usable, so smoke cannot score the tasks of artifact
 `rubrica check-refs` names why, against the manifest or `00-pack/`. Pack code
 that does not load, and a pack function that returns what no correct pack
 returns, are exit 2 too, with the line naming the pack file, as for
-[`rubrica calibrate`](#rubrica-calibrate).
+[`rubrica calibrate`](#rubrica-calibrate). smoke checks each of these before it
+runs a package, so a run with both halves exits 2 before any agent runs.
+
+**The trials.** An operator runs agents on the dataset with agent-eval-harness,
+and each harness run writes a run folder. `--runs` imports run folders as
+trials, and smoke scores every stored trial with the judge the dataset ships,
+as the harness scores a case:
+
+```bash
+rubrica smoke --run runs/run-20260806-123005 --runs harness-runs/
+# runs/run-20260806-123005/07-replay.json
+# runs/run-20260806-123005/07-trials.json
+# runs/run-20260806-123005/07-failures.md
+```
+
+A PATH is a run folder, or a folder with run folders directly inside it. A run
+folder is a folder with a regular `run_result.json` and a `cases/` folder. Each
+case a run folder ran is one trial, under `07-trials/<trial_id>/<scenario_id>/`,
+and its trial id is the run folder's name, the harness's run id: each repeat
+of a case is a harness run of its own. [`trial`](artifacts.md#trial) gives the
+import's rules: the files it copies, the case folders it skips with a note on
+stderr, and the ones that are findings. `--runs` needs the cases of
+`06-dataset/`. On a run with none, smoke exits 2 and says to run
+`emit --format aeh` first.
+
+A trial id imported again is replaced whole, with a note on stderr: a case
+the new run folder does not import is gone with it. Without `--runs`, smoke
+scores every stored trial again: after a new pack and a new emit, the trials
+get the new judge's scores without new runs, except a trial whose case's
+`input.yaml` changed, which must be run again.
+
+For each case, smoke gives the case's stored trials to the judge in one child
+process, run as the replay's is, each with the files the harness gives a judge
+and the case's `annotations.yaml`. A file is read as UTF-8 with universal
+newlines, as the harness reads it on a UTF-8 locale. One that is not UTF-8 is
+the harness's marker for a file that is not text, and the judge scores it 0. A
+trial that timed out, exit code `-1`, is scored on what it wrote.
+
+`07-trials.json` lists each case of `06-dataset/` with its trials, the score of
+each, and the causes of each score: what cost it score, by the judge's
+breakdown. `07-failures.md` renders it for a human, case by case;
+[`trials`](artifacts.md#trials) gives both. smoke writes them whenever a trial
+is stored, and removes them when none is. Stored trials of a case that is no
+longer in `06-dataset/` stay on disk and are left out, with a note on stderr.
+
+A score below 1 is not a finding. It is the trial's score, and its causes are
+what a human rules on. smoke's findings about the trials (exit 1) are:
+
+- the import's, on `07-trials/<trial_id>/<scenario_id>`: a case folder with no
+  `input.yaml`, which the harness did not run, and one whose `input.yaml` is not
+  the dataset case's. Each says to run the case again and import it.
+- `trial TRIAL of SID has no score: REASON`, on the trial's `trial.json`, with
+  no pointer, for each stored trial that has no score. The reason says why: its
+  `trial.json` is not a trial record; the import found the trial unscorable
+  (the harness recorded an error for the case, for one); it answered an earlier
+  `input.yaml`, so run the case again and import it; its stored files changed
+  since the import, so import it again; the shipped judge raised for it; or the
+  judge process failed for its case.
+- One finding on the case's folder under `06-dataset/cases/` when the judge
+  process does not finish in time, exits with a code other than 0, or writes no
+  result smoke can read. No trial of the case it was given has a score then.
+
+**The whole-dataset rule.** While `06-dataset/` is not the dataset emit would
+write now, a score against it means nothing, so smoke replays nothing, imports
+nothing and scores nothing. That is so when a file of it changed after emit, or
+when a case is not one emit would write now, as when its calibration verdict is
+out of date: each is a finding `check-refs` gives on `06-dataset/`. smoke
+removes `07-replay.json`, `07-trials.json` and `07-failures.md`, gives those
+findings, which say to emit again, and prints on stderr:
+
+```
+note: nothing was replayed, imported or scored, because 06-dataset is out of date
+```
+
+Exit 2, before anything is run or written: a PATH with no run folder; a run
+folder whose name is not a safe path segment; two run folders whose names are
+one trial id; a `run_result.json` or a `collection.json` that is missing, is
+not JSON, or has the wrong shape; and each refusal of the replay above. smoke
+checks them, and the roster, before it runs any package of `06-suite/`.
 
 ## Measuring what a run produced
 

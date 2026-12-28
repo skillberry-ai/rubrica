@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "trials-0.1.json",
+  "title": "Smoke's scores of the imported trials",
+  "description": "07-trials.json, which smoke writes when a trial is stored under 07-trials/. For each case of 06-dataset/ it lists each stored trial of the case with the score the judge the dataset ships gives it, and the causes of the score: what cost each trial score, by the judge's breakdown, grouped by cause over the case's trials. A trial has no score, and an error that says why, when it could not be judged. A score below 1.0 is not an error: it is the score, and a human rules on its causes. The scores are not held to [0, 1], as in 07-replay.json. smoke writes 07-failures.md from this report.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "dataset_index_sha256",
+    "judge_sha256",
+    "pack_sha256",
+    "tasks"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "run_id": { "$ref": "manifest-0.1.json#/properties/run_id" },
+    "dataset_index_sha256": {
+      "description": "The sha256 of 06-dataset/index.json when smoke scored the trials, or null when there was none.",
+      "oneOf": [{ "$ref": "calibration-0.1.json#/$defs/sha256" }, { "type": "null" }]
+    },
+    "judge_sha256": {
+      "description": "The sha256 of each file of 06-dataset/judge/ when smoke scored the trials, by its path there. A __pycache__ and a .DS_Store are not judge files.",
+      "type": "object",
+      "additionalProperties": { "$ref": "calibration-0.1.json#/$defs/sha256" }
+    },
+    "pack_sha256": {
+      "description": "The pack digest when smoke scored the trials: the sha256 of the canonical JSON bytes of the manifest's pack.files.",
+      "$ref": "calibration-0.1.json#/$defs/sha256"
+    },
+    "tasks": {
+      "description": "One per case of 06-dataset/, in the order of the case folders, a case with no stored trial too.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/task" }
+    }
+  },
+  "$defs": {
+    "task": {
+      "type": "object",
+      "required": ["scenario_id", "trials", "scored", "unscored", "mean", "pass_k", "causes"],
+      "additionalProperties": false,
+      "properties": {
+        "scenario_id": { "$ref": "scenarios-0.1.json#/$defs/id" },
+        "trials": {
+          "description": "Each stored trial of the case, by its id.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/trial" }
+        },
+        "scored": { "type": "integer", "minimum": 0 },
+        "unscored": { "type": "integer", "minimum": 0 },
+        "mean": {
+          "description": "The mean of the scored trials' values, rounded to 6 places, or null when none is scored.",
+          "type": ["number", "null"]
+        },
+        "pass_k": {
+          "description": "True only when the case has a trial, every trial is scored, and every value is 1.0.",
+          "type": "boolean"
+        },
+        "causes": {
+          "description": "One per cause id found in a scored trial of the case: incomplete, then the validity causes by rule, then the assertion causes in the task's order.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/cause" }
+        }
+      }
+    },
+    "trial": {
+      "type": "object",
+      "required": ["trial_id", "exit_code", "value", "error", "causes"],
+      "additionalProperties": false,
+      "properties": {
+        "trial_id": { "$ref": "trial-0.1.json#/properties/trial_id" },
+        "exit_code": {
+          "description": "The exit code trial.json records, or null when its trial.json is not a trial record.",
+          "type": ["integer", "null"]
+        },
+        "value": { "type": ["number", "null"] },
+        "error": { "type": ["string", "null"] },
+        "causes": {
+          "description": "The id of each cause of this trial's score, in the task's order of causes.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/cause_id" }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": { "value": { "type": "number" }, "error": { "type": "null" } }
+        },
+        {
+          "properties": {
+            "value": { "type": "null" },
+            "error": { "type": "string", "minLength": 1 },
+            "causes": { "maxItems": 0 }
+          }
+        }
+      ]
+    },
+    "cause_id": {
+      "description": "incomplete, validity:<rule> or assertion:<assertion id>.",
+      "type": "string",
+      "pattern": "\\A(?:incomplete|(?:validity|assertion):[^\\n\\r]+)\\Z"
+    },
+    "cause": {
+      "oneOf": [
+        { "$ref": "#/$defs/incomplete_cause" },
+        { "$ref": "#/$defs/validity_cause" },
+        { "$ref": "#/$defs/assertion_cause" }
+      ]
+    },
+    "incomplete_cause": {
+      "description": "The run is incomplete, so it scores 0 whatever else is true. Each trial lists the problems the judge found.",
+      "type": "object",
+      "required": ["id", "kind", "key", "trials"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "const": "incomplete" },
+        "kind": { "const": "incomplete" },
+        "key": { "type": "null" },
+        "trials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["trial_id", "problems"],
+            "additionalProperties": false,
+            "properties": {
+              "trial_id": { "$ref": "trial-0.1.json#/properties/trial_id" },
+              "problems": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "validity_cause": {
+      "description": "A validity rule whose penalty is above 0. The key is the rule.",
+      "type": "object",
+      "required": ["id", "kind", "key", "trials"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "\\Avalidity:[^\\n\\r]+\\Z" },
+        "kind": { "const": "validity" },
+        "key": { "type": "string", "minLength": 1 },
+        "trials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["trial_id", "records", "amount", "messages"],
+            "additionalProperties": false,
+            "properties": {
+              "trial_id": { "$ref": "trial-0.1.json#/properties/trial_id" },
+              "records": { "type": "array", "items": { "type": "string" } },
+              "amount": { "type": "number" },
+              "messages": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "assertion_cause": {
+      "description": "A required assertion that did not hold, or a forbidden one that held, whose weight is above 0. The key is the assertion's id.",
+      "type": "object",
+      "required": ["id", "kind", "key", "polarity", "weight", "rationale", "trials"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "\\Aassertion:[^\\n\\r]+\\Z" },
+        "kind": { "const": "assertion" },
+        "key": { "type": "string", "minLength": 1 },
+        "polarity": { "enum": ["required", "forbidden"] },
+        "weight": { "type": "number" },
+        "rationale": { "type": "string" },
+        "trials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["trial_id", "detail", "selected"],
+            "additionalProperties": false,
+            "properties": {
+              "trial_id": { "$ref": "trial-0.1.json#/properties/trial_id" },
+              "detail": { "type": "string" },
+              "selected": {
+                "description": "The ids each selector of the assertion selected, by the selector's key.",
+                "type": "object",
+                "additionalProperties": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

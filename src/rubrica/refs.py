@@ -7810,7 +7810,7 @@ def check_dataset(run: RunPaths) -> list[Finding]:
        it, and no file is compared with it.
     2. Each file the index lists is there and has the sha256 the index records.
     3. Each file under 06-dataset/ is one the index lists. A __pycache__ and a
-       .DS_Store are skipped at any depth (_dataset_files): the harness writes
+       .DS_Store are skipped at any depth (dataset_files): the harness writes
        judge/__pycache__/ when it imports the judge.
     4. The judge's copies of the pack's parse_output.py and target.json have
        the sha256 the manifest's pack.files records now. A copy that differs
@@ -7921,7 +7921,7 @@ def _dataset_file_findings(
             )
     out += [
         stale(run.dataset_dir / rel, f"06-dataset/ holds {rel}, which index.json does not list")
-        for rel in _dataset_files(run)
+        for rel in dataset_files(run)
         if rel not in listed
     ]
     return out, index
@@ -8121,17 +8121,18 @@ def _outside_dataset(run: RunPaths, rel: str) -> bool:
     return _name_too_long(run.dataset_dir / rel)
 
 
-def _dataset_files(run: RunPaths) -> list[str]:
+def dataset_files(run: RunPaths) -> list[str]:
     """-> the path under 06-dataset/ of each entry there that is not a folder, sorted.
 
-    index.json at the top is left out: it lists every other file, and not
-    itself. A __pycache__ and a .DS_Store are skipped at any depth, as intake
-    skips them in a pack (pack.SKIPPED_NAMES): Python writes the first beside
-    a module it imports, as the harness does the judge, and Finder the second.
-    A link is an entry, and is never followed. A folder that cannot be listed
-    is list_dir's UsageError, exit 2. The walk keeps a list of the folders it
-    still has to read, as _pack_copy_names does, so no depth of folders raises
-    RecursionError.
+    check_dataset's listing, and the one smoke records the judge files by
+    (trials.judge_digests). index.json at the top is left out: it lists every
+    other file, and not itself. A __pycache__ and a .DS_Store are skipped at
+    any depth, as intake skips them in a pack (pack.SKIPPED_NAMES): Python
+    writes the first beside a module it imports, as the harness does the
+    judge, and Finder the second. A link is an entry, and is never followed.
+    A folder that cannot be listed is list_dir's UsageError, exit 2. The walk
+    keeps a list of the folders it still has to read, as _pack_copy_names
+    does, so no depth of folders raises RecursionError.
     """
     names: list[str] = []
     pending = list_dir(run.dataset_dir)

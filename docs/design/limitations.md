@@ -3264,10 +3264,63 @@ as the harness hands them.
 Parked because the parser is the target's code, in its pack, and how it reads
 an agent's files is the pack's contract to keep. A test of the parser needs
 files the renderer did not write: real agents' output, or a generator that
-varies the layout. Smoke reads neither, and nobody has designed the
-generator. Closing the three gaps needs the harness itself: its YAML loader,
-which Rubrica's own code does not import, the target's base eval config, and
-the harness's Python. Smoke has none of them. Reasoned, not measured.
+varies the layout. Smoke scores real agents' output, the trials it imports,
+but with the shipped judge alone, so a parse that misreads those files gives a
+wrong score and no finding. Nobody has designed the generator. Closing the
+three gaps needs the harness itself: its YAML loader, which Rubrica's own code
+does not import, the target's base eval config, and the harness's Python.
+Smoke has none of them. Reasoned, not measured.
+
+### Smoke reads output files as UTF-8
+
+`rubrica smoke` hands the judge each stored file of a trial as text, read as
+UTF-8 with universal newlines, and a file that is not UTF-8 as the harness's
+marker for a file that is not text, which the judge scores 0
+(`docs/reference/cli.md`, under `rubrica smoke`). The harness reads a file in
+the encoding of the locale it runs in. The two agree on a UTF-8 locale only.
+
+This matters because on a harness host with another locale, the harness's
+judge can be given other text than smoke's for a file that is not ASCII, and
+score it otherwise. smoke's score of the trial is then not the score the
+harness gave.
+
+Parked because the encoding is the harness host's, and neither the run folder
+nor the trial records it, so smoke cannot read a file as that host did. A
+UTF-8 locale is the common case. Reasoned, not measured.
+
+### A replaced trial leaves no record
+
+A trial id imported again replaces the whole `07-trials/<trial_id>/` folder,
+with a note on stderr, and nothing keeps the old copy
+(`docs/reference/artifacts.md`, under `trial`). The way to repair a trial with
+no score, or one that answered an earlier input, is to remove the old harness
+run folder, run the case again under the same run id, and import it again. The
+old trial and its score are gone then.
+
+This matters because a trial that failed or scored low is gone once it is run
+again under its id, and the report shows the last run only. Nothing tells a
+reader how many runs a trial id had, or what an earlier one scored.
+
+Parked because a trial id is a harness run id, and the harness keeps one run
+folder for each id too. A history of replaced trials needs a place and a format
+of its own, and nothing would read it yet. Reasoned, not measured.
+
+### Trials are files, not transcripts
+
+smoke scores a trial on the files the agent wrote, as the harness's function
+judge is given them: the files under each declared output and under
+`_modified/`, with the case's annotations. It imports no transcript, so nothing
+in `07-trials.json` says how the agent came to write those files: the tools it
+called, what it read, or where it went wrong.
+
+This matters because a cause names what is wrong in the output, not why the
+agent wrote it. A human who rules on a cause has the output to go on, not the
+agent's steps. Telling a task that misleads the agent from an agent that
+misreads a clear task can need the transcript.
+
+Parked because the judge scores files only, as in the harness, so a score needs
+nothing else, and the harness's transcript is in a format of its own. Importing
+and showing it is work of its own. Reasoned, not measured.
 
 ### Nothing checks that an artifact instance's references differ in structure, or that its `rationale.md` exists
 

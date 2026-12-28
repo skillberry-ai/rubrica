@@ -2,8 +2,9 @@
 
 smoke scores files with 06-dataset/judge/rubrica_judge.py in its replay mode
 (`--replay REQUEST --out RESULT`) through run_judge: the replay (replay.py)
-scores the files of each calibration probe of a case this way. One process
-scores every item of one request.
+scores the files of each calibration probe of a case this way, and trials.py
+the files of each imported trial of a case. One process scores every item of
+one request.
 
 The judge runs as `python -I -B`, with PATH set to /usr/bin:/bin and no other
 environment variable (JUDGE_ENV). -I keeps the judge folder off its import
@@ -82,14 +83,21 @@ class Unreadable(Exception):
 
 
 def run_judge(
-    judge_dir: Path, items: list[dict], *, timeout: float, prefix: str, breakdown: bool = False
+    judge_dir: Path,
+    items: list[dict],
+    *,
+    timeout: float,
+    prefix: str,
+    breakdown: bool = False,
+    noun: str = "probes",
 ) -> list[dict] | Failure:
     """-> the judge's items for `items`, in their order (read_items), or the Failure.
 
     `judge_dir` holds rubrica_judge.py, and each of `items` is `{"name",
     "outputs"}`, as its REQUEST_SHAPE says. The request and the result are files
     in a temporary folder whose name starts with `prefix`. It is the judge's
-    working folder, and it is removed after. `breakdown` is read_items'.
+    working folder, and it is removed after. `breakdown` and `noun` are
+    read_items'.
     """
     with tempfile.TemporaryDirectory(prefix=prefix) as folder:
         request, result = Path(folder) / "request.json", Path(folder) / "result.json"
@@ -110,7 +118,8 @@ def run_judge(
         if code != 0:
             return Failure("exit", code, _tail(stderr), timeout)
         try:
-            return read_items(result, [item["name"] for item in items], breakdown=breakdown)
+            names = [item["name"] for item in items]
+            return read_items(result, names, breakdown=breakdown, noun=noun)
         except Unreadable as exc:
             return Failure("result", None, str(exc), timeout)
 
@@ -118,7 +127,8 @@ def run_judge(
 def failure_message(failure: Failure, unjudged: str) -> str:
     """-> the text of `failure`, where `unjudged` says what was not judged.
 
-    The replay's `unjudged` is "so no probe of {sid} was judged".
+    The replay's `unjudged` is "so no probe of {sid} was judged", and the
+    trials' "so no trial of {sid} was judged".
     """
     if failure.kind == "timeout":
         return f"the shipped judge did not finish within {failure.timeout} s, {unjudged}"
@@ -128,7 +138,9 @@ def failure_message(failure: Failure, unjudged: str) -> str:
     return f"the shipped judge wrote no readable result, {unjudged}: {failure.detail}"
 
 
-def read_items(path: Path, names: list[str], *, breakdown: bool) -> list[dict]:
+def read_items(
+    path: Path, names: list[str], *, breakdown: bool, noun: str = "probes"
+) -> list[dict]:
     """-> the items of the judge's result at `path`, or Unreadable(why it cannot be used).
 
     The result must list one item for each of `names`, in order, each with a
@@ -137,7 +149,9 @@ def read_items(path: Path, names: list[str], *, breakdown: bool) -> list[dict]:
     `{"name", "error"}`. Any other comes back as the judge wrote it, without an
     `error` key, so an item has an `error` exactly when the judge raised for it.
     With `breakdown`, each scored item must also have a well-formed `breakdown`
-    (_breakdown_ok). Without it, a breakdown is not read.
+    (_breakdown_ok). Without it, a breakdown is not read. `noun` names what the
+    items stand for in the text of an Unreadable: the replay's are probes, and
+    the trials' are trials.
     """
     if not path.is_file():
         raise Unreadable("it wrote no result file")
@@ -151,7 +165,7 @@ def read_items(path: Path, names: list[str], *, breakdown: bool) -> list[dict]:
         and all(isinstance(item, dict) for item in items)
         and [item.get("name") for item in items] == names
     ):
-        raise Unreadable("its items are not the probes of the request, in order")
+        raise Unreadable(f"its items are not the {noun} of the request, in order")
     read: list[dict] = []
     for item in items:
         name, error = item["name"], item.get("error")

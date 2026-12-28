@@ -422,6 +422,30 @@ def test_a_trial_field_of_the_wrong_shape_is_rejected(tmp_path, over):
     assert _findings(tmp_path, "trial", minimal_trial(**over))
 
 
+@pytest.mark.parametrize(
+    ("path", "valid"),
+    [
+        ("out/i1.txt", True),
+        ("report.md/report.md", True),
+        ("_modified/.hidden/a..b.txt", True),
+        ("/etc/passwd", False),
+        ("../x", False),
+        ("out/../../x", False),
+        ("out/..", False),
+        ("./out/i1.txt", False),
+        ("out/./i1.txt", False),
+        (".", False),
+        ("out\\i1.txt", False),
+        ("", False),
+    ],
+)
+def test_a_stored_path_must_stay_inside_files(tmp_path, path, valid):
+    """smoke reads files/<path> for each stored file, so a hand edit that names a path
+    outside files/ makes trial.json invalid, and the trial is not scored."""
+    payload = minimal_trial(files=[{"path": path, "sha256": "1" * 64}])
+    assert (_findings(tmp_path, "trial", payload) == []) is valid
+
+
 def test_each_field_the_harness_may_not_write_can_be_null(tmp_path):
     payload = minimal_trial(
         error=None, error_class=None, duration_s=None, cost_usd=None, token_usage=None

@@ -1016,3 +1016,44 @@ def minimal_trial(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_trials(**over: Any) -> dict[str, Any]:
+    # smoke's 07-trials.json: one task with a trial that scores 1.0 and one that
+    # timed out with no summary, so it has the one cause `incomplete`.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "run_id": "run-20260806-120000",
+        "dataset_index_sha256": "0" * 64,
+        "judge_sha256": {"rubrica_judge.py": "1" * 64},
+        "pack_sha256": "2" * 64,
+        "tasks": [
+            {
+                "scenario_id": "scn-plan",
+                "trials": [
+                    {"trial_id": "t1", "exit_code": 0, "value": 1.0, "error": None, "causes": []},
+                    {
+                        "trial_id": "t3",
+                        "exit_code": -1,
+                        "value": 0.0,
+                        "error": None,
+                        "causes": ["incomplete"],
+                    },
+                ],
+                "scored": 2,
+                "unscored": 0,
+                "mean": 0.5,
+                "pass_k": False,
+                "causes": [
+                    {
+                        "id": "incomplete",
+                        "kind": "incomplete",
+                        "key": None,
+                        "trials": [{"trial_id": "t3", "problems": ["no summary"]}],
+                    }
+                ],
+            }
+        ],
+    }
+    payload.update(over)
+    return payload

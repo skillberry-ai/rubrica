@@ -7,7 +7,12 @@ built). The run has no 06-suite/, so `smoke --run RUN` needs no --agents.
 
 A test that changes the shipped judge edits or replaces the files under
 06-dataset/judge/. The judge runs in a separate process, as the harness runs
-it, so nothing here imports it.
+it, so nothing here imports it. smoke checks 06-dataset first, and replays
+nothing when a file of it is not what index.json records (the whole-dataset
+rule). So a test that edits verify_artifacts.py or rubrica_judge.py records
+its new sha256 in index.json, and a test that edits parse_output.py, a
+calibration verdict, an instance or a case's annotations calls replay_run
+itself: check-refs also holds those to the pack and the run.
 """
 
 from __future__ import annotations
@@ -97,8 +102,17 @@ def _edit(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
+def _record_in_index(run: RunPaths, name: str) -> None:
+    """Record the judge file `name` in index.json as it is now, so 06-dataset stays current."""
+    index = read_json(run.dataset_index)
+    index["files"][f"judge/{name}"] = sha256_of(run.dataset_judge_dir / name)
+    write_json(run.dataset_index, index)
+    assert check_dataset(run) == []
+
+
 def _replace_judge(run: RunPaths, source: str) -> None:
     (run.dataset_judge_dir / JUDGE).write_text(source, encoding="utf-8")
+    _record_in_index(run, JUDGE)
 
 
 def _smoke(run: RunPaths, message: str, sid: str = PLAN) -> str:
@@ -179,9 +193,10 @@ def test_the_judge_writes_no_bytecode_beside_a_module_the_pack_imports(run, cli,
         "import sys\nfrom pathlib import PurePosixPath\n\n"
         f"sys.path.insert(0, {str(helpers)!r})\nimport helper\n",
     )
-    # A judge that could not import the helper raises, and smoke exits 1.
-    assert cli("smoke", "--run", run.root).exit_code == 0
-    assert read_json(run.replay_report)["ok"] is True
+    # A judge that could not import the helper raises, which is a finding.
+    report, findings = replay_run(run)
+    assert findings == []
+    assert report["ok"] is True
     assert [p.relative_to(helpers).as_posix() for p in sorted(helpers.rglob("*"))] == ["helper.py"]
 
 
@@ -205,6 +220,7 @@ def test_a_judge_whose_verifier_halves_the_score_is_a_finding_per_probe(run, cli
         "score=round(valid * facts, 6),",
         "score=round(valid * facts / 2, 6),",
     )
+    _record_in_index(run, "verify_artifacts.py")
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     report = read_json(run.replay_report)
@@ -234,17 +250,13 @@ def test_a_judge_that_raises_for_a_probe_is_a_finding_on_that_probe(run, cli):
         "def parse(files, seed):\n",
         'def parse(files, seed):\n    if not files:\n        raise ValueError("no files at all")\n',
     )
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
+    report, findings = replay_run(run)
     error = "rubrica judge: the pack's parse raised ValueError: no files at all"
-    assert result.stdout.splitlines() == [
-        str(run.replay_report),
-        *[
-            _smoke(run, f"the shipped judge raised for empty: {error}", sid=sid)
-            for sid in ARTIFACT_SIDS
-        ],
+    assert findings == [
+        _on_case(run, f"the shipped judge raised for empty: {error}", sid=sid)
+        for sid in ARTIFACT_SIDS
     ]
-    report = read_json(run.replay_report)
+    assert read_json(run.replay_report) == report
     for sid in ARTIFACT_SIDS:
         [empty] = [p for p in _probes(report, sid) if p["name"] == "empty"]
         assert empty == {
@@ -537,17 +549,16 @@ def test_a_stored_score_the_round_trip_does_not_give_again_is_a_finding(run, cli
     [reference_a] = [p for p in verdict["probes"] if p["name"] == "reference_a"]
     reference_a["score"] = 0.5
     write_json(run.calibration(PLAN), verdict)
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
-    assert result.stdout.splitlines() == [
-        str(run.replay_report),
-        _smoke(
+    report, findings = replay_run(run)
+    assert findings == [
+        _on_case(
             run,
             "the pack's round trip is not stable for reference_a: calibrate scored 0.5, one "
             "more render and parse scores 1.0",
         ),
     ]
-    [probe] = [p for p in _probes(read_json(run.replay_report), PLAN) if p["name"] == "reference_a"]
+    assert read_json(run.replay_report) == report
+    [probe] = [p for p in _probes(report, PLAN) if p["name"] == "reference_a"]
     assert probe == {
         "name": "reference_a",
         "calibrated": 0.5,
@@ -562,52 +573,53 @@ def test_a_stored_probe_calibrate_does_not_score_again_is_a_finding(run, cli):
     extra = dict(verdict["probes"][-1], name="wrong_zz", assertion="zz", score=0.5)
     verdict["probes"].append(extra)
     write_json(run.calibration(PLAN), verdict)
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
-    assert result.stdout.splitlines() == [
-        str(run.replay_report),
-        _smoke(
+    report, findings = replay_run(run)
+    assert findings == [
+        _on_case(
             run,
             "the pack's round trip is not stable for wrong_zz: calibrate scored 0.5, one more "
             "render and parse scores none: calibrate, run again, scored no such probe",
         ),
     ]
-    [probe] = [p for p in _probes(read_json(run.replay_report), PLAN) if p["name"] == "wrong_zz"]
+    [probe] = [p for p in _probes(report, PLAN) if p["name"] == "wrong_zz"]
     assert (probe["rescored"], probe["judged"], probe["ok"]) == (None, None, False)
 
 
 # -- cases that are not replayed ---------------------------------------------------
-def test_a_case_whose_calibration_is_not_current_is_not_replayed(run, cli):
-    """check-refs names the stale dataset. The replay names the case once and
-    the command that writes the dataset again, and replays the rest."""
+def test_a_case_whose_calibration_is_not_current_is_not_replayed(run):
+    """check-refs names the stale dataset, and smoke then replays nothing. Called
+    on its own, the replay names the case once and the command that writes the
+    dataset again, and replays the rest."""
     graph = read_json(run.reference_b(QUIET))
     graph["records"][0]["fields"]["name"] = "a new name"
     write_json(run.reference_b(QUIET), graph)
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
-    assert result.stdout.splitlines() == [
-        str(run.replay_report),
-        _smoke(
+    report, findings = replay_run(run)
+    assert findings == [
+        _on_case(
             run,
             f"06-dataset is out of date for {QUIET}, so it was not replayed; {_reemit(run)}, "
             "then run rubrica smoke again",
             sid=QUIET,
         ),
     ]
-    report = read_json(run.replay_report)
+    assert read_json(run.replay_report) == report
     assert [case["scenario_id"] for case in report["cases"]] == [PLAN]
     assert report["ok"] is True
 
 
 def test_with_no_case_replayed_no_report_is_written(run, cli):
+    """And a report from an earlier replay is removed (carry 2): its ok would
+    still stand for a replay that did not run."""
+    assert cli("smoke", "--run", run.root).exit_code == 0
+    assert run.replay_report.is_file()
     for sid in ARTIFACT_SIDS:
         graph = read_json(run.reference_b(sid))
         graph["records"][0]["fields"]["name"] = "a new name"
         write_json(run.reference_b(sid), graph)
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
-    assert result.stdout.splitlines() == [
-        _smoke(
+    report, findings = replay_run(run)
+    assert report is None
+    assert findings == [
+        _on_case(
             run,
             f"06-dataset is out of date for {sid}, so it was not replayed; {_reemit(run)}, "
             "then run rubrica smoke again",
@@ -618,34 +630,29 @@ def test_with_no_case_replayed_no_report_is_written(run, cli):
     assert not run.replay_report.exists()
 
 
-def test_a_verdict_whose_built_probes_have_no_score_is_a_finding_on_it(run, cli):
+def test_a_verdict_whose_built_probes_have_no_score_is_a_finding_on_it(run):
     verdict = read_json(run.calibration(PLAN))
     verdict["probes"][0]["score"] = None
     write_json(run.calibration(PLAN), verdict)
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
-    assert result.stdout.splitlines() == [
-        str(run.replay_report),
-        str(
-            Finding(
-                run.calibration(PLAN),
-                "smoke",
-                "/probes",
-                f"{PLAN}'s calibration verdict does not give each probe it built a name and a "
-                f"score, so {PLAN} was not replayed; run rubrica calibrate --run {run.root}, "
-                "then emit and smoke again",
-            )
-        ),
+    report, findings = replay_run(run)
+    assert findings == [
+        Finding(
+            run.calibration(PLAN),
+            "smoke",
+            "/probes",
+            f"{PLAN}'s calibration verdict does not give each probe it built a name and a "
+            f"score, so {PLAN} was not replayed; run rubrica calibrate --run {run.root}, "
+            "then emit and smoke again",
+        )
     ]
-    assert [c["scenario_id"] for c in read_json(run.replay_report)["cases"]] == [QUIET]
+    assert [c["scenario_id"] for c in report["cases"]] == [QUIET]
 
 
-def test_a_case_whose_annotations_do_not_parse_is_not_replayed(run, cli):
+def test_a_case_whose_annotations_do_not_parse_is_not_replayed(run):
     path = run.dataset_case(PLAN) / ANNOTATIONS
     path.write_text("rubrica: [not json\n", encoding="utf-8")
-    result = cli("smoke", "--run", run.root)
-    assert result.exit_code == 1, result
-    [line] = [ln for ln in result.stdout.splitlines() if ln != str(run.replay_report)]
+    _, findings = replay_run(run)
+    [line] = [str(finding) for finding in findings]
     prefix = _smoke(run, f"{PLAN}'s {ANNOTATIONS} cannot be read, so {PLAN} was not replayed: ")
     assert line.startswith(prefix), line
     assert f"malformed JSON in {path}" in line

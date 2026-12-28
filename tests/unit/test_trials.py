@@ -1,0 +1,1018 @@
+"""smoke scores each imported trial with the judge 06-dataset ships (rubrica.trials).
+
+Most tests run on the toy trials run (tests/harness_run.py): the toy artifact
+run, emitted with `emit --format aeh` and replayed, with its two cases
+`scn-plan` and `scn-quiet`. The harness run folders are written by
+write_harness_run under tmp_path, and `rubrica smoke --run RUN --runs PATH`
+imports and scores them.
+
+A test that changes the shipped judge imports first and then calls
+trials.score_trials itself: smoke checks 06-dataset first, and a judge file
+that is not the one emit wrote makes it score nothing (the whole-dataset rule).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from rubrica import cli as rubrica_cli
+from rubrica import emit_harbor, judge_child, trials
+from rubrica.artifacts import canonical_bytes, read_json, sha256_of, write_json
+from rubrica.findings import Finding, format_findings
+from rubrica.harness_runs import plan_import, write_import
+from rubrica.paths import RunPaths
+from rubrica.refs import check_dataset
+from rubrica.validate import validate_artifact
+from tests.artifact_graphs import TOY_CONTEXT
+from tests.builders import minimal_trials
+from tests.harness_run import build_toy_trials_run, render_toy_files, write_harness_run
+from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+from tests.unit.test_cli import _write_roster
+from tests.unit.test_refs_states import build_state
+
+PLAN, QUIET = ARTIFACT_SIDS
+JUDGE = "rubrica_judge.py"
+R_SOUTH = "the brief lists south, so a build item belongs to south"
+
+
+@dataclass(frozen=True)
+class Result:
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+@pytest.fixture
+def cli(capsys):
+    """-> a function that runs `rubrica` with the given arguments and returns its Result."""
+
+    def invoke(*argv: object) -> Result:
+        capsys.readouterr()
+        code = rubrica_cli.main([str(arg) for arg in argv])
+        out, err = capsys.readouterr()
+        return Result(code, out, err)
+
+    return invoke
+
+
+@pytest.fixture
+def run(tmp_path) -> RunPaths:
+    return build_toy_trials_run(tmp_path / "runs")
+
+
+@pytest.fixture
+def harness(tmp_path) -> Path:
+    """The folder the harness run folders of a test are written in."""
+    folder = tmp_path / "harness"
+    folder.mkdir()
+    return folder
+
+
+# -- the files an agent writes -----------------------------------------------------
+def _reference_a(run: RunPaths, sid: str = PLAN) -> dict[str, str]:
+    """-> the files of `sid`'s reference_a, as an agent would write them: they score 1.0."""
+    return render_toy_files(run, sid, read_json(run.reference_a(sid)))
+
+
+def _item(area: str, extra: str = "") -> str:
+    """-> the text of one toy build item in `area`, as the toy pack renders one."""
+    return f"name: build the {area} site\nkind: build\narea: {area}\n{extra}"
+
+
+def _summary(count: int) -> str:
+    return f"count: {count}\n"
+
+
+def _write(run: RunPaths, parent: Path, run_id: str, cases, **options) -> Path:
+    return write_harness_run(parent, run_id, run.dataset_cases_dir, cases, **options)
+
+
+def _three_trials(run: RunPaths, harness: Path) -> None:
+    """scn-plan's t1 (reference_a), t2 (north only) and t3 (no files, timed out); scn-quiet's t1."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    _write(
+        run, harness, "t2", {PLAN: {"out/i1.txt": _item("north"), "out/summary.txt": _summary(1)}}
+    )
+    _write(run, harness, "t3", {PLAN: {}}, exit_codes={PLAN: -1})
+
+
+def _import(run: RunPaths, *paths: Path) -> None:
+    """Import the run folders of `paths`, as smoke --runs does, without scoring them."""
+    write_import(run, plan_import(run, list(paths)))
+
+
+def _task(report: dict, sid: str = PLAN) -> dict:
+    return next(task for task in report["tasks"] if task["scenario_id"] == sid)
+
+
+def _trial(report: dict, tid: str, sid: str = PLAN) -> dict:
+    return next(trial for trial in _task(report, sid)["trials"] if trial["trial_id"] == tid)
+
+
+def _null(run: RunPaths, tid: str, sid: str, reason: str) -> Finding:
+    return Finding(run.trial(tid, sid), "smoke", "", f"trial {tid} of {sid} has no score: {reason}")
+
+
+def _replace_judge(run: RunPaths, source: str) -> None:
+    (run.dataset_judge_dir / JUDGE).write_text(source, encoding="utf-8")
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, f"fixture-cannot-reach: {old!r} is not once in {path.name}"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+# -- scores and causes -------------------------------------------------------------
+def test_scores_and_causes_of_three_trials(run, harness, cli):
+    _three_trials(run, harness)
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    assert result == Result(0, f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n", ""), (
+        result
+    )
+    report = read_json(run.trials_report)
+    plan = _task(report)
+    assert plan["trials"] == [
+        {"trial_id": "t1", "exit_code": 0, "value": 1.0, "error": None, "causes": []},
+        {
+            "trial_id": "t2",
+            "exit_code": 0,
+            "value": 0.666667,
+            "error": None,
+            "causes": ["assertion:r-south"],
+        },
+        {"trial_id": "t3", "exit_code": -1, "value": 0.0, "error": None, "causes": ["incomplete"]},
+    ]
+    assert (plan["scored"], plan["unscored"], plan["mean"], plan["pass_k"]) == (
+        3,
+        0,
+        0.555556,
+        False,
+    )
+    assert plan["causes"] == [
+        {
+            "id": "incomplete",
+            "kind": "incomplete",
+            "key": None,
+            "trials": [{"trial_id": "t3", "problems": ["no summary"]}],
+        },
+        {
+            "id": "assertion:r-south",
+            "kind": "assertion",
+            "key": "r-south",
+            "polarity": "required",
+            "weight": 1.0,
+            "rationale": R_SOUTH,
+            "trials": [
+                {
+                    "trial_id": "t2",
+                    "detail": "0 selected (none); need at least 1",
+                    "selected": {"select": []},
+                }
+            ],
+        },
+    ]
+    quiet = _task(report, QUIET)
+    assert quiet["trials"] == [
+        {"trial_id": "t1", "exit_code": 0, "value": 1.0, "error": None, "causes": []}
+    ]
+    assert (quiet["mean"], quiet["pass_k"], quiet["causes"]) == (1.0, True, [])
+
+
+def test_the_report_records_what_it_scored_with(run, harness, cli):
+    _three_trials(run, harness)
+    # The harness writes judge/__pycache__/ when it imports the judge: it is not
+    # one of the judge's files, as check_dataset does not count it.
+    cache = run.dataset_judge_dir / "__pycache__"
+    cache.mkdir()
+    (cache / "rubrica_judge.cpython-313.pyc").write_bytes(b"\x00")
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    report = read_json(run.trials_report)
+    assert report["schema_version"] == "0.1"
+    assert report["run_id"] == read_json(run.manifest)["run_id"]
+    assert report["dataset_index_sha256"] == sha256_of(run.dataset_index)
+    assert report["judge_sha256"] == {
+        path.name: sha256_of(path)
+        for path in sorted(run.dataset_judge_dir.iterdir())
+        if path.is_file()
+    }
+    assert sorted(report["judge_sha256"]) == [
+        "parse_output.py",
+        "rubrica_judge.py",
+        "target.json",
+        "verify_artifacts.py",
+    ]
+    files = read_json(run.manifest)["pack"]["files"]
+    assert report["pack_sha256"] == hashlib.sha256(canonical_bytes(files)).hexdigest()
+    assert trials.pack_digest(run) == report["pack_sha256"]
+
+
+def test_a_validity_cause_names_rule_records_and_amount(run, harness, cli):
+    files = {**_reference_a(run), "out/i1.txt": _item("north", "needs: ghost\n")}
+    _write(run, harness, "t4", {PLAN: files})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    report = read_json(run.trials_report)
+    assert _trial(report, "t4")["value"] == 0.9
+    assert _task(report)["causes"] == [
+        {
+            "id": "validity:dangling",
+            "kind": "validity",
+            "key": "dangling",
+            "trials": [
+                {
+                    "trial_id": "t4",
+                    "records": ["i1"],
+                    "amount": 0.1,
+                    "messages": ["i1: needs ghost, not an item"],
+                }
+            ],
+        }
+    ]
+
+
+def test_a_forbidden_cause_is_listed(run, harness, cli):
+    files = {
+        "out/i1.txt": _item("north"),
+        "out/i2.txt": _item("south"),
+        "out/i3.txt": _item("east"),
+        "out/summary.txt": _summary(3),
+    }
+    _write(run, harness, "t1", {PLAN: files})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    report = read_json(run.trials_report)
+    trial = _trial(report, "t1")
+    assert trial["value"] == 0.0
+    assert trial["causes"] == ["validity:vocabulary", "assertion:r-areas", "assertion:f-elsewhere"]
+    vocabulary, areas, elsewhere = _task(report)["causes"]
+    assert vocabulary["trials"] == [
+        {
+            "trial_id": "t1",
+            "records": ["i3"],
+            "amount": 0.1,
+            "messages": ["i3: area 'east' not in the task's vocabulary"],
+        }
+    ]
+    assert (areas["polarity"], elsewhere["polarity"]) == ("required", "forbidden")
+    assert elsewhere["trials"] == [
+        {
+            "trial_id": "t1",
+            "detail": "1 selected (i3); need at least 1",
+            "selected": {"select": ["i3"]},
+        }
+    ]
+
+
+def test_a_timed_out_trial_is_scored_and_shows_its_exit_code(run, harness, cli):
+    """Review Focus 1: exit code -1, some files, no summary. It is scored, not null."""
+    _write(run, harness, "t5", {PLAN: {"out/i1.txt": _item("north")}}, exit_codes={PLAN: -1})
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    assert result.exit_code == 0, result
+    report = read_json(run.trials_report)
+    assert _trial(report, "t5") == {
+        "trial_id": "t5",
+        "exit_code": -1,
+        "value": 0.0,
+        "error": None,
+        "causes": ["incomplete"],
+    }
+    assert "| t5 | -1 | 0 |" in run.failures.read_text(encoding="utf-8").splitlines()
+
+
+def test_a_binary_output_scores_zero_with_the_reason(run, harness, cli):
+    """Review Focus 2: a file that is not UTF-8 is the harness's binary marker."""
+    files = {**_reference_a(run), "out/i9.txt": b"\xff\xfe\x00not text"}
+    _write(run, harness, "t1", {PLAN: files})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    report = read_json(run.trials_report)
+    assert _trial(report, "t1")["value"] == 0.0
+    assert _task(report)["causes"] == [
+        {
+            "id": "incomplete",
+            "kind": "incomplete",
+            "key": None,
+            "trials": [
+                {
+                    "trial_id": "t1",
+                    "problems": ["out/i9.txt is not a text file, so the output cannot be read"],
+                }
+            ],
+        }
+    ]
+
+
+def test_crlf_output_scores_as_lf(run, harness, cli, monkeypatch):
+    """Review Focus 2: CRLF line ends are read as the harness reads them, as LF."""
+    crlf = {rel: text.replace("\n", "\r\n") for rel, text in _reference_a(run).items()}
+    assert all("\r\n" in text for text in crlf.values())
+    _write(run, harness, "t1", {PLAN: crlf})
+    given: list[dict] = []
+    real = judge_child.run_judge
+
+    def spy(judge_dir, items, **kwargs):
+        if kwargs["prefix"] == "rubrica-trials-":
+            given.extend(items)
+        return real(judge_dir, items, **kwargs)
+
+    monkeypatch.setattr(judge_child, "run_judge", spy)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    assert _trial(read_json(run.trials_report), "t1")["value"] == 1.0
+    [item] = given
+    texts = item["outputs"]["files"]
+    assert texts == _reference_a(run)
+    assert not any("\r" in text for text in texts.values())
+
+
+def test_the_judge_is_given_each_stored_file_and_the_annotations(run, harness, monkeypatch):
+    files = {
+        **_reference_a(run),
+        "out/i9.txt": b"\xff\xfe\x00not text",
+        "_modified/notes.md": "kept\n",
+    }
+    _write(run, harness, "t1", {PLAN: files}, modified={PLAN: 1})
+    _import(run, harness)
+    given: list[tuple[list[dict], dict]] = []
+
+    def run_judge(judge_dir, items, **kwargs):
+        given.append((items, kwargs))
+        return [{"name": i["name"], "error": "it broke"} for i in items]
+
+    monkeypatch.setattr(judge_child, "run_judge", run_judge)
+    trials.score_trials(run)
+    [(items, kwargs)] = given
+    stored = run.trial_files("t1", PLAN)
+    assert items == [
+        {
+            "name": "t1",
+            "outputs": {
+                "files": {
+                    **_reference_a(run),
+                    "out/i9.txt": {
+                        "_binary": True,
+                        "path": str(stored / "out" / "i9.txt"),
+                        "name": "i9.txt",
+                    },
+                    "_modified/notes.md": "kept\n",
+                },
+                "annotations": read_json(run.dataset_case(PLAN) / "annotations.yaml"),
+            },
+        }
+    ]
+    assert kwargs == {
+        "timeout": emit_harbor.VERIFIER_TIMEOUT_SEC,
+        "prefix": "rubrica-trials-",
+        "breakdown": True,
+        "noun": "trials",
+    }
+
+
+# -- trials that get no score ------------------------------------------------------
+def test_an_unscorable_trial_is_null_and_a_finding(run, harness, cli):
+    _write(run, harness, "t6", {PLAN: _reference_a(run)}, unlistable={PLAN: ["out/sub"]})
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    reason = "collection.json lists paths the harness could not collect: out/sub"
+    assert result == Result(
+        1,
+        f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n"
+        f"{_null(run, 't6', PLAN, reason)}\n",
+        "",
+    )
+    report = read_json(run.trials_report)
+    assert _trial(report, "t6") == {
+        "trial_id": "t6",
+        "exit_code": 0,
+        "value": None,
+        "error": reason,
+        "causes": [],
+    }
+    task = _task(report)
+    assert (task["scored"], task["unscored"], task["mean"], task["pass_k"]) == (0, 1, None, False)
+    assert f"| t6 | 0 | not scored: {reason} |" in run.failures.read_text(encoding="utf-8")
+
+
+def test_an_exit_1_trial_with_a_harness_error_is_null(run, harness, cli):
+    """C6 scores an exit-1 trial, and P3 makes one with a harness error null: P3 wins."""
+    extra = {PLAN: {"exit_code": 1, "error": "the agent crashed"}}
+    _write(run, harness, "t1", {PLAN: _reference_a(run)}, per_case_extra=extra)
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    reason = "the harness recorded an error for this case: the agent crashed"
+    assert result.exit_code == 1, result
+    assert str(_null(run, "t1", PLAN, reason)) in result.stdout.splitlines()
+    assert _trial(read_json(run.trials_report), "t1")["value"] is None
+
+
+def test_an_exit_1_trial_with_no_harness_error_is_scored(run, harness, cli):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)}, exit_codes={PLAN: 1})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    trial = _trial(read_json(run.trials_report), "t1")
+    assert (trial["exit_code"], trial["value"]) == (1, 1.0)
+
+
+def test_a_case_with_no_trial_is_listed_with_none(run, harness, cli):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    assert _task(read_json(run.trials_report), QUIET) == {
+        "scenario_id": QUIET,
+        "trials": [],
+        "scored": 0,
+        "unscored": 0,
+        "mean": None,
+        "pass_k": False,
+        "causes": [],
+    }
+
+
+def test_a_stored_file_that_changed_makes_the_trial_null(run, harness, cli):
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    _import(run, harness)
+    (run.trial_files("t1", PLAN) / "out" / "i1.txt").write_text("edited\n", encoding="utf-8")
+    result = cli("smoke", "--run", run.root)
+    reason = f"the stored files of trial t1 of {PLAN} changed since import; import it again"
+    assert result.exit_code == 1, result
+    assert result.stdout.splitlines()[-1] == str(_null(run, "t1", PLAN, reason))
+    assert _trial(read_json(run.trials_report), "t1")["error"] == reason
+    assert _trial(read_json(run.trials_report), "t1", QUIET)["value"] == 1.0
+
+
+@pytest.mark.parametrize("change", ["removed", "link"])
+def test_a_stored_file_that_is_gone_makes_the_trial_null(run, harness, change):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    path = run.trial_files("t1", PLAN) / "out" / "i1.txt"
+    copy = path.with_name("copy.txt")
+    shutil.copy(path, copy)
+    path.unlink()
+    if change == "link":
+        path.symlink_to(copy)
+    reason = f"the stored files of trial t1 of {PLAN} changed since import; import it again"
+    assert trials.score_trials(run) == [_null(run, "t1", PLAN, reason)]
+    assert trials.read_stored(run, "t1", PLAN, read_json(run.trial("t1", PLAN))).stale == reason
+
+
+def test_a_trial_of_an_earlier_input_is_null(run, harness):
+    """The dataset case's input.yaml changed after the import, as after a re-emit."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    path = run.dataset_case(PLAN) / "input.yaml"
+    path.write_bytes(path.read_bytes() + b"# a new brief\n")
+    reason = f"trial t1 of {PLAN} answered an earlier input.yaml; run the case again and import it"
+    assert trials.score_trials(run) == [_null(run, "t1", PLAN, reason)]
+    assert _trial(read_json(run.trials_report), "t1")["error"] == reason
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ("{not json", "malformed JSON in "),
+        ('{"files": "../x"}', "is a required property"),
+        ("ids", "it names trial t9 of scn-quiet"),
+        ("path", "/files/0/path: "),
+    ],
+    ids=["not-json", "wrong-shape", "other-ids", "path-leaves-files"],
+)
+def test_a_trial_json_that_is_not_a_trial_record_is_null(run, harness, cli, change, why):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    path = run.trial("t1", PLAN)
+    if change == "ids":
+        write_json(path, {**read_json(path), "trial_id": "t9", "scenario_id": QUIET})
+    elif change == "path":
+        record = read_json(path)
+        record["files"][0]["path"] = "../../../00-pack/target.json"
+        write_json(path, record)
+    else:
+        path.write_text(change, encoding="utf-8")
+    result = cli("smoke", "--run", run.root)
+    assert result.exit_code == 1, result
+    trial = _trial(read_json(run.trials_report), "t1")
+    assert (trial["exit_code"], trial["value"]) == (None, None)
+    assert trial["error"].startswith("its trial.json is not a trial record: "), trial["error"]
+    assert why in trial["error"]
+    assert trial["error"].endswith("; import the trial again")
+    assert str(_null(run, "t1", PLAN, trial["error"])) in result.stdout.splitlines()
+
+
+def test_a_judge_that_raises_for_one_trial_makes_only_it_null(run, harness):
+    """The pack's parser in the judge folder raises on a file that says boom. Carry 20:
+    the trial is listed and counted, never dropped."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _write(run, harness, "t2", {PLAN: {**_reference_a(run), "out/summary.txt": "boom\n"}})
+    _import(run, harness)
+    _edit(
+        run.dataset_judge_dir / "parse_output.py",
+        "def parse(files, seed):\n",
+        "def parse(files, seed):\n"
+        '    if "boom\\n" in files.values():\n'
+        '        raise ValueError("boom")\n',
+    )
+    error = "rubrica judge: the pack's parse raised ValueError: boom"
+    reason = f"the shipped judge raised for trial t2: {error}"
+    assert trials.score_trials(run) == [_null(run, "t2", PLAN, reason)]
+    task = _task(read_json(run.trials_report))
+    assert [(t["trial_id"], t["value"], t["error"]) for t in task["trials"]] == [
+        ("t1", 1.0, None),
+        ("t2", None, reason),
+    ]
+    assert (task["scored"], task["unscored"], task["mean"]) == (1, 1, 1.0)
+
+
+def test_a_hanging_judge_makes_the_case_null(run, harness, monkeypatch):
+    """One finding on the case, and one for each trial it did not judge: three here."""
+    monkeypatch.setattr(emit_harbor, "VERIFIER_TIMEOUT_SEC", 3)
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _write(run, harness, "t2", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    _replace_judge(run, "import time\ntime.sleep(120)\n")
+    reason = f"the shipped judge did not finish within 3 s, so no trial of {PLAN} was judged"
+    findings = trials.score_trials(run)
+    assert findings == [
+        Finding(run.dataset_case(PLAN), "smoke", "", reason),
+        _null(run, "t1", PLAN, reason),
+        _null(run, "t2", PLAN, reason),
+    ]
+    task = _task(read_json(run.trials_report))
+    assert [(t["value"], t["error"]) for t in task["trials"]] == [(None, reason)] * 2
+    assert _task(read_json(run.trials_report), QUIET)["trials"] == []
+
+
+def test_a_result_with_no_breakdown_makes_the_trials_null(run, harness):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    _replace_judge(
+        run,
+        "import json, sys\n"
+        'request = sys.argv[sys.argv.index("--replay") + 1]\n'
+        'out = sys.argv[sys.argv.index("--out") + 1]\n'
+        'items = json.load(open(request, encoding="utf-8"))["items"]\n'
+        'result = [{"name": i["name"], "score": 1.0, "rationale": ""} for i in items]\n'
+        'json.dump({"items": result}, open(out, "w", encoding="utf-8"))\n',
+    )
+    reason = (
+        f"the shipped judge wrote no readable result, so no trial of {PLAN} was judged: it gives "
+        "t1 no well-formed breakdown"
+    )
+    assert trials.score_trials(run) == [
+        Finding(run.dataset_case(PLAN), "smoke", "", reason),
+        _null(run, "t1", PLAN, reason),
+    ]
+
+
+def test_a_judge_result_that_lists_other_items_names_trials(run, harness):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    _replace_judge(
+        run,
+        "import json, sys\n"
+        'out = sys.argv[sys.argv.index("--out") + 1]\n'
+        'json.dump({"items": []}, open(out, "w", encoding="utf-8"))\n',
+    )
+    [case, _] = trials.score_trials(run)
+    assert case.message.endswith(": its items are not the trials of the request, in order")
+
+
+def test_the_null_trial_finding_is_one_shared_line():
+    """Smoke's null-trial finding and check-refs' are built by one function, pointer ""."""
+    run = RunPaths(Path("/r"))
+    finding = trials.null_trial_finding(run, "t1", PLAN, "it broke")
+    assert finding == _null(run, "t1", PLAN, "it broke")
+    assert trials.null_trial_finding(run, "t1", PLAN, "it broke", layer="refs") == Finding(
+        run.trial("t1", PLAN), "refs", "", f"trial t1 of {PLAN} has no score: it broke"
+    )
+
+
+# -- what is stored, and what is scored --------------------------------------------
+def test_with_no_stored_trial_no_report_is_written_and_an_old_one_goes(run, cli):
+    run.trials_report.write_text("{}\n", encoding="utf-8")
+    run.failures.write_text("old\n", encoding="utf-8")
+    assert cli("smoke", "--run", run.root) == Result(0, f"{run.replay_report}\n", "")
+    assert not run.trials_report.exists()
+    assert not run.failures.exists()
+
+
+def test_rescoring_without_runs_gives_the_same_bytes(run, harness, cli):
+    _three_trials(run, harness)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    first = (run.trials_report.read_bytes(), run.failures.read_bytes())
+    result = cli("smoke", "--run", run.root)
+    assert result == Result(0, f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n", "")
+    assert (run.trials_report.read_bytes(), run.failures.read_bytes()) == first
+
+
+def test_stored_trials_of_a_case_not_in_the_dataset_are_left_out(run, harness, capsys):
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    _write(run, harness, "t2", {QUIET: _reference_a(run, QUIET)})
+    _import(run, harness)
+    shutil.rmtree(run.dataset_case(QUIET))
+    capsys.readouterr()
+    assert trials.score_trials(run) == []
+    assert capsys.readouterr().err == (
+        f"note: 2 stored trial(s) of {QUIET} are left out: it is not a case of 06-dataset\n"
+    )
+    report = read_json(run.trials_report)
+    assert [task["scenario_id"] for task in report["tasks"]] == [PLAN]
+    # They stay on disk.
+    assert run.stored_trials() == [("t1", PLAN), ("t1", QUIET), ("t2", QUIET)]
+
+
+def test_a_stale_dataset_scores_nothing_and_removes_old_reports(run, harness, cli, tmp_path):
+    """Review Focus 4: the whole-dataset rule. A calibration verdict goes out of date."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    assert run.trials_report.is_file() and run.failures.is_file()
+    graph = read_json(run.reference_b(QUIET))
+    graph["records"][0]["fields"]["name"] = "a new name"
+    write_json(run.reference_b(QUIET), graph)
+    stale = check_dataset(run)
+    assert stale, "fixture-cannot-reach: 06-dataset is still current"
+    later = _write(run, tmp_path / "later", "t2", {PLAN: _reference_a(run)})
+    result = cli("smoke", "--run", run.root, "--runs", later)
+    assert result == Result(
+        1,
+        f"{format_findings(stale)}\n",
+        "note: nothing was replayed, imported or scored, because 06-dataset is out of date\n",
+    )
+    for path in (run.replay_report, run.trials_report, run.failures):
+        assert not path.exists(), path
+    assert run.stored_trials() == [("t1", PLAN)]
+
+
+def test_runs_needs_a_dataset_case(tmp_path, harness, cli):
+    run = build_toy_artifact_run(tmp_path / "runs", upto="calibrate")
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    assert result == Result(
+        2,
+        "",
+        f"error: --runs needs the cases of 06-dataset; run rubrica emit --run {run.root} "
+        "--format aeh first\n",
+    )
+
+
+def test_an_import_refusal_is_exit_2_and_writes_nothing(run, harness, cli):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)}, collection=False)
+    before = {p: p.read_bytes() for p in (run.replay_report,)}
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    assert result.exit_code == 2, result
+    assert result.stdout == ""
+    assert result.stderr.startswith(f"error: {harness / 't1' / 'collection.json'}: it is missing")
+    assert {p: p.read_bytes() for p in before} == before
+    assert not run.trials_dir.exists() and not run.trials_report.exists()
+
+
+def test_the_import_notes_and_findings_are_printed(run, harness, tmp_path, cli):
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    again = _write(
+        run,
+        tmp_path / "again",
+        "t1",
+        {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET), "scn-ghost": {}},
+        inputs={QUIET: b"title: another brief\n", "scn-ghost": None},
+    )
+    result = cli("smoke", "--run", run.root, "--runs", again)
+    assert result.exit_code == 1, result
+    assert result.stderr.splitlines() == [
+        f"note: {again}: skipped 1 case folder(s) that are not imported: scn-ghost",
+        "note: trial t1 replaces the one imported before",
+    ]
+    assert result.stdout.splitlines()[-1] == str(
+        Finding(
+            run.trial_dir("t1", QUIET),
+            "smoke",
+            "",
+            f"trial t1 of {QUIET} answered a different input.yaml than "
+            f"06-dataset/cases/{QUIET}/input.yaml; run the case again and import it",
+        )
+    )
+
+
+# -- runs with packages in 06-suite/ ---------------------------------------------------
+def _mixed(run: RunPaths, tmp_path: Path) -> RunPaths:
+    """The toy trials run with the tool toy run's one Harbor package in 06-suite/."""
+    tool = build_state(tmp_path / "tool", "emit")
+    shutil.copytree(tool.suite_dir, run.suite_dir)
+    assert run.scenario_ids_with_tasks() and run.scenario_ids_with_cases()
+    return run
+
+
+def test_replay_preconditions_are_checked_before_packages_run(run, tmp_path, cli):
+    """Carry 3: an unusable pack is exit 2 before any agent runs a package."""
+    _mixed(run, tmp_path)
+    run.replay_report.unlink()
+    context = run.pack_dir / TOY_CONTEXT
+    context.write_text(context.read_text(encoding="utf-8") + "one more line\n", encoding="utf-8")
+    result = cli("smoke", "--run", run.root, "--agents", _write_roster(tmp_path))
+    assert result.exit_code == 2, result
+    assert result.stdout == ""
+    assert "the run's target pack is not usable" in result.stderr
+    assert not run.report.exists()
+    assert not run.replay_report.exists()
+
+
+def test_a_mixed_run_without_agents_scores_the_dataset_only(run, harness, tmp_path, cli):
+    _mixed(run, tmp_path)
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    assert result == Result(
+        0,
+        f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n",
+        "note: 06-suite holds packages, and running them needs --agents; smoke ran 06-dataset "
+        "only\n",
+    )
+    assert not run.report.exists()
+
+
+def test_a_tool_only_run_without_agents_is_still_exit_2(tmp_path, cli):
+    run = build_state(tmp_path / "run", "emit")
+    assert cli("smoke", "--run", run.root) == Result(
+        2, "", "error: 06-suite holds packages, and running them needs --agents\n"
+    )
+    assert not run.report.exists()
+
+
+# The sha256 of 07-report.json from a tool-only smoke of the tool toy run, written
+# by the code before trials.py, with its run_id replaced by RUN_ID.
+# pragma: allowlist nextline secret -- a sha256 digest, not a credential
+_TOOL_REPORT_SHA256 = "c167274a5b4b910ac5eb062b8c6e4a4a47bba7030b7e4cbfee84441478745d8d"
+
+
+def test_tool_only_smoke_is_unchanged(tmp_path, cli):
+    run = build_state(tmp_path / "run", "emit")
+    result = cli("smoke", "--run", run.root, "--agents", _write_roster(tmp_path))
+    assert result == Result(0, f"{run.report}\n", "")
+    run_id = read_json(run.manifest)["run_id"]
+    data = run.report.read_bytes().replace(run_id.encode(), b"RUN_ID")
+    assert hashlib.sha256(data).hexdigest() == _TOOL_REPORT_SHA256
+    for path in (run.replay_report, run.trials_report, run.failures, run.trials_dir):
+        assert not path.exists(), path
+
+
+# -- the failure list ----------------------------------------------------------------
+_FAILURES = """\
+# Failure list
+
+Run {run_id}. Written by rubrica smoke from 07-trials.json. Do not edit it.
+
+## scn-plan
+
+3 trial(s): 3 scored, 0 not scored. Mean 0.555556. pass^3: no.
+
+| Trial | Exit code | Score |
+| --- | --- | --- |
+| t1 | 0 | 1 |
+| t2 | 0 | 0.666667 |
+| t3 | -1 | 0 |
+
+### incomplete
+
+Incomplete run. Trials: t3.
+
+- t3: no summary
+
+### assertion:r-south
+
+Required assertion that did not hold, weight 1. Trials: t2.
+the brief lists south, so a build item belongs to south
+
+- t2: 0 selected (none); need at least 1; selected select: none
+
+## scn-quiet
+
+1 trial(s): 1 scored, 0 not scored. Mean 1. pass^1: yes.
+
+| Trial | Exit code | Score |
+| --- | --- | --- |
+| t1 | 0 | 1 |
+
+No cause: every scored trial is 1.
+"""
+
+
+def test_render_failures_is_deterministic_and_matches_the_template(run, harness, cli):
+    _three_trials(run, harness)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    report = read_json(run.trials_report)
+    text = _FAILURES.format(run_id=report["run_id"])
+    assert run.failures.read_text(encoding="utf-8") == text
+    assert trials.render_failures(report) == text
+    assert trials.render_failures(json.loads(json.dumps(report))) == text
+
+
+def test_render_failures_writes_each_kind_of_cause_and_trial():
+    report = minimal_trials(
+        tasks=[
+            {
+                "scenario_id": "scn-a",
+                "trials": [
+                    {"trial_id": "t1", "exit_code": 0, "value": 0.0, "error": None, "causes": []},
+                    {
+                        "trial_id": "t2",
+                        "exit_code": None,
+                        "value": None,
+                        "error": "it | broke",
+                        "causes": [],
+                    },
+                ],
+                "scored": 1,
+                "unscored": 1,
+                "mean": 0.0,
+                "pass_k": False,
+                "causes": [
+                    {
+                        "id": "validity:cycle",
+                        "kind": "validity",
+                        "key": "cycle",
+                        "trials": [
+                            {
+                                "trial_id": "t1",
+                                "records": [],
+                                "amount": 1.0,
+                                "messages": ["the needs edges have a cycle"],
+                            }
+                        ],
+                    },
+                    {
+                        "id": "assertion:f-x",
+                        "kind": "assertion",
+                        "key": "f-x",
+                        "polarity": "forbidden",
+                        "weight": 0.5,
+                        "rationale": "",
+                        "trials": [
+                            {
+                                "trial_id": "t1",
+                                "detail": "it holds",
+                                # Not in sorted order: the list sorts the selector keys, so
+                                # 07-trials.json as read back, sorted, renders the same.
+                                "selected": {"to": [], "from": ["i1", "i2"]},
+                            }
+                        ],
+                    },
+                ],
+            },
+            {
+                "scenario_id": "scn-b",
+                "trials": [],
+                "scored": 0,
+                "unscored": 0,
+                "mean": None,
+                "pass_k": False,
+                "causes": [],
+            },
+        ]
+    )
+    text = trials.render_failures(report)
+    assert text.endswith(
+        "| t1 | 0 | 0 |\n"
+        "| t2 | none | not scored: it \\| broke |\n"
+        "\n"
+        "### validity:cycle\n"
+        "\n"
+        "Validity penalty for the rule cycle. Trials: t1.\n"
+        "\n"
+        "- t1: records none, amount 1: the needs edges have a cycle\n"
+        "\n"
+        "### assertion:f-x\n"
+        "\n"
+        "Forbidden assertion that held, weight 0.5. Trials: t1.\n"
+        "\n"
+        "- t1: it holds; selected from: i1, i2; selected to: none\n"
+        "\n"
+        "## scn-b\n"
+        "\n"
+        "No trial imported: run the case with the harness and import it.\n"
+    )
+
+
+def test_trials_report_validates(run, harness, cli):
+    _three_trials(run, harness)
+    _write(run, harness, "t6", {PLAN: _reference_a(run)}, unlistable={PLAN: ["out/sub"]})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 1
+    assert validate_artifact(run.trials_report, "trials") == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r["tasks"][0]["trials"][0].update(value=None),
+        lambda r: r["tasks"][0]["trials"][0].update(error="it broke"),
+        lambda r: r["tasks"][0]["causes"][0].update(kind="assertion"),
+        lambda r: r["tasks"][0]["causes"][0].update(id="incomplete:x"),
+        lambda r: r.pop("pack_sha256"),
+    ],
+    ids=["value-null-no-error", "value-and-error", "kind-other", "id-other", "no-pack-digest"],
+)
+def test_a_trials_report_of_the_wrong_shape_is_refused(tmp_path, change):
+    path = tmp_path / "07-trials.json"
+    write_json(path, minimal_trials())
+    assert validate_artifact(path, "trials") == []
+    report = minimal_trials()
+    change(report)
+    write_json(path, report)
+    assert validate_artifact(path, "trials")
+
+
+# -- the pure functions --------------------------------------------------------------
+def test_cause_ids():
+    assert trials.cause_id("incomplete", None) == "incomplete"
+    assert trials.cause_id("validity", "dangling") == "validity:dangling"
+    assert trials.cause_id("assertion", "r-south") == "assertion:r-south"
+
+
+def _row(aid: str, polarity: str, held: bool, weight: float = 1.0) -> dict:
+    return {
+        "id": aid,
+        "polarity": polarity,
+        "held": held,
+        "weight": weight,
+        "rationale": f"why {aid}",
+        "detail": f"detail of {aid}",
+        "selected": {"select": ["i1"]},
+    }
+
+
+def _penalty(rule: str, amount: float) -> dict:
+    return {"rule": rule, "records": ["i1"], "amount": amount, "messages": [f"i1: {rule}"]}
+
+
+def test_causes_of_lists_only_what_cost_score_in_order():
+    breakdown = {
+        "complete": True,
+        "incomplete": [],
+        "penalties": [_penalty("vocabulary", 0.1), _penalty("free", 0.0), _penalty("count", 0.05)],
+        "assertions": [
+            _row("r-held", "required", True),
+            _row("r-failed", "required", False),
+            _row("r-light", "required", False, weight=0.0),
+            _row("f-quiet", "forbidden", False),
+            _row("f-held", "forbidden", True),
+        ],
+    }
+    causes = trials.causes_of(breakdown)
+    assert [cid for cid, _ in causes] == [
+        "validity:count",
+        "validity:vocabulary",
+        "assertion:r-failed",
+        "assertion:f-held",
+    ]
+    assert causes[0][1] == {
+        "kind": "validity",
+        "key": "count",
+        "details": {"records": ["i1"], "amount": 0.05, "messages": ["i1: count"]},
+    }
+    assert causes[3][1] == {
+        "kind": "assertion",
+        "key": "f-held",
+        "polarity": "forbidden",
+        "weight": 1.0,
+        "rationale": "why f-held",
+        "details": {"detail": "detail of f-held", "selected": {"select": ["i1"]}},
+    }
+
+
+@pytest.mark.parametrize(
+    "assertions",
+    [[_row("r-failed", "required", False)], []],
+    ids=["every-assertion", "no-assertion"],
+)
+def test_an_incomplete_run_has_only_its_incomplete_cause(assertions):
+    """score_graph's incomplete branch lists every assertion, and the judge's binary
+    branch lists none: either way the run's one cause is that it is incomplete."""
+    breakdown = {
+        "complete": False,
+        "incomplete": ["no summary"],
+        "penalties": [],
+        "assertions": assertions,
+    }
+    assert trials.causes_of(breakdown) == [
+        ("incomplete", {"kind": "incomplete", "key": None, "details": {"problems": ["no summary"]}})
+    ]
+
+
+def test_a_complete_run_with_nothing_lost_has_no_cause():
+    breakdown = {
+        "complete": True,
+        "incomplete": [],
+        "penalties": [],
+        "assertions": [_row("r", "required", True), _row("f", "forbidden", False)],
+    }
+    assert trials.causes_of(breakdown) == []
+
+
+@pytest.mark.parametrize(
+    ("values", "summary"),
+    [
+        ([], {"scored": 0, "unscored": 0, "mean": None, "pass_k": False}),
+        ([1.0, 1.0], {"scored": 2, "unscored": 0, "mean": 1.0, "pass_k": True}),
+        ([1.0, None], {"scored": 1, "unscored": 1, "mean": 1.0, "pass_k": False}),
+        ([None], {"scored": 0, "unscored": 1, "mean": None, "pass_k": False}),
+        ([1.0, 0.666667, 0.0], {"scored": 3, "unscored": 0, "mean": 0.555556, "pass_k": False}),
+        ([0.999999], {"scored": 1, "unscored": 0, "mean": 0.999999, "pass_k": False}),
+    ],
+)
+def test_task_summary(values, summary):
+    assert trials.task_summary(values) == summary

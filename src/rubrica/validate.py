@@ -137,6 +137,9 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # 07-trials/<trial_id>/<scenario_id>/trial.json. In no STAGE_ARTIFACTS row:
     # a run has trials only once an operator has run agents on its dataset.
     "trial": "trial-0.1.json",
+    # smoke's scores of the stored trials: 07-trials.json. In no STAGE_ARTIFACTS
+    # row yet: a run owes it only once a trial is stored.
+    "trials": "trials-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never

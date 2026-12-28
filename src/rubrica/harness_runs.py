@@ -37,7 +37,9 @@ smoke imports run folders in three steps, and only the last writes anything:
    files under files/, at their paths in the harness case folder, and then
    trial.json (schema/trial-0.1.json). Each trial id's folder is built aside
    and then moved into place, so a copy that fails leaves the old trial whole.
-   A trial id imported before is replaced whole, with a note.
+   A trial id imported before is replaced whole, with a note: by the run
+   folder of that name that plan_import read, even when no case of it is a
+   trial, so the old trial is not scored beside the new folder's findings.
 
 A planned trial's files are the ones the harness's score.py gives a judge: for
 each declared output path that collection.json lists for the case, in its
@@ -141,11 +143,16 @@ class PlannedTrial:
 
 @dataclass
 class ImportPlan:
-    """What plan_import found: the trials to write, the findings, and the notes for stderr."""
+    """What plan_import found: the trials to write, the findings, and the notes for stderr.
+
+    `trial_ids` names each run folder that was read, in order: each replaces
+    its trial id's folder, whether or not a case of it is a trial.
+    """
 
     trials: list[PlannedTrial] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    trial_ids: list[str] = field(default_factory=list)
 
 
 def find_run_folders(paths: Sequence[Path]) -> list[Path]:
@@ -208,16 +215,20 @@ def write_import(run: RunPaths, plan: ImportPlan) -> list[str]:
     Each trial id's folder is built aside, under a temporary name in 07-trials/,
     and then moved into place: a trial id imported before is replaced whole,
     with a note. Any error removes what was built aside and leaves the old
-    trial as it was.
+    trial as it was. A run folder with no trial to write still replaces its
+    trial id's folder: the folder imported before is removed, with the note.
     """
-    by_id: dict[str, list[PlannedTrial]] = {}
+    by_id: dict[str, list[PlannedTrial]] = {trial_id: [] for trial_id in plan.trial_ids}
     for trial in plan.trials:
         by_id.setdefault(trial.trial_id, []).append(trial)
     notes: list[str] = []
     for trial_id, trials in by_id.items():
         target = run.trials_dir / safe_segment(trial_id)
         replaces = target.exists() or target.is_symlink()
-        _write_trial_id(run, target, trials)
+        if trials:
+            _write_trial_id(run, target, trials)
+        elif replaces:
+            _remove_trial_id(target)
         if replaces:
             notes.append(f"note: trial {trial_id} replaces the one imported before")
     return notes
@@ -237,6 +248,7 @@ def _plan_folder(
     run folder.
     """
     trial_id = folder.name
+    plan.trial_ids.append(trial_id)
     per_case = _read_record(folder / RUN_RESULT).get("per_case")
     if not isinstance(per_case, dict):
         raise _unusable(folder / RUN_RESULT, "its per_case is not an object")
@@ -250,7 +262,7 @@ def _plan_folder(
         entry = _case_entry(folder / RUN_RESULT, sid, per_case[sid])
         counts, unlistable = _collected(folder / COLLECTION, sid, collection.get(sid, {}))
         where = run.trial_dir(trial_id, sid)
-        data = _read_regular(case / INPUT)
+        data = read_regular(case / INPUT)
         if data is None:
             error = entry["error"]
             said = f" ({_one_line(error)})" if error else ""
@@ -261,7 +273,7 @@ def _plan_folder(
             plan.findings.append(Finding(where, LAYER, "", message))
             continue
         if sid not in inputs:
-            inputs[sid] = _read_regular(run.dataset_case(sid) / INPUT)
+            inputs[sid] = read_regular(run.dataset_case(sid) / INPUT)
         if data != inputs[sid]:
             message = (
                 f"trial {trial_id} of {sid} answered a different {INPUT} than "
@@ -355,7 +367,7 @@ def _regular_files(top: Path) -> list[tuple[Path, bytes]]:
     """
     found = []
     for path in sorted(top.rglob("*")):
-        data = _read_regular(path)
+        data = read_regular(path)
         if data is not None:
             found.append((path, data))
     return found
@@ -397,7 +409,7 @@ def _collected(path: Path, sid: str, value: Any) -> tuple[dict[str, int], list[s
 
 def _read_record(path: Path) -> dict[str, Any]:
     """-> the JSON object in the harness file `path`, or a UsageError that says what is wrong."""
-    data = _read_regular(path)
+    data = read_regular(path)
     if data is None:
         there = path.exists() or path.is_symlink()
         raise _unusable(path, "it is not a regular file" if there else "it is missing")
@@ -417,19 +429,21 @@ def _unusable(path: Path, why: str) -> UsageError:
     )
 
 
-def _read_regular(path: Path) -> bytes | None:
+def read_regular(path: Path) -> bytes | None:
     """-> the bytes of the regular file at `path`, or None: no file, a link, a FIFO, a folder.
 
+    The one reader of a harness file and of a stored trial's file (trials.py).
     The approach of pack._read_regular: open with O_NONBLOCK, then fstat what
     was opened, so a FIFO never blocks the open or the read. O_NOFOLLOW makes a
-    link at `path` fail the open, so no link is followed. Any other error, an
-    unreadable file above all, is raised.
+    link at `path` fail the open, so no link is followed. A folder on the path
+    that is a file (ENOTDIR) is no file too. Any other error, an unreadable
+    file above all, is raised.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ELOOP):
+        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
             return None
         raise
     try:
@@ -492,6 +506,19 @@ def _write_trial_id(run: RunPaths, target: Path, trials: list[PlannedTrial]) -> 
     except BaseException:
         _remove(staging)
         raise
+
+
+def _remove_trial_id(target: Path) -> None:
+    """Remove the folder of a trial id: renamed aside first, so no listing reads it as a trial.
+
+    A removal that fails leaves it under a temporary name, as _move_in leaves
+    an old copy.
+    """
+    prefix, suffix = temp_affixes(target.name)
+    aside = target.parent / f"{prefix}old.{secrets.token_hex(8)}{suffix}"
+    os.rename(target, aside)
+    with contextlib.suppress(OSError):
+        _remove(aside)
 
 
 def _move_in(target: Path, staging: Path) -> None:
