@@ -298,10 +298,12 @@ def _thousands_comma(haystack, comma):
 
     It does when exactly three digits follow it (then a non-digit or the end)
     and the chain of ","-joined groups it belongs to opens with a valid leading
-    group: one to three digits, not starting with "0" unless it is the single
-    digit "0" -- the integer-part rule _PROSE_NUMBER holds a number to. So
-    "1,300" and "1,007" are one number while "3,4,5", "0042,0043" and
-    "001,002,003" are lists. The opening group is found by stepping back over
+    group: one to three digits, not starting with "0". So "1,300" and "1,007"
+    are one number while "3,4,5", "0042,0043", "001,002,003" and "0,250,500"
+    are lists. A lone "0" opener never joins either (T-266): _PROSE_NUMBER
+    reads no "0,250" as a number, so letting it join here made a correct
+    answer listing "0,250,500" match none of its three numbers -- and the
+    owner ruled "0,123" a list, never one number. The opening group is found by stepping back over
     three-digit groups each preceded by a ","; looking only at the run right
     before this comma made "002" in "001,002,003" read as a thousands group
     (T-264), so a correct answer listing zero-padded ids failed to match one.
@@ -318,7 +320,7 @@ def _thousands_comma(haystack, comma):
         end, width = end - 4, prior
     if not 1 <= width <= 3:
         return False
-    return width == 1 or haystack[end - width] != "0"
+    return haystack[end - width] != "0"
 
 
 # One number as prose writes it: ASCII digits, "," thousands groups and "."

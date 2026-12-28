@@ -356,6 +356,14 @@ VALUE_EQUALS_RULE = [
     ("ids 001,100", "100", True),
     ("codes 1,007", "7", False),
     ("12,1,300", "300", False),
+    # T-266: a list opened by a lone "0". _thousands_comma let "0,250" join as
+    # one number that _PROSE_NUMBER never reads, so all four rows below failed;
+    # the middle and last items also check the forward-carried verdict.
+    ("Scores: 0,250,500", "250", True),
+    ("Scores: 0,250,500", "0", True),
+    ("Scores: 0,250,500", "500", True),
+    ("ids 0,123", "123", True),
+    ("Scores: 0,250,500", "250,500", False),
     # "0" alone and a "0." decimal are still numbers.
     ("the balance is 0", "0", True),
     ("the balance is 0.00", "0", True),
