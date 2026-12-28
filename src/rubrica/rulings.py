@@ -101,9 +101,10 @@ def record(
     leaves both files as they were. The ruling and the texts are checked first,
     before anything is read. The reason ends the decisions.md line, and the
     cause is written into it, so each is held to manifest.checked_line. Then
-    07-trials.json must be the report smoke would write now (refs.check_trials),
-    `sid` one of its tasks, and `cause` one of the task's causes. A task_defect
-    must name an assertion cause.
+    07-trials.json must be the report smoke would write now (refs.check_trials)
+    and must have been scored with the run's pack as it is now (its
+    `pack_sha256` is pack_digest), `sid` one of its tasks, and `cause` one of
+    the task's causes. A task_defect must name an assertion cause.
 
     07-rulings.json is written first, then the line is appended. When the append
     fails, the ruling is recorded and in force, and the UsageError says so and
@@ -120,6 +121,15 @@ def record(
             f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first"
         )
     report = read_json(run.trials_report)
+    # check_trials does not compare the pack: after a repack that moved no score,
+    # 06-dataset and the report still agree, but the trials were scored with the
+    # old pack, and a pack_defect would record a digest they were not scored with.
+    digest = pack_digest(run)
+    if report["pack_sha256"] != digest:
+        raise UsageError(
+            "07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke "
+            f"--run {run.root} again first"
+        )
     task = next((task for task in report["tasks"] if task["scenario_id"] == sid), None)
     if task is None:
         raise UsageError(f"{sid} is not a case in 07-trials.json")
@@ -139,7 +149,7 @@ def record(
             "ruling": ruling,
             "reason": text,
             "recorded_at": stamp,
-            "pack_sha256": pack_digest(run) if ruling == PACK_DEFECT else None,
+            "pack_sha256": digest if ruling == PACK_DEFECT else None,
         }
     )
     write_json(

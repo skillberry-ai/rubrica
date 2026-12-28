@@ -1933,6 +1933,7 @@ It refuses each of these at exit 2, with nothing written, in this order:
 | A `--reason` that is empty, whitespace only, holds a line break, or is not valid UTF-8 | `rule's reason (--reason) cannot be empty`, `... cannot contain a line break; decisions.md is one line per entry` or `... is not valid UTF-8; decisions.md is a UTF-8 file` |
 | A `--cause` that is empty, holds a line break, or is not valid UTF-8, since it is written into the `decisions.md` line | the same texts, for `rule's cause (--cause)` |
 | No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
 | A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
 | A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
 | A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
@@ -1942,8 +1943,11 @@ It refuses each of these at exit 2, with nothing written, in this order:
 now, by `check-refs`' rules for it ([`trials`](artifacts.md#trials)): a trial
 imported since it was scored, a dataset emitted since, or a failure list
 edited by hand. Run `rubrica smoke --run RUN` to score the trials again, then
-rule. A `--run` that is blank, is not a directory, or is not a run is exit 2
-too, and so is a `--ruling` that is not one of the three.
+rule. A `repack` that moves no score leaves both files as those rules want
+them, so the pack digest is checked on its own: after a repack, run
+`calibrate`, `emit --format aeh` and `smoke` again before ruling. A `--run`
+that is blank, is not a directory, or is not a run is exit 2 too, and so is a
+`--ruling` that is not one of the three.
 
 `07-rulings.json` is written first, then `decisions.md`. If the append fails,
 the command exits 2, and the message says that the ruling was recorded and is

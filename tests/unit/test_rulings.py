@@ -26,6 +26,7 @@ from rubrica.validate import validate_artifact
 from tests.builders import minimal_rulings
 from tests.harness_run import build_toy_trials_run
 from tests.toy_artifact import ARTIFACT_SIDS
+from tests.unit.test_repack import COMMENT, _new_pack
 from tests.unit.test_trials import _import, _item, _reference_a, _three_trials, _write
 
 PLAN, QUIET = ARTIFACT_SIDS
@@ -191,6 +192,24 @@ def test_rule_refuses_while_07_trials_json_is_missing_or_out_of_date(run, harnes
         run,
         (PLAN, SOUTH, "agent_error", "the agent stopped early"),
         f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first",
+    )
+
+
+def test_rule_refuses_a_report_scored_with_an_earlier_pack(run, tmp_path, cli):
+    """A repack that moves no score leaves 06-dataset and 07-trials.json as
+    check-refs' trials rules want them, but the trials were scored with the old
+    pack, so a pack_defect would record a digest they were never scored with."""
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    scored = read_json(run.trials_report)["pack_sha256"]
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    _ok(cli("repack", "--run", run.root, "--pack", pack, "--reason", "a comment"))
+    assert trials.pack_digest(run) != scored
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, "pack_defect", "the parser drops the south item"),
+        "07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke "
+        f"--run {run.root} again first",
     )
 
 
