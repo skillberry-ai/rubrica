@@ -438,12 +438,16 @@ none of these rules fire, since no real run is imported yet. The findings:
     made on the pack the trials were scored with says to fix the pack with
     `rubrica repack` and score again, and one made on an earlier pack says the
     cause is still found after the pack changed, so rule it again;
-  - a `task_defect` on a task that is still active, which says to remove it:
+  - a `task_defect` on an assertion cause of a task that is still active,
+    whether or not the report still lists the cause, which says to remove it:
     dispatch `rb-score` with `RUBRICA_REJECT=SID`, then `propose-seal` and
     `score-seal`, then `rubrica emit --format aeh` and `rubrica smoke`.
 
-A ruling on a cause the report no longer lists, a pack fixed or a task removed
-since, is history, and is not named. A `07-rulings.json` that does not parse,
+Any other ruling on a cause the report no longer lists, a pack fixed since, is
+history, and is not named. A `task_defect` is named until its task is removed:
+the removal rests on the ruling, not on the report, so a re-score that no
+longer finds the cause does not pass gate 4. A `task_defect` on a cause that
+is not an assertion cause removes nothing. A `07-rulings.json` that does not parse,
 or is not a rulings document by its schema, is exit 2 here, as in `rubrica
 rule`: a person wrote it, so there is no stage to hand a repair to.
 

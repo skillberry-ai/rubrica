@@ -32,7 +32,7 @@ from rubrica.artifacts import append_decision, read_json, write_json
 from rubrica.errors import UsageError
 from rubrica.manifest import checked_line, read_run_id, utc_stamp
 from rubrica.paths import RunPaths
-from rubrica.trials import ASSERTION, pack_digest, schema_problem
+from rubrica.trials import ASSERTION, cause_id, pack_digest, schema_problem
 
 # pack_digest, imported from trials above, is also rulings.pack_digest: one
 # implementation, and the digest 07-trials.json records.
@@ -41,6 +41,8 @@ SCHEMA_VERSION = "0.1"
 # The three rulings a cause can get. The module docstring says what each means.
 RULINGS = ("agent_error", "task_defect", "pack_defect")
 AGENT_ERROR, TASK_DEFECT, PACK_DEFECT = RULINGS
+# The start of every assertion cause id, "assertion:" (trials.cause_id).
+_ASSERTION_PREFIX = cause_id(ASSERTION, "")
 
 
 def not_an_assertion_cause(cause: str) -> str:
@@ -87,15 +89,29 @@ def in_force(entries: list[dict]) -> dict[tuple[str, str], dict]:
     return {(entry["scenario_id"], entry["cause_id"]): entry for entry in entries}
 
 
+def removes_its_task(entry: dict) -> bool:
+    """-> whether `entry` is a task defect to remove: a task_defect on an assertion cause.
+
+    Read from the ruling alone, by its cause id (trials.cause_id), not from
+    07-trials.json. record refuses a task_defect on another cause, so one comes
+    only from a hand-edited file: it removes nothing, and check-refs names it
+    while the report lists its cause. The one definition, for task_defect_ids
+    and check-refs' rule that a task defect is removed (refs.check_rulings).
+    """
+    return entry["ruling"] == TASK_DEFECT and entry["cause_id"].startswith(_ASSERTION_PREFIX)
+
+
 def task_defect_ids(run: RunPaths) -> list[str]:
-    """-> the sorted ids of the scenarios with a task_defect in force on any cause.
+    """-> the sorted ids of the scenarios with a task defect to remove (removes_its_task) in force.
 
     Read from 07-rulings.json alone, not from 07-trials.json: once a task ruled
     a task defect is removed, its causes leave the report, and the ruling is
-    still what the removal rests on.
+    still what the removal rests on. A re-score that no longer finds the cause
+    does not undo the ruling either. A task_defect in force on a cause that is
+    not an assertion cause is left out.
     """
     return sorted(
-        {sid for (sid, _), entry in in_force(load(run)).items() if entry["ruling"] == TASK_DEFECT}
+        {sid for (sid, _), entry in in_force(load(run)).items() if removes_its_task(entry)}
     )
 
 

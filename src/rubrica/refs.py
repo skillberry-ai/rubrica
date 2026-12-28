@@ -8801,12 +8801,16 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        run's now, or a run whose manifest records no pack, says to score
        again first. Then a ruling made on the pack the report scored says to
        fix the pack, and one made on an earlier pack says to rule again.
-    6. A task_defect in force on a scenario that is still active, at the
+    6. A task defect to remove (rulings.removes_its_task: a task_defect on an
+       assertion cause) in force on a scenario that is still active, at the
        ruling: the task is to be removed.
 
-    Rules 4 to 6 read only the rulings in force on a cause the report lists. A
-    ruling on a cause it no longer lists, a pack fixed or a task removed since,
-    is history.
+    Rules 4 and 5 read only the rulings in force on a cause the report lists. A
+    ruling on a cause it no longer lists, a pack fixed since, is history. Rule
+    6 reads every ruling in force, listed or not: the removal rests on the
+    ruling, not on the report (rulings.task_defect_ids, the same set), so a
+    re-score that no longer finds the cause does not pass gate 4 while the
+    task is still active.
 
     Nothing when 07-trials.json is absent, does not parse or is not a trials
     report: until real runs are imported there is nothing to rule on, and
@@ -8888,18 +8892,18 @@ def _ruling_findings(
     force: dict[tuple[str, str], dict],
     kinds: dict[tuple[str, str], str],
 ) -> list[Finding]:
-    """-> check_rulings' rules 4 to 6, at each ruling in force on a cause the report lists.
+    """-> check_rulings' rules 4 to 6, at each ruling in force.
 
     `entries` is rulings.load's, `force` is rulings.in_force of them, and
     `kinds` is {(scenario id, cause id): the cause's kind} for each cause of
-    the report.
+    the report. Rules 4 and 5 read a ruling only when its cause is in `kinds`.
     """
     from rubrica import rulings, trials
 
-    live = [
+    ruled = [
         (i, entry)
         for i, entry in enumerate(entries)
-        if force[(key := (entry["scenario_id"], entry["cause_id"]))] is entry and key in kinds
+        if force[(entry["scenario_id"], entry["cause_id"])] is entry
     ]
     active = {
         sid
@@ -8907,23 +8911,31 @@ def _ruling_findings(
         if (sid := _str_or_none(scenario.get("id"))) is not None
         and scenario.get("status") == "active"
     }
-    # Read only for a pack_defect: no other ruling needs the manifest's pack.
+    # Read only for a pack_defect on a cause the report lists: no other ruling
+    # needs the manifest's pack.
     pack_now = (
         _current_pack_digest(run)
-        if any(entry["ruling"] == rulings.PACK_DEFECT for _, entry in live)
+        if any(
+            entry["ruling"] == rulings.PACK_DEFECT
+            and (entry["scenario_id"], entry["cause_id"]) in kinds
+            for _, entry in ruled
+        )
         else None
     )
     out: list[Finding] = []
-    for i, entry in live:
+    for i, entry in ruled:
         sid, cause, ruling = entry["scenario_id"], entry["cause_id"], entry["ruling"]
-        if ruling == rulings.TASK_DEFECT and kinds[(sid, cause)] != trials.ASSERTION:
+        listed = (sid, cause) in kinds
+        if listed and ruling == rulings.TASK_DEFECT and kinds[(sid, cause)] != trials.ASSERTION:
             message = rulings.not_an_assertion_cause(cause)
-        elif ruling == rulings.TASK_DEFECT and sid in active:
+        elif rulings.removes_its_task(entry) and sid in active:
             message = (
                 f"{sid} is ruled a task defect ({cause}); remove it: dispatch rb-score with "
                 f"RUBRICA_REJECT={sid}, then propose-seal and score-seal, then rubrica emit "
                 "--format aeh and rubrica smoke"
             )
+        elif not listed:
+            continue
         elif ruling == rulings.PACK_DEFECT and report["pack_sha256"] != pack_now:
             message = (
                 f"{sid} {cause} is ruled a pack defect, and {rulings.scored_an_earlier_pack(run)}"

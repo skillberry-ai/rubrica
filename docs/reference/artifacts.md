@@ -2480,10 +2480,11 @@ For the other two rulings it is null.
 The file is append-only through `rubrica rule`, and nothing in it is rewritten:
 a cause ruled again gets a new entry, and the last entry for a (scenario,
 cause) is the one in force (`rulings.in_force`). The scenarios with a
-`task_defect` in force are read from this file alone
+`task_defect` in force on an assertion cause are read from this file alone
 (`rulings.task_defect_ids`), not from `07-trials.json`: once a task ruled a
 task defect is removed, its causes leave the report, and the ruling is still
-what the removal rests on.
+what the removal rests on. A `task_defect` on another cause, which only a
+hand edit can write, removes nothing.
 
 Once `07-trials.json` exists and is a trials report, `check-refs` holds gate 4
 to it and to this file (`refs.check_rulings`; [`rubrica
@@ -2491,7 +2492,8 @@ check-refs`](cli.md#rubrica-check-refs) gives each text): an active artifact
 task with no stored trial; a trial with no score, with smoke's line; a cause of
 the report with no ruling in force; and, at a ruling in force, a `task_defect`
 on a cause that is not an assertion cause, a `pack_defect` whose cause the
-report still lists, and a `task_defect` on a task that is still active. A
+report still lists, and a `task_defect` on an assertion cause of a task that
+is still active, whether or not the report still lists the cause. Any other
 ruling on a cause the report no longer lists is history, and is not named.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in

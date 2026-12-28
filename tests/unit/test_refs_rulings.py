@@ -424,20 +424,59 @@ def test_a_pack_defect_on_a_manifest_with_no_pack_says_to_score_again(scored, cl
 
 
 # -- rule 6: a task_defect on a task that is still active ------------------------------------
+def _remove_it(run: RunPaths, i: int) -> Finding:
+    return _on_ruling(
+        run,
+        i,
+        f"{PLAN} is ruled a task defect ({SOUTH}); remove it: dispatch rb-score with "
+        f"RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica emit "
+        "--format aeh and rubrica smoke",
+    )
+
+
+def _task_defect_on_south(run: RunPaths) -> None:
+    _rule(run, INCOMPLETE)
+    _rule(run, SOUTH, "task_defect")
+
+
+def _south_gone(run: RunPaths, tmp_path: Path, cli) -> None:
+    """Run t2 again with reference_a's files and import it: the re-score no longer finds r-south."""
+    again = tmp_path / "again"
+    again.mkdir()
+    _write(run, again, "t2", {PLAN: _reference_a(run)})
+    result = cli("smoke", "--run", run.root, "--runs", again)
+    assert result.exit_code == 0, result
+    causes = [cause["id"] for cause in read_json(run.trials_report)["tasks"][0]["causes"]]
+    assert causes == [INCOMPLETE]
+
+
 def test_a_task_defect_on_a_task_still_active_says_to_remove_it(scored):
-    _rule(scored, INCOMPLETE)
-    _rule(scored, SOUTH, "task_defect")
-    assert check_rulings(scored) == [
-        _on_ruling(
-            scored,
-            1,
-            f"{PLAN} is ruled a task defect ({SOUTH}); remove it: dispatch rb-score with "
-            f"RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica emit "
-            "--format aeh and rubrica smoke",
-        )
-    ]
+    _task_defect_on_south(scored)
+    assert check_rulings(scored) == [_remove_it(scored, 1)]
     _set_status(scored, PLAN, "rejected")
     assert check_rulings(scored) == []
+
+
+def test_a_task_defect_is_named_while_its_task_is_active_after_a_re_score_lost_the_cause(
+    scored, tmp_path, cli
+):
+    """The removal rests on the ruling, not on the report (rulings.task_defect_ids), so
+    gate 4 does not pass while the task is still active."""
+    _task_defect_on_south(scored)
+    _south_gone(scored, tmp_path, cli)
+    assert rulings.task_defect_ids(scored) == [PLAN]
+    assert check_rulings(scored) == [_remove_it(scored, 1)]
+    assert gate_4_findings(scored) == [_remove_it(scored, 1)]
+
+
+def test_a_task_defect_whose_task_is_removed_is_history_after_a_re_score_lost_the_cause(
+    scored, tmp_path, cli
+):
+    _task_defect_on_south(scored)
+    _south_gone(scored, tmp_path, cli)
+    _set_status(scored, PLAN, "rejected")
+    assert check_rulings(scored) == []
+    assert gate_4_findings(scored) == []
 
 
 # -- a ruling on a cause the report does not list ---------------------------------------------
@@ -445,13 +484,15 @@ def test_a_task_defect_on_a_task_still_active_says_to_remove_it(scored):
     "entry",
     [
         _entry(PLAN, "assertion:r-north", "agent_error"),
-        _entry(PLAN, "assertion:r-north", "task_defect"),
         _entry(PLAN, "assertion:r-north", "pack_defect", "a" * 64),
         _entry(QUIET, INCOMPLETE, "task_defect"),
+        _entry(PLAN, "validity:dangling", "task_defect"),
     ],
-    ids=["agent-error", "task-defect", "pack-defect", "task-defect-not-an-assertion"],
+    ids=["agent-error", "pack-defect", "task-defect-on-incomplete", "task-defect-on-a-validity"],
 )
 def test_a_ruling_on_a_cause_the_report_does_not_list_is_history(scored, entry):
+    """But a task_defect on an assertion cause of a task still active (rule 6, above). A
+    task_defect on another cause removes nothing, and rule 4 needs the report's kind."""
     _write_rulings(
         scored,
         _entry(PLAN, INCOMPLETE, "agent_error"),

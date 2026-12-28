@@ -154,6 +154,23 @@ def test_task_defect_ids_are_the_scenarios_with_a_task_defect_in_force(run, cli)
     assert rulings.task_defect_ids(run) == [PLAN]
 
 
+def test_task_defect_ids_count_only_a_task_defect_on_an_assertion_cause(tmp_path):
+    """`rule` refuses a task_defect on another cause, so it comes only from a hand-edited
+    file: check-refs names it, and it removes nothing."""
+    run = RunPaths(tmp_path)
+    write_json(
+        run.rulings,
+        minimal_rulings(
+            rulings=[
+                _ruling(scenario_id=PLAN, cause_id="validity:dangling", ruling="task_defect"),
+                _ruling(scenario_id=QUIET, cause_id="incomplete", ruling="task_defect"),
+                _ruling(scenario_id="scn-third", cause_id=SOUTH, ruling="task_defect"),
+            ]
+        ),
+    )
+    assert rulings.task_defect_ids(run) == ["scn-third"]
+
+
 def test_a_pack_defect_records_the_pack_digest(run, cli):
     _ok(_rule(cli, run, PLAN, "incomplete", "pack_defect", "the parser drops the summary"))
     (entry,) = rulings.load(run)
