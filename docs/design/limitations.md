@@ -726,7 +726,7 @@ not code is measured.** The cheaper-looking alternative — one line beside the
 existing mkdir in `slices.py` — buys the triage family a directory and costs
 `check-refs` a signal. All three checkers over these fan-outs key on `.is_dir()`
 to tell "fan-out not started" from "fan-out in progress"
-(`refs.check_disposition_parts`, `refs.check_triage_audit`,
+(`refs.check_disposition_parts`, `refs.check_audit`,
 `refs.check_contradiction_parts`). On the toy run, pre-creating
 `00-dispositions/` turns `check-refs` from 0 findings to 1 (`slice s01 has no
 disposition part on disk`); pre-creating `01-contradictions/` turns 0 into 6, one
