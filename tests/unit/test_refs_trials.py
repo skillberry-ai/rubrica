@@ -5,7 +5,8 @@ rules on a sound report: its run, the dataset and judge it scored with, a task
 for each case, the stored trials of each, each task's numbers, each trial's
 causes, and the failure list rendered from it. refs.check_stored_trials names
 each stored trial that no longer matches its case's input or its own stored
-files (trials.read_stored, the check smoke scores with).
+files (trials.read_stored, the check smoke scores with), until a report gives
+it no score.
 
 The tests run on the toy trials run (tests/harness_run.py) with the three
 trials of tests/unit/test_trials.py: scn-plan's t1, t2 and t3, and scn-quiet's
@@ -24,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from rubrica import cli as rubrica_cli
+from rubrica import rulings
 from rubrica.artifacts import read_json, write_json
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
@@ -101,12 +103,21 @@ def _out_of_date(run: RunPaths, tid: str, sid: str, reason: str) -> Finding:
     )
 
 
+def _rule_every_cause(run: RunPaths) -> None:
+    """Rule on each cause the report lists, so that gate 4's rules give no finding."""
+    for task in read_json(run.trials_report)["tasks"]:
+        for cause in task["causes"]:
+            rulings.record(run, task["scenario_id"], cause["id"], "agent_error", "a test")
+
+
 # -- a clean run, and no trials ------------------------------------------------------
-def test_a_run_smoke_just_scored_is_clean(scored):
+def test_a_run_smoke_just_scored_is_clean_once_each_cause_is_ruled(scored):
+    """Until then gate 4's rules name each cause (tests/unit/test_refs_rulings.py)."""
     assert [task["scenario_id"] for task in read_json(scored.trials_report)["tasks"]] == [
         PLAN,
         QUIET,
     ]
+    _rule_every_cause(scored)
     assert check_all(scored) == []
 
 
@@ -322,8 +333,29 @@ def test_a_trial_json_that_is_not_a_trial_record_is_not_out_of_date(scored):
     assert check_stored_trials(scored) == []
 
 
+@pytest.mark.parametrize("report", ["missing", "not-a-trials-report"])
+def test_a_trial_that_no_longer_matches_is_out_of_date_while_no_report_scores_it(scored, report):
+    (scored.trial_files("t1", PLAN) / "out" / "i1.txt").write_text("edited\n", encoding="utf-8")
+    if report == "missing":
+        scored.trials_report.unlink()
+    else:
+        scored.trials_report.write_text("{not json", encoding="utf-8")
+    reason = "its stored files changed since import; import it again"
+    assert check_stored_trials(scored) == [_out_of_date(scored, "t1", PLAN, reason)]
+
+
+def test_a_trial_the_report_gives_no_score_is_not_out_of_date(scored, cli):
+    """Once smoke scores again, the report gives it no score, for the same reason, and
+    gate 4's null-trial rule names it on the same trial.json: one line, not two."""
+    (scored.trial_files("t1", PLAN) / "out" / "i1.txt").write_text("edited\n", encoding="utf-8")
+    assert cli("smoke", "--run", scored.root).exit_code == 1
+    assert read_json(scored.trials_report)["tasks"][0]["trials"][0]["value"] is None
+    assert check_stored_trials(scored) == []
+
+
 # -- check_all, and what cannot be read --------------------------------------------------
 def test_check_refs_gives_the_trials_findings(scored, cli):
+    _rule_every_cause(scored)
     scored.failures.unlink()
     (scored.trial_files("t1", PLAN) / "out" / "i1.txt").write_text("edited\n", encoding="utf-8")
     result = cli("check-refs", "--run", scored.root)

@@ -2347,9 +2347,12 @@ that no longer matches, on its `trial.json`: `trial TRIAL of SID is out of
 date: REASON`, where REASON is `it answered an earlier input.yaml; run the case
 again and import it` or `its stored files changed since import; import it
 again`. It is the check smoke scores with, so once smoke runs again the report
-gives such a trial no score, for the same reason. A `trial.json` that is not a
-trial record is not checked there, and neither are the trials of a case no
-longer in `06-dataset/`.
+gives such a trial no score, for the same reason. From then on the trial is
+named once, as a trial with no score (gate 4's rules, under
+[`rulings`](#rulings)), and no longer as out of date: that finding holds only
+while `07-trials.json` is missing, is not a trials report, or still gives the
+trial a score. A `trial.json` that is not a trial record is not checked there,
+and neither are the trials of a case no longer in `06-dataset/`.
 
 ## `trials`
 
@@ -2450,7 +2453,8 @@ that no longer matches is named on its own [`trial.json`](#trial).
   `rulings.py`). No stage writes it, and no skill declares it in `reads` or
   `writes`
 - **Read by:** `rubrica rule`, through `rulings.load`, which schema-validates it
-  and raises, before it adds a ruling
+  and raises, before it adds a ruling; `check-refs`, through `rulings.load` too,
+  once `07-trials.json` is a trials report, for gate 4's rules
 - **Path:** `07-rulings.json`, at the run root beside `07-trials.json`
 
 A human's rulings on the causes of the trials' scores, at gate 4. A cause is
@@ -2480,6 +2484,15 @@ cause) is the one in force (`rulings.in_force`). The scenarios with a
 (`rulings.task_defect_ids`), not from `07-trials.json`: once a task ruled a
 task defect is removed, its causes leave the report, and the ruling is still
 what the removal rests on.
+
+Once `07-trials.json` exists and is a trials report, `check-refs` holds gate 4
+to it and to this file (`refs.check_rulings`; [`rubrica
+check-refs`](cli.md#rubrica-check-refs) gives each text): an active artifact
+task with no stored trial; a trial with no score, with smoke's line; a cause of
+the report with no ruling in force; and, at a ruling in force, a `task_defect`
+on a cause that is not an assertion cause, a `pack_defect` whose cause the
+report still lists, and a `task_defect` on a task that is still active. A
+ruling on a cause the report no longer lists is history, and is not named.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in
 neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as

@@ -15,7 +15,8 @@ person rules on each cause:
 records one (record). 07-rulings.json (schema/rulings-0.1.json) keeps every
 ruling in the order it was made and is never rewritten, so a cause ruled again
 gets a new entry: the last entry for a (scenario, cause) is the one in force
-(in_force). Each ruling also gets one line in decisions.md.
+(in_force). Each ruling also gets one line in decisions.md. check-refs holds
+gate 4 to the rulings in force (refs.check_rulings).
 
 Only a person writes this file, as for waivers.json, so a file that is not a
 rulings document is a usage error (exit 2) wherever it is read (load), not a
@@ -51,6 +52,18 @@ def not_an_assertion_cause(cause: str) -> str:
     return (
         f"a task_defect ruling must name an assertion cause; {cause} is not an assertion "
         "cause: it comes from the agent or the pack"
+    )
+
+
+def scored_an_earlier_pack(run: RunPaths) -> str:
+    """-> what to do when 07-trials.json was scored with a pack other than the run's now.
+
+    The one text, for rule's refusal and for the end of check-refs' finding on
+    a pack_defect in force while the report is of an earlier pack.
+    """
+    return (
+        "07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke "
+        f"--run {run.root} again first"
     )
 
 
@@ -126,10 +139,7 @@ def record(
     # old pack, and a pack_defect would record a digest they were not scored with.
     digest = pack_digest(run)
     if report["pack_sha256"] != digest:
-        raise UsageError(
-            "07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke "
-            f"--run {run.root} again first"
-        )
+        raise UsageError(scored_an_earlier_pack(run))
     task = next((task for task in report["tasks"] if task["scenario_id"] == sid), None)
     if task is None:
         raise UsageError(f"{sid} is not a case in 07-trials.json")

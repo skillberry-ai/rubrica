@@ -401,10 +401,51 @@ rules.
 Each stored trial of a case of `06-dataset/` that no longer matches is a
 finding on its `trial.json`, `trial TRIAL of SID is out of date: REASON`: it
 answered an earlier `input.yaml`, so run the case again and import it, or its
-stored files changed since the import, so import it again. A `trial.json` that
-is not a trial record is for `validate --stage smoke` to name, and the trials
-of a case no longer in `06-dataset/` are not checked. A file of the trials that
-cannot be read (`chmod 000`) is exit 2.
+stored files changed since the import, so import it again. That holds while
+`07-trials.json` still gives the trial a score, or is missing or not a trials
+report. Once smoke scores again, the report gives such a trial no score, for
+the same reason, and the gate-4 rule below names it instead, once. A
+`trial.json` that is not a trial record is for `validate --stage smoke` to
+name, and the trials of a case no longer in `06-dataset/` are not checked. A
+file of the trials that cannot be read (`chmod 000`) is exit 2.
+
+Once `07-trials.json` exists and is a trials report, check-refs also holds the
+run to gate 4: each artifact task has a real run, and each cause the report
+lists has a ruling in force (see [`rubrica rule`](#rubrica-rule)). Until then
+none of these rules fire, since no real run is imported yet. The findings:
+
+- each active artifact task with no stored trial, on `07-trials.json`: `the
+  artifact task SID has no imported trial`, which says to run its case with
+  the harness and import it with `rubrica smoke --runs`. A task with no case in
+  `06-dataset/` says to run `rubrica emit --run RUN --format aeh` first. A task
+  that has no instance either, as a duplicate made active after a rejection
+  has, says to dispatch `rb-instantiate` and `rb-challenge` for it and run
+  `rubrica calibrate --run RUN` before that;
+- each trial the report gives no score, on its `trial.json`, with the line
+  smoke gives: `trial TRIAL of SID has no score: REASON`;
+- each cause with no ruling in force, at the cause in `07-trials.json`:
+
+  ```
+  the cause CAUSE of SID has no ruling; rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
+  ```
+
+- in `07-rulings.json`, at the ruling in force:
+  - a `task_defect` on a cause that is not an assertion cause, which `rubrica
+    rule` refuses, so the file was edited by hand;
+  - a `pack_defect`, for as long as the report lists its cause. When
+    `07-trials.json` was scored with another pack than the run's now, it says
+    to run `rubrica calibrate`, `emit` and `smoke` again first. Then a ruling
+    made on the pack the trials were scored with says to fix the pack with
+    `rubrica repack` and score again, and one made on an earlier pack says the
+    cause is still found after the pack changed, so rule it again;
+  - a `task_defect` on a task that is still active, which says to remove it:
+    dispatch `rb-score` with `RUBRICA_REJECT=SID`, then `propose-seal` and
+    `score-seal`, then `rubrica emit --format aeh` and `rubrica smoke`.
+
+A ruling on a cause the report no longer lists, a pack fixed or a task removed
+since, is history, and is not named. A `07-rulings.json` that does not parse,
+or is not a rulings document by its schema, is exit 2 here, as in `rubrica
+rule`: a person wrote it, so there is no stage to hand a repair to.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
