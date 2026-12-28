@@ -1261,7 +1261,8 @@ satisfies `3.5`, "2.0" satisfies `2.00` and "1,300.00" satisfies `1,300`, while
 "1,300" does not satisfy `300`, "3.5" does not satisfy `3` and "-40" does not
 satisfy `40`. A decimal written with no leading zero is still a decimal: ".5"
 and "-.5" are 0.5 and -0.5, so "avg .5" satisfies `0.5` and `.5` but never `5`,
-and "ratio .5,100" is a list that satisfies `100`. A number touching a letter or a digit of any script is not a number
+and "ratio .5,100" is a list that satisfies `100`; a "." after another "." is a
+range or an ellipsis rather than a decimal point, so "1..10" satisfies `10`. A number touching a letter or a digit of any script is not a number
 at all, so "job13" never satisfies `13` and "3.٥" never satisfies `3`. A "," is a
 thousands separator only before exactly three digits, and only when the number it
 belongs to opens with one to three digits that do not start with "0", so "3,4,5" is a list and satisfies `3`, the list

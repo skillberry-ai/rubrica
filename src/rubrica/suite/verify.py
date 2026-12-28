@@ -342,7 +342,7 @@ def _thousands_comma(haystack, comma):
     # for the start of the text, since "" is "in" every string.
     if opener >= 1 and haystack[opener - 1] == ".":
         prior = haystack[opener - 2] if opener >= 2 else ""
-        if prior == "" or prior in "0123456789" or not prior.isalnum():
+        if (prior != "" and prior in "0123456789") or _dot_opens_decimal(haystack, opener - 1):
             return False
     return haystack[opener] != "0"
 
@@ -359,10 +359,25 @@ def _thousands_comma(haystack, comma):
 # 0.5, the way a person writes it, and starting only at a digit read "the rate
 # is .5" as 5 and credited a wrong answer. Whether that "." really opens the
 # number is decided in _has_number, not here: a letter before it ("file.5",
-# "v.2") makes it not a decimal point, and the token then starts at the digit
-# as it always did. str.isalnum covers every script there, which a regex
-# lookbehind on \w would not quite match.
+# "v.2"), or another "." ("1..10", T-271), makes it not a decimal point, and
+# the token then starts at the digit as it always did. str.isalnum covers
+# every script there, which a regex lookbehind on \w would not quite match.
 _NUMBER_TOKEN = re.compile(r"\.?[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
+
+
+def _dot_opens_decimal(haystack, dot):
+    """Whether the "." at haystack[dot] opens a decimal such as ".5" (T-269).
+
+    It does only when nothing but the start of the text, a space or punctuation
+    other than "." sits before it. A letter or digit before it ("file.5", "v.2")
+    makes it not a decimal point. Another "." before it is a range or an
+    ellipsis ("1..10", "total...5"), not a decimal point either (T-271): reading
+    it as one made "1..10" fail to satisfy 10 and "5...10" satisfy 0.1.
+    _has_number and _thousands_comma both ask here, so they read a dot alike.
+    """
+    prior = haystack[dot - 1] if dot > 0 else ""
+    return not prior.isalnum() and prior != "."
+
 
 # A number _number_value can read: an optional sign, an integer part, thousands
 # groups, and at most one decimal part. The integer part follows _JSON_NUMBER's
@@ -438,10 +453,11 @@ def _has_number(haystack, want):
     """
     for match in _NUMBER_TOKEN.finditer(haystack):
         first = match.start()
-        # A "." after a letter or digit is not a decimal point that opens a
-        # number ("file.5", "v.2"), so the token starts at the digit, as it did
-        # before T-269; _touches then judges it exactly as it always has.
-        if haystack[first] == "." and first > 0 and haystack[first - 1].isalnum():
+        # A "." after a letter, a digit or another "." is not a decimal point
+        # that opens a number ("file.5", "v.2", the range "1..10", the ellipsis
+        # "total...5"), so the token starts at the digit, as it did before
+        # T-269; _touches then judges it exactly as it always has.
+        if haystack[first] == "." and not _dot_opens_decimal(haystack, first):
             first += 1
         cut = first
         joins = False  # the verdict for the previous "," in this match

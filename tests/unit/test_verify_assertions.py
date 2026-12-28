@@ -397,6 +397,16 @@ VALUE_EQUALS_RULE = [
     # "." still ends the number.
     ("file.5", "5", True),
     ("it costs 5.", "5", True),
+    # T-271: a "." after another "." is a range or an ellipsis, never a
+    # decimal point. T-269 read the last dot as one, so the True rows were
+    # False and both False rows were True.
+    ("pages 1..10", "10", True),
+    ("rows 5...10", "10", True),
+    ("total...5 items", "5", True),
+    ("total...5 items", "0.5", False),
+    ("5...10", "0.1", False),
+    ("3..5", "5", True),
+    ("3..5", "0.5", False),
 ]
 
 NEAR_MISSES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RULE if not expected]
