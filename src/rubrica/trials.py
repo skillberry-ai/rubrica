@@ -178,25 +178,21 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
     input.yaml now: it answered an earlier input, and must be run again. Or
     when a stored file is not there as a regular file with the sha256 the
     record lists: it must be imported again. The one check, for smoke and for
-    check-refs. No file is read through a link.
+    check-refs. No file is read through a link. Each reason says "it" for the
+    trial, which null_trial_finding names.
     """
     current = harness_runs.read_regular(run.dataset_case(sid) / INPUT)
     if current is None or _sha256(current) != record["input_sha256"]:
         return Stored(
             {},
-            f"trial {trial_id} of {sid} answered an earlier {INPUT}; run the case again and "
-            "import it",
+            f"it answered an earlier {INPUT}; run the case again and import it",
         )
     folder = run.trial_files(trial_id, sid)
     files: dict[str, bytes] = {}
     for entry in record["files"]:
         data = harness_runs.read_regular(folder / entry["path"])
         if data is None or _sha256(data) != entry["sha256"]:
-            return Stored(
-                {},
-                f"the stored files of trial {trial_id} of {sid} changed since import; import it "
-                "again",
-            )
+            return Stored({}, "its stored files changed since import; import it again")
         files[entry["path"]] = data
     return Stored(files, None)
 

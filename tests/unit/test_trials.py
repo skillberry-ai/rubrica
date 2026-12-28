@@ -306,6 +306,27 @@ def test_a_binary_output_scores_zero_with_the_reason(run, harness, cli):
     ]
 
 
+def test_a_file_name_with_a_backslash_is_scored(run, harness, cli):
+    """A backslash is a file-name character on macOS and Linux: the import stores the
+    file, trial.json is a trial record, and the trial is scored as the harness scores it."""
+    files = {**_reference_a(run), "_modified/out\\i1.txt": "kept\n"}
+    _write(run, harness, "t1", {PLAN: files}, modified={PLAN: 1})
+    assert cli("smoke", "--run", run.root, "--runs", harness) == Result(
+        0, f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n", ""
+    )
+    record = read_json(run.trial("t1", PLAN))
+    assert "_modified/out\\i1.txt" in [entry["path"] for entry in record["files"]]
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
+    assert _trial(read_json(run.trials_report), "t1") == {
+        "trial_id": "t1",
+        "exit_code": 0,
+        "value": 1.0,
+        "error": None,
+        "causes": [],
+    }
+    assert cli("smoke", "--run", run.root).exit_code == 0
+
+
 def test_crlf_output_scores_as_lf(run, harness, cli, monkeypatch):
     """Review Focus 2: CRLF line ends are read as the harness reads them, as LF."""
     crlf = {rel: text.replace("\n", "\r\n") for rel, text in _reference_a(run).items()}
@@ -432,7 +453,7 @@ def test_a_stored_file_that_changed_makes_the_trial_null(run, harness, cli):
     _import(run, harness)
     (run.trial_files("t1", PLAN) / "out" / "i1.txt").write_text("edited\n", encoding="utf-8")
     result = cli("smoke", "--run", run.root)
-    reason = f"the stored files of trial t1 of {PLAN} changed since import; import it again"
+    reason = "its stored files changed since import; import it again"
     assert result.exit_code == 1, result
     assert result.stdout.splitlines()[-1] == str(_null(run, "t1", PLAN, reason))
     assert _trial(read_json(run.trials_report), "t1")["error"] == reason
@@ -449,7 +470,7 @@ def test_a_stored_file_that_is_gone_makes_the_trial_null(run, harness, change):
     path.unlink()
     if change == "link":
         path.symlink_to(copy)
-    reason = f"the stored files of trial t1 of {PLAN} changed since import; import it again"
+    reason = "its stored files changed since import; import it again"
     assert trials.score_trials(run) == [_null(run, "t1", PLAN, reason)]
     assert trials.read_stored(run, "t1", PLAN, read_json(run.trial("t1", PLAN))).stale == reason
 
@@ -460,7 +481,7 @@ def test_a_trial_of_an_earlier_input_is_null(run, harness):
     _import(run, harness)
     path = run.dataset_case(PLAN) / "input.yaml"
     path.write_bytes(path.read_bytes() + b"# a new brief\n")
-    reason = f"trial t1 of {PLAN} answered an earlier input.yaml; run the case again and import it"
+    reason = "it answered an earlier input.yaml; run the case again and import it"
     assert trials.score_trials(run) == [_null(run, "t1", PLAN, reason)]
     assert _trial(read_json(run.trials_report), "t1")["error"] == reason
 

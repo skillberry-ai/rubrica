@@ -435,13 +435,16 @@ def test_a_trial_field_of_the_wrong_shape_is_rejected(tmp_path, over):
         ("./out/i1.txt", False),
         ("out/./i1.txt", False),
         (".", False),
-        ("out\\i1.txt", False),
+        # A backslash is a file-name character on macOS and Linux, and stays inside files/.
+        ("out\\i1.txt", True),
+        ("_modified/out\\i1.txt", True),
         ("", False),
     ],
 )
 def test_a_stored_path_must_stay_inside_files(tmp_path, path, valid):
     """smoke reads files/<path> for each stored file, so a hand edit that names a path
-    outside files/ makes trial.json invalid, and the trial is not scored."""
+    outside files/ makes trial.json invalid, and the trial is not scored. A name with a
+    backslash is a file the agent wrote, and the harness scores it."""
     payload = minimal_trial(files=[{"path": path, "sha256": "1" * 64}])
     assert (_findings(tmp_path, "trial", payload) == []) is valid
 
