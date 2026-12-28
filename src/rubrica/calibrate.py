@@ -77,6 +77,7 @@ from rubrica.pack import (
     input_type_problem,
     packs_extra_advice,
 )
+from rubrica.parts import json_type
 from rubrica.suite import verify_artifacts as va
 from rubrica.validate import _pointer, _validator_for, schema_dir
 
@@ -862,7 +863,7 @@ def read_task(task_dir: Path) -> TaskFiles:
             continue
         digests[name] = hashlib.sha256(data).hexdigest()
         if not isinstance(doc, dict):
-            kind = _JSON_TYPES.get(type(doc), type(doc).__name__)
+            kind = json_type(doc)
             problems.append(
                 FileFinding(path, "calibrate", "", f"{name} is a JSON {kind}, not an object")
             )
@@ -962,14 +963,3 @@ def _seed_problems(path: Path, seed: dict) -> list[FileFinding]:
             f"unresolvable schema reference while validating 'seed' against the schemas "
             f"in {root}: {exc}"
         ) from exc
-
-
-# The JSON name of each type json.loads returns, for the finding on a file that is not an object.
-_JSON_TYPES = {
-    list: "array",
-    str: "string",
-    int: "number",
-    float: "number",
-    bool: "boolean",
-    type(None): "null",
-}
