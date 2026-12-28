@@ -1839,10 +1839,12 @@ printable, which only a hand edit gives, is written as a JSON string, so the
 | A new pack that changes a file | 0. stdout holds each changed name, one per line, sorted, and stderr the notes below. |
 | A new pack with the same files as the run's pack | 0. stdout is empty, stderr holds `note: the new pack is identical; nothing changed`, and nothing is written. |
 | A `--reason` that step 1 refuses | 2. Nothing is written. |
-| A new pack that `intake --pack` refuses, such as one with no `target.json`, or a module that does not import | 2, naming the file. The run is as it was. |
+| A new pack that `intake --pack` refuses, such as one with no `target.json` | 2, naming the file. The run is as it was. |
+| A new pack with a module that does not import. `intake --pack` imports nothing, so only `repack`'s own load at step 4 refuses it | 2, naming the module. The run is as it was. |
 | A run with no pack: no `pack` field in the manifest, or no `00-pack/` folder | 2: `the run has no pack; repack replaces one`. |
 | `--run` that is blank, is not a directory, or is not a run; a blank `--pack` | 2. |
-| A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. |
+| A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. When the new copy could not be moved in, the message gives the system's error and then `; the run is unchanged`. |
+| A put-back of the old copy that fails too | 2. The message says that the old pack could not be put back, where it is, and that the manifest still records it, so that it can be moved back to `00-pack` by hand. When the new copy could not be moved out of `00-pack/` first, it says `00-pack/ still holds the new copy`, and to remove it before the old pack goes back. |
 | A `decisions.md` that cannot be appended to | 2. As for `set-limit`, the manifest is written first, so the new pack **is** in place. The message says the pack was replaced, and gives the line to add by hand. |
 
 After a change, stderr holds up to three notes. None changes the exit code:
@@ -1865,7 +1867,9 @@ aside, and the new copy is renamed in, both in the run folder. If either rename
 or the manifest write fails, the old copy goes back. The old copy is removed
 only after the manifest records the new one. Each temporary folder is named as
 a temporary file is (`.00-pack.<...>.tmp`), so one that a killed `repack`
-leaves is listed by `run-summary`.
+leaves is listed by `run-summary`. So is one that `repack` cannot remove, and
+then stderr holds `note: could not remove <folder>: <error>`. The note does
+not change the exit code.
 
 After a repack that changed `target.json` or a module, `check-refs` names each
 calibration verdict as out of date, and
@@ -1885,6 +1889,30 @@ person has reviewed.
 rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
   --reason "the parser keeps an empty tags line"
 # parse_output.py
+```
+
+**After a pack defect.** `repack` is also how the pack is fixed after a
+`pack_defect` ruling at gate 4 (see [`rubrica rule`](#rubrica-rule)). The
+ruling stops gate 4 until the trials are scored with a fixed pack. After the
+repack, run `calibrate`, `emit --format aeh` and `smoke --run RUN`, in that
+order. Without `--runs`, smoke scores every stored trial again with the judge
+of the new dataset, and `07-trials.json` then records the new pack's digest.
+It needs no `--agents`, even on a run with packages in `06-suite/` (see
+[`rubrica smoke`](#rubrica-smoke)). Until the re-score, `check-refs` says at
+the ruling that `07-trials.json` scored an earlier target pack. After it, a
+ruling on a cause that the new pack no longer finds is history, and a cause it
+still finds must be ruled again. A trial whose case's `input.yaml` the new
+pack changed, as a change to `render_input.py` can, answered an earlier input:
+smoke gives it no score, and its case must be run with the harness again and
+imported.
+
+```bash
+rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
+  --reason "the dangling rule charged for an item that is planned later"
+rubrica calibrate --run runs/run-20261224-101500
+rubrica emit --run runs/run-20261224-101500 --format aeh
+rubrica smoke --run runs/run-20261224-101500
+rubrica check-refs --run runs/run-20261224-101500
 ```
 
 ### `rubrica waive`

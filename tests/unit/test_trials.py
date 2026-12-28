@@ -35,6 +35,7 @@ from tests.harness_run import build_toy_trials_run, render_toy_files, write_harn
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
 from tests.unit.test_cli import _write_roster
 from tests.unit.test_refs_states import build_state
+from tests.unit.test_repack import COMMENT, _new_pack
 
 PLAN, QUIET = ARTIFACT_SIDS
 JUDGE = "rubrica_judge.py"
@@ -709,6 +710,128 @@ def test_the_import_notes_and_findings_are_printed(run, harness, tmp_path, cli):
             f"06-dataset/cases/{QUIET}/input.yaml; run the case again and import it",
         )
     )
+
+
+# -- a pack_defect ruling, a repack and the re-score ------------------------------------
+DANGLING = "validity:dangling"
+
+
+def _a_dangling_item(run: RunPaths, harness: Path, cli) -> None:
+    """Import and score t1. scn-plan's item i1 needs an item that is not there, which
+    costs the validity rule `dangling` 0.1, its one cause. scn-quiet's t1 scores 1.0."""
+    files = {**_reference_a(run), "out/i1.txt": _item("north", "needs: ghost\n")}
+    _write(run, harness, "t1", {PLAN: files, QUIET: _reference_a(run, QUIET)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    assert [cause["id"] for cause in _task(read_json(run.trials_report))["causes"]] == [DANGLING]
+
+
+def _written(run: RunPaths) -> str:
+    """-> what smoke prints on stdout when it replays and scores: the three reports."""
+    return f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n"
+
+
+def _on_the_ruling(run: RunPaths, message: str) -> str:
+    """-> check-refs' line for the one ruling in 07-rulings.json."""
+    return str(Finding(run.rulings, "refs", "/rulings/0", message))
+
+
+def _rule_a_pack_defect_and_repack(run: RunPaths, cli, pack: Path) -> Result:
+    """The gate-4 path for a pack defect -> what `rubrica smoke --run` gives at its end.
+
+    (a) scn-plan's dangling cause is ruled a pack defect, and check-refs says to
+    fix the pack. (b) `rubrica repack` with `pack`, and check-refs says that
+    07-trials.json scored an earlier pack. (c) calibrate and `emit --format aeh`,
+    each exit 0, then `smoke --run`, with no --agents, which scores the stored
+    trials again. The caller asserts what check-refs says then.
+    """
+    ruled = cli(
+        "rule",
+        *("--run", run.root, "--scenario", PLAN, "--cause", DANGLING, "--ruling", "pack_defect"),
+        *("--reason", "the item it needs is planned for later, and the pack charges for it"),
+    )
+    assert ruled == Result(0, f"recorded: {PLAN} {DANGLING} pack_defect\n", ""), ruled
+    fix = (
+        f"{PLAN} {DANGLING} is ruled a pack defect; fix the pack with rubrica repack, then run "
+        "rubrica calibrate, rubrica emit --format aeh and rubrica smoke"
+    )
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{_on_the_ruling(run, fix)}\n", "")
+
+    repacked = cli("repack", "--run", run.root, "--pack", pack, "--reason", "the pack is fixed")
+    assert repacked.exit_code == 0, repacked
+    earlier = (
+        f"{PLAN} {DANGLING} is ruled a pack defect, and 07-trials.json scored an earlier "
+        f"target pack; run rubrica calibrate, emit and smoke --run {run.root} again first"
+    )
+    checked = cli("check-refs", "--run", run.root)
+    assert checked.exit_code == 1, checked
+    assert _on_the_ruling(run, earlier) in checked.stdout.splitlines(), checked
+
+    for argv in (("calibrate", "--run", run.root), ("emit", "--run", run.root, "--format", "aeh")):
+        result = cli(*argv)
+        assert result.exit_code == 0, result
+    smoked = cli("smoke", "--run", run.root)
+    assert read_json(run.trials_report)["pack_sha256"] == trials.pack_digest(run)
+    return smoked
+
+
+def test_the_pack_defect_path_on_the_toy_run(run, harness, tmp_path, cli):
+    """The fixed pack charges nothing for a dangling edge, so the re-score no longer
+    finds the cause, and the ruling on it is history: gate 4 has nothing left."""
+    _a_dangling_item(run, harness, cli)
+    pack = _new_pack(tmp_path, ("target.json", '"dangling": 0.1', '"dangling": 0'))
+    assert _rule_a_pack_defect_and_repack(run, cli, pack) == Result(0, _written(run), "")
+    plan = _task(read_json(run.trials_report))
+    assert plan["trials"] == [
+        {"trial_id": "t1", "exit_code": 0, "value": 1.0, "error": None, "causes": []}
+    ]
+    assert plan["causes"] == []
+    assert cli("check-refs", "--run", run.root) == Result(0, "", "")
+
+
+def test_a_kept_cause_after_a_repack_must_be_ruled_again(run, harness, tmp_path, cli):
+    """The repack changes the parser, not the dangling rule, so the re-score with the
+    new pack still finds the cause, and the ruling, made on the old pack, must be
+    made again."""
+    _a_dangling_item(run, harness, cli)
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    assert _rule_a_pack_defect_and_repack(run, cli, pack) == Result(0, _written(run), "")
+    plan = _task(read_json(run.trials_report))
+    assert [cause["id"] for cause in plan["causes"]] == [DANGLING]
+    again = (
+        f"{PLAN} {DANGLING} was ruled a pack defect, and it is still found after the pack "
+        "changed; rule it again"
+    )
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{_on_the_ruling(run, again)}\n", "")
+
+
+def test_a_trial_that_answered_an_older_input_is_stale(run, harness, tmp_path, cli):
+    """The new pack's render_input words scn-plan's title another way, so the re-emit
+    changes scn-plan's input.yaml and leaves scn-quiet's as it was. scn-plan's trial
+    answered the earlier input: it has no score, so no cause, and its case must be
+    run again. check-refs names it on its trial.json."""
+    _a_dangling_item(run, harness, cli)
+    title = '"title": collections["run"][0]["title"]'
+    renamed = f'{title}.replace("two areas", "2 areas")'
+    pack = _new_pack(tmp_path, ("render_input.py", title, renamed))
+    inputs = {sid: (run.dataset_case(sid) / "input.yaml").read_bytes() for sid in ARTIFACT_SIDS}
+    reason = "it answered an earlier input.yaml; run the case again and import it"
+    assert _rule_a_pack_defect_and_repack(run, cli, pack) == Result(
+        1, f"{_written(run)}{_null(run, 't1', PLAN, reason)}\n", ""
+    )
+    assert (run.dataset_case(PLAN) / "input.yaml").read_bytes() != inputs[PLAN]
+    assert (run.dataset_case(QUIET) / "input.yaml").read_bytes() == inputs[QUIET]
+    report = read_json(run.trials_report)
+    assert _trial(report, "t1") == {
+        "trial_id": "t1",
+        "exit_code": 0,
+        "value": None,
+        "error": reason,
+        "causes": [],
+    }
+    assert _task(report)["causes"] == []
+    assert _trial(report, "t1", QUIET)["value"] == 1.0
+    stale = Finding(run.trial("t1", PLAN), "refs", "", f"trial t1 of {PLAN} has no score: {reason}")
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{stale}\n", "")
 
 
 # -- runs with packages in 06-suite/ ---------------------------------------------------

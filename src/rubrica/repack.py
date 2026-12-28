@@ -34,7 +34,8 @@ run without a whole pack. 00-pack/ is moved aside, and the new copy is moved
 in. If either move or the manifest write fails, the old copy goes back. The
 old copy is removed only once the manifest records the new one. Each
 temporary folder is named by artifacts.temp_affixes, so one that a killed
-repack leaves is a stray temp entry to run-summary.
+repack leaves is a stray temp entry to run-summary. So is one that cannot be
+removed, and a note on stderr names it (_remove).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ import json
 import os
 import secrets
 import shutil
+import sys
 from pathlib import Path
 
 from rubrica import refs
@@ -100,11 +102,11 @@ def repack(run: RunPaths, new_pack: Path, reason: str) -> list[str]:
         # The staged copy is gone once it is 00-pack/. It is still here after
         # a refusal or a failed swap, and back here after a failed manifest
         # write, and it is removed then.
-        shutil.rmtree(staged, ignore_errors=True)
+        _remove(staged)
     try:
         _record(run, changed, text)
     finally:
-        shutil.rmtree(aside, ignore_errors=True)
+        _remove(aside)
     return changed
 
 
@@ -222,11 +224,15 @@ def _swap(run: RunPaths, staged: Path, aside: Path) -> None:
     """Move 00-pack/ to `aside`, then `staged` to 00-pack/; undo the first if the second fails.
 
     Two renames in one folder, so neither copies a file, and at no point is a
-    copy half moved.
+    copy half moved. An OSError at the second rename, once the old copy is
+    back, is a UsageError that says so after the OSError's text.
     """
     os.rename(run.pack_dir, aside)
     try:
         os.rename(staged, run.pack_dir)
+    except OSError as exc:
+        _put_back(run, aside)
+        raise UsageError(f"{exc}; the run is unchanged") from exc
     except BaseException:
         _put_back(run, aside)
         raise
@@ -236,18 +242,44 @@ def _put_back(run: RunPaths, aside: Path, *, new_copy: Path | None = None) -> No
     """Move the old copy at `aside` back to 00-pack/, the new copy first to `new_copy` when given.
 
     A move that fails is a UsageError that says where the old copy is, since
-    the manifest still records it.
+    the manifest still records it. When the new copy cannot be moved out, it
+    says too that 00-pack/ still holds the new copy, which must go before the
+    old copy can go back.
     """
-    try:
-        if new_copy is not None:
+    failed = f"repack could not put the old pack back in {run.pack_dir}"
+    old_copy = f"The old pack is in {aside}, and the manifest still records it"
+    name = run.pack_dir.name
+    if new_copy is not None:
+        try:
             os.rename(run.pack_dir, new_copy)
+        except OSError as exc:
+            raise UsageError(
+                f"{failed}: {exc}. {name}/ still holds the new copy. {old_copy}; remove {name}/, "
+                f"then move the old pack back to {name} by hand"
+            ) from exc
+    try:
         os.rename(aside, run.pack_dir)
     except OSError as exc:
-        raise UsageError(
-            f"repack could not put the old pack back in {run.pack_dir}: {exc}. The old pack is "
-            f"in {aside}, and the manifest still records it; move it back to "
-            f"{run.pack_dir.name} by hand"
-        ) from exc
+        raise UsageError(f"{failed}: {exc}. {old_copy}; move it back to {name} by hand") from exc
+
+
+def _remove(folder: Path) -> None:
+    """Remove the temporary folder `folder`, or say on stderr that it is left.
+
+    As much of it is removed as can be, and the note gives the first error:
+    `note: could not remove <folder>: <error>`. A note does not change the exit
+    code, and the folder left is a stray temp entry to run-summary. A folder
+    that is not there, such as the staged copy once it is 00-pack/, is no error.
+    """
+    errors: list[BaseException] = []
+
+    def keep(function, path, error: BaseException) -> None:
+        if not isinstance(error, FileNotFoundError):
+            errors.append(error)
+
+    shutil.rmtree(folder, onexc=keep)
+    if errors:
+        print(f"note: could not remove {folder}: {errors[0]}", file=sys.stderr)
 
 
 def _record(run: RunPaths, changed: list[str], text: str) -> None:
