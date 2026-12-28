@@ -4,8 +4,9 @@ Each test writes a stub rubrica_judge.py into a folder of its own and runs it
 through run_judge, as the replay does. A stub reads the request named after
 `--replay` and writes its result to the path after `--out`, as the real judge's
 replay mode does. The real judge is tested in test_rubrica_judge.py, and
-through the replay in test_replay.py. The real judge gives no breakdown yet, so
-the breakdown check is tested here, with stubs and with result files.
+through the replay in test_replay.py. The breakdown check is tested here, with
+stubs and with result files, and test_rubrica_judge.py runs it once on the
+real judge's breakdowns.
 
 A stub that hangs or starts a sleeper writes the pids to a file, and the test
 kills each one that is still running, so a failed test leaves no process

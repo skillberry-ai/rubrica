@@ -2089,6 +2089,18 @@ the case is not written. The judge files come from the folder
 `RUBRICA_SUITE_DIR` names, or from the installed package data when it is
 unset.
 
+The harness calls `judge(outputs=record)` in `rubrica_judge.py` for each case
+and reads the `(score, rationale)` pair it returns. Run as a script,
+`rubrica_judge.py --replay REQUEST --out RESULT` scores many outputs in one
+process, as `smoke` runs it. Each item it scores gets the same score and
+rationale, and a `breakdown` beside them: the one the verifier gives when
+asked for one (under
+[The artifact verifier's inputs](#the-artifact-verifiers-inputs)), where the
+score came from. A declared file that is not text scores 0.0 before anything
+is parsed, so its breakdown has `complete` false, one `incomplete` reason
+that names the file, and no penalty and no assertion. An item the judge
+cannot score gets an `error` instead, and the other items are still scored.
+
 `input.yaml` and `annotations.yaml` are written as JSON text, which YAML reads
 too, so the harness loads them with a YAML loader and gets the same values. A
 value that YAML cannot read back the same way -- a lone surrogate, a key too
