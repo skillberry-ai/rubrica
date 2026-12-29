@@ -687,6 +687,8 @@ const OP_TEXT = {
   },
   smoke: (op) => "rubrica smoke --run RUN" + (op.agents ? " --agents ROSTER" : "")
     + (op.runs ? " --runs PATH  (one --runs for each harness run folder given)" : ""),
+  // The tasks to remove are read when it runs: the step's members list them.
+  "remove-task-defects": () => "each active task ruled a task defect → score with RUBRICA_REJECT, propose-seal, score-seal; rubrica emit --run RUN --format aeh; validate --stage emit; rubrica smoke --run RUN; check-refs",
   "approve-gate": () => 'rubrica decide --note "human gate N (console): YOUR NOTE"',
   "approve-gate-0": () => 'rubrica intake --run RUN; record-stage for the triage passes; rubrica decide --note "human gate 0 (console): YOUR NOTE"',
 };
@@ -695,7 +697,8 @@ function dispatchCount(step) {
   if (!step.calls_model) return 0;
   return step.recipe.reduce((n, op) => n + (op.op === "fanout" ? op.ids.length : op.op === "dispatch" ? 1
     : op.op === "followup" ? 2 * op.reseed.length + (op.reject.length ? 1 : 0)
-    : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0) : 0), 0);
+    : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0)
+    : op.op === "remove-task-defects" ? (step.members_todo.length ? 1 : 0) : 0), 0);
 }
 
 function averageCost() {
@@ -1179,7 +1182,9 @@ function gatePanel(step, busy) {
         : "Both buttons write your review to decisions.md; only Approve lets the run go on. ",
         "The model steps never read decisions.md — to change what a step produced, edit its file or re-run the step, then approve.")));
   }
-  if (g >= 1) {
+  // Gate 4's findings are causes to rule, not checks to waive or limits to raise.
+  if (g === 4) out.push(ruleForm(busy));
+  if (g >= 1 && g <= 3) {
     const check = h("select", {}, ...STATE.waivable_checks.map((c) => h("option", { value: c }, c)));
     const subject = h("input", { placeholder: "e.g. an artifact_id" });
     const remedy = h("select", {}, ...STATE.remedies.map((r) => h("option", { value: r }, r)));
@@ -1195,6 +1200,33 @@ function gatePanel(step, busy) {
       h("button", { disabled: busy, onclick: () => { const v = {}; for (const k in lim) if (lim[k].value) v[k] = Number(lim[k].value); postAction("set-limit", { limits: v, reason: why.value }, "Limit changed"); } }, "Set limit")));
   }
   return out;
+}
+
+// Gate 4's form: one ruling on one cause, through rubrica rule. The scenarios and
+// their causes come from 07-trials.json itself, so the form offers what the report
+// lists; rule checks each again, and refuses a task_defect on a cause that is not
+// an assertion cause.
+function ruleForm(busy) {
+  let tasks = [];
+  const cause = h("select", {});
+  const fillCauses = () => {
+    const task = tasks.find((t) => t.scenario_id === scenario.value);
+    put(cause, ...(task ? task.causes : []).map((c) => h("option", { value: c.id }, `${c.id} (${c.kind})`)));
+  };
+  const scenario = h("select", { onchange: fillCauses });
+  const ruling = h("select", {}, ...STATE.rulings.map((r) => h("option", { value: r }, r)));
+  const reason = h("textarea", { placeholder: "Why the cause is the agent's, the task's or the pack's. Recorded in decisions.md." });
+  const status = h("p", { class: "muted" }, "Reading the causes in 07-trials.json…");
+  api(`/runs/${encodeURIComponent(RUN.name)}/07-trials.json`).then((report) => {
+    tasks = (report.tasks || []).filter((t) => (t.causes || []).length);
+    put(scenario, ...tasks.map((t) => h("option", { value: t.scenario_id }, t.scenario_id)));
+    fillCauses();
+    put(status, tasks.length ? "Each cause of 07-trials.json, task by task. The latest ruling on a cause is the one in force." : "No task in 07-trials.json has a cause to rule.");
+  }).catch(() => put(status, "No trials report yet: smoke writes 07-trials.json once harness runs are imported."));
+  return h("details", { class: "subform", open: true }, h("summary", {}, "Rule a cause (rubrica rule)"), status,
+    h("div", { class: "grid2" }, h("div", {}, h("label", {}, "Scenario"), scenario), h("div", {}, h("label", {}, "Cause"), cause)),
+    h("label", {}, "Ruling"), ruling, h("label", {}, "Reason"), reason,
+    h("button", { disabled: busy, onclick: () => postAction("rule", { scenario: scenario.value, cause: cause.value, ruling: ruling.value, reason: reason.value }, "Ruling recorded") }, "Rule"));
 }
 
 function dynamicDetail(step) {

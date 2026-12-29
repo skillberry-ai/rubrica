@@ -633,6 +633,39 @@ def test_each_gate_page_carries_gate_brief_text(console, run, gate):
     assert json.loads(api[2])["text"] == text
 
 
+def test_gate_4_page_lists_its_link(tmp_path):
+    """A run with an artifact scenario has gate 4: its page is served with its brief and
+    its own link, marked current, in the navigation. The run's steps end with it, and
+    the state lists the three rulings its rule form offers."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/runs/{name}/gate/4", token=None)
+        _, _, detail = _req(port, "GET", f"/api/runs/{name}", token=None)
+        _, _, state = _req(port, "GET", "/api/state", token=None)
+    page = body.decode()
+    assert status == 200
+    assert f'<a href="/runs/{name}/gate/4" aria-current=page>Gate 4</a>' in page
+    assert escape(brief.gate_brief(trials, 4).splitlines()[0]) in page
+    assert [s["id"] for s in json.loads(detail)["steps"]][-2:] == ["task-defects", "gate-4"]
+    assert json.loads(state)["rulings"] == ["agent_error", "task_defect", "pack_defect"]
+
+
+def test_rule_route_refuses_a_list_reason(console, run):
+    """Each field of the rule route is a string; a list reason is a 409 that names it,
+    and nothing is recorded."""
+    body = {"scenario": "scn-plan", "cause": "incomplete", "ruling": "agent_error"}
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{run.root.name}/rule", {**body, "reason": ["x"]}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {"error": "reason is a list, not a string"}
+    assert not run.rulings.exists()
+    assert console.jobs(run.root.name) == []
+
+
 def test_a_run_file_is_served_as_is(console, run):
     with _serving(console) as port:
         status, content_type, body = _req(
@@ -1737,12 +1770,16 @@ def test_the_credentials_test_trims_a_good_model(cred_console, monkeypatch):
         ("waive", "remedy"),
         ("waive", "reason"),
         ("set-limit", "reason"),
+        ("rule", "scenario"),
+        ("rule", "cause"),
+        ("rule", "ruling"),
         ("delete", "confirm"),
     ],
 )
 @pytest.mark.parametrize("value", [["x"], 5, {}], ids=repr)
 def test_a_wrong_typed_text_field_is_a_409_naming_it(console, run, route, field, value):
     good = {"note": "n", "check": "c", "subject": "s", "remedy": "r", "reason": "r"}
+    good |= {"scenario": "scn-plan", "cause": "incomplete", "ruling": "agent_error"}
     good["limits"] = {"max_scenarios": 4}
     with _serving(console) as port:
         status, _, body = _req(

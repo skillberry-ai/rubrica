@@ -280,6 +280,37 @@ lines on its files, because rebuilding the test is the fix. A verdict for no
 active artifact scenario names no member, so the repair does not start, as for
 any such line.
 
+Two more steps come after smoke on such a run, and only on such a run:
+
+- **Remove the tasks ruled task defects** acts on each active test that has a
+  `task_defect` ruling in force (see gate 4 below), and is done when there is
+  none. Score rules each one rejected, with `RUBRICA_REJECT`, and both seals run.
+  Then, in this order: `rubrica emit --format aeh`, which writes the dataset
+  without the test's case; `validate --stage emit`; `rubrica smoke`, with no
+  harness runs and no roster, which scores the trials already imported again;
+  and `check-refs`. A test that score did not rule rejected halts the job after
+  the seals, and the message names it, so nothing is emitted or scored again
+  for nothing. The step dispatches score, so the model, effort and skill file
+  score used before apply, as for a reject on **Act on re-seed and reject
+  verdicts**. When `07-rulings.json` cannot be read, the step is ready and
+  running it says why.
+- **Gate 4** is last. It is ready once smoke is done, so it waits for nothing
+  before the real runs are scored.
+
+Each `check-refs` and smoke before gate 4 leaves the lines gate 4 is held to
+(the trials and the rulings, as `rubrica check-refs` lists them) to gate 4, so
+they do not fail the step that prints them. A trial with no score is one: smoke
+prints it as a `[smoke]` line and `check-refs` as a `[refs]` one, so the two are
+matched without the part in brackets. A smoke whose only findings are trials with
+no score is therefore done, and a chain stops at gate 4, which lists them. The
+paths smoke prints for the files it writes are never findings either. Any other
+smoke finding, such as a judge that could score no trial of a case, fails the
+step.
+
+Once `05-verdicts/` exists, `check-refs` names each test that has no challenge
+verdict. **Build a test instance for each active scenario** leaves that line for
+its own members, since **Challenge each instance**, the next step, judges them.
+
 ## Gates
 
 A gate shows its `gate-brief` split into sections, one card each. A long section
@@ -300,9 +331,24 @@ to 3 you can also **waive** a finding (`rubrica waive`) or **change a limit**
 (`rubrica set-limit`). After a round's coverage is sealed you can **stop the round
 loop** there.
 
+Gate 4 shows only on a run with an artifact scenario. Its panel has a **Rule a
+cause** form in place of the waive and limit forms: pick a test and one of its
+causes, both read from `07-trials.json`, then a ruling (`agent_error`,
+`task_defect` or `pack_defect`) and a reason, and it runs `rubrica rule`. A ruling
+`rubrica rule` refuses, such as a `task_defect` on a cause that is not an assertion
+cause, halts the job with nothing recorded. A `task_defect` makes **Remove the
+tasks ruled task defects** ready again. **Approve** at gate 4 refuses while gate 4
+has an open finding (a cause with no ruling, a trial with no score, a test with no
+real run, a ruling that asks for a fix) and says to run `rubrica check-refs` to
+list them. Gate 4 has no waive form because each of its findings is closed by a
+ruling or a fix, never waived, and it has no limit to change. Once approved, gate
+4 stays done, even when a later import or ruling opens a finding again; see
+[`docs/design/limitations.md`](../design/limitations.md).
+
 A gate counts as passed when `decisions.md` has a line starting
 `human gate N (console):` (what **Approve** writes) or `Gate N:` (the form
-hand-written decisions have used), or when a later stage has already run. The
+hand-written decisions have used), or, for gates 0 to 3, when a later stage has
+already run. The
 colon is required, so a note such as `gate 2 not approved: ...` or
 `gate 3 is still open` does not pass the gate. Nor does a hand-written
 `Gate N:` or `human gate N:` line whose text after the colon starts with

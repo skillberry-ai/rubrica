@@ -41,8 +41,9 @@ from collections.abc import Container
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from rubrica import skills
+from rubrica import brief, skills
 from rubrica.artifacts import write_json
+from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica_console import credentials as credentials_mod
 from rubrica_console import dispatch, pipeline
@@ -198,6 +199,57 @@ class _VerdictLines:
         return isinstance(line, str) and _calibration_verdict_id(line, self._root) in self._ids
 
 
+class _AnyOf:
+    """A `leave` for _gate: a line any of `parts` holds, asked in order."""
+
+    def __init__(self, *parts: Container[str]) -> None:
+        self._parts = parts
+
+    def __contains__(self, line: object) -> bool:
+        return any(line in part for part in self._parts)
+
+
+def _smoke_paths(run: RunPaths) -> frozenset[str]:
+    """The lines smoke prints for the files it writes: each path alone on its line.
+
+    07-report.json for the packages, and 07-replay.json, 07-trials.json and
+    07-failures.md for the dataset (cli._smoke, trials.smoke_dataset). On an
+    exit 1 they share stdout with the findings, and are none of them.
+    """
+    paths = (run.report, run.replay_report, run.trials_report, run.failures)
+    return frozenset(str(path) for path in paths)
+
+
+def _with_gate_4_lines(run: RunPaths, command: str, leave: Container[str]) -> Container[str]:
+    """`leave`, with the lines gate 4 is held to when `command` is check-refs or smoke (P26).
+
+    Every check-refs and smoke before gate 4 leaves gate 4's lines through
+    (pipeline.Gate4Lines): gate 4 shows them, and its Approve refuses while one
+    is open. smoke's `leave` also holds the paths it printed (_smoke_paths), so
+    a smoke whose only findings are trials with no score is done. Any other
+    command's `leave` is as given.
+    """
+    if command == "check-refs":
+        return _AnyOf(leave, pipeline.Gate4Lines(run))
+    if command == "smoke":
+        return _AnyOf(leave, _smoke_paths(run), pipeline.Gate4Lines(run))
+    return leave
+
+
+def _own_unjudged(run: RunPaths, step: pipeline.Step) -> frozenset[str]:
+    """The instantiate step's members with no challenge verdict, as check-refs names them.
+
+    Once 05-verdicts/ exists, check-refs names each instance with no verdict.
+    A member this step built has none until challenge, the next step, judges
+    it (pipeline.unjudged_lines), so the line does not fail this step, whether
+    its check-refs is the plain one or the calibrate op's. Any other step gets
+    none.
+    """
+    if step.stage != "instantiate":
+        return frozenset()
+    return pipeline.unjudged_lines(run, [*step.members_done, *step.members_todo])
+
+
 def _unread_instances(run: RunPaths, step: pipeline.Step) -> frozenset[str]:
     """B9a: the instantiate members calibrate could not read, so their verdict lines are theirs.
 
@@ -263,6 +315,9 @@ _UNKNOWN_MODEL = (
 # The recipe ops of the two follow-up steps: B9's acts on the challenge verdicts
 # (`reseed`, `reject`), B9a's on the calibration verdicts (`recalibrate`, `reject`).
 _FOLLOWUP_OPS = ("followup", "calibrate-followup")
+# The task-defects step's op (P27). It lists no ids: it reads the tasks to remove when
+# it runs (pipeline.task_defects_to_remove).
+_REMOVE_TASK_DEFECTS = "remove-task-defects"
 
 
 def _dispatches_nothing(step: pipeline.Step) -> bool:
@@ -280,12 +335,23 @@ def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
 
 def _sends_members(step: pipeline.Step) -> bool:
     """True when `step` will dispatch members: a fan-out with members left, a
-    round's score (T-234), or a follow-up's re-seed, calibration repair or reject.
-    The one test every model-mix check uses, so the plain-Run check and the
-    chained-step check cannot drift apart."""
+    round's score (T-234), a follow-up's re-seed, calibration repair or reject, or
+    the removal of a task ruled a task defect. The one test every model-mix check
+    uses, so the plain-Run check and the chained-step check cannot drift apart."""
     if any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _sends_score(step):
         return True
+    if _removes_task_defects(step):
+        return True
     return any(_followup_ids(step, key) for key in ("reseed", "recalibrate", "reject"))
+
+
+def _removes_task_defects(step: pipeline.Step) -> bool:
+    """True when `step` is the task-defects step with a task to remove: it re-dispatches score.
+
+    Its op lists no ids; the step's members are the tasks it removes
+    (pipeline.task_defects_to_remove), read when the step was.
+    """
+    return bool(step.members_todo) and any(op["op"] == _REMOVE_TASK_DEFECTS for op in step.recipe)
 
 
 def _sends_score(step: pipeline.Step) -> bool:
@@ -1179,7 +1245,8 @@ class Console:
         own part it revises, ran with what `score` was saved with. So the followup is
         held to the same rule, once per stage it re-dispatches. The calibration
         follow-up re-dispatches the same three stages, its `recalibrate` as a
-        re-seed does, so it is held to the rule the same way.
+        re-seed does, so it is held to the rule the same way. The task-defects step
+        re-dispatches score for its rejections, as a reject does.
         """
         if any(op["op"] == "fanout" for op in step.recipe) or _sends_score(step):
             title = f"{step.title} (round {step.round})" if step.round else step.title
@@ -1193,7 +1260,7 @@ class Console:
             return self._resume_conflict(
                 name, step.stage, title, done, opts, other_round=other_round
             )
-        if _followup_ids(step, "reject"):
+        if _followup_ids(step, "reject") or _removes_task_defects(step):
             conflict = self._score_conflict(name, step.title, opts)
             if conflict:
                 return conflict
@@ -1626,7 +1693,8 @@ class Console:
         elif kind == "validate":
             self._gate(job, ["validate", "--stage", op["stage"], *rid], f"validate {op['stage']}")
         elif kind == "check-refs":
-            self._gate(job, ["check-refs", *rid], "check-refs")
+            unjudged = _own_unjudged(run, step)
+            self._gate(job, ["check-refs", *rid], "check-refs", leave=unjudged)
         elif kind == "record":
             # The model and effort the stage's members ran with, never the request's:
             # a Run whose slices were all on disk dispatched nothing with them.
@@ -1699,7 +1767,7 @@ class Console:
         elif kind == "calibrate":
             # The calibrate step, and the instantiate and challenge fan-outs once
             # 05-calibration/ exists (pipeline._fanout).
-            self._calibrated_check_refs(job, run, always=True)
+            self._calibrated_check_refs(job, run, always=True, unjudged=_own_unjudged(run, step))
         elif kind == "calibrate-followup":
             self._calibrate_followup(job, run, step, op, opts)
         elif kind == "smoke":
@@ -1710,6 +1778,8 @@ class Console:
             agents = ["--agents", str(opts.agents)] if due else []
             argv = ["smoke", *rid, *agents, *[a for p in opts.runs for a in ("--runs", p)]]
             self._gate(job, argv, "smoke", repairable=False)
+        elif kind == _REMOVE_TASK_DEFECTS:
+            self._remove_task_defects(job, run, op, opts)
         else:
             raise _Stop(HALTED, f"unknown recipe op {kind!r}")
 
@@ -1742,7 +1812,13 @@ class Console:
         self._calibrated_check_refs(job, run, own_unaccepted=True)
 
     def _calibrated_check_refs(
-        self, job, run, *, always: bool = False, own_unaccepted: bool = False
+        self,
+        job,
+        run,
+        *,
+        always: bool = False,
+        own_unaccepted: bool = False,
+        unjudged: frozenset[str] = frozenset(),
     ) -> None:
         """check-refs, with calibrate before it once 05-calibration/ exists (B9a).
 
@@ -1767,10 +1843,13 @@ class Console:
         is left. A failing instance that challenge did not accept, and that is
         still active after B9's follow-up, is one whose rejection did not take:
         that step's own finding, as the accepted half is _calibrate_followup's.
+
+        `unjudged` holds more lines to leave: the instantiate step's members with
+        no challenge verdict yet (_own_unjudged).
         """
         if always or pipeline.calibration_ran(run):
             self._calibrate(job, run, unwritten_to_check_refs=True)
-        leave = pipeline.failing_calibration_lines(run, accepted=True)
+        leave = pipeline.failing_calibration_lines(run, accepted=True) | unjudged
         if not own_unaccepted:
             leave |= pipeline.failing_calibration_lines(run, accepted=False)
         self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
@@ -1850,6 +1929,40 @@ class Console:
         self._gate(job, ["validate", "--stage", "propose-seal", *rid], "validate propose-seal")
         self._gate(job, ["score-seal", *rid, "--round", r], f"score-seal {r}")
         self._gate(job, ["validate", "--stage", "score-seal", *rid], "validate score-seal")
+
+    def _remove_task_defects(self, job, run, op: dict, opts) -> None:
+        """P27: remove each active task ruled a task defect, then emit and smoke again.
+
+        The removal is B9's rejection through score and both seals
+        (_reject_via_score): dispatch-stage.sh gives score the task_defect notice
+        for the ids in RUBRICA_REJECT. A task score did not rule rejected is
+        still active after the seals: the job halts there, since emitting and
+        smoking again would remove nothing and running the step again pays for
+        score again. Then `emit --format aeh` writes the dataset without the
+        task's case, `validate --stage emit`, and smoke, with no --runs and no
+        --agents, scores the trials already stored. check-refs comes last: before
+        smoke it would read a replay of the dataset as it was before the emit.
+        """
+        rid = ["--run", str(run.root)]
+        try:
+            remove = pipeline.task_defects_to_remove(run)
+        except (UsageError, OSError) as exc:
+            raise _Stop(HALTED, f"the tasks ruled task defects cannot be read: {exc}") from exc
+        if remove:
+            self._reject_via_score(job, run, remove, op, opts)
+            # Read again, as the step will be: an id the seals did not reject is left.
+            still = [sid for sid in pipeline.task_defects_to_remove(run) if sid in remove]
+            if still:
+                raise _Stop(
+                    HALTED,
+                    f"score did not rule {', '.join(still)} rejected, so it is still active "
+                    "and nothing was emitted or smoked; see the score dispatch's log, then "
+                    "run this step again",
+                )
+        self._gate(job, ["emit", *rid, "--format", "aeh"], "emit")
+        self._gate(job, ["validate", "--stage", "emit", *rid], "validate emit")
+        self._gate(job, ["smoke", *rid], "smoke", repairable=False)
+        self._gate(job, ["check-refs", *rid], "check-refs")
 
     def _calibrate(self, job, run, *, unwritten_to_check_refs: bool = False) -> str:
         """B9a: `rubrica calibrate --run`, then `validate --stage calibrate`. -> calibrate's stdout.
@@ -2025,9 +2138,10 @@ class Console:
 
         `leave` holds finding lines a later step acts on, so they do not fail this
         one (pipeline.failing_calibration_lines), or that a later command reports
-        with more context (_VerdictLines). With `go_on`, an exit 1 is no
-        failure at all: calibrate's lines are a follow-up's (B9a). Either way the
-        lines stay in the command's log.
+        with more context (_VerdictLines). A check-refs or a smoke also leaves the
+        lines gate 4 is held to, read once the command has run (_with_gate_4_lines).
+        With `go_on`, an exit 1 is no failure at all: calibrate's lines are a
+        follow-up's (B9a). Either way the lines stay in the command's log.
         """
         code, out = self._cli(job, args, label)
         entry = job.entries[-1]
@@ -2041,6 +2155,7 @@ class Console:
         if code == FINDINGS:
             lines = [ln for ln in out.splitlines() if ln.strip()]
             accepted = set(self._state(job.run).data["accepted_findings"])
+            leave = _with_gate_4_lines(self.run_paths(job.run), args[0], leave)
             open_lines = [
                 ln
                 for ln in lines
@@ -2440,6 +2555,10 @@ class Console:
         if step.status != pipeline.READY:
             raise ConsoleError(f"gate {gate} is not the next thing to do in this run")
         run = self.run_paths(name)
+        # C14: gate 4 is held to the findings every check-refs and smoke before it
+        # left through, and none can be waived: each is ruled, or the run fixed.
+        if gate == 4 and pipeline.gate_4_open(run):
+            raise ConsoleError("gate 4 has open findings: run rubrica check-refs to list them")
         rid = ["--run", str(run.root)]
         commands: list[list[str]] = []
         skipped: list[str] = []
@@ -2491,8 +2610,8 @@ class Console:
         an artifact, and a reviewer's prose is not one.
         """
         text = self._note(note)
-        if gate not in (0, 1, 2, 3):
-            raise ConsoleError("a gate is 0, 1, 2 or 3")
+        if gate not in brief.GATES:
+            raise ConsoleError("a gate is 0, 1, 2, 3 or 4")
         run = self.run_paths(name)
         return self._human(
             name,
@@ -2611,6 +2730,35 @@ class Console:
                     subject,
                     "--remedy",
                     remedy,
+                    "--reason",
+                    self._note(reason),
+                ]
+            ],
+        )
+
+    def rule(self, name: str, scenario: str, cause: str, ruling: str, reason: str) -> Job:
+        """Gate 4: a human's ruling on one cause of a failed run, through `rubrica rule`.
+
+        rule checks the scenario, the cause and the ruling against 07-trials.json
+        and refuses what it cannot record (exit 2), so the job halts and nothing is
+        added. The reason ends a decisions.md line, so it is one line here, as a
+        waiver's is.
+        """
+        run = self.run_paths(name)
+        return self._human(
+            name,
+            f"Rule {scenario} {cause}",
+            [
+                [
+                    "rule",
+                    "--run",
+                    str(run.root),
+                    "--scenario",
+                    scenario,
+                    "--cause",
+                    cause,
+                    "--ruling",
+                    ruling,
                     "--reason",
                     self._note(reason),
                 ]

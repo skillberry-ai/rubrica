@@ -17,10 +17,14 @@ from rubrica_console import pipeline
 from rubrica_console.pipeline import DONE, FAILED, READY, WAITING, Ledger
 
 from rubrica import cli as rubrica_cli
+from rubrica import refs
+from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
+from rubrica.paths import RunPaths
 from tests.harness_run import build_toy_trials_run, write_reference_harness_run
 from tests.toy import build_toy_run
-from tests.toy_artifact import build_toy_artifact_run, reference_b_below_1
+from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, reference_b_below_1
+from tests.unit.test_trials import _three_trials
 
 # The step a run stopped after each checkpoint should offer next. The toy run's
 # own checkpoints, so a stage added to the walk without a checkpoint here is the
@@ -540,3 +544,139 @@ def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     assert block, "fixture-cannot-reach: no OP_TEXT block in app.js"
     keys = set(re.findall(r'^  "?([\w-]+)"?:', block.group(1), re.M))
     assert ops <= keys, sorted(ops - keys)
+
+
+# -- gate 4, and the tasks ruled task defects ---------------------------------------
+
+_PLAN, _QUIET = ARTIFACT_SIDS
+_SOUTH = "assertion:r-south"
+
+
+def _trials(tmp_path) -> RunPaths:
+    """The toy trials run with test_trials' three trials imported and scored.
+
+    scn-plan's two causes, `incomplete` and `assertion:r-south`, have no ruling
+    yet; scn-quiet's one trial scores 1.0 and has no cause.
+    """
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    code = rubrica_cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)])
+    assert code == 0, "fixture-cannot-reach: smoke --runs must exit 0"
+    return run
+
+
+def _rule(run, cause: str, ruling: str) -> None:
+    argv = ["rule", "--run", str(run.root), "--scenario", _PLAN, "--cause", cause]
+    argv += ["--ruling", ruling, "--reason", f"ruled {ruling} by a test"]
+    assert rubrica_cli.main(argv) == 0, f"fixture-cannot-reach: rule {cause} {ruling}"
+
+
+def _step(run, step_id: str) -> pipeline.Step:
+    return pipeline.find(pipeline.steps(run, _artifact_ledger()), step_id)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- 2026-12-29T00:00:00Z human gate 4 (console): every cause is ruled",
+        "- 2026-12-29T00:00:00Z Gate 4: the rulings read right",
+    ],
+)
+def test_gate_line_reads_gate_4(tmp_path, line):
+    run = build_toy_run(tmp_path, upto="reconcile-seal")
+    run.decisions.write_text(line + "\n- 2026-12-29T00:00:01Z Gate 5: no such gate\n")
+    assert pipeline.approved_gates(run) == {4}
+
+
+def test_gate_4_step_only_on_an_artifact_run(tmp_path):
+    """P24: a run with an artifact scenario has gate 4, after smoke and the step that
+    removes the tasks ruled task defects. A tool run has neither step."""
+    tool = pipeline.steps(build_toy_run(tmp_path / "tool"))
+    assert [s.id for s in tool if s.phase == "Suite"] == _TOOL_SUITE
+    steps = pipeline.steps(build_toy_artifact_run(tmp_path / "artifact"), _artifact_ledger())
+    ids = [s.id for s in steps]
+    assert ids[ids.index("smoke") :] == ["smoke", "task-defects", "gate-4"]
+    defects, gate = pipeline.find(steps, "task-defects"), pipeline.find(steps, "gate-4")
+    assert (defects.kind, defects.title, defects.phase) == (
+        pipeline.FOLLOWUP,
+        "Remove the tasks ruled task defects",
+        "Suite",
+    )
+    assert defects.recipe == [{"op": "remove-task-defects", "round": 1}]
+    assert (gate.kind, gate.gate, gate.phase) == (pipeline.GATE, 4, "Suite")
+    assert gate.recipe == [{"op": "approve-gate"}]
+
+
+def test_gate_4_is_ready_only_with_a_trials_report(tmp_path):
+    """C14: smoke is done only once 07-trials.json exists, and gate 4 comes after it,
+    so gate 4 is ready only with a trials report. With nothing ruled a task defect,
+    the step that removes them has nothing to do."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    assert _step(run, "smoke").status == READY
+    assert _step(run, "task-defects").status == DONE
+    assert _step(run, "gate-4").status == WAITING
+    _smoke_with_runs(run, tmp_path / "harness")
+    steps = pipeline.steps(run, _artifact_ledger())
+    assert pipeline.next_step(steps) is pipeline.find(steps, "gate-4")
+    assert pipeline.find(steps, "gate-4").status == READY
+
+
+def test_gate_4_is_never_inferred(tmp_path):
+    """C14: only an approval line passes gate 4; no later stage stands in for one, and
+    a hand-written refusal does not pass it. P28: once passed, it stays passed when
+    a later ruling gives gate 4 a finding again."""
+    run = _trials(tmp_path)
+    _rule(run, "incomplete", "agent_error")
+    _rule(run, _SOUTH, "agent_error")
+    assert refs.gate_4_findings(run) == []
+    assert (_step(run, "gate-4").status, _step(run, "gate-4").reason) == (READY, "")
+    with run.decisions.open("a", encoding="utf-8") as fh:
+        fh.write("- 2026-12-29T00:00:00Z Gate 4: changes requested, rule south again\n")
+    assert _step(run, "gate-4").status == READY
+    with run.decisions.open("a", encoding="utf-8") as fh:
+        fh.write("- 2026-12-29T00:00:01Z human gate 4 (console): the agent missed both\n")
+    assert (_step(run, "gate-4").status, _step(run, "gate-4").reason) == (DONE, "")
+    _rule(run, "incomplete", "pack_defect")
+    assert refs.gate_4_findings(run)
+    assert _step(run, "gate-4").status == DONE
+
+
+def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
+    """P27: a task_defect in force on an assertion cause of an active task makes the
+    step ready, with that task as its member, and gate 4 waits for it. Once score
+    has ruled the task rejected the step is done. A 07-rulings.json that is not a
+    rulings document is not read as nothing to remove."""
+    run = _trials(tmp_path)
+    _rule(run, "incomplete", "agent_error")
+    _rule(run, _SOUTH, "task_defect")
+    steps = pipeline.steps(run, _artifact_ledger())
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (READY, [_PLAN])
+    assert defects.notes == ["1 task(s) ruled a task defect, to rule rejected via score"]
+    assert defects.recipe == [{"op": "remove-task-defects", "round": 1}]
+    assert pipeline.find(steps, "gate-4").status == WAITING
+    listed = read_json(run.scenarios)
+    for scenario in listed["scenarios"]:
+        if scenario["id"] == _PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, listed)
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo) == (DONE, [])
+    run.rulings.write_text("[]\n", encoding="utf-8")
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo) == (READY, [])
+    assert defects.reason == pipeline.RULINGS_UNREAD
+
+
+def test_app_js_shows_waive_and_limit_only_for_gates_1_to_3():
+    """C14: gate 4 has no waive and no limit panel: its findings are rulings to make,
+    not checks to waive. Its panel has the rule form, which posts to the rule route."""
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert app.count("  if (g >= 1 && g <= 3) {\n") == 1
+    assert "if (g >= 1) {" not in app
+    assert app.count("  if (g === 4) out.push(ruleForm(busy));\n") == 1
+    assert 'h("summary", {}, "Rule a cause (rubrica rule)")' in app
+    assert 'postAction("rule", { scenario: ' in app

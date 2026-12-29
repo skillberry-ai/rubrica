@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rubrica import refs, summary
+from rubrica import refs, rulings, summary
 from rubrica.artifacts import read_json_or_none
 from rubrica.paths import RunPaths, is_safe_segment
 
@@ -58,8 +58,8 @@ _RECONCILE_PASSES = (
 # from going on into paid dispatches. Anchored after the timestamp so a gate
 # mentioned mid-sentence ("... Gate 2 passed without review ...") is not read as
 # that gate's approval -- a later stage having run is what proves that one, and
-# `inferred` says so.
-_GATE_LINE = re.compile(r"^- \S+ (?:human )?gate ([0-3])( \(console\))?:\s*(.*)", re.IGNORECASE)
+# `inferred` says so. Gate 4 has no later stage, so only its line passes it.
+_GATE_LINE = re.compile(r"^- \S+ (?:human )?gate ([0-4])( \(console\))?:\s*(.*)", re.IGNORECASE)
 # A hand-written line in an approving form can still say no: "Gate 1: changes
 # requested ...". The text right after the colon starting with one of these means
 # the gate is not passed. Kept short on purpose -- it catches the plain refusals a
@@ -132,6 +132,14 @@ SUMMARIES = {
     "gate-3": "You review which tests were redone or rejected before the suite is built.",
     "emit": "Builds the final test suite from the approved tests.",
     "smoke": "Runs the suite against a few agents to make sure it works end to end.",
+    "task-defects": (
+        "Removes each test you ruled a task defect, then builds the dataset and scores "
+        "the agents' runs again."
+    ),
+    "gate-4": (
+        "You rule on each cause of a failed run: the agent's error, a defect in the test, "
+        "or a defect in the target's pack."
+    ),
 }
 
 
@@ -499,6 +507,104 @@ def passing_calibrations(run: RunPaths) -> frozenset[str]:
     """
     states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
     return frozenset(s.scenario_id for s in states if s.state == refs.CALIBRATION_PASS)
+
+
+def unjudged_lines(run: RunPaths, ids: list[str]) -> frozenset[str]:
+    """check-refs' line for each of `ids` that has an instance and no challenge verdict.
+
+    Once 05-verdicts/ exists, refs.check_verdicts names each such instance, on
+    its folder; that is the one line it gives there. A member the instantiate
+    step has just built has no verdict until challenge, the step after it,
+    judges it, so the line is challenge's, not the instantiate step's. Empty
+    when the verdicts cannot be read.
+    """
+    folders = {run.instance_dir(sid) for sid in ids}
+    try:
+        found = refs.check_verdicts(run)
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return frozenset()
+    return frozenset(str(finding) for finding in found if finding.artifact in folders)
+
+
+# The task-defects step's reason when 07-rulings.json cannot be read. A Run of the
+# step halts with what rulings.load says about the file.
+RULINGS_UNREAD = (
+    "07-rulings.json cannot be read, so the tasks ruled task defects are not known; "
+    "running this step says why"
+)
+
+
+def task_defects_to_remove(run: RunPaths) -> list[str]:
+    """-> the active scenarios with a task defect to remove in force, sorted (P27).
+
+    rulings.task_defect_ids, the one removal set, which check-refs' gate-4 rule
+    and dispatch-stage.sh's notice read too, narrowed to the scenarios that
+    02-scenarios.json still has active: once score has ruled one rejected, it is
+    removed. The task-defects step is done when this is empty, and its op
+    removes these. Raises what rulings.load raises for a 07-rulings.json that is
+    not a rulings document (UsageError) or cannot be read (OSError).
+    """
+    active = {
+        sid
+        for sid, status in _scenarios_by_status(run).items()
+        if status == "active" and is_safe_segment(sid)
+    }
+    return sorted(set(rulings.task_defect_ids(run)) & active)
+
+
+# findings.Finding.__str__ starts with `[<layer>] `, then the path, any `#pointer`,
+# and the message.
+_LAYER = re.compile(r"^\[[^\]\s]*\] ")
+
+
+def _without_layer(line: str) -> str | None:
+    """`line` with its `[<layer>] ` cut off, or None for a line with none: no finding."""
+    head = _LAYER.match(line)
+    return line[head.end() :] if head else None
+
+
+class Gate4Lines:
+    """A `leave` for jobs._gate: each line of a finding gate 4 is held to (P26).
+
+    The findings are refs.gate_4_findings, read the first time a line is asked
+    about. jobs._gate asks only after its command has run, so they are of the
+    files that command just wrote. A line matches on its path, pointer and
+    message, whatever its layer: smoke prints a trial with no score as a
+    `[smoke]` line and check-refs the same finding as a `[refs]` one
+    (trials.null_trial_finding). Findings that cannot be read leave no line, so
+    the lines stay the step's findings; the command that could not read them
+    exits 2 anyway.
+    """
+
+    def __init__(self, run: RunPaths) -> None:
+        self._run = run
+        self._keys: frozenset[str] | None = None
+
+    def __contains__(self, line: object) -> bool:
+        if not isinstance(line, str):
+            return False
+        if self._keys is None:
+            try:
+                found = refs.gate_4_findings(self._run)
+            except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+                found = []
+            keys = (_without_layer(str(finding)) for finding in found)
+            self._keys = frozenset(key for key in keys if key is not None)
+        key = _without_layer(line)
+        return key is not None and key in self._keys
+
+
+def gate_4_open(run: RunPaths) -> bool:
+    """True while gate 4 is held to a finding (refs.gate_4_findings), or they cannot be read.
+
+    Approve's guard at gate 4, on the findings whose lines Gate4Lines leaves
+    through every check-refs and smoke before it. A file the findings cannot be
+    read from keeps the gate shut, and check-refs names it.
+    """
+    try:
+        return bool(refs.gate_4_findings(run))
+    except Exception:  # deliberate: a file that cannot be read passes no gate
+        return True
 
 
 # -- recipes -----------------------------------------------------------------
@@ -1005,7 +1111,54 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             recipe=[{"op": "smoke", "agents": roster, "runs": _has_a_case(run)}],
         ),
     ]
+    # P24: gate 4 exists only on a run with an artifact scenario, by the rule
+    # `gate-brief --gate 4` uses.
+    if refs.has_artifact_scenario(world, listed):
+        steps += _gate_4_steps(run, latest_round)
     return steps
+
+
+def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
+    """After smoke: remove the tasks ruled task defects (P27), then gate 4.
+
+    The removal is a follow-up: score rules each such task rejected, and the
+    dataset is emitted and smoked again. It is done when no task_defect in
+    force names an active scenario (task_defects_to_remove), and not done when
+    07-rulings.json cannot be read. Gate 4 is passed by an approval line alone
+    (steps). It is ready only once the steps before it are done, and smoke is
+    done only once 07-trials.json exists, so gate 4 is never ready before real
+    runs are scored (C14).
+    """
+    phase = "Suite"
+    try:
+        remove: list[str] | None = task_defects_to_remove(run)
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        remove = None
+    defects = Step(
+        "task-defects",
+        "Remove the tasks ruled task defects",
+        FOLLOWUP,
+        phase=phase,
+        members_todo=remove or [],
+        done_on_disk=remove == [],
+        reason="" if remove is not None else RULINGS_UNREAD,
+        recipe=[{"op": "remove-task-defects", "round": latest_round}],
+    )
+    if remove:
+        defects.notes.append(
+            f"{len(remove)} task(s) ruled a task defect, to rule rejected via score"
+        )
+    return [
+        defects,
+        Step(
+            "gate-4",
+            "Gate 4: rule on each cause of the failed runs",
+            GATE,
+            phase=phase,
+            gate=4,
+            recipe=[{"op": "approve-gate"}],
+        ),
+    ]
 
 
 def _calibrate_steps(
@@ -1123,6 +1276,11 @@ def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:
                 step.reason = "passed: a later stage already ran (no approval line recorded)"
         if step.kind == GATE and step.gate == 0 and step.done_on_disk and 0 not in approved:
             step.reason = "passed: intake has admitted the inputs"
+        # Gate 4: an approval line alone passes it (C14), since no stage comes after
+        # it. Once passed it stays passed, whatever a later import or ruling finds
+        # (P28): docs/design/limitations.md says so.
+        if step.kind == GATE and step.gate == 4:
+            step.done_on_disk = 4 in approved
 
     first_open = True
     for step in out:

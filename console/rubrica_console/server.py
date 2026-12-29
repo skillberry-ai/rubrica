@@ -43,7 +43,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from rubrica import brief, summary, survey, target_brief, validate, waivers
+from rubrica import brief, rulings, summary, survey, target_brief, validate, waivers
 from rubrica.paths import RunPaths
 from rubrica_console import credentials, pipeline
 from rubrica_console.credentials import json_type_words
@@ -548,6 +548,8 @@ class Handler(BaseHTTPRequestHandler):
                 "prompt_reason": "" if c.prompt_ready() else c.prompt_unavailable_reason(),
                 "waivable_checks": list(waivers.WAIVABLE_CHECKS),
                 "remedies": list(waivers.remedy_choices()),
+                # The rulings gate 4's rule form offers, in rubrica rule's order.
+                "rulings": list(rulings.RULINGS),
             }
         if len(seg) == 2 and seg[0] == "runs":
             return self._run_detail(seg[1])
@@ -1015,6 +1017,14 @@ class Handler(BaseHTTPRequestHandler):
                 _text(body, "check"),
                 _text(body, "subject"),
                 _text(body, "remedy"),
+                _text(body, "reason"),
+            )
+        elif action == ["rule"]:
+            job = c.rule(
+                name,
+                _text(body, "scenario"),
+                _text(body, "cause"),
+                _text(body, "ruling"),
                 _text(body, "reason"),
             )
         elif action == ["set-limit"]:

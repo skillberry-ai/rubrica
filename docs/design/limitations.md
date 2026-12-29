@@ -2963,6 +2963,29 @@ the gate-3 brief, which means updating `docs/reference/cli.md` and the
 accuracy test that guards it. The calibration block names what calibration
 did, which is all it was built to name.
 
+### A gate-4 approval stays passed after a later import or ruling
+
+Gate 4 is passed by its line in `decisions.md`, as gates 1 to 3 are. The
+console's **Approve** writes that line only while gate 4 is held to no finding
+(`refs.gate_4_findings`): no cause without a ruling, no trial without a score,
+no artifact task without a real run, and no ruling in force that asks for a
+fix. Once the line is written, the console reads gate 4 as done from it alone.
+A later `smoke --runs` can import runs whose causes nobody has ruled, and a
+later `rubrica rule` can put a `pack_defect` in force, and gate 4 still shows
+as done. A new `task_defect` ruling is still acted on, because the step that
+removes such tasks comes before gate 4, but gate 4 is not asked again after it.
+
+This matters because the approval records what a person ruled on the trials
+scored then, not on the ones the run holds now. `check-refs` and `gate-brief
+--gate 4` still name each new finding, so a run checked before it is handed on
+shows them.
+
+Accepted because a gate line is a person's ruling at one moment, and
+`decisions.md` is only ever appended to: gates 1 to 3 also stay passed when
+their artifacts change after approval. Re-open it if runs are often imported
+after gate 4: the approval would then have to name the report it approved
+(the digest of `07-trials.json`, say), so that a later report reopens the gate.
+
 ---
 
 ## Before you file a bug against the check layers or the CLI

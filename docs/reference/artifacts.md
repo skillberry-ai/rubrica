@@ -2504,10 +2504,14 @@ A task is removed through `rb-score`: dispatched with `RUBRICA_REJECT=<sid>`,
 it gets the task_defect notice, which quotes the rulings in force that remove
 the task ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
 the scenario with `rejected_reason` `task_defect`. Each row only that scenario
-covered gets a `task_defect` hole, which no later round closes. Then
-`propose-seal` and `score-seal`, `rubrica emit --format aeh`, which writes the
-dataset without the case, and `rubrica smoke`, which leaves the case's stored
-trials out of `07-trials.json` with one note.
+covered gets a `task_defect` hole, which no later round closes. Then, in this
+order: `propose-seal` and `score-seal`; `rubrica emit --format aeh`, which
+writes the dataset without the case; `rubrica validate --stage emit`;
+`rubrica smoke`, with no `--runs`, which leaves the case's stored trials out of
+`07-trials.json` with one note; and last `rubrica check-refs`. check-refs
+comes after smoke because the emit writes a new `index.json` and leaves
+`07-replay.json` as it was, so between the two check-refs reports that the
+replay predates the current `06-dataset`.
 
 Once `07-trials.json` exists and is a trials report, `check-refs` holds gate 4
 to it and to this file (`refs.check_rulings`; [`rubrica
