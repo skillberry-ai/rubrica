@@ -292,15 +292,21 @@ Two more steps come after smoke on such a run, and only on such a run:
   names it, so nothing is emitted or scored again for nothing. The step
   dispatches score, so the model, effort and skill file score used before
   apply, as for a reject on **Act on re-seed and reject verdicts**. The step is
-  done only when no test ruled a task defect is still active, still has a case
-  in `06-dataset/cases/`, or is still listed in `07-trials.json`. So a job that
-  stopped after the seals and before emit or smoke had run (a halt, a cancel or
-  a restart) leaves the step ready, and running it again sends nothing to score
-  and picks up at emit. When `07-rulings.json`, `06-dataset/cases/` or
-  `07-trials.json` cannot be read, the step is ready and its reason says so. The
-  step cannot be accepted as it stands: to keep a test that is still active, rule
-  its cause again with `rubrica rule`, since the latest ruling on a cause is the
-  one in force.
+  done only when no test ruled a task defect is still active, and no scenario
+  that is not active in `02-scenarios.json` still has a case in
+  `06-dataset/cases/` or a task in `07-trials.json`. That second half reads no
+  ruling, and holds the step for a scenario rejected for any reason. So a job
+  that stopped after the seals and before emit or smoke had run (a halt, a
+  cancel or a restart) leaves the step ready, even if you rule the cause again
+  since: the test is rejected by then, and its case is still in the dataset.
+  Running the step again sends nothing to score and picks up at emit. If you did
+  rule the cause otherwise since, rule it `task_defect` again first, while
+  `07-trials.json` still lists the test: `check-refs` names a test rejected as
+  `task_defect` with no such ruling in force, and the step fails on it. When
+  `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
+  step is ready and its reason says so. The step cannot be accepted as it
+  stands: to keep a test that is still active, rule its cause again with
+  `rubrica rule`, since the latest ruling on a cause is the one in force.
 - **Gate 4** is last. Smoke is done only once it has written `07-trials.json`,
   so gate 4 is never ready before that file exists: no real run has been
   imported and scored before then.

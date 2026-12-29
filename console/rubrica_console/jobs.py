@@ -1945,8 +1945,8 @@ class Console:
 
         A Run after a job that halted past the seals picks up there: no ruled
         task is active, so nothing goes to score and nothing halts for it, and
-        emit and smoke run again (pipeline.task_defects_left keeps the step not
-        done until they have).
+        emit and smoke run again (pipeline.removed_but_still_emitted keeps the
+        step not done until they have).
         """
         rid = ["--run", str(run.root)]
         try:
@@ -2655,7 +2655,8 @@ class Console:
         if any(op["op"] == _REMOVE_TASK_DEFECTS for op in step.recipe):
             raise ConsoleError(
                 "the task-defects step is done only when its removal, emit and smoke have "
-                "run; to keep a task, rule its cause again with rubrica rule"
+                "run; to keep a task that is still active, rule its cause again with "
+                "rubrica rule"
             )
         state = self._state(name)
         lines: list[str] = []

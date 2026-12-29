@@ -699,7 +699,7 @@ def test_accept_refuses_the_task_defects_step(tmp_path):
     assert status == 409, reply
     assert json.loads(reply) == {
         "error": "the task-defects step is done only when its removal, emit and smoke have "
-        "run; to keep a task, rule its cause again with rubrica rule"
+        "run; to keep a task that is still active, rule its cause again with rubrica rule"
     }
     assert console._state(name).data["accepted"] == []
     assert console.jobs(name) == []

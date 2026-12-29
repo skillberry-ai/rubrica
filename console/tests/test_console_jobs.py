@@ -3943,6 +3943,103 @@ def test_a_task_defects_halt_after_the_seals_resumes_at_emit(
     assert pipeline.find(steps, "gate-4").status == pipeline.READY
 
 
+_NO_RULING_IN_FORCE = (
+    f"scenario {_PLAN} is rejected as task_defect, but 07-rulings.json has no task_defect "
+    "ruling in force for it; that reason records a gate-4 ruling"
+)
+
+
+@pytest.mark.parametrize("rule_back", [False, True])
+def test_a_ruling_again_after_a_halt_does_not_pass_the_step(tmp_path, fake, monkeypatch, rule_back):
+    """After a halt between the seals and emit, the task is rejected and cannot be kept:
+    ruling its cause agent_error now takes it out of the task defects in force, but
+    its case is still in 06-dataset/. The step reads that, not the rulings, so it stays
+    ready, gate 4 is not ready and Approve refuses. A Run sends nothing to score and
+    runs emit, validate, smoke and check-refs. check-refs then names the rejection,
+    whose task_defect ruling is no longer in force, so the step fails and gate 4 stays
+    shut. With the cause ruled task_defect again first, while 07-trials.json still
+    lists the task, the step is done and gate 4 ready."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
+        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
+    _halt_once_at(console, monkeypatch, "emit")
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert (job.status, job.message) == (HALTED, "halted at emit for the test")
+    job = console.rule(name, _PLAN, _SOUTH, "agent_error", "keep it after all")
+    assert job.status == SUCCEEDED, job.message
+    assert rulings.task_defect_ids(run) == []
+    assert run.scenario_ids_with_cases() == sorted(ARTIFACT_SIDS)
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+    with pytest.raises(ConsoleError, match=r"^gate 4 is not the next thing to do in this run$"):
+        console.approve_gate(name, 4, "every cause is ruled")
+    if rule_back:
+        job = console.rule(name, _PLAN, _SOUTH, "task_defect", "the task after all")
+        assert job.status == SUCCEEDED, job.message
+        assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert order == ["emit", "validate emit", "smoke", "check-refs"]
+    assert len([c for c in _calls(fake) if c["stage"] == "score"]) == 1
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    steps = console.steps(name)
+    if rule_back:
+        assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+        assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+        assert pipeline.find(steps, "gate-4").status == pipeline.READY
+    else:
+        assert (job.status, job.message) == (FAILED, "check-refs reported 1 finding(s)")
+        lines = Path(job.findings_file).read_text(encoding="utf-8").splitlines()
+        at = f"{run.scenarios}#/scenarios/0/rejected_reason"
+        assert lines == [f"[refs] {at}: {_NO_RULING_IN_FORCE}"]
+        assert pipeline.find(steps, "task-defects").status == pipeline.FAILED
+        assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+        with pytest.raises(ConsoleError, match=r"^gate 4 is not the next thing"):
+            console.approve_gate(name, 4, "every cause is ruled")
+    assert 4 not in pipeline.approved_gates(run)
+
+
+def test_a_scenario_rejected_for_another_reason_holds_the_step(tmp_path, fake):
+    """A scenario score rejected for a reason other than task_defect, with its case
+    still in 06-dataset/ and its task in 07-trials.json, holds the step too, with no
+    ruling at all: the dataset is out of date. A Run sends nothing to score, emits and
+    smokes again, and clears it."""
+    run, console, name = _trials_console(tmp_path, fake)
+    part = read_json(_task_defect_ref(tmp_path) / "03-score" / "round-1.json")
+    for ruling in part["rulings"]:
+        if ruling["scenario_id"] == _PLAN:
+            ruling["rejected_reason"] = "out_of_scope"
+    for hole in part["holes"]:
+        hole.update(reason="out_of_scope", justification=f"{_PLAN} is out of scope")
+    write_json(run.root / "03-score" / "round-1.json", part)
+    assert _rubrica("propose-seal", "--run", run.root) == 0
+    assert _rubrica("score-seal", "--run", run.root, "--round", "1") == 0
+    statuses = {s["id"]: s for s in read_json(run.scenarios)["scenarios"]}
+    assert (statuses[_PLAN]["status"], statuses[_PLAN]["rejected_reason"]) == (
+        "rejected",
+        "out_of_scope",
+    )
+    assert not run.rulings.exists()
+    assert run.scenario_ids_with_cases() == sorted(ARTIFACT_SIDS)
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    labels = [e.label for e in job.entries]
+    assert labels == ["check-skills", "emit", "validate emit", "smoke", "check-refs"]
+    assert [c for c in _calls(fake) if c["stage"] == "score"] == []
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    assert [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]] == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+
+
 def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, monkeypatch):
     """A task score did not rule rejected is still active after both seals, so emitting
     and smoking again would remove nothing, and a chain would pay for score again.

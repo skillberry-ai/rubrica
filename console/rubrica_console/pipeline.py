@@ -533,10 +533,10 @@ RULINGS_UNREAD = (
     "running this step says why"
 )
 # Its reason when 06-dataset/cases/ or 07-trials.json cannot be read, so whether a
-# rejected task is still in them is not known. check-refs names the file.
+# scenario that is not active is still in them is not known. check-refs names the file.
 LEFT_UNREAD = (
-    "06-dataset/cases/ or 07-trials.json cannot be read, so whether the tasks ruled "
-    "task defects are out of them is not known; run rubrica check-refs"
+    "06-dataset/cases/ or 07-trials.json cannot be read, so whether a scenario that is "
+    "not active is still in them is not known; run rubrica check-refs"
 )
 
 
@@ -546,9 +546,10 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
     rulings.task_defect_ids, the one removal set, which check-refs' gate-4 rule
     and dispatch-stage.sh's notice read too, narrowed to the scenarios that
     02-scenarios.json still has active: the ones score must still rule rejected.
-    The task-defects step's op sends these to score (task_defects_left says when
-    the step is done). Raises what rulings.load raises for a 07-rulings.json that
-    is not a rulings document (UsageError) or cannot be read (OSError).
+    The task-defects step's op sends these to score; the step is done when this
+    and removed_but_still_emitted are both empty. Raises what rulings.load raises
+    for a 07-rulings.json that is not a rulings document (UsageError) or cannot be
+    read (OSError).
     """
     active = {
         sid
@@ -558,33 +559,33 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
     return sorted(set(rulings.task_defect_ids(run)) & active)
 
 
-def task_defects_left(run: RunPaths) -> list[str]:
-    """-> each scenario ruled a task defect that the task-defects step is not done with.
+def removed_but_still_emitted(run: RunPaths) -> list[str]:
+    """-> each scenario that is not active and still has a case or a trials task, sorted.
 
-    The step removes a task, then emits and smokes again (P27), so a ruled task
-    is left while 02-scenarios.json has it active, 06-dataset/cases/ has its
-    case, or 07-trials.json lists its task. A job that halted after the seals
-    (an exit 2, a cancel or an interrupt before emit or smoke had run) leaves
-    the task rejected but still in the dataset or the trials report, so the
-    step stays not done and gate 4 waits: none of gate 4's findings names a
-    case of a rejected scenario. A 07-trials.json that is absent or not JSON
-    lists nothing (a malformed one is check-refs' finding, and keeps gate 4
-    shut). Sorted. Raises what rulings.load raises, a UsageError for a
-    06-dataset/cases/ the OS will not list, and an OSError for a 07-trials.json
-    it will not read.
+    Not active by 02-scenarios.json, as task_defects_to_remove reads it: a status
+    other than `active`, or no row there. Still emitted: 06-dataset/cases/ has its
+    case, or 07-trials.json lists its task. The task-defects step removes a task
+    and then emits and smokes again (P27), so it is not done while this is not
+    empty. It reads no ruling on purpose: after a halt between the seals and emit,
+    the task is rejected for good, and ruling its cause again takes it out of the
+    task defects in force while its case is still in the dataset. Any scenario
+    rejected for another reason holds the step the same way, since its case is out
+    of date too, and none of gate 4's findings names a case of a rejected
+    scenario. A 07-trials.json that is absent or not JSON lists nothing (a
+    malformed one is check-refs' finding, and keeps gate 4 shut). Raises a
+    UsageError for a 06-dataset/cases/ the OS will not list, and an OSError for a
+    07-trials.json it will not read.
     """
-    ruled = set(rulings.task_defect_ids(run))
-    if not ruled:
-        return []
+    statuses = _scenarios_by_status(run)
     report = read_json_or_none(run.trials_report)
     tasks = report.get("tasks") if isinstance(report, dict) else None
     listed = {
-        task.get("scenario_id")
+        task["scenario_id"]
         for task in (tasks if isinstance(tasks, list) else [])
-        if isinstance(task, dict)
+        if isinstance(task, dict) and isinstance(task.get("scenario_id"), str)
     }
-    still = set(task_defects_to_remove(run)) | set(run.scenario_ids_with_cases()) | listed
-    return sorted(ruled & still)
+    emitted = set(run.scenario_ids_with_cases()) | listed
+    return sorted(sid for sid in emitted if statuses.get(sid) != "active")
 
 
 # findings.Finding.__str__ starts with `[<layer>] `, then the path, any `#pointer`,
@@ -1158,32 +1159,33 @@ def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
 
     The removal is a follow-up: score rules each such task rejected, and the
     dataset is emitted and smoked again. Its members are the tasks score must
-    still rule rejected (task_defects_to_remove). It is done only when no task
-    ruled a task defect is left (task_defects_left): rejected, out of
-    06-dataset/ and out of 07-trials.json. It is not done when those cannot be
-    read. Gate 4 is passed by an approval line alone (steps). It is ready only
-    once the steps before it are done, and smoke is done only once
-    07-trials.json exists, so gate 4 is never ready before real runs are scored
-    (C14).
+    still rule rejected (task_defects_to_remove). It is done only when there is
+    none, and no scenario that is not active still has a case in 06-dataset/ or
+    a task in 07-trials.json (removed_but_still_emitted), which reads no ruling.
+    It is not done when those cannot be read. Approve at gate 4 needs this step
+    done, so holding it holds gate 4. Gate 4 is passed by an approval line alone
+    (steps). It is ready only once the steps before it are done, and smoke is
+    done only once 07-trials.json exists, so gate 4 is never ready before real
+    runs are scored (C14).
     """
     phase = "Suite"
     remove: list[str] | None = None
-    left: list[str] | None = None
+    stale: list[str] | None = None
     reason = RULINGS_UNREAD
     try:
         remove = task_defects_to_remove(run)
         reason = LEFT_UNREAD
-        left = task_defects_left(run)
+        stale = removed_but_still_emitted(run)
         reason = ""
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
-        left = None
+        stale = None
     defects = Step(
         "task-defects",
         "Remove the tasks ruled task defects",
         FOLLOWUP,
         phase=phase,
         members_todo=remove or [],
-        done_on_disk=left == [],
+        done_on_disk=remove == [] and stale == [],
         reason=reason,
         recipe=[{"op": "remove-task-defects", "round": latest_round}],
     )
@@ -1191,11 +1193,10 @@ def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
         defects.notes.append(
             f"{len(remove)} task(s) ruled a task defect, to rule rejected via score"
         )
-    again = [sid for sid in left or [] if sid not in (remove or [])]
-    if again:
+    if stale:
         defects.notes.append(
-            f"{len(again)} task(s) ruled a task defect and rejected are still in "
-            "06-dataset/ or 07-trials.json, to emit and smoke again"
+            f"{len(stale)} scenario(s) not active still have a case in 06-dataset/ or a "
+            "task in 07-trials.json, to emit and smoke again"
         )
     return [
         defects,

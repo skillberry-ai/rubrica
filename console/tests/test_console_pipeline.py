@@ -665,7 +665,7 @@ def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
         if scenario["id"] == _PLAN:
             scenario.update(status="rejected", rejected_reason="task_defect")
     write_json(run.scenarios, listed)
-    again = "1 task(s) ruled a task defect and rejected are still in 06-dataset/ or "
+    again = "1 scenario(s) not active still have a case in 06-dataset/ or a task in "
     again += "07-trials.json, to emit and smoke again"
     defects = _step(run, "task-defects")
     assert (defects.status, defects.members_todo, defects.notes) == (READY, [], [again])
