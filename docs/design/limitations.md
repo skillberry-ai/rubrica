@@ -1056,9 +1056,9 @@ deleted, so what survives of them is a catalogue and a ruling on one disk, plus
 the numbers quoted in this file.
 
 It matters more here than it would for another stage, because triage is what
-holds **gate 0**, and gate 0 is different in kind from the other
-three. Gates 1 through 3 review a judgment made from evidence already in the
-run; a human overturning one of them corrects an inference. Gate 0 decides what
+holds **gate 0**, and gate 0 is different in kind from the gates after
+it. Each of them reviews a judgment made from evidence already in the run; a
+human overturning one of them corrects an inference. Gate 0 decides what
 the run can ever know — nothing downstream of `intake` reads the corpus again,
 so a candidate triage declines is gone as completely as if the corpus had never
 contained it. The part of the pipeline with the least recoverable authority is
@@ -1897,18 +1897,10 @@ types of the run's target pack is drivable, so its cells are now in the
 denominator, the worklist and the matrix; a system binding never is, and
 `score-seal` accounts for its cells as `unreachable` holes with a text of their
 own. "The drivable rule narrowed to tools listed in `services`" below has the
-rule and the consumers. What is still open:
+rule and the consumers. "Each output format carries one binding kind" below
+says how the emitter writes each kind, and what that leaves out. What else is
+still open:
 
-- **The emitter writes each kind in its own format, and no format carries
-  both.** `rubrica emit`, in its default `harbor` format, writes the tool
-  scenarios as Harbor packages in `06-suite/`, and `rubrica emit --format aeh`
-  writes the artifact scenarios as an agent-eval-harness dataset in
-  `06-dataset/`. "Each output format carries one binding kind" below says
-  what that leaves out. A tool scenario's `expected.json` can still name a
-  capability bound to an artifact type or a system, in a `tool_called` or
-  `tool_not_called` assertion or a trajectory operation. Each such entry is one
-  finding on that file, which names the kind and says that emit drives only
-  tool bindings.
 - **Two skills name the known refusals of exit 2, and a run halts on each.**
   `rb-emit` and `rb-orchestrate` say that exit 2 means a usage error, or a run
   directory or artifact that could not be read. Beside that, they name the
@@ -2986,6 +2978,67 @@ their artifacts change after approval. Re-open it if runs are often imported
 after gate 4: the approval would then have to name the report it approved
 (the digest of `07-trials.json`, say), so that a later report reopens the gate.
 
+### A hand-typed line can pass gate 4 before any real run is imported
+
+Gate 4 is passed by its line in `decisions.md`, and the console reads it as
+done from that line alone (the entry above). The console and `rb-orchestrate`
+offer gate 4 only once real runs are scored: the console's gate-4 step is not
+ready until smoke has written `07-trials.json`, and `rb-orchestrate` presents
+`gate-brief --gate 4` only after `smoke --runs` has scored the trials. But
+`rubrica decide --note "human gate 4: ..."` writes such a line on any run, at
+any time. Typed by hand before any real run is imported, it passes gate 4 in
+the console with no trial scored and no cause ruled on.
+
+This matters because gate 4 is where a person sees the artifact tests run by a
+real agent. Until `07-trials.json` exists, `check-refs` holds the run to none of
+gate 4's rules, so it does not object to the line, and only
+`gate-brief --gate 4` still says that no real runs are imported yet.
+
+Parked because `decide` writes the line a person asks for, which is how gates 1
+to 3 can be passed by hand too, and nothing tells a gate line typed by hand from
+one written after the gate was offered. The console could refuse to read a
+gate-4 line while `07-trials.json` is absent, which would make gate 4 the one
+gate a line cannot pass alone. Reasoned, not measured.
+
+### Gate 4 is held by a person only
+
+Gates 1 to 3 can be skipped with `--no-gate`, and gate 4 cannot. It passes only
+by a person's line in `decisions.md`, and each finding it is held to is closed
+by a ruling, which only a person makes with `rubrica rule`, or by the fix the
+ruling asks for. No skill invokes `rule`, and the console's accept action, which
+can mark a step done as it stands, refuses gate 4. So a run with an artifact
+scenario does not finish unattended: `rb-orchestrate` stops at gate 4 even with
+`--no-gate`, and a console chain stops there too.
+
+This matters because the unattended runs that `--no-gate` exists for, several
+identical pipelines for example, all stop after smoke when the run has an
+artifact scenario. Each waits for a person to rule on each cause of each failed
+trial.
+
+Accepted because a ruling says whether the agent, the task or the target pack
+is wrong, and the failed output is its only evidence. A stage that made that
+call would be grading the tests the pipeline built, so the party that built them
+would also ratify them. Reasoned, not measured.
+
+### A ruling covers a cause, not a trial
+
+A ruling in `07-rulings.json` names a scenario and a cause, not a trial, and the
+ruling in force is the last one for that pair (`rulings.in_force`). A later
+`smoke --runs` can import more trials of the task and find the same cause in
+them, and the ruling made before covers them too: `check-refs` names no cause
+without a ruling, and gate 4 asks nothing about the new trials. The failure list
+shows them under the cause, beside the trials it was ruled on.
+
+This matters because a person rules on the trials they read. An `agent_error`
+ruled on one failed trial still stands when a later import finds the same cause
+in every trial, and that can be a sign that the task is wrong after all.
+
+Accepted because a cause is what a ruling is about: the same assertion failing,
+or the same validity rule or incomplete run, whichever trial it is found in. A
+ruling per trial would ask a person the same question once for each run. A
+person who sees new trials of a cause can rule it again, and the new entry is
+the one in force. Reasoned, not measured.
+
 ---
 
 ## Before you file a bug against the check layers or the CLI
@@ -3238,7 +3291,10 @@ once in each format, and its tests ship as two outputs for two platforms. A
 scenario that names an artifact-bound capability beside one of another kind is
 in neither, and `check-refs` reports it. Each emit names the scenarios it does
 not carry in a note on stderr, not a finding (`docs/reference/cli.md`, under
-`rubrica emit`).
+`rubrica emit`). A tool scenario's `expected.json` can still name a capability
+bound to an artifact type or a system, in a `tool_called` or `tool_not_called`
+assertion or a trajectory operation. Each such entry is one finding on that
+file, which names the kind and says that emit drives only tool bindings.
 
 This matters because a team that runs its agent on one of the two platforms
 gets only the part of its tests that platform's format carries: the tool tests
@@ -4572,6 +4628,50 @@ Deferred on purpose rather than forgotten, and the reasoning is worth keeping
 even if it is ever reversed: looping after instantiation makes run cost
 unbounded and the experiment much harder to read, and "87%, three cells lost to
 rejected scenarios" tells a reader more than a 100% that hides how it got there.
+
+### A task ruled a task defect is removed, and nothing fixes it
+
+A `task_defect` ruling at gate 4 removes its task, and `check-refs` names the
+ruling while the scenario is still active. `rb-score`, dispatched with the
+task_defect notice, rules the scenario rejected with `rejected_reason:
+"task_defect"`, both seals record it, and the dataset is emitted and smoked
+again without it. Nothing writes a fixed task in its place: no stage reads the
+ruling's reason, instantiates the scenario again or challenges it again with
+the ruling in hand. Each cell or goal that only this task covered becomes a
+hole whose reason is `task_defect`, and no later round closes it
+(`rounds.closable_holes` keeps it out of the worklist).
+
+This matters because a task defect can be a small fault, such as one assertion
+that the rules do not support, in a task that tests a real cell. Removing the
+task loses the cell's coverage, as a rejection does in the entry above.
+
+Parked because a fix needs a way to hand a ruling to `rb-instantiate` and
+`rb-challenge`, and neither has one: neither reads `07-rulings.json`, and the
+rejection notice reaches `rb-score` only. Until there is one, the ruling
+removes the task and does nothing more. Reasoned, not measured.
+
+### Nothing ties a `task_defect` hole to the task it removed except `rb-score`'s text
+
+When `rb-score` rules a task-defect scenario rejected, each row that only that
+scenario covered becomes a hole whose `reason` is `task_defect`. The hole names
+its row (`ref`), and its `justification` is prose that `rb-score` writes and
+`score-seal` copies. No field records which scenario the hole came from.
+`check-refs` holds the rejected scenario to `07-rulings.json`: a `task_defect`
+rejection needs a task_defect ruling in force for it. It holds no `task_defect`
+hole to a scenario or a ruling, so a hole with that reason on a row that no
+removed task covered is not a finding, and neither is one whose justification
+names another scenario.
+
+This matters because a reader of the coverage document, or of the run summary,
+where such a hole is a closed question, learns which task was removed, and why,
+from the justification alone.
+
+Parked because the link would be a new field on a hole, as `gap_id` is for a
+`blocked_by_gap` hole: a change to `coverage-0.1.json`, to `rb-score`'s Method
+and to `score-seal`, after which `rb-score` must be measured again. The
+scenario's own row in `02-scenarios.json` keeps `rejected_reason:
+"task_defect"`, and `07-rulings.json` keeps the ruling, so the facts are in
+the run; only the link from the hole is prose. Reasoned, not measured.
 
 ### A re-challenge is indistinguishable from a first challenge
 

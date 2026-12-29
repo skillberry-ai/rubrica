@@ -71,7 +71,7 @@ below is the run directory throughout, and `dispatch-stage.sh` is
 | `challenge` | prompt | `dispatch-stage.sh challenge "$RUN" <scenario_id>` |
 | `calibrate` | code | `rubrica calibrate --run "$RUN"` (writes nothing on a run with no artifact scenario) |
 | `emit` | prompt | `dispatch-stage.sh emit "$RUN"` |
-| `smoke` | code | `rubrica smoke --run "$RUN" --agents <path>` (no `--agents` when `06-suite/` has no package) |
+| `smoke` | code | `rubrica smoke --run "$RUN" --agents <path> --runs <path>` (no `--agents` when `06-suite/` has no package; `--runs` only to import real runs of the cases of `06-dataset/`: one `--runs` per harness run folder (`--runs a b` is a usage error, exit `2`), or one for a folder that holds them) |
 
 An invocation ending in an id is a fan-out: one dispatch per id, and §4's
 table says which file each id is read out of. The rows are `paths.STAGES` in
@@ -261,7 +261,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration does not fail, and a task defect to remove is in force for the scenario (§5) |
+| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration passes or says nothing about the scenario, and a task defect to remove is in force for the scenario (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
 | `RUBRICA_PRINT_TRANSCRIPT` | unset | as above, then print the transcript path this dispatch would write, dispatch nothing |
@@ -525,7 +525,7 @@ outside the scratch directory:
 |---|---|
 | `CLAUDE_CONFIG_DIR` | own history, transcripts, plugin set — and, since it is one directory per dispatch *attempt* outside the lab, every other dispatch's session too (§6) |
 | `--safe-mode` | `CLAUDE.md`, plugins, hooks, custom agents and skills |
-| `--settings` with `permissions.deny` | `docs/`, `tests/`, `CLAUDE.md`, `README.md`, sibling skills |
+| `--settings` with `permissions.deny` | `docs/`, `tests/`, `CLAUDE.md`, `README.md`, sibling skills, and the stage's own `exercise.md` |
 | `--settings` with a contract-derived `allow` | every path in `$RUN` that is not one of this stage's declared `writes` |
 
 **The write grant is the stage's own contract, not the run directory.** It used to

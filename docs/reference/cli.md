@@ -1297,8 +1297,13 @@ only compose or report what the run already contains; `set-limit`, `repack`,
 `waive` and `rule` *write*: `set-limit` changes a manifest limit, `repack`
 replaces the run's target pack, `waive` records a waiver of one finding, and
 `rule` records a ruling on one cause of a failed trial. Each appends its reason
-to `decisions.md`. None of them is itself a gate: none can turn a readable run
-into a defect finding.
+to `decisions.md`. None of them is itself a gate. But what a writer writes can
+give `check-refs` findings that the run did not have before: a limit set below
+the scenarios or rounds the run already holds, a new pack that makes the
+calibration verdicts out of date, or a ruling. Gate 4 is held to the rulings in
+force, so once `rule` records one, `check-refs` names a `pack_defect` while the
+trials report still lists its cause, and a `task_defect` while its task is
+still active (see [`rubrica check-refs`](#rubrica-check-refs)).
 
 ### `rubrica gate-brief`
 
@@ -1623,9 +1628,13 @@ glance** block that answers the questions a teammate opening the run asks first:
 the last stage that produced output and the next one, whether the suite works
 (the smoke verdict in words, mean reward per agent, and how many results the
 reference agent did not pass; for a dataset, whether smoke's replay through the
-shipped judge was `ok`), how many scenarios were judged and emitted, the
-last coverage verdict with cells and goals covered, and the world-model counts
-with claim utilisation. The rule-based flags follow, open.
+shipped judge was `ok`, and the real runs smoke scored), how many scenarios were
+judged and emitted, the last coverage verdict with cells and goals covered, and
+the world-model counts with claim utilisation. The real runs are one line read
+from `07-trials.json`, `T trials of N tasks; U not scored; C causes, R with no
+ruling`, where a cause with no ruling is one that `check-refs` names at gate 4.
+On a dataset that smoke replayed with no real run imported, the line says so.
+The rule-based flags follow, open.
 
 Every other section is collapsed under its heading and a one-line count, and
 holds the full detail: the smoke result (verdict, mean reward per role, the
@@ -2083,17 +2092,17 @@ rubrica rule --run runs/run-20260806-123005 --scenario scn-plan \
 `07-replay.json` and, once trials are imported, `07-trials.json` at the run
 root, and `validate.STAGE_ARTIFACTS` names the artifact kinds of each
 (`suite-expected` and `dataset-annotations` for `emit`, `report`, `replay`,
-`trials` and `trial` for `smoke`)
-— so the artifact contract does expect their output, and `validate --stage emit` and
-`validate --stage smoke` gate it exactly as every other stage's output is
-gated. Neither is left to a human to remember, either: `rb-emit` is dispatched
-as stage 6 and invokes `rubrica emit`, and `rb-orchestrate`'s own `invokes`
-list names both commands — it runs `rubrica smoke` itself, since there is no
-`rb-smoke` skill.
+`trials` and `trial` for `smoke`) — so the artifact contract does expect their
+output, and `validate --stage emit` and `validate --stage smoke` gate it exactly
+as every other stage's output is gated. Neither is left to a human to remember,
+either: `rb-emit` is dispatched as stage 6 and invokes `rubrica emit`, and
+`rb-orchestrate`'s own `invokes` list names both commands — it runs `rubrica
+smoke` itself, since there is no `rb-smoke` skill.
 
 `aeh-profile`, between them, is not a stage: nothing dispatches it, and it
-writes nothing in the run. It writes the file that runs the dataset `emit
---format aeh` wrote in agent-eval-harness.
+writes nothing in the run. It writes an agent-eval-harness profile outside the
+run: a config file with which the harness runs the dataset that `emit --format
+aeh` wrote.
 
 ### `rubrica emit`
 
@@ -2215,7 +2224,9 @@ judges: !replace
 - `dataset.workspace.files` names each file and folder at the top of the case
   folders, other than `input.yaml` and `annotations.yaml`: the files
   `render_input` returned, and the pack's context files. The harness copies
-  them into the agent's workspace, beside any files the base config names.
+  them into the agent's workspace, beside any files the base config names. A
+  `__pycache__` and a `.DS_Store` are left out too, as `intake` skips them in a
+  pack's `context/` (`pack.SKIPPED_NAMES`).
 - `judges: !replace` replaces the base config's judges. A plain list in a
   profile is added to the base config's list, but a list tagged `!replace`
   takes its place. So the target's own judges do not score these cases. Only

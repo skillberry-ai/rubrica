@@ -420,16 +420,18 @@ missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in 
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
 check `intake` makes are each a finding that names the file. So is a field
 that records no `target.json` in a run whose `00-pack/` has none. A file under
-`context/` is held to the field as any other pack file is, and a link under
-`context/` in the copy is an entry that the field does not record. A malformed
-field is a finding against the manifest, worded as malformed, and nothing in
-`00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
-`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), a
-`files` value that is not a sha256 (at `/pack/files/<name>`), and a name under
-`context/` that breaks the name rule (at `/pack/files/<name>`). The schema's
-pattern lets a `.`, `..` or `__pycache__` segment through, and a reserved case
-name as the first segment after `context/`, so that last check is the one
-that refuses them.
+`context/` is held to the field as any other pack file is. A link under
+`context/` in the copy is an entry, named by its own path. At a name the field
+does not record, it is an entry that the field does not record. At a name the
+field records, it is read through, and the file it names is held to the
+recorded sha256. A malformed field is a finding against the manifest, worded as
+malformed, and nothing in `00-pack/` is blamed for it: a `pack` that is not an
+object (at `/pack`), a `files` that is absent (at `/pack`) or is not an object
+(at `/pack/files`), a `files` value that is not a sha256 (at
+`/pack/files/<name>`), and a name under `context/` that breaks the name rule
+(at `/pack/files/<name>`). The schema's pattern lets a `.`, `..` or
+`__pycache__` segment through, and a reserved case name as the first segment
+after `context/`, so that last check is the one that refuses them.
 
 A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
@@ -1836,15 +1838,15 @@ not a name the harness reads in a case folder: `input.yaml`, `input.yml`,
 `intake` skips each `__pycache__` under `context/`, and each `.DS_Store`, which
 macOS Finder writes into a folder it shows, as it does at the top of the pack
 (`pack.SKIPPED_NAMES`): it neither copies nor records them, and `check-refs`
-does not call them unrecorded in the run's copy. It copies no empty folder. It refuses the pack, exit 2, naming the entry,
-when `context/` is a link or is not a folder, or when under it there is a link
-(a link can name a file outside the pack), an entry that is neither a folder
-nor a regular file, a name that breaks the rule, more than 256 files
-(`pack.CONTEXT_MAX_FILES`), or a file over 1,048,576 bytes
-(`pack.CONTEXT_MAX_BYTES`). It checks each entry without opening it, so a FIFO
-cannot hang it. A calibration verdict records no context file: no pack function
-reads one, so no score depends on it, and a change to one leaves each verdict
-current.
+does not call them unrecorded in the run's copy. It copies no empty folder. It
+refuses the pack, exit 2, naming the entry, when `context/` is a link or is not
+a folder, or when under it there is a link (a link can name a file outside the
+pack), an entry that is neither a folder nor a regular file, a name that breaks
+the rule, more than 256 files (`pack.CONTEXT_MAX_FILES`), or a file over
+1,048,576 bytes (`pack.CONTEXT_MAX_BYTES`). It checks each entry without
+opening it, so a FIFO cannot hang it. A calibration verdict records no context
+file: no pack function reads one, so no score depends on it, and a change to
+one leaves each verdict current.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -2076,8 +2078,11 @@ writes the dataset into a staging folder in the run, and only then replaces
 `06-dataset/` with it: the old `06-dataset/` is renamed aside, the staging
 folder is renamed in, and only then is the old copy removed. So a case that no
 longer qualifies is gone, and a write or a rename that fails part way leaves the
-old dataset as it was. When no case qualifies, emit removes `06-dataset/`. The
-same inputs give the same bytes.
+old dataset as it was, with one exception. When the staging folder cannot be
+renamed in, the old copy is renamed back, and when that rename fails too, the
+old dataset stays at the aside path: emit exits 2, and its error names that
+path and says to move it back to `06-dataset` by hand. When no case qualifies,
+emit removes `06-dataset/`. The same inputs give the same bytes.
 
 ```
 06-dataset/
@@ -2123,7 +2128,13 @@ from, and the case is not written; the other cases are. A value in
 `calibration.scores`, and a wrong probe is named `wrong_<id>` after one of the
 task's required assertions, so a probe name too long for a key is a finding on
 `task.json` at that assertion's id. Any other probe name comes from the
-calibration verdict.
+calibration verdict. The manifest's `run_id` and the scenario's
+`capability_refs` are the exception: only their schemas keep them short and
+plain, and emit does not check them on their own. So a hand edit that breaks
+one of those schemas -- a lone surrogate in `run_id`, or a key in a
+`capability_refs` entry too long for a YAML loader -- is a finding on the
+instance folder, `04-instances/<scenario_id>/`, and not on the file it came
+from.
 
 `annotations.yaml` holds one key, `rubrica`. Its keys, and the schema that
 checks them, are under [`dataset-annotations`](#dataset-annotations).

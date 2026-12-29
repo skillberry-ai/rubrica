@@ -519,8 +519,11 @@ def _write(
 
     The staging folder is named by artifacts.temp_affixes, as a temp file
     write_json leaves is, so one that a killed emit leaves is a stray temp entry
-    to the readers that look for one. Any error removes it and leaves
-    06-dataset/ as it was: _move_in puts the staging folder in place.
+    to the readers that look for one. _move_in puts the staging folder in
+    place. Any error removes the staging folder and leaves 06-dataset/ as it
+    was, with one exception: when _move_in's second rename fails and its rename
+    back fails too, the old dataset stays at the aside path, which _move_in's
+    UsageError names.
 
     index.json's built_from records source.pack_files as the pack, and the
     calibration verdict's sha256 of each case written.
