@@ -654,3 +654,18 @@ def test_a_container_element_is_compared_with_the_catalogue_exactly_once(
     entry = by_id["capture-json-0"]
     stored = (run.inputs_dir / entry["stored_as"]).read_bytes()
     assert entry["sha256"] == hashlib.sha256(stored).hexdigest()
+
+
+def test_intake_run_takes_the_judging_opt_in_from_argv(tmp_path, capsys):
+    """The one --input-path flag legal beside --run: the catalogue does not carry
+    judging, so there is no second source for argv to disagree with."""
+    run = _surveyed_and_triaged(tmp_path)
+    assert cli.main(["intake", "--run", str(run.root), "--llm-judge"]) == 0
+    assert read_json(run.manifest)["judging"] == {"llm_judge": True}
+    assert validate.validate_stage(run, "intake") == []
+
+
+def test_intake_run_without_the_flag_leaves_judging_off(tmp_path):
+    run = _surveyed_and_triaged(tmp_path)
+    assert cli.main(["intake", "--run", str(run.root)]) == 0
+    assert "judging" not in read_json(run.manifest)

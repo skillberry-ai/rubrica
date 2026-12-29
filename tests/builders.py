@@ -18,6 +18,12 @@ from typing import Any
 MINIMAL_INPUT_NAME = "aap2-api.json"
 MINIMAL_INPUT_BYTES = b'{"tools": [{"name": "query_aap2"}]}\n'
 
+# The judging opt-in a run declares with `intake --llm-judge`. Every builder
+# leaves it out, so a minimal run has judging off -- the default -- and a test
+# that builds an llm_judge instance opts in explicitly by passing this as
+# `judging=` to the world model (and to the expected.json copied from it).
+JUDGING_ON: dict[str, Any] = {"llm_judge": True}
+
 
 def minimal_claims(**over: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {

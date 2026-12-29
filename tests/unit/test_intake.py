@@ -794,3 +794,49 @@ def test_intake_run_refuses_a_container_element_it_cannot_resolve(
         assert name in captured.err
     assert not run.manifest.exists()
     assert not run.inputs_dir.exists()
+
+
+# -- the judging opt-in ------------------------------------------------------------
+def _minted(tmp_path, **over):
+    return intake(
+        inputs=[_write(tmp_path / "src", "api.json", {"tools": []})],
+        runs_dir=tmp_path / "runs",
+        target_name="aap2",
+        target_interface="mcp",
+        max_rounds=2,
+        max_scenarios=8,
+        now=NOW,
+        **over,
+    )
+
+
+def test_judging_is_off_by_default_and_the_manifest_carries_no_block(tmp_path):
+    """Absent means off, and absent rather than `false` so a run that did not opt in
+    has the manifest it had before the field existed."""
+    assert "judging" not in read_json(_minted(tmp_path).manifest)
+
+
+def test_llm_judge_writes_the_judging_block_and_the_manifest_still_validates(tmp_path):
+    run = _minted(tmp_path, llm_judge=True)
+    assert read_json(run.manifest)["judging"] == {"llm_judge": True}
+    assert validate_artifact(run.manifest, "manifest") == []
+
+
+@pytest.mark.parametrize("block", [{"llm_judge": "yes"}, {}, {"llm_judge": True, "x": 1}])
+def test_the_manifest_schema_refuses_a_malformed_judging_block(tmp_path, block):
+    run = _minted(tmp_path)
+    manifest = read_json(run.manifest)
+    manifest["judging"] = block
+    run.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    assert validate_artifact(run.manifest, "manifest") != []
+
+
+def test_the_cli_flag_reaches_the_manifest_on_the_input_path(tmp_path, capsys):
+    from rubrica import cli
+
+    source = _write(tmp_path / "src", "api.json", {"tools": []})
+    argv = ["intake", "--input", str(source), "--runs-dir", str(tmp_path / "runs")]
+    argv += ["--target-name", "aap2", "--target-interface", "mcp", "--llm-judge"]
+    assert cli.main(argv) == 0
+    run_dir = capsys.readouterr().out.strip()
+    assert read_json(f"{run_dir}/manifest.json")["judging"] == {"llm_judge": True}

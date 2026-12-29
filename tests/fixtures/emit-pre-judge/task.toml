@@ -1,0 +1,25 @@
+schema_version = "1.3"
+
+[task]
+name = "rubrica/scn-001"
+description = "Find the failing job on prod0"
+
+[metadata]
+agent_type = "aap2"
+suite = "rubrica"
+goal_id = "goal-triage"
+actor_id = "act-sre"
+hop_depth = 2
+
+[environment]
+docker_image = "registry.access.redhat.com/ubi9/ubi:latest"
+workdir = "/"
+mcp_servers = [
+    { name = "backend", url = "${BACKEND_MCP_URL}" },
+]
+
+[verifier]
+timeout_sec = 120.0
+
+[agent]
+timeout_sec = 600.0

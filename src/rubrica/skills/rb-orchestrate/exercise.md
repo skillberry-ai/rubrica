@@ -413,6 +413,58 @@ characterization available and flagged the assumption rather than presenting it
 as fact. Section A5 now says where model and effort come from; the dispatch
 mechanism still cannot supply an effort level.
 
+## Dated note, 2026-12-08: skill changed, no live dispatch made
+
+`rb-orchestrate/SKILL.md` changed after the last record (the re-seed paragraph
+in the verdict-handling section). The change is one sentence: the list of causes
+for which a `re-seed` verdict arrives with an empty `alternative_answers` gained
+two items, an `llm_judge` criterion that failed one of its `judge_checks` and a
+rule-made number with no stated derivation, and the lead-in now reads "every
+case `rb-challenge` prescribes `re-seed` for except a second answer" in place of
+"three of the cases". The rule itself is unchanged: quote `alternative_answers`
+and `notes` from the verdict file, never paraphrased, and re-dispatch
+`rb-instantiate` once.
+
+**No orchestrator dispatch was made for this change.** Nothing in this exercise
+could observe it: it is a whole-pipeline run on the toy world, and the only
+way it reaches a re-seed is if a challenge returns one. Whether the orchestrator
+carries `notes` with an empty `alternative_answers` is read from a re-seed
+actually happening, and this file records no run that reached one. This note therefore claims nothing about orchestrator behaviour. The
+two new causes were seen only at the `rb-challenge` and `rb-instantiate` level
+(see their exercise records, round 3); a verdict with a re-seed and an empty
+`alternative_answers` did occur there once (`scn-empty`, fan-out A), but it was
+not fed to an orchestrator.
+
+The same re-seed list changed twice more after this note, again with no orchestrator
+dispatch made: it gained row 8's causes (a fragile fact held by a text check, an asked
+fact no assertion checks, a judge holding two asked facts, a check on an id the user
+supplied), then a wrong `decisive` mark, and then, with judging off, any `llm_judge` or
+`decisive` mark.
+
+## Dated note, 2026-12-27: the skill as it stands, still not dispatched
+
+`rb-orchestrate/SKILL.md` has sha256
+`09de6245a1f853293ffea78f173e8ea1d1d87bcfe9c328b76f78eb6c80c0ce78` at this note.
+Against `main` the judge work changed two places in it, and no orchestrator
+dispatch has been made since either change:
+
+- the run sketch's `rubrica intake` line, which now shows the `--llm-judge` flag
+  that opts a run in to judges (still the operator's command, never the
+  orchestrator's), added in `21c51db`;
+- the re-seed paragraph's list of causes that arrive with an empty
+  `alternative_answers`: a failed criterion and a rule-made number in `21c51db`,
+  row 8's causes in `e3f10db`, and a wrong `decisive` mark with the judging-off
+  causes in `28701bf`. The merge of `main` in `1737017` brought `main`'s own
+  changes to the file, which this note does not cover; `1893385` changed the
+  `decisive` rules in `rb-challenge` and `rb-instantiate` but not this file.
+
+The rule the list serves is unchanged: quote `alternative_answers` and `notes`
+from the verdict file and re-dispatch `rb-instantiate` once. Whether a live
+orchestrator carries a row 8 or `decisive` re-seed's `notes` verbatim is
+unmeasured, because no run recorded here reached such a re-seed. Running this
+exercise again, or accepting the change as unmeasured, is a ruling for a
+maintainer; this note records that it has not been made.
+
 ## Run record: the epic-creator artifact run
 
 One run of the whole chain against the epic-creator target, a skill that

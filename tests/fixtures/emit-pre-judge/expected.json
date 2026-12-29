@@ -1,0 +1,44 @@
+{
+  "assertions": [
+    {
+      "id": "a0",
+      "kind": "answer_contains",
+      "rationale": "the failing job id must appear in the answer",
+      "target": "answer",
+      "value": "90420"
+    },
+    {
+      "args": {
+        "action": "find_jobs"
+      },
+      "id": "a1",
+      "kind": "tool_called",
+      "rationale": "the agent must query rather than guess",
+      "target": "query_aap2.find_jobs",
+      "tool": "query_aap2",
+      "value": "at least once"
+    }
+  ],
+  "completion": {
+    "nonempty_answer": true,
+    "status": "ok"
+  },
+  "contract": "rubrica/v1",
+  "scenario_id": "scn-001",
+  "trajectory": {
+    "match": "subset",
+    "operations": [
+      {
+        "args": {
+          "action": "find_jobs",
+          "controller": "prod0"
+        },
+        "tool": "query_aap2"
+      }
+    ]
+  },
+  "weights": {
+    "assertions": 0.8,
+    "trajectory": 0.2
+  }
+}

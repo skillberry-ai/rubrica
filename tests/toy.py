@@ -1687,9 +1687,18 @@ def build_toy_run(
     if stop < _UPTO_INDEX["instantiate"]:
         return run
 
+    # `build_toy_run(..., llm_judge=True)` reaches intake through intake_kwargs and
+    # the real seal carries the block into the world model; the hand-authored
+    # oracles copy it the way rb-instantiate must, so a judging-on toy run is as
+    # clean as the default one. With judging off (the golden default) nothing is
+    # added and every file is byte-identical to before the opt-in existed.
+    judging = read_json(run.world_model).get("judging")
     for sid in SIDS:
         write_json(run.seed(sid), toy_seed(sid))
-        write_json(run.expected(sid), toy_expected(sid))
+        expected = toy_expected(sid)
+        if judging is not None:
+            expected["judging"] = judging
+        write_json(run.expected(sid), expected)
         run.rationale(sid).write_text(toy_rationale(sid), encoding="utf-8")
     if stop < _UPTO_INDEX["challenge"]:
         return run
