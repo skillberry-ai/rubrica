@@ -7891,8 +7891,9 @@ def check_dataset(run: RunPaths) -> list[Finding]:
 
     `rubrica emit --run RUN --format aeh` writes the dataset as a whole, from the
     run as it was then (emit_aeh.emit_dataset). A run can change after that: a
-    pack is changed, an instance is written again, a scenario is rejected. This
-    check names each file of the dataset that no longer matches:
+    pack is changed, an instance is written again, a scenario is rejected. And
+    another version of Rubrica may have emitted it. This check names each file
+    of the dataset that no longer matches:
 
     1. index.json, which emit writes last. One that is absent, does not parse,
        or does not map paths inside 06-dataset/ to sha256s is one finding on
@@ -7905,7 +7906,13 @@ def check_dataset(run: RunPaths) -> list[Finding]:
        the sha256 the manifest's pack.files records now. A copy that differs
        was emitted with an older pack. A copy that the index check already
        names (2, 3) gets no second finding.
-    5. Each case is one emit would write now, by the rules and the functions
+    5. The judge's copies of rubrica_judge.py and verify_artifacts.py have the
+       bytes of the files this Rubrica ships, the ones emit copies
+       (emit_aeh.judge_template). A copy that differs was emitted by another
+       version of Rubrica. A copy that the index check already names (2, 3)
+       gets no second finding. A suite template folder without the file is a
+       UsageError, as it is for emit.
+    6. Each case is one emit would write now, by the rules and the functions
        emit_dataset uses: an active artifact scenario with an instance folder
        (active_artifact_instances), an accept challenge verdict
        (emit_harbor.accepted_verdict), and a current, passing calibration
@@ -7914,24 +7921,24 @@ def check_dataset(run: RunPaths) -> list[Finding]:
        model and a scenario list that are objects, which cases emit writes is
        not known, so this rule is skipped, and those documents' own checks name
        the defect.
-    6. The task and the seed in a case's annotations.yaml are its instance's
+    7. The task and the seed in a case's annotations.yaml are its instance's
        task.json and seed.json as they are now. A case with no instance
-       folder is rule 5's.
-    7. What index.json's built_from records the dataset was built from is the
+       folder is rule 6's.
+    8. What index.json's built_from records the dataset was built from is the
        run as it is now (_built_from_findings): each pack file's sha256 is the
        one the manifest's pack.files records now, and each case's calibration
        verdict has the sha256 recorded for it. One finding for each pack file
        that changed, on index.json, as a context file or render_input.py
        changes every case. One for each case whose calibration verdict
-       changed, on the case. A pack file rule 4 names, and a case rule 5
+       changed, on the case. A pack file rule 4 names, and a case rule 6
        names, gets no second finding.
 
     Every finding names the stale file and ends with the command that writes
     the dataset again (reemit). Nothing when 06-dataset/ does not exist: emit
     has not run with --format aeh, or had no case to write. The check does not
     load the pack, so it does not render each case again: an input that
-    render_input would now write another way is found through its seed (6) or
-    the pack (7).
+    render_input would now write another way is found through its seed (7) or
+    the pack (8).
 
     The dataset's files are not in _readable_targets. Only this check reads
     them, a file that does not parse is a finding here, and re-running emit
@@ -7942,7 +7949,12 @@ def check_dataset(run: RunPaths) -> list[Finding]:
         return []
     # emit_aeh and emit_harbor import this module, so importing them at module
     # scope would be a load-time cycle, as for smoke in check_report.
-    from rubrica.emit_aeh import ANNOTATIONS, JUDGE_PACK_FILES
+    from rubrica.emit_aeh import (
+        ANNOTATIONS,
+        JUDGE_PACK_FILES,
+        JUDGE_TEMPLATE_FILES,
+        judge_template,
+    )
     from rubrica.emit_harbor import accepted_verdict
 
     repair = reemit(run)
@@ -7951,10 +7963,10 @@ def check_dataset(run: RunPaths) -> list[Finding]:
         return Finding(path, "refs", pointer, f"{message}; {repair}")
 
     out, index = _dataset_file_findings(run, stale)
-    judge_files = _judge_pack_findings(
-        run, stale, index["files"] if index is not None else None, JUDGE_PACK_FILES
-    )
+    listed = index["files"] if index is not None else None
+    judge_files = _judge_pack_findings(run, stale, listed, JUDGE_PACK_FILES)
     out += judge_files
+    out += _judge_template_findings(run, stale, listed, JUDGE_TEMPLATE_FILES, judge_template)
     unwritten: set[str] = set()
     world, scenarios = _load(run.world_model), _load(run.scenarios)
     if isinstance(world, dict) and isinstance(scenarios, dict):
@@ -8054,13 +8066,56 @@ def _judge_pack_findings(
     return out
 
 
+def _judge_template_findings(
+    run: RunPaths,
+    stale: Callable[..., Finding],
+    listed: dict[str, str] | None,
+    names: tuple[str, ...],
+    shipped: Callable[[str], Path],
+) -> list[Finding]:
+    """-> rule 5 of check_dataset: each judge copy of a file that this Rubrica does not ship.
+
+    `names` are emit_aeh.JUDGE_TEMPLATE_FILES, `shipped` is
+    emit_aeh.judge_template, which gives the file emit copies for a name, and
+    `listed` is index.json's files, or None. A copy that is absent, or that the
+    index does not list or records otherwise, is rule 2's or 3's finding, so it
+    gets no second one here, and the file this Rubrica ships is not read for
+    it. A suite template folder without that file is a UsageError, exit 2: emit
+    refuses the folder too, and no re-dispatch repairs it.
+    """
+    out: list[Finding] = []
+    for name in names:
+        path = run.dataset_judge_dir / name
+        rel = path.relative_to(run.dataset_dir).as_posix()
+        actual = current_sha256(path, "a file of 06-dataset")
+        if actual is None or (listed is not None and listed.get(rel) != actual):
+            continue
+        source = shipped(name)
+        expected = current_sha256(source, f"the {name} this Rubrica ships")
+        if expected is None:
+            raise UsageError(
+                f"suite template folder {source.parent} has no readable {name}, so "
+                f"06-dataset/{rel} cannot be checked against it. Check RUBRICA_SUITE_DIR, or "
+                "the installed rubrica/suite package data if it is unset"
+            )
+        if actual != expected:
+            out.append(
+                stale(
+                    path,
+                    f"06-dataset/{rel} is not the {name} this Rubrica ships: the dataset was "
+                    "emitted by another version of Rubrica",
+                )
+            )
+    return out
+
+
 def _annotations_findings(
     run: RunPaths, stale: Callable[..., Finding], annotations_name: str
 ) -> list[Finding]:
-    """-> rule 6 of check_dataset: each case whose annotations copy another task or seed.
+    """-> rule 7 of check_dataset: each case whose annotations copy another task or seed.
 
     `annotations_name` is emit_aeh.ANNOTATIONS. Only a case with an instance
-    folder is compared; one without is rule 5's. An annotations file that is
+    folder is compared; one without is rule 6's. An annotations file that is
     missing, does not parse or has no `rubrica` object is layer 1's finding,
     and the index's when it changed after emit.
     """
@@ -8094,7 +8149,7 @@ def _built_from_findings(
     judge_files: set[str],
     unwritten: set[str],
 ) -> list[Finding]:
-    """-> rule 7 of check_dataset: what index.json's built_from records, against the run now.
+    """-> rule 8 of check_dataset: what index.json's built_from records, against the run now.
 
     emit records, under built_from, `pack`: the manifest's pack.files as it
     read them, and `calibration`: each case's id -> the sha256 of its
@@ -8107,7 +8162,7 @@ def _built_from_findings(
       malformed pack record in the manifest is check_pack's finding, so the
       pack is not compared then;
     - each case folder whose calibration verdict has another sha256 now, or
-      none, is one finding on the case, unless rule 5 names the case
+      none, is one finding on the case, unless rule 6 names the case
       (`unwritten`). A case the record does not list is rule 3's: none of its
       files is in the index.
     """

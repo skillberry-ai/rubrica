@@ -2105,7 +2105,9 @@ instance's `seed.json` and gives the case's input. Its result must keep the
 rules listed there. A result that breaks one is a finding on `seed.json`, and
 the case is not written. The judge files come from the folder
 `RUBRICA_SUITE_DIR` names, or from the installed package data when it is
-unset.
+unset. `check-refs` holds the dataset's `rubrica_judge.py` and
+`verify_artifacts.py` to the files in that same folder, so a dataset that
+another version of Rubrica emitted is named, and emit writes it again.
 
 The harness calls `judge(outputs=record)` in `rubrica_judge.py` for each case
 and reads the `(score, rationale)` pair it returns. Run as a script,

@@ -31,7 +31,9 @@ sha256, so a reader can check the dataset. Its `built_from` records what the
 dataset was built from: the manifest's pack.files as emit read them, and the
 sha256 of each written case's calibration verdict. check-refs compares both
 with the run as it is now (refs.check_dataset), so a dataset that a repack or
-a new calibration made stale is named.
+a new calibration made stale is named. It holds the judge's two template files
+to the ones this Rubrica ships (judge_template), so a dataset that another
+version of Rubrica emitted is named too.
 
 The exit-code split follows who can repair what, as in emit_harbor.py and the
 calibrate stage. A case defect is a finding (exit 1) on the instance file a
@@ -96,7 +98,7 @@ FORMATS: tuple[str, ...] = ("harbor", "aeh")
 # The contract name a case's annotations.yaml carries under `rubrica`.
 CONTRACT = "rubrica-aeh/v1"
 SCHEMA_VERSION = "0.1"
-# The files emit copies from suite_template_dir() into 06-dataset/judge/.
+# The files emit copies from suite_template_dir() into 06-dataset/judge/ (judge_template).
 JUDGE_TEMPLATE_FILES: tuple[str, ...] = ("rubrica_judge.py", "verify_artifacts.py")
 # The pack files the judge reads beside them, copied byte for byte from 00-pack/.
 JUDGE_PACK_FILES: tuple[str, ...] = ("parse_output.py", "target.json")
@@ -261,6 +263,17 @@ def _read_source(run: RunPaths, world: Any) -> _Source:
     return _Source(run_id=run_id, pack=pack, pack_files=files, context=context, judge=judge)
 
 
+def judge_template(name: str) -> Path:
+    """-> the file this Rubrica ships as judge/<name>, for `name` in JUDGE_TEMPLATE_FILES.
+
+    It is in suite_template_dir(): the folder RUBRICA_SUITE_DIR names, or the
+    installed package data when it is unset. emit copies it from here, and
+    check-refs holds the copy in 06-dataset/judge/ to it (refs.check_dataset),
+    so the two never disagree about which file that is.
+    """
+    return suite_template_dir() / name
+
+
 def _read_templates() -> dict[str, bytes]:
     """-> the bytes of each of JUDGE_TEMPLATE_FILES, or a UsageError naming the first gap.
 
@@ -272,7 +285,7 @@ def _read_templates() -> dict[str, bytes]:
     contents: dict[str, bytes] = {}
     for name in JUDGE_TEMPLATE_FILES:
         try:
-            contents[name] = (folder / name).read_bytes()
+            contents[name] = judge_template(name).read_bytes()
         except OSError as exc:
             raise UsageError(
                 f"suite template folder {folder} has no readable {name} "

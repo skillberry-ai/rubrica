@@ -29,6 +29,7 @@ from dataclasses import dataclass
 import pytest
 
 from rubrica import cli as rubrica_cli
+from rubrica import emit_harbor
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.emit_aeh import emit_dataset
@@ -37,8 +38,14 @@ from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_dataset, check_replay, replay_differences
 from tests.artifact_graphs import TOY_CONTEXT, copy_toy_pack
 from tests.toy import build_toy_run
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, edit_pack_copy
-from tests.unit.test_replay import _edit, _record_in_index
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    build_toy_artifact_run,
+    edit_pack_copy,
+    record_judge_copy,
+    ship_judge_copy,
+)
+from tests.unit.test_replay import _edit
 
 PLAN, QUIET = ARTIFACT_SIDS
 
@@ -286,6 +293,124 @@ def test_a_judge_file_edited_in_the_dataset_is_one_finding(run):
             f"{recorded}: it changed after emit wrote it",
         )
     ]
+
+
+# -- the judge's own files against the ones this Rubrica ships -------------------
+JUDGE_FILES = ("rubrica_judge.py", "verify_artifacts.py")
+
+
+def _another_version(run: RunPaths, name: str) -> None:
+    """Make 06-dataset/judge/<name> the file another version of Rubrica ships.
+
+    index.json records the new bytes, so the index check finds nothing.
+    """
+    path = run.dataset_judge_dir / name
+    path.write_text(path.read_text(encoding="utf-8") + "# another version\n", encoding="utf-8")
+    record_judge_copy(run, name)
+
+
+def _not_shipped(run: RunPaths, name: str) -> Finding:
+    return _finding(
+        run,
+        run.dataset_judge_dir / name,
+        f"06-dataset/judge/{name} is not the {name} this Rubrica ships: the dataset was "
+        "emitted by another version of Rubrica",
+    )
+
+
+def _suite(tmp_path, names=JUDGE_FILES):
+    """-> a suite template folder that holds a copy of each of `names`, as installed."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    for name in names:
+        shutil.copyfile(emit_harbor.suite_template_dir() / name, suite / name)
+    return suite
+
+
+@pytest.mark.parametrize("name", JUDGE_FILES)
+def test_a_judge_file_another_rubrica_shipped_is_named(run, cli, name):
+    """A dataset emitted by another version of Rubrica holds that version's judge.
+    index.json records it, so the index check is clean. But the file is not the
+    one emit copies now, so there is one finding on the copy, and it says to emit
+    again."""
+    _another_version(run, name)
+    assert check_dataset(run) == [_not_shipped(run, name)]
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{_not_shipped(run, name)}\n", "")
+    _reemit_clears(run)
+
+
+@pytest.mark.parametrize("name", JUDGE_FILES)
+def test_a_judge_file_edited_after_emit_is_the_index_finding_alone(run, name):
+    """An edit that index.json does not record is the index check's finding. It is
+    not named a second time as a file this Rubrica does not ship."""
+    path = run.dataset_judge_dir / name
+    recorded = sha256_of(path)
+    path.write_text(path.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    assert check_dataset(run) == [
+        _finding(
+            run,
+            path,
+            f"judge/{name} hashes to {sha256_of(path)}, but index.json records {recorded}: it "
+            "changed after emit wrote it",
+        )
+    ]
+    _reemit_clears(run)
+
+
+@pytest.mark.parametrize("name", JUDGE_FILES)
+def test_a_missing_judge_file_is_the_index_finding_alone(run, name):
+    path = run.dataset_judge_dir / name
+    path.unlink()
+    assert check_dataset(run) == [
+        _finding(run, path, f"index.json lists judge/{name}, but 06-dataset/ has no such file")
+    ]
+    _reemit_clears(run)
+
+
+def test_the_judge_is_held_to_the_folder_emit_copies_it_from(run, monkeypatch, tmp_path):
+    """RUBRICA_SUITE_DIR names the folder emit copies the judge from, and check-refs
+    holds each copy to that same folder. A dataset emitted with a judge from there
+    is current while the variable names the folder. Without it, this Rubrica ships
+    the installed judge, and the copy is not that file."""
+    suite = _suite(tmp_path)
+    judge = suite / "rubrica_judge.py"
+    judge.write_text(judge.read_text(encoding="utf-8") + "# a candidate\n", encoding="utf-8")
+    monkeypatch.setenv("RUBRICA_SUITE_DIR", str(suite))
+    _reemit_clears(run)
+    monkeypatch.delenv("RUBRICA_SUITE_DIR")
+    assert check_dataset(run) == [_not_shipped(run, "rubrica_judge.py")]
+
+
+@pytest.mark.parametrize("name", JUDGE_FILES)
+def test_a_suite_folder_without_the_judge_file_is_exit_2(run, cli, monkeypatch, tmp_path, name):
+    """No copy can be held to a file that is not there. emit refuses such a folder
+    too, and no re-dispatch repairs it: exit 2."""
+    suite = _suite(tmp_path, [other for other in JUDGE_FILES if other != name])
+    monkeypatch.setenv("RUBRICA_SUITE_DIR", str(suite))
+    assert cli("check-refs", "--run", run.root) == Result(
+        2,
+        "",
+        f"error: suite template folder {suite} has no readable {name}, so 06-dataset/judge/{name} "
+        "cannot be checked against it. Check RUBRICA_SUITE_DIR, or the installed "
+        "rubrica/suite package data if it is unset\n",
+    )
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_an_unreadable_judge_file_in_the_suite_folder_is_exit_2(run, cli, monkeypatch, tmp_path):
+    suite = _suite(tmp_path)
+    judge = suite / "rubrica_judge.py"
+    judge.chmod(0)
+    monkeypatch.setenv("RUBRICA_SUITE_DIR", str(suite))
+    try:
+        result = cli("check-refs", "--run", run.root)
+    finally:
+        judge.chmod(0o644)
+    assert result.exit_code == 2, result
+    assert result.stdout == ""
+    assert result.stderr.startswith(
+        f"error: cannot read the rubrica_judge.py this Rubrica ships: {judge} cannot be read: "
+    )
 
 
 # -- each case against the rules emit applies -----------------------------------
@@ -633,15 +758,16 @@ def _not_ok(run: RunPaths, i: int, j: int, sid: str, name: str) -> Finding:
     )
 
 
-def test_a_replay_with_ok_false_is_a_finding(run, cli):
-    """The shipped judge halves one probe's score. Its sha256 is recorded in index.json
-    again, so 06-dataset stays current and smoke replays it (the whole-dataset rule)."""
+def test_a_replay_with_ok_false_is_a_finding(run, cli, monkeypatch, tmp_path):
+    """The shipped judge halves one probe's score. It is the judge this Rubrica ships,
+    from the suite template folder RUBRICA_SUITE_DIR names, and index.json records its
+    sha256, so 06-dataset stays current and smoke replays it (the whole-dataset rule)."""
     _edit(
         run.dataset_judge_dir / "rubrica_judge.py",
         '"score": score,',
         f'"score": score / 2 if item["name"] == "{NORTH}" else score,',
     )
-    _record_in_index(run, "rubrica_judge.py")
+    ship_judge_copy(run, "rubrica_judge.py", tmp_path / "suite", monkeypatch)
     assert cli("smoke", "--run", run.root).exit_code == 1
     report = read_json(run.replay_report)
     assert report["ok"] is False

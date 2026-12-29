@@ -8,11 +8,14 @@ built). The run has no 06-suite/, so `smoke --run RUN` needs no --agents.
 A test that changes the shipped judge edits or replaces the files under
 06-dataset/judge/. The judge runs in a separate process, as the harness runs
 it, so nothing here imports it. smoke checks 06-dataset first, and replays
-nothing when a file of it is not what index.json records (the whole-dataset
-rule). So a test that edits verify_artifacts.py or rubrica_judge.py records
-its new sha256 in index.json, and a test that edits parse_output.py, a
-calibration verdict, an instance or a case's annotations calls replay_run
-itself: check-refs also holds those to the pack and the run.
+nothing when a file of it is not what index.json records, or when
+verify_artifacts.py or rubrica_judge.py is not the file this Rubrica ships
+(the whole-dataset rule). So a test that edits one of those two makes the edit
+the file this Rubrica ships, in a suite template folder that RUBRICA_SUITE_DIR
+names, as a candidate judge does, and records its new sha256 in index.json
+(the `ship` fixture). A test that edits parse_output.py, a calibration verdict,
+an instance or a case's annotations calls replay_run itself: check-refs also
+holds those to the pack and the run.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import subprocess  # nosec B404
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,7 +47,7 @@ from rubrica.refs import check_all, check_dataset, check_replay
 from rubrica.replay import replay_run
 from rubrica.validate import validate_artifact, validate_stage
 from tests.artifact_graphs import TOY_CONTEXT
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, ship_judge_copy
 from tests.unit.test_cli import _write_roster
 from tests.unit.test_refs_states import build_state
 
@@ -102,17 +106,16 @@ def _edit(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-def _record_in_index(run: RunPaths, name: str) -> None:
-    """Record the judge file `name` in index.json as it is now, so 06-dataset stays current."""
-    index = read_json(run.dataset_index)
-    index["files"][f"judge/{name}"] = sha256_of(run.dataset_judge_dir / name)
-    write_json(run.dataset_index, index)
-    assert check_dataset(run) == []
+@pytest.fixture
+def ship(tmp_path, monkeypatch) -> Callable[[RunPaths, str], None]:
+    """-> a function that makes the judge file `name` of 06-dataset, as it is now, the one
+    this Rubrica ships, so 06-dataset stays current (toy_artifact.ship_judge_copy)."""
+    return lambda run, name: ship_judge_copy(run, name, tmp_path / "suite", monkeypatch)
 
 
-def _replace_judge(run: RunPaths, source: str) -> None:
+def _replace_judge(ship: Callable[[RunPaths, str], None], run: RunPaths, source: str) -> None:
     (run.dataset_judge_dir / JUDGE).write_text(source, encoding="utf-8")
-    _record_in_index(run, JUDGE)
+    ship(run, JUDGE)
 
 
 def _smoke(run: RunPaths, message: str, sid: str = PLAN) -> str:
@@ -214,13 +217,13 @@ def test_a_second_replay_writes_the_same_report(run, cli):
 
 
 # -- the shipped judge disagrees -------------------------------------------------
-def test_a_judge_whose_verifier_halves_the_score_is_a_finding_per_probe(run, cli):
+def test_a_judge_whose_verifier_halves_the_score_is_a_finding_per_probe(run, cli, ship):
     _edit(
         run.dataset_judge_dir / "verify_artifacts.py",
         "score=round(valid * facts, 6),",
         "score=round(valid * facts / 2, 6),",
     )
-    _record_in_index(run, "verify_artifacts.py")
+    ship(run, "verify_artifacts.py")
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     report = read_json(run.replay_report)
@@ -280,14 +283,14 @@ time.sleep(120)
 
 
 def test_a_judge_that_hangs_is_killed_and_is_one_finding_for_the_case(
-    run, cli, monkeypatch, tmp_path
+    run, cli, monkeypatch, tmp_path, ship
 ):
     """Review focus: a pack parser in a loop. The judge, and the process it
     started, are killed at the timeout; each case is one finding that names it,
     and smoke does not crash."""
     monkeypatch.setattr(emit_harbor, "VERIFIER_TIMEOUT_SEC", 3)
     pids = tmp_path / "pids.txt"
-    _replace_judge(run, _HANGS.format(pids=str(pids)))
+    _replace_judge(ship, run, _HANGS.format(pids=str(pids)))
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     assert "Traceback" not in result.stdout + result.stderr
@@ -350,7 +353,7 @@ def _kill_leftovers(pids: list[int]) -> None:
     ids=["console-cancel", "ctrl-c"],
 )
 def test_stopping_smoke_while_the_judge_hangs_kills_the_judge_and_its_child(
-    run, tmp_path, sig, exit_code
+    run, tmp_path, sig, exit_code, ship
 ):
     """The console cancels a job by sending SIGTERM to the CLI's process group
     (jobs.Console.cancel), and Ctrl-C sends SIGINT to the terminal's group. The
@@ -365,7 +368,7 @@ def test_stopping_smoke_while_the_judge_hangs_kills_the_judge_and_its_child(
     if sig == signal.SIGINT and signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
         pytest.skip("this test process ignores SIGINT, so no Ctrl-C reaches what it starts")
     pids = tmp_path / "pids.txt"
-    _replace_judge(run, _HANGS.format(pids=str(pids)))
+    _replace_judge(ship, run, _HANGS.format(pids=str(pids)))
     # As jobs.Console._cli starts the CLI: this interpreter, a session of its own.
     parent = subprocess.Popen(  # nosec B603
         [sys.executable, "-m", "rubrica.cli", "smoke", "--run", str(run.root)],
@@ -390,13 +393,13 @@ def test_stopping_smoke_while_the_judge_hangs_kills_the_judge_and_its_child(
 
 
 def test_a_sigterm_while_the_judge_runs_ends_smoke_after_the_judge_is_killed(
-    run, cli, monkeypatch, tmp_path
+    run, cli, monkeypatch, tmp_path, ship
 ):
     """In process: the SIGTERM is a SystemExit, raised once the judge's group is
     killed, and the handler that was there before the replay is back."""
     monkeypatch.setattr(emit_harbor, "VERIFIER_TIMEOUT_SEC", 20)
     pids = tmp_path / "pids.txt"
-    _replace_judge(run, _HANGS.format(pids=str(pids)))
+    _replace_judge(ship, run, _HANGS.format(pids=str(pids)))
     caught: list[int] = []
 
     def before(signum, frame):
@@ -454,8 +457,10 @@ def test_the_replay_runs_outside_the_main_thread(run):
     assert report["ok"] is True
 
 
-def test_a_judge_that_exits_non_zero_is_one_finding_for_the_case(run, cli):
-    _replace_judge(run, 'import sys\nprint("the judge broke", file=sys.stderr)\nsys.exit(3)\n')
+def test_a_judge_that_exits_non_zero_is_one_finding_for_the_case(run, cli, ship):
+    _replace_judge(
+        ship, run, 'import sys\nprint("the judge broke", file=sys.stderr)\nsys.exit(3)\n'
+    )
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     assert "Traceback" not in result.stdout + result.stderr
@@ -474,8 +479,8 @@ def test_a_judge_that_exits_non_zero_is_one_finding_for_the_case(run, cli):
     assert all(p["judged"] is None for sid in ARTIFACT_SIDS for p in _probes(report, sid))
 
 
-def test_a_judge_that_exits_with_no_message_says_so(run, cli):
-    _replace_judge(run, "import sys\nsys.exit(3)\n")
+def test_a_judge_that_exits_with_no_message_says_so(run, cli, ship):
+    _replace_judge(ship, run, "import sys\nsys.exit(3)\n")
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     assert _smoke(run, f"the shipped judge exited 3, so no probe of {PLAN} was judged") in (
@@ -507,8 +512,10 @@ with open(out, "w", encoding="utf-8") as handle:
     ],
     ids=["none", "not-json", "no-items", "one-item"],
 )
-def test_a_judge_that_writes_no_readable_result_is_one_finding_for_the_case(run, cli, source, why):
-    _replace_judge(run, source)
+def test_a_judge_that_writes_no_readable_result_is_one_finding_for_the_case(
+    run, cli, ship, source, why
+):
+    _replace_judge(ship, run, source)
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     assert result.stdout.splitlines() == [
@@ -525,10 +532,10 @@ def test_a_judge_that_writes_no_readable_result_is_one_finding_for_the_case(run,
     ]
 
 
-def test_a_result_item_with_neither_a_score_nor_an_error_is_unreadable(run, cli):
+def test_a_result_item_with_neither_a_score_nor_an_error_is_unreadable(run, cli, ship):
     names = [p["name"] for p in _built(run, PLAN)]
     items = json.dumps({"items": [{"name": name} for name in names]})
-    _replace_judge(run, _WRITES.format(text=items))
+    _replace_judge(ship, run, _WRITES.format(text=items))
     result = cli("smoke", "--run", run.root)
     assert result.exit_code == 1, result
     assert (

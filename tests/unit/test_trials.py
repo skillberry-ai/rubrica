@@ -32,7 +32,7 @@ from rubrica.validate import validate_artifact
 from tests.artifact_graphs import TOY_CONTEXT
 from tests.builders import minimal_trials
 from tests.harness_run import build_toy_trials_run, render_toy_files, write_harness_run
-from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run, record_judge_copy
 from tests.unit.test_cli import _write_roster
 from tests.unit.test_refs_states import build_state
 from tests.unit.test_repack import COMMENT, _new_pack
@@ -661,6 +661,30 @@ def test_a_stale_dataset_scores_nothing_and_removes_old_reports(run, harness, cl
     for path in (run.replay_report, run.trials_report, run.failures):
         assert not path.exists(), path
     assert run.stored_trials() == [("t1", PLAN)]
+
+
+def test_a_judge_another_rubrica_shipped_imports_and_scores_nothing(run, harness, cli):
+    """A dataset emitted by another version of Rubrica ships that version's judge,
+    which may give no breakdown. index.json records it, so only check-refs' rule on
+    the judge's own files finds it. smoke gives that finding, which says to emit
+    again, and imports and scores nothing: the whole-dataset rule."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    judge = run.dataset_judge_dir / JUDGE
+    judge.write_text(judge.read_text(encoding="utf-8") + "# another version\n", encoding="utf-8")
+    record_judge_copy(run, JUDGE)
+    finding = Finding(
+        judge,
+        "refs",
+        "",
+        f"06-dataset/judge/{JUDGE} is not the {JUDGE} this Rubrica ships: the dataset was "
+        f"emitted by another version of Rubrica; re-run `rubrica emit --run {run.root} --format "
+        "aeh`, which writes 06-dataset/ again",
+    )
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    assert result == Result(1, f"{finding}\n", f"{trials.OUT_OF_DATE}\n")
+    assert not run.trials_report.exists()
+    assert not run.trials_dir.exists()
+    assert not run.replay_report.exists()
 
 
 def test_runs_needs_a_dataset_case(tmp_path, harness, cli):

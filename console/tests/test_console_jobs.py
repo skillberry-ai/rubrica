@@ -40,7 +40,7 @@ from rubrica_console.jobs import (
 
 from rubrica import cli as rubrica_cli
 from rubrica import refs, rulings, skills, trials
-from rubrica.artifacts import read_json, sha256_of, write_json
+from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
 from tests.harness_run import (
     build_toy_trials_run,
@@ -54,6 +54,7 @@ from tests.toy_artifact import (
     build_toy_artifact_run,
     reference_b_below_1,
     render_raises_over_two_lines,
+    ship_judge_copy,
 )
 from tests.unit.test_trials import _three_trials
 
@@ -4146,17 +4147,15 @@ def test_smoke_step_with_a_null_trial_is_done_and_gate_4_refuses(tmp_path, fake)
         console.approve_gate(name, 4, "the crash is the agent's")
 
 
-def test_smoke_step_with_a_whole_case_judge_failure_fails(tmp_path, fake):
+def test_smoke_step_with_a_whole_case_judge_failure_fails(tmp_path, fake, monkeypatch):
     """A judge that exits 3 judges nothing: smoke's lines on each case's folder are not
     gate 4's, so they fail the step. The trial with no score is gate 4's, and the
     paths smoke prints are no findings: neither is in the step's findings."""
     run, console, name = _trials_console(tmp_path, fake, three=False)
     judge = run.dataset_judge_dir / "rubrica_judge.py"
     judge.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
-    index = read_json(run.dataset_index)
-    index["files"]["judge/rubrica_judge.py"] = sha256_of(judge)
-    write_json(run.dataset_index, index)
-    assert refs.check_dataset(run) == [], "fixture-cannot-reach: 06-dataset must stay current"
+    # The judge this Rubrica ships, from RUBRICA_SUITE_DIR, so 06-dataset stays current.
+    ship_judge_copy(run, "rubrica_judge.py", tmp_path / "suite", monkeypatch)
     harness = tmp_path / "h"
     opts = replace(OPTS, runs=(str(write_reference_harness_run(run, harness, "t1")),))
     job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)

@@ -356,6 +356,10 @@ ends with the command that writes the dataset again, `rubrica emit --run RUN
 - a `judge/parse_output.py` or `judge/target.json` whose sha256 is not the one
   the manifest's `pack` field records now: it `was emitted with an older
   pack`;
+- a `judge/rubrica_judge.py` or `judge/verify_artifacts.py` that is not the
+  file this Rubrica ships, the one emit copies from the suite template folder:
+  the dataset `was emitted by another version of Rubrica`, as after an
+  upgrade. A file that the index check names is not named again;
 - a case that emit would not write now: its scenario is not an active artifact
   scenario with an instance folder, or it has no `accept` challenge verdict, or
   no current, passing calibration verdict;
@@ -375,7 +379,10 @@ A `__pycache__` folder and a `.DS_Store` file are skipped at any depth: the
 harness writes `judge/__pycache__/` when it imports the judge. Without a world
 model and a scenario list that are JSON objects, which cases emit would write
 is not known, so no case is named for that. A file or a folder of the dataset
-that cannot be read (`chmod 000`) is exit 2. The layout is under [The
+that cannot be read (`chmod 000`) is exit 2. So is a `rubrica_judge.py` or a
+`verify_artifacts.py` that is missing from the suite template folder (the one
+`RUBRICA_SUITE_DIR` names, or the installed package data) or cannot be read
+there, when the dataset's copy is checked against it. The layout is under [The
 agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
 
 Once smoke has written `07-replay.json`, check-refs holds it to `06-dataset/`
@@ -2531,9 +2538,11 @@ about the trials (exit 1) are:
 
 **The whole-dataset rule.** While `06-dataset/` is not the dataset emit would
 write now, a score against it means nothing, so smoke replays nothing, imports
-nothing and scores nothing. That is so when a file of it changed after emit, or
-when a case is not one emit would write now, as when its calibration verdict is
-out of date: each is a finding `check-refs` gives on `06-dataset/`. smoke
+nothing and scores nothing. That is so when a file of it changed after emit;
+when its judge is not the one this Rubrica ships, as for a dataset that another
+version of Rubrica emitted, whose judge may give no breakdown; or when a case is
+not one emit would write now, as when its calibration verdict is out of date:
+each is a finding `check-refs` gives on `06-dataset/`. smoke
 removes `07-replay.json`, `07-trials.json` and `07-failures.md`, gives those
 findings, which say to emit again, and prints on stderr:
 
