@@ -3467,6 +3467,25 @@ def test_challenge_on_a_tool_run_after_emit_carries_every_scenario(tmp_path):
     assert (got.packages, got.cases, got.not_carried) == (len(emitted), 0, [])
 
 
+def test_not_carried_is_in_scenario_order(tmp_path):
+    """`not_carried` keeps the order of 02-scenarios.json, not emit's three formats.
+
+    The mixed run has one scenario in each format, and its scenario order is not
+    the formats' order, so a list grouped by format reads in another order.
+    """
+    from rubrica.artifacts import read_json
+    from tests.toy_artifact import build_toy_artifact_run
+    from tests.unit.test_emit_aeh import _mixed
+
+    run = _mixed(build_toy_artifact_run(tmp_path / "runs"))
+    order = [scenario["id"] for scenario in read_json(run.scenarios)["scenarios"]]
+    assert order == ["scn-plan", "scn-quiet", "scn-tool"]
+    split = summary.carried_by(run, read_json(run.world_model), read_json(run.scenarios))
+    grouped = [sid for fmt in ("harbor", "aeh", "neither") for sid in split[fmt]]
+    assert grouped != order, "fixture-cannot-reach: the formats' order is the scenario order"
+    assert summary.challenge(run).not_carried == order
+
+
 def test_stage_spine_marks_emit_produced_on_a_dataset_only_run(tmp_path):
     from rubrica.emit_aeh import emit_dataset
     from tests.toy_artifact import build_toy_artifact_run
@@ -3533,6 +3552,115 @@ def test_a_dataset_only_run_after_smoke_counts_the_replay(tmp_path):
 
     run.replay_report.write_text("{not json", encoding="utf-8")
     assert '<span class="malformed">replay report unreadable</span>' in _glance(
+        summary.run_summary(run)
+    )
+
+
+def test_summary_shows_the_trials_line(tmp_path):
+    """Once smoke has scored real runs, the glance has one line for them.
+
+    scn-plan has three trials and two causes, scn-quiet one trial and none. A
+    ruling on one cause leaves one with no ruling, as check-refs counts it.
+    """
+    from tests.harness_run import build_toy_trials_run
+    from tests.unit.test_trials import _three_trials
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    assert cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    assert summary.trials(run) == summary.Trials(tasks=2, trials=4, unscored=0, causes=2, unruled=2)
+    assert "4 trials of 2 tasks; 0 not scored; 2 causes, 2 with no ruling" in _glance(
+        summary.run_summary(run)
+    )
+
+    argv = ["rule", "--run", str(run.root), "--scenario", "scn-plan", "--cause", "incomplete"]
+    assert cli.main([*argv, "--ruling", "agent_error", "--reason", "it stopped early"]) == 0
+    assert "4 trials of 2 tasks; 0 not scored; 2 causes, 1 with no ruling" in _glance(
+        summary.run_summary(run)
+    )
+
+    # The trials report is smoke's evidence too: with the replay gone, it alone
+    # marks smoke produced.
+    run.replay_report.unlink()
+    assert "smoke" in _produced(run)
+
+
+def _trials_report_and_rulings(run: RunPaths) -> None:
+    """A trials report with a trial that has no score, and one ruling.
+
+    Both tasks have the cause `incomplete`, and the ruling is on scn-plan's, so a
+    count keyed by the cause id alone would find no cause without a ruling.
+    """
+    from rubrica.artifacts import write_json
+    from tests.builders import minimal_rulings, minimal_trials
+
+    report = minimal_trials()
+    [plan] = report["tasks"]
+    plan["trials"].append(
+        {"trial_id": "t4", "exit_code": None, "value": None, "error": "no record", "causes": []}
+    )
+    plan["unscored"] = 1
+    quiet = json.loads(json.dumps(plan))
+    quiet["scenario_id"] = "scn-quiet"
+    report["tasks"].append(quiet)
+    run.root.mkdir(parents=True)
+    write_json(run.trials_report, report)
+    write_json(run.rulings, minimal_rulings())
+
+
+def test_summary_counts_the_causes_with_no_ruling_as_check_refs_does(tmp_path):
+    from rubrica.refs import check_rulings
+    from rubrica.validate import validate_artifact
+
+    run = RunPaths(tmp_path / "run")
+    _trials_report_and_rulings(run)
+    assert validate_artifact(run.trials_report, "trials") == []
+    assert validate_artifact(run.rulings, "rulings") == []
+    got = summary.trials(run)
+    assert got == summary.Trials(tasks=2, trials=6, unscored=2, causes=2, unruled=1)
+    unruled = [f for f in check_rulings(run) if " has no ruling; " in f.message]
+    assert [f.message.split(";")[0] for f in unruled] == [
+        "the cause incomplete of scn-quiet has no ruling"
+    ]
+    assert len(unruled) == got.unruled
+
+
+def test_summary_marks_absent_trials(tmp_path):
+    """A dataset run that smoke replayed, with no trial imported: the glance says
+    that no real run is imported yet. A tool-only run says nothing of trials."""
+    from tests.harness_run import build_toy_trials_run
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    assert summary.trials(run) == summary.Absent("07-trials.json")
+    absent = '<span class="absent">no real runs imported yet (no 07-trials.json)</span>'
+    assert absent in _glance(summary.run_summary(run))
+
+    tool = build_toy_run(tmp_path / "tool")
+    assert summary.trials(tool) == summary.Absent("07-trials.json")
+    assert "real runs" not in _glance(summary.run_summary(tool))
+
+
+@pytest.mark.parametrize(
+    "path,text,what",
+    [
+        ("07-trials.json", "{not json", "07-trials.json"),
+        ("07-trials.json", "{}", "07-trials.json"),
+        ("07-rulings.json", "{not json", "07-rulings.json"),
+        ("07-rulings.json", '{"schema_version": "0.1"}', "07-rulings.json"),
+    ],
+)
+def test_summary_marks_an_unreadable_trials_report_or_rulings_file(tmp_path, path, text, what):
+    """A report that is not a trials report, or a rulings file rulings.load refuses,
+    is the malformed marker, and the page still renders."""
+    run = RunPaths(tmp_path / "run")
+    _trials_report_and_rulings(run)
+    (run.root / path).write_text(text, encoding="utf-8")
+    got = summary.trials(run)
+    assert isinstance(got, summary.Malformed) and got.what == what
+    assert f'<span class="malformed">{what} is present but unreadable' in _glance(
         summary.run_summary(run)
     )
 
@@ -5404,6 +5532,22 @@ def test_render_distinguishes_an_unreachable_hole_from_an_open_one(tmp_path):
     assert '<td class="hole-reason open">not_yet_attempted ' in html
     # In words as well as in a class: a distinction carried only by a colour is
     # one a colour-blind reader, a printed page and a text dump all lose.
+    assert html.count("(closed question)") == 1
+    assert html.count("(open question)") == 2
+
+
+def test_render_marks_a_task_defect_hole_closed(tmp_path):
+    """A `task_defect` hole is closed too: its only task was removed at gate 4,
+    and no later round closes the row."""
+    from rubrica.artifacts import read_json, write_json
+
+    run = _run_with_two_hole_kinds(tmp_path)
+    latest = read_json(run.coverage_latest)
+    latest["holes"][0]["reason"] = "task_defect"
+    write_json(run.coverage_latest, latest)
+    html = summary.run_summary(run)
+    assert '<td class="hole-reason closed">task_defect ' in html
+    assert '<td class="hole-reason open">blocked_by_gap ' in html
     assert html.count("(closed question)") == 1
     assert html.count("(open question)") == 2
 
