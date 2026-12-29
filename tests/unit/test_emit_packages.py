@@ -113,7 +113,7 @@ def test_the_verifier_and_entrypoint_are_copied_verbatim(tmp_path):
 # every package's tests/ (emit_harbor.TEMPLATE_FILES).
 _TEMPLATE_SHA256 = {
     # pragma: allowlist nextline secret -- a sha256 digest, not a secret
-    "verify.py": "7968993044a11af34af00e89bf685d3c24cca4c62e16880253e4b54a070c5315",
+    "verify.py": "4911cb474674f17cc2e25d3f0e8cf73ea944f9748e420c5acc5b3778be2c72b8",
     # pragma: allowlist nextline secret -- a sha256 digest, not a secret
     "test.sh": "ab36b2ca300b70792b7ace85a235262b0fc743b177c7d95ab1dd7d2137f61b8a",
 }

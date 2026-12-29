@@ -1503,7 +1503,11 @@ order as a tuple, and equal-length lists of one object together as pairs, in any
 object at any depth, so a correct exchange listed in another order matches and one
 with its pairs swapped does not. Lists are paired only within one object: an exchange
 whose old items sit at the top and whose new items sit inside a nested object is not
-paired, so swapping its pairs is not caught. A list of more than 50 objects or lists
+paired, so swapping its pairs is not caught. A list inside a list is compared in
+order on purpose: an inner list is read as a tuple -- a pair, a from-to step, a
+coordinate -- whose order is part of its meaning, so a correct write that lists a
+group's members as an inner list in another order is capped; give such a group as a
+list of objects, or a top-level list, to compare it order-free. A list of more than 100 objects or lists
 (`DECISIVE_ORDER_FREE_MAX`) is compared in order, since its order-free comparison
 costs the square of its length. Two unrelated lists of one length are paired too (see
 [`limitations.md`](../design/limitations.md#a-decisive-writes-list-arguments-are-paired-by-length-not-by-a-declared-relation)).
@@ -1562,14 +1566,14 @@ removing any span of that call's fence the judge echoed back and skipping any ob
 whose text appears verbatim in the answer, so a verdict planted in the agent's own
 answer never counts; zero or several such objects is an unparseable reply. On every
 parse path, a passing verdict whose reason equals a string value of an object with a
-`satisfied` key pasted in the answer (JSON or a Python dict, at any nesting depth, as
+`satisfied` key pasted in the answer, whatever that key's value, (JSON or a Python dict, at any nesting depth, as
 an object key or as JSON text in a string) is refused. Both texts are compared after
 normalising (NFKC, case, quote style, invisible characters, whitespace), and escapes,
 entities and percent-encoding are decoded first (`\u0020`, `\/`, `\x20`, `&#32;`,
 `%20`; at most four passes in all). An answer that holds no such object is never a
 plant, whatever sentence, `reason` label or field it carries; prose, YAML, XML and
-other verdict shapes are outside this best-effort guard (limitations.md). A planted
-failing verdict is scored as a failed judge and carries `"planted": true` in its
+other verdict shapes are outside this best-effort guard (limitations.md). A failing
+verdict whose reason is a planted one is scored as a failed judge and carries `"planted": true` in its
 judgement. One
 last-resort recovery follows, for a reply that is one verdict object made invalid
 JSON by unescaped double quotes inside its `reason` (measured on the anthropic

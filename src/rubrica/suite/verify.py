@@ -252,8 +252,12 @@ def values_equal(want, got):
 # agent decides how many such calls a transcript holds. At 1,000 values one call
 # against the costliest admitted shape took 1 to 3 s, and 40 near-miss calls took
 # 114 s of a 150 s budget. At 100 values, 500 distinct near-miss calls take about
-# 6 s against identical objects, 3.5 s against distinct ones and 0.2 s against
-# paired scalar lists (measured 2026-12-27; a test holds them under 30 s). 900
+# 6 s against 50 identical two-field objects, 3.5 s against distinct ones and 0.2 s
+# against paired scalar lists (measured 2026-12-27; a test holds them under 30 s).
+# The costliest admitted shape is 100 distinct one-field objects: 500 calls took
+# 12 s, about 25 ms each (2026-12-29), so some 6,000 distinct near-miss calls reach
+# a one-judge package's 150 s budget; limitations.md names it among the refusals an
+# agent can cause. 900
 # levels of nesting raised RecursionError, hence the depth bound. check-refs and
 # emit refuse an operation past either bound, so only a hand-edited package
 # reaches this fallback.
@@ -1361,8 +1365,19 @@ def _clip(text, environ, limit):
     return redact_judge_output(text, environ)[:limit]
 
 
-def _redact_strings(value, environ):
-    """-> `value` with every string inside it redacted, its structure untouched.
+# How deep the redaction walks go into reward-detail.json. They recurse, and one
+# agent call whose args nested about 2,000 levels deep raised RecursionError there,
+# so a judged package refused a transcript its judge-free twin scored (review round
+# 4). Past this depth a value is written as DETAIL_TOO_DEEP, which holds no key and
+# no agent text. Far deeper than any real tool call, and far below the recursion
+# limit, since the walk starts a few frames in.
+DETAIL_MAX_DEPTH = 200
+DETAIL_TOO_DEEP = "<nested too deep to write>"
+
+
+def _redact_strings(value, environ, depth=0):
+    """-> `value` with every string inside it redacted, its structure untouched
+    down to DETAIL_MAX_DEPTH, past which a value becomes DETAIL_TOO_DEEP.
 
     Redacting the serialised JSON instead could cut a key that happens to be a
     JSON word or a field name -- `true`, `satisfied` -- out of the syntax itself,
@@ -1371,10 +1386,12 @@ def _redact_strings(value, environ):
     """
     if isinstance(value, str):
         return redact_judge_output(value, environ)
+    if isinstance(value, (dict, list)) and depth >= DETAIL_MAX_DEPTH:
+        return DETAIL_TOO_DEEP
     if isinstance(value, dict):
-        return {k: _redact_strings(v, environ) for k, v in value.items()}
+        return {k: _redact_strings(v, environ, depth + 1) for k, v in value.items()}
     if isinstance(value, list):
-        return [_redact_strings(v, environ) for v in value]
+        return [_redact_strings(v, environ, depth + 1) for v in value]
     return value
 
 
@@ -1397,14 +1414,18 @@ def _redact_agent_keys(detail, environ):
                 call[field] = _rekey(call[field], environ)
 
 
-def _rekey(value, environ):
+def _rekey(value, environ, depth=0):
+    if isinstance(value, (dict, list)) and depth >= DETAIL_MAX_DEPTH:
+        return DETAIL_TOO_DEEP
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            out[_unused_key(redact_judge_output(key, environ), out)] = _rekey(item, environ)
+            out[_unused_key(redact_judge_output(key, environ), out)] = _rekey(
+                item, environ, depth + 1
+            )
         return out
     if isinstance(value, list):
-        return [_rekey(v, environ) for v in value]
+        return [_rekey(v, environ, depth + 1) for v in value]
     return value
 
 
@@ -2092,7 +2113,7 @@ def _verdict_objects(text):
                         k = j + 1
                     if "{" in content:
                         decoded = _unescape_once(content)
-                        if "satisf" in decoded.lower():
+                        if "satisf" in _normalised(decoded):
                             nested.append(decoded)
                     i = k
                     continue
@@ -2143,7 +2164,9 @@ def _planted(reason, answer):
     if not (answer and needle):
         return None
     forms = _unescaped_forms(answer)
-    if not any("satisf" in form.lower() for form in forms):
+    # Normalised as _verdict_objects normalises a key, so a zero-width space inside
+    # the word, or fullwidth letters, cannot skip the scan that would find it.
+    if not any("satisf" in _normalised(form) for form in forms):
         return None
     planted = None
     # The pass limit is one total: a value inside a decoded copy of the answer has
@@ -2284,12 +2307,15 @@ def run_judges(contract, answer, environ, post=http_post):
                 f"llm_judge {aid!r}: the judge reply is not a verdict of the form "
                 f'{{"satisfied": <true|false>, "reason": "<string>"}}: {quoted!r}'
             ]
-        # Only a planted *passing* verdict is refused. A planted `false` helps no
-        # answer, and refusing it would let an agent turn its own capped score into
-        # no reward at all, so it is scored as the failed judge it says it is, and
-        # marked.
+        # A passing verdict whose reason is a planted object's reason is refused,
+        # whatever that object's `satisfied` value says: a plant written with
+        # "pass", "met" or 2, or with `false` beside a line asking the judge to
+        # pass, gets the judge to pass just the same. A failing verdict is never
+        # refused: it helps no answer, and refusing it would let an agent turn its
+        # own capped score into no reward at all, so it is scored as the failed
+        # judge it says it is, and marked.
         planted = _planted(verdict[1], answer)
-        if planted == "satisfied" and verdict[0]:
+        if planted and verdict[0]:
             return judgements, [
                 f"llm_judge {aid!r}: the judge's reason is written in the agent's answer as "
                 "a verdict's reason, so the verdict may be one the answer planted, not the "
