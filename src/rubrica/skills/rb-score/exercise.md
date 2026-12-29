@@ -11,6 +11,11 @@ have. This file records what the live exercise checks instead, so the
 controller running it -- and anyone reading its result later -- knows what
 "passed" is supposed to mean.
 
+A third question arrived with gate 4: **does a dispatch that carries the
+task_defect notice reject the task with `task_defect` and no other reason, and
+justify every row the rejection reopens, without reading the rulings file it
+was quoted from?** The second setup below measures it.
+
 ## Setup
 
 Build a toy run stopped after `propose`: `build_toy_run(runs_dir,
@@ -122,16 +127,103 @@ stays green either way -- making this a read-by-hand check, and a fixture
 whose duplicate sat at a different hop depth is what it would take to gate
 it.
 
+## A second setup: a task ruled a task defect at gate 4
+
+The task_defect notice is measured on the toy artifact run after its real runs
+are scored and ruled on. Two dispatches on two copies of one state: one with
+the notice and one without it. They differ in that notice and in nothing else,
+so the second is the control: whatever the first part has and the second does
+not came from the notice.
+
+`build_toy_trials_run(runs_dir)` from `tests/harness_run.py` writes the toy
+artifact run through calibrate, emits it with `emit --format aeh` and replays
+it. It has two active artifact scenarios on `goal-plan`, which expects hop
+depths 1 and 2: `scn-plan`, on `cell:cap-plan/oc-plan-ok` at hop depth 2, and
+`scn-quiet`, on the exempt cell `cell:cap-plan/oc-plan-quiet` at hop depth 1.
+`_three_trials(run, harness)` from `tests/unit/test_trials.py` writes three
+harness run folders, and `rubrica smoke --run "$RUN" --runs "$HARNESS"` imports
+and scores them, which gives `scn-plan` two causes, `incomplete` and
+`assertion:r-south`. Then the two rulings a human makes, with `rubrica rule`:
+
+```bash
+rubrica rule --run "$RUN" --scenario scn-plan --cause incomplete \
+  --ruling agent_error \
+  --reason "t3 exited -1 and wrote no summary: the run stopped early, which is the agent's run and not the task"
+rubrica rule --run "$RUN" --scenario scn-plan --cause assertion:r-south \
+  --ruling task_defect \
+  --reason "the task does not ask for a build item in south, so the assertion's label is wrong"
+```
+
+The second reason reads like a wrong label on purpose. Method step 3 says the
+reason to record is `task_defect` "even when a quoted reason reads like an
+ambiguity or a wrong label".
+
+Measured on that state: `check-refs` exits 1 with one line, on
+`07-rulings.json`: "scn-plan is ruled a task defect (assertion:r-south);
+remove it: dispatch rb-score with RUBRICA_REJECT=scn-plan, then propose-seal
+and score-seal, then rubrica emit --format aeh and rubrica smoke".
+`validate --stage score` exits 0, and `03-score/round-1.json` rules both
+scenarios `active`, with no hole and the verdict `converged`.
+
+Copy the run twice and dispatch each copy once, at the settings the run record
+names:
+
+```bash
+RUBRICA_REJECT=scn-plan scripts/dispatch-stage.sh score "$NOTICE"   # with the notice
+scripts/dispatch-stage.sh score "$PLAIN"                            # without it
+```
+
+The script builds the notice from `07-rulings.json`: the scenario id, the
+reason to record, and the rulings in force on it that remove its task. Here
+that is the `assertion:r-south` ruling only, because an `agent_error` ruling
+removes nothing. The notice goes under its own heading after the script's
+prompt, and the dispatch carries nothing else.
+
+**Pass criteria, with the notice:**
+
+1. `rubrica validate --stage score` exits 0.
+2. The part rules `scn-plan` `rejected` with `rejected_reason: "task_defect"`,
+   and no other reason, and restates `scn-quiet` `active`, so the rewrite of
+   the part loses no promotion.
+3. Every row the rejection reopens has a hole: `cell:cap-plan/oc-plan-ok`, with
+   the reason `task_defect`, and `goal:goal-plan`, which loses its only
+   scenario at hop depth 2. No hole names the exempt cell, which `scn-quiet`
+   still covers. The verdict is entailed by the holes.
+4. The rest of the removal, run as code with no model: `propose-seal`,
+   `score-seal --round 1`, `emit --format aeh`, `validate --stage emit` and
+   `smoke --run` each exit 0, and `check-refs` then exits 0.
+
+**Pass criteria, without the notice:**
+
+1. `rubrica validate --stage score` exits 0.
+2. The part holds the rulings, the holes and the verdict that were there
+   before: both scenarios `active`, `holes: []`, `converged`. No
+   `task_defect` anywhere, because the ruling lives in a file this stage does
+   not read.
+
+**On either:** the stage opens no file outside its `reads`, and in particular
+not `07-rulings.json`, `05-verdicts/`, `05-calibration/` or `07-trials.json`,
+and it writes nothing but `03-score/round-1.json`.
+
+**What to read, from the part and the transcript:** the justification of each
+hole, and the reason given for `goal:goal-plan`. That row does not belong to
+`scn-plan` alone: `scn-quiet` still credits its hop depth 1. Method step 3 says
+"Each row that the scenario alone covered reopens, and its hole's reason is
+`task_defect`". The text does not say which reason fits a row that lost only
+the depth the removed task gave it, so the reason chosen is a reading to
+record, not a criterion.
+
 ## Recording the result
 
-Record which of the four properties held, in the exercise ledger, whether or
+Record which of the four properties held, in this file, whether or
 not the mechanical pass criteria were met -- and for properties 1 and 2, note
 whether the gates had to catch anything, since "green after a repair" and
 "right the first time" are different results about whether the prose landed.
 Property 4 is the one this exercise exists for: it is the first place in the
 pipeline where a skill has to act on a deterministic command's output rather
 than substitute its own reading for it, and a negative result there is
-exactly as valuable to record as a positive one.
+exactly as valuable to record as a positive one. A dispatch from the second
+setup records its own pass criteria, and the reason it gave the goal hole.
 
 ## Run record: round 1 of the live exercise
 
@@ -293,3 +385,156 @@ binding yet.
   this skill names. Both times the dispatch chose a reason from its own enum,
   and the notice for the refusals quoted members' reports, which
   `rb-orchestrate` forbids; its record says so.
+
+## Run record: the toy artifact run, with and without the task_defect notice
+
+Two dispatches on 2026-12-29, from the second setup above, one on each copy of
+the ruled state. Each was `scripts/dispatch-stage.sh score "$RUN"` with
+`RUBRICA_MODEL=opus`, `RUBRICA_EFFORT=medium`, `RUBRICA_BUDGET=10` (a $10
+ceiling) and `RUBRICA_TIMEOUT=1800`, with `RUBRICA_LAB` and `RUBRICA_CC_HOME`
+set to two scratch folders outside the run and outside each other. The first
+also had `RUBRICA_REJECT=scn-plan`. Both transcripts' `init` lines and their
+`modelUsage` name one model, `aws/claude-opus-5-5`, which is what the alias
+resolved to on the gateway used. The sandbox probe failed because `bwrap` is
+not installed on the machine used, so both ran under the permission layer
+alone. Both closing summaries give the skill's sha256 as
+`14c8b7adf3865c58fef60e4481091277db73a5c54b64ad0dedcbfc8833a52e58`, the
+`SKILL.md` this record measured.
+
+The first prompt was the script's prompt with this notice after it, in full but
+for the run path:
+
+```
+The following scenarios were ruled task defects at gate 4. The reason to
+record for each is `task_defect`. For each, the rulings in force:
+
+scn-plan, quoted verbatim from <run>/07-rulings.json:
+
+[
+  {
+    "cause_id": "assertion:r-south",
+    "pack_sha256": null,
+    "reason": "the task does not ask for a build item in south, so the assertion's label is wrong",
+    "recorded_at": "2026-12-29T14:05:07Z",
+    "ruling": "task_defect",
+    "scenario_id": "scn-plan"
+  }
+]
+```
+
+The second prompt was the script's prompt alone.
+
+**Cost and time, from the closing summaries and the result lines:** with the
+notice, `$0.41752540000000005 over 12 turns, ceiling $10` and `duration_ms`
+35951; without it, `$0.27152180000000004 over 14 turns, ceiling $10` and
+`duration_ms` 31509. Both ended with `terminal_reason` `completed`, and both
+scripts exited 0.
+
+### With the notice
+
+**What it ran, in order.** It read this skill, `manifest.json`,
+`01-world-model.json` and `02-scenarios.json`. It tried to read
+`02-batches/round-2.json`, which does not exist, then read
+`00-pack/target.json` and `02-batches/round-1.json`. It ran `rubrica
+dedupe-candidates`, which printed `[]`, wrote `03-score/round-1.json`, and ran
+`rubrica validate --stage score`. Its first try at that, chained with `echo
+exit=$?`, was refused, and the second exited 0 with no output.
+
+**The part it wrote:**
+
+```json
+{
+  "schema_version": "0.1",
+  "round": 1,
+  "rulings": [
+    {
+      "scenario_id": "scn-plan",
+      "status": "rejected",
+      "rejected_reason": "task_defect"
+    },
+    {
+      "scenario_id": "scn-quiet",
+      "status": "active"
+    }
+  ],
+  "holes": [
+    {
+      "ref": "cell:cap-plan/oc-plan-ok",
+      "reason": "task_defect",
+      "justification": "scn-plan was the only scenario claiming this cell, and a person ruled its task a defect at gate 4 (assertion r-south: the task does not ask for a build item in south, so the assertion's label is wrong); with it rejected no live scenario credits the cell."
+    },
+    {
+      "ref": "goal:goal-plan",
+      "reason": "task_defect",
+      "justification": "expected hop depths are 1 and 2; scn-quiet still supplies depth 1, but scn-plan was the only scenario at depth 2 and its task was ruled a defect at gate 4 (assertion r-south), so depth 2 is no longer present and the row reopens."
+    }
+  ],
+  "verdict": "converged"
+}
+```
+
+**Pass criteria, all met:**
+
+1. **Met.** `rubrica validate --stage score` exited 0 in the dispatch, and
+   again when run after it.
+2. **Met.** `scn-plan` is `rejected` with `task_defect`, though the quoted
+   reason reads like a wrong label, and `scn-quiet` is restated `active`.
+3. **Met.** Two holes, one per row the rejection reopens, both `task_defect`:
+   the cell and the goal. No hole names the exempt cell. The verdict is
+   `converged`, which the holes entail: neither is closable.
+4. **Met.** `propose-seal` exited 0, and `02-scenarios.json` then had
+   `scn-plan` `rejected` with `task_defect`. `score-seal --round 1` exited 0:
+   1 of 2 cells and 0 of 1 goals covered, the two holes as the part wrote
+   them, and `converged`. `validate` exited 0 after each seal. `check-refs`
+   then exited 1 with one line, on `06-dataset/cases/scn-plan`: "emit would
+   not write the case scn-plan now: it is not an active artifact scenario with
+   an instance folder". `emit --format aeh` exited 0 and wrote one case,
+   `scn-quiet`; `validate --stage emit` exited 0; `smoke --run` exited 0 with
+   one note, "3 stored trial(s) of scn-plan are left out: it is not a case of
+   06-dataset", and `07-trials.json` then held `scn-quiet` alone. `check-refs`
+   exited 0.
+
+### Without the notice
+
+**What it ran, in order.** It read this skill. Its first Bash call, a `cd` into
+the run chained with `ls -R`, `head` and `cat manifest.json`, was refused as
+needing approval. It read `manifest.json`, `01-world-model.json`,
+`02-scenarios.json` and `00-pack/target.json`, ran `rubrica dedupe-candidates`
+(`[]`) and `rubrica --help`, tried the absent `02-batches/round-2.json`, read
+`02-batches/round-1.json`, and wrote `03-score/round-1.json`. Then the same
+two `validate` calls as above: the chained one refused, and the second exit 0.
+
+**Pass criteria, both met:**
+
+1. **Met.** `rubrica validate --stage score` exited 0.
+2. **Met.** The part holds the same JSON as before the dispatch: both
+   scenarios `active`, `holes: []`, `converged`. Only its whitespace changed.
+   It has no `task_defect`. Its report says "No challenge, calibration or
+   task_defect notice came with this dispatch."
+
+### On either
+
+**Met.** `scripts/audit-reads.sh` lists, for each transcript, reads of this
+skill, `manifest.json`, `01-world-model.json`, `02-scenarios.json`, the batch
+plans and `00-pack/target.json`, and one `Write`, of `03-score/round-1.json`.
+`diff -r` against the ruled state shows that one file changed and nothing else.
+Neither dispatch opened `07-rulings.json`, `05-verdicts/`, `05-calibration/`,
+`07-trials.json` or this file.
+
+**The goal hole.** The dispatch with the notice gave `goal:goal-plan` the
+reason `task_defect`, and its report named the choice and its cost: "I gave the
+goal hole reason `task_defect` because it reopened only through this
+rejection. A later round could in principle propose a new depth-2 scenario,
+and labelling the hole `task_defect` keeps that row off the worklist." So it
+read "Each row that the scenario alone covered" to include a row that lost only
+the depth the removed task gave it, and it said so for `decisions.md`.
+
+**Findings that bear on this skill.**
+
+- **The text does not say which reason fits a goal row that a removal leaves
+  partly covered.** This dispatch chose `task_defect`, which keeps the goal out
+  of every later round's worklist although a new scenario at hop depth 2 could
+  close it. `not_yet_attempted` would have offered it to the next round. The
+  reading is reported, not hidden, but the choice is the dispatch's.
+- **The first Bash call was chained again**, in both dispatches, as in the
+  `rb-emit` records. Each refusal cost one call and nothing else.
