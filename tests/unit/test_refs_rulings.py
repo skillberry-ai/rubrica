@@ -311,6 +311,30 @@ def test_each_cause_with_no_ruling_is_a_finding(scored):
     assert check_rulings(scored) == []
 
 
+def _of_an_earlier_pack(run: RunPaths) -> Finding:
+    return _on_trials(run, "/pack_sha256", _scored_an_earlier_pack(run))
+
+
+def test_a_report_of_an_earlier_pack_is_one_finding_in_place_of_its_causes(scored, tmp_path, cli):
+    """The pack the report is pinned to is the run's pack while nothing is repacked, and
+    the rules are as before. After a repack, 07-trials.json holds the old pack's scores
+    and `rubrica rule` refuses a ruling on it, so check-refs says to score again on its
+    pack_sha256, and names no cause as having no ruling. Scored again, the causes are
+    back."""
+    assert read_json(scored.trials_report)["pack_sha256"] == trials.pack_digest(scored)
+    unruled = [_no_ruling(scored, 0, INCOMPLETE), _no_ruling(scored, 1, SOUTH)]
+    assert check_rulings(scored) == unruled
+    _repack(scored, tmp_path, cli)
+    assert read_json(scored.trials_report)["pack_sha256"] != trials.pack_digest(scored)
+    assert check_rulings(scored) == [_of_an_earlier_pack(scored)]
+    assert _of_an_earlier_pack(scored) in gate_4_findings(scored)
+    result = cli("check-refs", "--run", scored.root)
+    assert result.exit_code == 1, result
+    assert str(_of_an_earlier_pack(scored)) in result.stdout.splitlines()
+    _rescore(scored, cli)
+    assert check_rulings(scored) == unruled
+
+
 # -- rule 4: a task_defect on a cause that is not an assertion cause --------------------------
 def test_a_task_defect_on_a_cause_that_is_not_an_assertion_cause_is_a_finding(scored):
     """`rubrica rule` refuses it, so the file was written by hand. The ruling is named,
@@ -372,7 +396,7 @@ def _earlier_pack(run: RunPaths) -> Finding:
 def test_a_pack_defect_after_a_repack_not_yet_scored_says_to_score_again(scored, tmp_path, cli):
     _pack_defect(scored)
     _repack(scored, tmp_path, cli)
-    assert check_rulings(scored) == [_earlier_pack(scored)]
+    assert check_rulings(scored) == [_of_an_earlier_pack(scored), _earlier_pack(scored)]
     # The words `rubrica rule` refuses with on that report.
     with pytest.raises(UsageError) as refused:
         _rule(scored, SOUTH)
@@ -410,17 +434,19 @@ def test_a_pack_defect_whose_cause_is_gone_after_a_repack_is_history(scored, tmp
 
 
 def test_a_pack_defect_on_a_manifest_with_no_pack_says_to_score_again(scored, cli):
-    """The pack digest is not known, so the report cannot be the current pack's.
-    check-refs names the manifest too, and goes on to gate 4's rules."""
+    """The pack digest is not known, so the report cannot be the current pack's: the
+    report's own line and the ruling's both say so. check-refs names the manifest too,
+    and goes on to gate 4's rules."""
     _pack_defect(scored)
     manifest = read_json(scored.manifest)
     del manifest["pack"]
     write_json(scored.manifest, manifest)
-    assert check_rulings(scored) == [_earlier_pack(scored)]
-    assert gate_4_findings(scored) == [_earlier_pack(scored)]
+    expected = [_of_an_earlier_pack(scored), _earlier_pack(scored)]
+    assert check_rulings(scored) == expected
+    assert gate_4_findings(scored) == expected
     result = cli("check-refs", "--run", scored.root)
     assert result.exit_code == 1, result
-    assert str(_earlier_pack(scored)) in result.stdout.splitlines()
+    assert {str(finding) for finding in expected} <= set(result.stdout.splitlines())
 
 
 # -- rule 6: a task_defect on a task that is still active ------------------------------------

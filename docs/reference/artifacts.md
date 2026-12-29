@@ -2467,7 +2467,10 @@ Each finding is on `07-trials.json` but the last, and each says to run
   07-trials.json`.
 
 The report is held to the stored trials, not to what they hold: a stored trial
-that no longer matches is named on its own [`trial.json`](#trial).
+that no longer matches is named on its own [`trial.json`](#trial). Its
+`pack_sha256` is held to the run's pack by gate 4's rules
+([`rulings`](#rulings)): a `repack` that moves no score leaves every rule
+above met.
 
 ## `rulings`
 
@@ -2528,12 +2531,15 @@ replay predates the current `06-dataset`.
 Once `07-trials.json` exists and is a trials report, `check-refs` holds gate 4
 to it and to this file (`refs.check_rulings`; [`rubrica
 check-refs`](cli.md#rubrica-check-refs) gives each text): an active artifact
-task with no stored trial; a trial with no score, with smoke's line; a cause of
-the report with no ruling in force; and, at a ruling in force, a `task_defect`
-on a cause that is not an assertion cause, a `pack_defect` whose cause the
-report still lists, and a `task_defect` on an assertion cause of a task that
-is still active, whether or not the report still lists the cause. Any other
-ruling on a cause the report no longer lists is history, and is not named.
+task with no stored trial; a report scored with another pack than the run's
+now, on its `pack_sha256`; a trial with no score, with smoke's line; a cause of
+the report with no ruling in force, while the report is of the run's pack now,
+since `rubrica rule` refuses a ruling on a report of an earlier pack; and, at a
+ruling in force, a `task_defect` on a cause that is not an assertion cause, a
+`pack_defect` whose cause the report still lists, and a `task_defect` on an
+assertion cause of a task that is still active, whether or not the report still
+lists the cause. Any other ruling on a cause the report no longer lists is
+history, and is not named.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in
 neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as

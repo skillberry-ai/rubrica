@@ -426,7 +426,17 @@ none of these rules fire, since no real run is imported yet. The findings:
   `rubrica calibrate --run RUN` before that;
 - each trial the report gives no score, on its `trial.json`, with the line
   smoke gives: `trial TRIAL of SID has no score: REASON`;
-- each cause with no ruling in force, at the cause in `07-trials.json`:
+- a report scored with another pack than the run's now, as after a `repack`,
+  or on a run whose manifest records no pack: one finding on
+  `07-trials.json#/pack_sha256`, given before the trials with no score:
+
+  ```
+  07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first
+  ```
+
+- each cause with no ruling in force, at the cause in `07-trials.json`, unless
+  the report was scored with an earlier pack: `rubrica rule` refuses a ruling
+  on such a report, so its causes are named only once it is scored again:
 
   ```
   the cause CAUSE of SID has no ruling; rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
@@ -1524,7 +1534,8 @@ Gate 4 exists only on a run with an artifact scenario, of any status: the rule
 that gives gate 3 its calibration block. On another run the brief says the run
 has no gate 4. Until [`rubrica smoke`](#rubrica-smoke) has written
 `07-trials.json`, it says that no real runs are imported yet, and how to run the
-cases of `06-dataset/` with the harness and import them. Then it has four parts,
+cases of `06-dataset/` with the harness and import them, with one `--runs` for
+each run folder, or one for a folder that holds them. Then it has four parts,
 in this order:
 
 - the failure list, rendered from the report as smoke renders `07-failures.md`;
@@ -1535,9 +1546,19 @@ in this order:
 - **Open gate-4 findings**: each finding gate 4 is held to, as `check-refs`
   prints it.
 
-A part with nothing in it says "None." The brief ends with the
-[`rubrica rule`](#rubrica-rule) command that rules a cause, and says that gate 4
-passes with a `decisions.md` line when no finding is open. A `07-trials.json`
+A part with nothing in it says "None." When `check-refs` finds `06-dataset/`
+out of date, one line after the open findings says so:
+
+```
+06-dataset/ is out of date; run rubrica emit --run RUN --format aeh and rubrica smoke --run RUN again before gate 4.
+```
+
+Those findings are not gate 4's, and the open findings leave them out, but the
+report can still match the old dataset then: a removal that stopped after the
+seals and before `emit`, for one. The brief ends with the
+[`rubrica rule`](#rubrica-rule) command that rules a cause. Only when no
+gate-4 finding is open and `06-dataset/` is not out of date does it then say
+that gate 4 passes with a `decisions.md` line. A `07-trials.json`
 that is not a readable trials report gives one line in place of the failure list
 and the rulings, and the open findings name it. The brief reads
 `07-rulings.json` only for the rulings, as `check-refs` reads it only once
@@ -1633,7 +1654,9 @@ judged and emitted, the last coverage verdict with cells and goals covered, and
 the world-model counts with claim utilisation. The real runs are one line read
 from `07-trials.json`, `T trials of N tasks; U not scored; C causes, R with no
 ruling`, where a cause with no ruling is one that `check-refs` names at gate 4.
-On a dataset that smoke replayed with no real run imported, the line says so.
+On a report of an earlier pack, `check-refs` names the pack in place of the
+causes, and the line still counts them. On a dataset that smoke replayed with
+no real run imported, the line says so.
 The rule-based flags follow, open.
 
 Every other section is collapsed under its heading and a one-line count, and

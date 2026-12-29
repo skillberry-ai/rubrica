@@ -3610,12 +3610,29 @@ def _trials_report_and_rulings(run: RunPaths) -> None:
     write_json(run.rulings, minimal_rulings())
 
 
+def _of_the_run_pack(run: RunPaths) -> None:
+    """Give the run a manifest pack, and pin the report to it.
+
+    check-refs names a report's causes only while it is of the run's pack now: on
+    a report of an earlier pack, or of a run whose manifest records no pack, it
+    names the pack in their place. pack_digest reads only the manifest's pack.
+    """
+    from rubrica import trials
+    from rubrica.artifacts import write_json
+
+    write_json(run.manifest, {"pack": {"files": {"SKILL.md": "a" * 64}}})
+    report = json.loads(run.trials_report.read_text(encoding="utf-8"))
+    report["pack_sha256"] = trials.pack_digest(run)
+    write_json(run.trials_report, report)
+
+
 def test_summary_counts_the_causes_with_no_ruling_as_check_refs_does(tmp_path):
     from rubrica.refs import check_rulings
     from rubrica.validate import validate_artifact
 
     run = RunPaths(tmp_path / "run")
     _trials_report_and_rulings(run)
+    _of_the_run_pack(run)
     assert validate_artifact(run.trials_report, "trials") == []
     assert validate_artifact(run.rulings, "rulings") == []
     got = summary.trials(run)

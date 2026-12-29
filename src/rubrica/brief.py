@@ -89,7 +89,9 @@ that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
   (`_calibration_lines`). A tool run's gate 3 does not change.
 - **Gate 4** exists only on a run with an artifact scenario. It shows the failure
   list, the ruling in force on each cause of a failed trial, the tasks that
-  still need real runs and the findings gate 4 is held to (`_gate_4`).
+  still need real runs and the findings gate 4 is held to, says when
+  06-dataset/ is out of date, and says how gate 4 passes only when none of
+  that is open (`_gate_4`).
 
 Every gate after gate 0 leads with the **waivers in force**, on the runs that
 carry any. A waiver is a standing ruling rather than a note taken at one gate, so a
@@ -199,6 +201,7 @@ from rubrica.refs import (
     binding_is_drivable,
     binding_kind,
     calibration_states,
+    check_dataset,
     drivable_cells,
     gate_4_findings,
     has_artifact_scenario,
@@ -308,11 +311,18 @@ CALIBRATION_UNREADABLE = (
 )
 CALIBRATION_REJECTED = "Rejected as failed_calibration:"
 
-# Gate 4's texts: what a run with no artifact scenario gets, the headers of its parts,
-# the line that takes the place of two of them and the one that takes the place of
-# all four. Named here for the reason the constants above give: a reader and a test
-# both use them, so a reword lands in one place.
+# Gate 4's texts: what a run with no artifact scenario gets, what a run with no
+# trials report gets, the headers of its parts, the line that takes the place of two
+# of them and the one that takes the place of all four, the line for a dataset that
+# is out of date, and the closing line. Named here for the reason the constants
+# above give: a reader and a test both use them, so a reword lands in one place.
 GATE_4_NONE = "This run has no artifact task, so it has no gate 4."
+# One path for each --runs, as argparse takes it: `--runs a b` is exit 2.
+GATE_4_NO_TRIALS = (
+    "No real runs are imported yet. Gate 4 needs the harness to run each case of "
+    "06-dataset/, then rubrica smoke --run {root} --runs FOLDER, with one --runs for each "
+    "run folder, or one for a folder that holds them."
+)
 RULINGS_HEADER = "Rulings in force"
 UNTRIED_HEADER = "Tasks that need real runs"
 OPEN_FINDINGS_HEADER = "Open gate-4 findings"
@@ -324,6 +334,14 @@ TRIALS_UNREADABLE = (
 TRIALS_FILE_UNREADABLE = (
     "{where} could not be read -- `rubrica check-refs --run {root}` names the defect."
 )
+# For refs.check_dataset's findings, which gate 4's findings leave out: the console's
+# emit and smoke steps hold that state, and rb-orchestrate emits and smokes again on a
+# 06-dataset line. A reader of this brief still needs to know the gate cannot pass.
+GATE_4_DATASET_OUT_OF_DATE = (
+    "06-dataset/ is out of date; run rubrica emit --run {root} --format aeh and rubrica "
+    "smoke --run {root} again before gate 4."
+)
+# Printed only when no gate-4 finding is open and 06-dataset/ is not out of date.
 GATE_4_PASSES = "Gate 4 passes with a decisions.md line, when the open findings are none."
 
 
@@ -2273,14 +2291,20 @@ def _gate_4(run: RunPaths) -> str:
     4. the findings gate 4 is held to (refs.gate_4_findings), each as check-refs
        prints it.
 
-    It ends with how to rule a cause and how gate 4 passes. A 07-trials.json
-    that is not a trials report (refs.trials_report) gives one line in place
-    of parts 1 and 2, since neither can be read from it; part 4 names the
-    report. 07-rulings.json is read only for part 2, as check-refs reads it
-    only once 07-trials.json is a trials report, and one that is not a rulings
-    document, or that cannot be read, raises out of rulings.load: exit 2.
-    07-trials.json, or a file under 07-trials/, that the OS will not read gives
-    one line in place of all four parts and the two closing lines
+    When refs.check_dataset has a finding, one line after part 4 says that
+    06-dataset/ is out of date and to emit and smoke again. Those findings are
+    not gate 4's (refs.gate_4_findings leaves them out), but no gate-4 finding
+    can be trusted while the dataset is not the one emit would write now: a
+    removal that stopped between the seals and emit leaves the report matching
+    the old dataset. The brief ends with how to rule a cause, and then says how
+    gate 4 passes only when part 4 is empty and the dataset is not out of date.
+    A 07-trials.json that is not a trials report (refs.trials_report) gives one
+    line in place of parts 1 and 2, since neither can be read from it; part 4
+    names the report. 07-rulings.json is read only for part 2, as check-refs
+    reads it only once 07-trials.json is a trials report, and one that is not a
+    rulings document, or that cannot be read, raises out of rulings.load: exit
+    2. 07-trials.json, or a file under 07-trials/, that the OS will not read
+    gives one line in place of all four parts and the closing lines
     (_trials_file_unreadable): with a file unread, no part is whole and gate 4
     cannot pass.
     """
@@ -2292,10 +2316,7 @@ def _gate_4(run: RunPaths) -> str:
     # is_file, the test check_trials and refs.trials_report make: a folder by that
     # name is no report to them either.
     if not run.trials_report.is_file():
-        lines.append(
-            "No real runs are imported yet. Gate 4 needs the harness to run each case of "
-            f"06-dataset/, then rubrica smoke --run {run.root} --runs <their folders>."
-        )
+        lines.append(GATE_4_NO_TRIALS.format(root=run.root))
         return "\n".join(lines) + "\n"
     try:
         report = trials_report(run)
@@ -2307,6 +2328,7 @@ def _gate_4(run: RunPaths) -> str:
     try:
         untried = [finding.message for finding in untried_tasks(run)]
         findings = [str(finding) for finding in gate_4_findings(run)]
+        stale = bool(check_dataset(run))
     except OSError as exc:
         return _trials_file_unreadable(run, lines, exc)
     if report is None:
@@ -2317,12 +2339,15 @@ def _gate_4(run: RunPaths) -> str:
         lines += ["", RULINGS_HEADER, *_ruling_lines(report, force)]
     lines += ["", UNTRIED_HEADER, *_listed(untried)]
     lines += ["", OPEN_FINDINGS_HEADER, *_listed(findings)]
+    if stale:
+        lines += ["", GATE_4_DATASET_OUT_OF_DATE.format(root=run.root)]
     lines += [
         "",
         f"Rule a cause: rubrica rule --run {run.root} --scenario SID --cause CAUSE --ruling "
         f"{'|'.join(rulings.RULINGS)} --reason TEXT",
-        GATE_4_PASSES,
     ]
+    if not findings and not stale:
+        lines.append(GATE_4_PASSES)
     return "\n".join(lines) + "\n"
 
 

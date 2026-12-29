@@ -8868,8 +8868,14 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        trial, as a duplicate made active after a rejection does.
     2. Each trial the report gives no score, on its trial.json: smoke's line
        (trials.null_trial_finding), in this layer.
-    3. Each cause the report lists with no ruling in force (rulings.in_force),
-       at the cause.
+    3. A report scored with another pack than the run's now (its pack_sha256 is
+       not trials.pack_digest), or on a run whose manifest records no pack: one
+       finding on its pack_sha256 that says to score again first
+       (rulings.scored_an_earlier_pack), before the lines of rule 2. Otherwise,
+       each cause the report lists with no ruling in force (rulings.in_force),
+       at the cause. `rubrica rule` refuses a ruling on a report of an earlier
+       pack, so its causes are not named then: "rule it" would be advice that
+       rule refuses.
     4. A task_defect in force on a cause that is not an assertion cause, at the
        ruling. `rubrica rule` refuses one, so the file was edited by hand; the
        ruling is named, not the removal it would ask for (rule 6).
@@ -8905,6 +8911,11 @@ def check_rulings(run: RunPaths) -> list[Finding]:
     entries = rulings.load(run)
     force = rulings.in_force(entries)
     out = untried_tasks(run)
+    pack_now = _current_pack_digest(run)
+    earlier = report["pack_sha256"] != pack_now
+    if earlier:
+        message = rulings.scored_an_earlier_pack(run)
+        out.append(Finding(run.trials_report, "refs", "/pack_sha256", message))
     kinds: dict[tuple[str, str], str] = {}
     for i, task in enumerate(report["tasks"]):
         sid = task["scenario_id"]
@@ -8917,7 +8928,7 @@ def check_rulings(run: RunPaths) -> list[Finding]:
                 )
         for j, cause in enumerate(task["causes"]):
             kinds[(sid, cause["id"])] = cause["kind"]
-            if (sid, cause["id"]) not in force:
+            if not earlier and (sid, cause["id"]) not in force:
                 out.append(
                     Finding(
                         run.trials_report,
@@ -8928,7 +8939,7 @@ def check_rulings(run: RunPaths) -> list[Finding]:
                         f"{'|'.join(rulings.RULINGS)} --reason TEXT",
                     )
                 )
-    return out + _ruling_findings(run, report, entries, force, kinds)
+    return out + _ruling_findings(run, report, entries, force, kinds, pack_now)
 
 
 def untried_tasks(run: RunPaths) -> list[Finding]:
@@ -8972,12 +8983,15 @@ def _ruling_findings(
     entries: list[dict],
     force: dict[tuple[str, str], dict],
     kinds: dict[tuple[str, str], str],
+    pack_now: str | None,
 ) -> list[Finding]:
     """-> check_rulings' rules 4 to 6, at each ruling in force.
 
     `entries` is rulings.load's, `force` is rulings.in_force of them, and
     `kinds` is {(scenario id, cause id): the cause's kind} for each cause of
     the report. Rules 4 and 5 read a ruling only when its cause is in `kinds`.
+    `pack_now` is the run's pack digest now, or None when the manifest gives
+    none (_current_pack_digest).
     """
     from rubrica import rulings, trials
 
@@ -8992,17 +9006,6 @@ def _ruling_findings(
         if (sid := _str_or_none(scenario.get("id"))) is not None
         and scenario.get("status") == "active"
     }
-    # Read only for a pack_defect on a cause the report lists: no other ruling
-    # needs the manifest's pack.
-    pack_now = (
-        _current_pack_digest(run)
-        if any(
-            entry["ruling"] == rulings.PACK_DEFECT
-            and (entry["scenario_id"], entry["cause_id"]) in kinds
-            for _, entry in ruled
-        )
-        else None
-    )
     out: list[Finding] = []
     for i, entry in ruled:
         sid, cause, ruling = entry["scenario_id"], entry["cause_id"], entry["ruling"]

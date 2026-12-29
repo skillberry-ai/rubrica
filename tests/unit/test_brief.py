@@ -34,6 +34,7 @@ from tests.toy_artifact import (
 from tests.unit.test_brief_waivers import _waive
 from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
 from tests.unit.test_refs_rulings import AGAIN, _add_scenario
+from tests.unit.test_repack import COMMENT, _new_pack
 from tests.unit.test_trials import _reference_a, _three_trials, _write
 
 CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
@@ -947,13 +948,19 @@ def test_gate_4_on_a_tool_run_says_there_is_none(tmp_path):
 
 
 def test_gate_4_with_no_trials_says_to_import(tmp_path):
+    """One --runs takes one path, so the text asks for one --runs per run folder, or one
+    for a folder that holds them: a `--runs <their folders>` form invites `--runs a b`,
+    which is exit 2."""
     run = build_toy_trials_run(tmp_path / "runs")
     assert not run.trials_report.exists()
-    assert brief.gate_brief(run, 4) == (
-        f"GATE 4 -- {run.root}\n\nNo real runs are imported yet. Gate 4 needs the harness to "
-        f"run each case of 06-dataset/, then rubrica smoke --run {run.root} --runs <their "
-        "folders>.\n"
+    text = (
+        f"No real runs are imported yet. Gate 4 needs the harness to run each case of "
+        f"06-dataset/, then rubrica smoke --run {run.root} --runs FOLDER, with one --runs "
+        "for each run folder, or one for a folder that holds them."
     )
+    assert brief.GATE_4_NO_TRIALS.format(root=run.root) == text
+    assert "<their folders>" not in text
+    assert brief.gate_brief(run, 4) == f"GATE 4 -- {run.root}\n\n{text}\n"
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
 
 
@@ -973,7 +980,8 @@ def test_gate_4_exists_whatever_the_status_of_its_artifact_tasks(tmp_path):
 def test_gate_4_shows_the_failure_list_rulings_and_findings(tmp_path):
     """The failure list as smoke wrote it, one line per cause of the report with its
     ruling, the tasks that need real runs, and the findings check-refs holds gate 4
-    to, each as check-refs prints it."""
+    to, each as check-refs prints it. With a finding open, the brief does not say that
+    gate 4 can pass."""
     run = _scored_trials_run(tmp_path)
     rulings.record(run, PLAN, SOUTH, "agent_error", "the agent wrote only the north item")
     report = read_json(run.trials_report)
@@ -995,7 +1003,7 @@ def test_gate_4_shows_the_failure_list_rulings_and_findings(tmp_path):
         + f"  {PLAN} {SOUTH}: agent_error: the agent wrote only the north item\n"
         + "\nTasks that need real runs\n  None.\n"
         + f"\nOpen gate-4 findings\n  {unruled}\n"
-        + f"\n{_usage(run)}\n{PASSES}\n"
+        + f"\n{_usage(run)}\n"
     )
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
 
@@ -1031,7 +1039,59 @@ def test_gate_4_with_nothing_open_says_none(tmp_path):
     ]
     assert _part(text, brief.UNTRIED_HEADER) == ["  None."]
     assert _part(text, brief.OPEN_FINDINGS_HEADER) == ["  None."]
+    assert refs.check_dataset(run) == []
     assert text.endswith(f"\n\n{_usage(run)}\n{PASSES}\n")
+
+
+def test_gate_4_after_a_repack_names_the_earlier_pack_and_does_not_pass(tmp_path):
+    """Every trial scores 1, so nothing is open and the brief says gate 4 can pass. A
+    repack that moves no score leaves 07-trials.json pinned to the old pack: its
+    open findings name the report's pack_sha256, and the brief no longer says gate 4
+    can pass."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    assert cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    assert refs.gate_4_findings(run) == []
+    assert brief.gate_brief(run, 4).endswith(f"\n{PASSES}\n")
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    argv = ["repack", "--run", str(run.root), "--pack", str(pack), "--reason", "a comment"]
+    assert cli.main(argv) == 0
+    earlier = Finding(
+        run.trials_report, "refs", "/pack_sha256", rulings.scored_an_earlier_pack(run)
+    )
+    assert refs.gate_4_findings(run) == [earlier]
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == [f"  {earlier}"]
+    assert PASSES not in text
+    assert text.endswith(f"\n\n{_usage(run)}\n")
+
+
+def test_gate_4_on_a_dataset_out_of_date_says_to_emit_and_smoke_again(tmp_path):
+    """A removal that stopped after the seals and before emit: score rejected scn-quiet,
+    and 06-dataset/ still has its case. gate 4's findings do not see it, since the
+    report still matches 06-dataset/, but check-refs finds 06-dataset/ out of date.
+    The brief says to emit and smoke again, and does not say gate 4 can pass."""
+    run = _scored_trials_run(tmp_path)
+    _rule_every_cause(run)
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == QUIET:
+            scenario.update(status="rejected", rejected_reason="out_of_scope")
+    write_json(run.scenarios, document)
+    assert refs.gate_4_findings(run) == []
+    assert refs.check_dataset(run) != []
+    text = brief.gate_brief(run, 4)
+    stale = (
+        f"06-dataset/ is out of date; run rubrica emit --run {run.root} --format aeh and "
+        f"rubrica smoke --run {run.root} again before gate 4."
+    )
+    assert brief.GATE_4_DATASET_OUT_OF_DATE.format(root=run.root) == stale
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == ["  None."]
+    assert PASSES not in text
+    assert text.endswith(f"\n\n{stale}\n\n{_usage(run)}\n")
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
 
 
 def test_gate_4_on_a_report_with_no_cause_has_no_ruling_to_show(tmp_path):
@@ -1064,7 +1124,7 @@ def test_gate_4_on_a_report_that_is_not_a_trials_report(tmp_path, bad):
         "07-trials.json is not a readable trials report; the open findings below name it.\n"
         "\nTasks that need real runs\n  None.\n"
         f"\nOpen gate-4 findings\n  {finding}\n"
-        f"\n{_usage(run)}\n{PASSES}\n"
+        f"\n{_usage(run)}\n"
     )
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
 

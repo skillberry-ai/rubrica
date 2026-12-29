@@ -1837,7 +1837,9 @@ def trials(run: RunPaths) -> Trials | Marker:
     reads it (refs.trials_report), and the causes are counted as check-refs'
     gate-4 rule counts the ones it names: a cause of a task with no ruling in
     force on that (scenario, cause) (rulings.in_force), so the page and the gate
-    agree about one run.
+    agree about one run. On a report of an earlier pack check-refs names the
+    pack in place of the causes, and the page still counts them: they still
+    have no ruling, and the page does not read the pack.
 
     `Absent` when there is no report: no real run is imported yet. `Malformed`
     when the report cannot be read or is not a trials report, and when
