@@ -297,7 +297,10 @@ Two more steps come after smoke on such a run, and only on such a run:
   stopped after the seals and before emit or smoke had run (a halt, a cancel or
   a restart) leaves the step ready, and running it again sends nothing to score
   and picks up at emit. When `07-rulings.json`, `06-dataset/cases/` or
-  `07-trials.json` cannot be read, the step is ready and its reason says so.
+  `07-trials.json` cannot be read, the step is ready and its reason says so. The
+  step cannot be accepted as it stands: to keep a test that is still active, rule
+  its cause again with `rubrica rule`, since the latest ruling on a cause is the
+  one in force.
 - **Gate 4** is last. Smoke is done only once it has written `07-trials.json`,
   so gate 4 is never ready before that file exists: no real run has been
   imported and scored before then.

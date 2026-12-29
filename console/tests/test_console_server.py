@@ -26,8 +26,10 @@ from rubrica_console.cli import main
 from rubrica_console.jobs import Console, Entry, Job, Member
 
 from rubrica import brief, summary
+from rubrica import cli as rubrica_cli
 from tests.harness_run import build_toy_trials_run
 from tests.toy import build_toy_run
+from tests.unit.test_trials import _three_trials
 
 TOKEN = "test-token-123"
 
@@ -671,6 +673,38 @@ def test_accept_refuses_gate_4(tmp_path):
     assert console.jobs(name) == []
     assert (trials.decisions.read_bytes() if trials.decisions.exists() else None) == decisions
     assert pipeline.find(console.steps(name), "gate-4").status != pipeline.DONE
+
+
+def test_accept_refuses_the_task_defects_step(tmp_path):
+    """The task-defects step is done only once its removal, emit and smoke have run:
+    accepting it as it stands, with a task ruled a task defect still active, is a
+    409, and nothing is written."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(trials, harness)
+    rid = ["--run", str(trials.root)]
+    assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
+    rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
+    assert rubrica_cli.main([*rule, "--ruling", "task_defect", "--reason", "the task"]) == 0
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    defects = pipeline.find(console.steps(name), "task-defects")
+    assert (defects.done_on_disk, defects.members_todo) == (False, ["scn-plan"])
+    decisions = trials.decisions.read_bytes()
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/steps/task-defects/accept", {"note": "keep it"}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {
+        "error": "the task-defects step is done only when its removal, emit and smoke have "
+        "run; to keep a task, rule its cause again with rubrica rule"
+    }
+    assert console._state(name).data["accepted"] == []
+    assert console.jobs(name) == []
+    assert trials.decisions.read_bytes() == decisions
+    assert pipeline.find(console.steps(name), "task-defects").status != pipeline.DONE
 
 
 def test_rule_route_refuses_a_list_reason(console, run):

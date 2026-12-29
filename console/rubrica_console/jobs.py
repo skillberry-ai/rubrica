@@ -2650,6 +2650,13 @@ class Console:
         # passed: only Approve's line does, after its open-findings guard (C14).
         if step.kind == pipeline.GATE and step.gate == 4:
             raise ConsoleError("gate 4 passes only through Approve, which checks its open findings")
+        # Accepted, the task-defects step would read as done with a ruled task still in
+        # the dataset, and none of gate 4's findings names a case of a rejected task.
+        if any(op["op"] == _REMOVE_TASK_DEFECTS for op in step.recipe):
+            raise ConsoleError(
+                "the task-defects step is done only when its removal, emit and smoke have "
+                "run; to keep a task, rule its cause again with rubrica rule"
+            )
         state = self._state(name)
         lines: list[str] = []
         findings = state.data["failed"].get(step_id)
