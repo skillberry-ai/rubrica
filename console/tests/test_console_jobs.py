@@ -3888,6 +3888,61 @@ def test_remove_task_defects_runs_score_seals_emit_and_smoke(tmp_path, fake, mon
     assert pipeline.find(steps, "gate-4").status == pipeline.READY
 
 
+def _halt_once_at(console, monkeypatch, label: str) -> None:
+    """The first command labelled `label` halts before it runs, as an exit 2, a cancel
+    or an interrupt there would leave the run; every later command runs."""
+    cli = console._cli
+    left = [label]
+
+    def halt(job, args, at):
+        if at in left:
+            left.remove(at)
+            raise jobs_mod._Stop(HALTED, f"halted at {at} for the test")
+        return cli(job, args, at)
+
+    monkeypatch.setattr(console, "_cli", halt)
+
+
+@pytest.mark.parametrize(
+    ("halt_at", "cases"),
+    [("emit", sorted(ARTIFACT_SIDS)), ("smoke", [_QUIET])],
+)
+def test_a_task_defects_halt_after_the_seals_resumes_at_emit(
+    tmp_path, fake, monkeypatch, halt_at, cases
+):
+    """A halt after both seals leaves the task rejected while 06-dataset/ still has its
+    case (a halt before emit) or 07-trials.json still lists its task (before smoke).
+    The step stays ready and gate 4 waits. Run again, it dispatches no second score,
+    since no ruled task is active, and does not halt for that: it runs emit,
+    validate, smoke and check-refs, and is done."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
+        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
+    _halt_once_at(console, monkeypatch, halt_at)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert (job.status, job.message) == (HALTED, f"halted at {halt_at} for the test")
+    statuses = {s["id"]: s["status"] for s in read_json(run.scenarios)["scenarios"]}
+    assert statuses[_PLAN] == "rejected"
+    assert run.scenario_ids_with_cases() == cases
+    assert _PLAN in [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]]
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    # check-skills ran once for this server, before the first job's score.
+    assert order == ["emit", "validate emit", "smoke", "check-refs"]
+    assert len([c for c in _calls(fake) if c["stage"] == "score"]) == 1
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    assert [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]] == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+
+
 def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, monkeypatch):
     """A task score did not rule rejected is still active after both seals, so emitting
     and smoking again would remove nothing, and a chain would pay for score again.

@@ -647,8 +647,10 @@ def test_gate_4_is_never_inferred(tmp_path):
 def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
     """P27: a task_defect in force on an assertion cause of an active task makes the
     step ready, with that task as its member, and gate 4 waits for it. Once score
-    has ruled the task rejected the step is done. A 07-rulings.json that is not a
-    rulings document is not read as nothing to remove."""
+    has ruled the task rejected the step is still ready while 06-dataset/ has its
+    case or 07-trials.json lists its task: emit and smoke must run again. It is done
+    once neither does. A 07-rulings.json that is not a rulings document is not read
+    as nothing to remove."""
     run = _trials(tmp_path)
     _rule(run, "incomplete", "agent_error")
     _rule(run, _SOUTH, "task_defect")
@@ -663,8 +665,19 @@ def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
         if scenario["id"] == _PLAN:
             scenario.update(status="rejected", rejected_reason="task_defect")
     write_json(run.scenarios, listed)
+    again = "1 task(s) ruled a task defect and rejected are still in 06-dataset/ or "
+    again += "07-trials.json, to emit and smoke again"
     defects = _step(run, "task-defects")
-    assert (defects.status, defects.members_todo) == (DONE, [])
+    assert (defects.status, defects.members_todo, defects.notes) == (READY, [], [again])
+    assert _step(run, "gate-4").status == WAITING
+    shutil.rmtree(run.dataset_case(_PLAN))
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo, defects.notes) == (READY, [], [again])
+    report = read_json(run.trials_report)
+    report["tasks"] = [task for task in report["tasks"] if task["scenario_id"] != _PLAN]
+    write_json(run.trials_report, report)
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo, defects.notes) == (DONE, [], [])
     run.rulings.write_text("[]\n", encoding="utf-8")
     defects = _step(run, "task-defects")
     assert (defects.status, defects.members_todo) == (READY, [])

@@ -652,6 +652,27 @@ def test_gate_4_page_lists_its_link(tmp_path):
     assert json.loads(state)["rulings"] == ["agent_error", "task_defect", "pack_defect"]
 
 
+def test_accept_refuses_gate_4(tmp_path):
+    """Gate 4 passes only through Approve, which checks its open findings: accepting
+    the gate-4 step as it stands is a 409, and nothing is written."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    decisions = trials.decisions.read_bytes() if trials.decisions.exists() else None
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/steps/gate-4/accept", {"note": "it looks fine"}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {
+        "error": "gate 4 passes only through Approve, which checks its open findings"
+    }
+    assert console._state(name).data["accepted"] == []
+    assert console.jobs(name) == []
+    assert (trials.decisions.read_bytes() if trials.decisions.exists() else None) == decisions
+    assert pipeline.find(console.steps(name), "gate-4").status != pipeline.DONE
+
+
 def test_rule_route_refuses_a_list_reason(console, run):
     """Each field of the rule route is a string; a list reason is a 409 that names it,
     and nothing is recorded."""

@@ -532,6 +532,12 @@ RULINGS_UNREAD = (
     "07-rulings.json cannot be read, so the tasks ruled task defects are not known; "
     "running this step says why"
 )
+# Its reason when 06-dataset/cases/ or 07-trials.json cannot be read, so whether a
+# rejected task is still in them is not known. check-refs names the file.
+LEFT_UNREAD = (
+    "06-dataset/cases/ or 07-trials.json cannot be read, so whether the tasks ruled "
+    "task defects are out of them is not known; run rubrica check-refs"
+)
 
 
 def task_defects_to_remove(run: RunPaths) -> list[str]:
@@ -539,10 +545,10 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
 
     rulings.task_defect_ids, the one removal set, which check-refs' gate-4 rule
     and dispatch-stage.sh's notice read too, narrowed to the scenarios that
-    02-scenarios.json still has active: once score has ruled one rejected, it is
-    removed. The task-defects step is done when this is empty, and its op
-    removes these. Raises what rulings.load raises for a 07-rulings.json that is
-    not a rulings document (UsageError) or cannot be read (OSError).
+    02-scenarios.json still has active: the ones score must still rule rejected.
+    The task-defects step's op sends these to score (task_defects_left says when
+    the step is done). Raises what rulings.load raises for a 07-rulings.json that
+    is not a rulings document (UsageError) or cannot be read (OSError).
     """
     active = {
         sid
@@ -550,6 +556,35 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
         if status == "active" and is_safe_segment(sid)
     }
     return sorted(set(rulings.task_defect_ids(run)) & active)
+
+
+def task_defects_left(run: RunPaths) -> list[str]:
+    """-> each scenario ruled a task defect that the task-defects step is not done with.
+
+    The step removes a task, then emits and smokes again (P27), so a ruled task
+    is left while 02-scenarios.json has it active, 06-dataset/cases/ has its
+    case, or 07-trials.json lists its task. A job that halted after the seals
+    (an exit 2, a cancel or an interrupt before emit or smoke had run) leaves
+    the task rejected but still in the dataset or the trials report, so the
+    step stays not done and gate 4 waits: none of gate 4's findings names a
+    case of a rejected scenario. A 07-trials.json that is absent or not JSON
+    lists nothing (a malformed one is check-refs' finding, and keeps gate 4
+    shut). Sorted. Raises what rulings.load raises, a UsageError for a
+    06-dataset/cases/ the OS will not list, and an OSError for a 07-trials.json
+    it will not read.
+    """
+    ruled = set(rulings.task_defect_ids(run))
+    if not ruled:
+        return []
+    report = read_json_or_none(run.trials_report)
+    tasks = report.get("tasks") if isinstance(report, dict) else None
+    listed = {
+        task.get("scenario_id")
+        for task in (tasks if isinstance(tasks, list) else [])
+        if isinstance(task, dict)
+    }
+    still = set(task_defects_to_remove(run)) | set(run.scenario_ids_with_cases()) | listed
+    return sorted(ruled & still)
 
 
 # findings.Finding.__str__ starts with `[<layer>] `, then the path, any `#pointer`,
@@ -1122,31 +1157,45 @@ def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
     """After smoke: remove the tasks ruled task defects (P27), then gate 4.
 
     The removal is a follow-up: score rules each such task rejected, and the
-    dataset is emitted and smoked again. It is done when no task_defect in
-    force names an active scenario (task_defects_to_remove), and not done when
-    07-rulings.json cannot be read. Gate 4 is passed by an approval line alone
-    (steps). It is ready only once the steps before it are done, and smoke is
-    done only once 07-trials.json exists, so gate 4 is never ready before real
-    runs are scored (C14).
+    dataset is emitted and smoked again. Its members are the tasks score must
+    still rule rejected (task_defects_to_remove). It is done only when no task
+    ruled a task defect is left (task_defects_left): rejected, out of
+    06-dataset/ and out of 07-trials.json. It is not done when those cannot be
+    read. Gate 4 is passed by an approval line alone (steps). It is ready only
+    once the steps before it are done, and smoke is done only once
+    07-trials.json exists, so gate 4 is never ready before real runs are scored
+    (C14).
     """
     phase = "Suite"
+    remove: list[str] | None = None
+    left: list[str] | None = None
+    reason = RULINGS_UNREAD
     try:
-        remove: list[str] | None = task_defects_to_remove(run)
+        remove = task_defects_to_remove(run)
+        reason = LEFT_UNREAD
+        left = task_defects_left(run)
+        reason = ""
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
-        remove = None
+        left = None
     defects = Step(
         "task-defects",
         "Remove the tasks ruled task defects",
         FOLLOWUP,
         phase=phase,
         members_todo=remove or [],
-        done_on_disk=remove == [],
-        reason="" if remove is not None else RULINGS_UNREAD,
+        done_on_disk=left == [],
+        reason=reason,
         recipe=[{"op": "remove-task-defects", "round": latest_round}],
     )
     if remove:
         defects.notes.append(
             f"{len(remove)} task(s) ruled a task defect, to rule rejected via score"
+        )
+    again = [sid for sid in left or [] if sid not in (remove or [])]
+    if again:
+        defects.notes.append(
+            f"{len(again)} task(s) ruled a task defect and rejected are still in "
+            "06-dataset/ or 07-trials.json, to emit and smoke again"
         )
     return [
         defects,

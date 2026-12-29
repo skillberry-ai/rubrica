@@ -283,19 +283,24 @@ any such line.
 Two more steps come after smoke on such a run, and only on such a run:
 
 - **Remove the tasks ruled task defects** acts on each active test that has a
-  `task_defect` ruling in force (see gate 4 below), and is done when there is
-  none. Score rules each one rejected, with `RUBRICA_REJECT`, and both seals run.
-  Then, in this order: `rubrica emit --format aeh`, which writes the dataset
-  without the test's case; `validate --stage emit`; `rubrica smoke`, with no
-  harness runs and no roster, which scores the trials already imported again;
-  and `check-refs`. A test that score did not rule rejected halts the job after
-  the seals, and the message names it, so nothing is emitted or scored again
-  for nothing. The step dispatches score, so the model, effort and skill file
-  score used before apply, as for a reject on **Act on re-seed and reject
-  verdicts**. When `07-rulings.json` cannot be read, the step is ready and
-  running it says why.
-- **Gate 4** is last. It is ready once smoke is done, so it waits for nothing
-  before the real runs are scored.
+  `task_defect` ruling in force (see gate 4 below). Score rules each one
+  rejected, with `RUBRICA_REJECT`, and both seals run. Then, in this order:
+  `rubrica emit --format aeh`, which writes the dataset without the test's case;
+  `validate --stage emit`; `rubrica smoke`, with no harness runs and no roster,
+  which scores the trials already imported again; and `check-refs`. A test that
+  score did not rule rejected halts the job after the seals, and the message
+  names it, so nothing is emitted or scored again for nothing. The step
+  dispatches score, so the model, effort and skill file score used before
+  apply, as for a reject on **Act on re-seed and reject verdicts**. The step is
+  done only when no test ruled a task defect is still active, still has a case
+  in `06-dataset/cases/`, or is still listed in `07-trials.json`. So a job that
+  stopped after the seals and before emit or smoke had run (a halt, a cancel or
+  a restart) leaves the step ready, and running it again sends nothing to score
+  and picks up at emit. When `07-rulings.json`, `06-dataset/cases/` or
+  `07-trials.json` cannot be read, the step is ready and its reason says so.
+- **Gate 4** is last. Smoke is done only once it has written `07-trials.json`,
+  so gate 4 is never ready before that file exists: no real run has been
+  imported and scored before then.
 
 Each `check-refs` and smoke before gate 4 leaves the lines gate 4 is held to
 (the trials and the rulings, as `rubrica check-refs` lists them) to gate 4, so
@@ -340,7 +345,8 @@ cause, halts the job with nothing recorded. A `task_defect` makes **Remove the
 tasks ruled task defects** ready again. **Approve** at gate 4 refuses while gate 4
 has an open finding (a cause with no ruling, a trial with no score, a test with no
 real run, a ruling that asks for a fix) and says to run `rubrica check-refs` to
-list them. Gate 4 has no waive form because each of its findings is closed by a
+list them. It is the only way past gate 4: the console's accept action, which
+can mark a step done as it stands, refuses gate 4. Gate 4 has no waive form because each of its findings is closed by a
 ruling or a fix, never waived, and it has no limit to change. Once approved, gate
 4 stays done, even when a later import or ruling opens a finding again; see
 [`docs/design/limitations.md`](../design/limitations.md).

@@ -1942,6 +1942,11 @@ class Console:
         task's case, `validate --stage emit`, and smoke, with no --runs and no
         --agents, scores the trials already stored. check-refs comes last: before
         smoke it would read a replay of the dataset as it was before the emit.
+
+        A Run after a job that halted past the seals picks up there: no ruled
+        task is active, so nothing goes to score and nothing halts for it, and
+        emit and smoke run again (pipeline.task_defects_left keeps the step not
+        done until they have).
         """
         rid = ["--run", str(run.root)]
         try:
@@ -2641,6 +2646,10 @@ class Console:
         step = pipeline.find(self.steps(name), step_id)
         if step is None:
             raise ConsoleError(f"no step {step_id} in this run")
+        # An accepted step reads as done, and gate 4 has no later stage to prove it
+        # passed: only Approve's line does, after its open-findings guard (C14).
+        if step.kind == pipeline.GATE and step.gate == 4:
+            raise ConsoleError("gate 4 passes only through Approve, which checks its open findings")
         state = self._state(name)
         lines: list[str] = []
         findings = state.data["failed"].get(step_id)
