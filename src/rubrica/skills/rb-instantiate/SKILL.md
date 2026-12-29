@@ -744,11 +744,11 @@ too, the scenario is rejected with `failed_calibration`.
 
 The same notice can also hold `check-refs` lines on
 `05-calibration/<scenario_id>.json`, which say that your calibration verdict is
-out of date or missing. That file is outside your instance directory and is not
-yours: `calibrate` writes it, and it runs again after you. Such a line is about
-the verdict, not about a file you write, so a fresh and complete instance is the
-whole repair, and the next run of `calibrate` writes a current verdict for it. Do
-not open, edit or delete that file.
+out of date, missing or malformed. That file is outside your instance directory
+and is not yours: `calibrate` writes it, and it runs again after you. Such a line
+is about the verdict, not about a file you write, so a fresh and complete
+instance is the whole repair, and the next run of `calibrate` writes a current
+verdict for it. Do not open, edit or delete that file.
 
 ## 4. Invariants
 
