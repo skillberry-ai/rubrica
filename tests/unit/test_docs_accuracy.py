@@ -698,6 +698,20 @@ def test_the_diagram_draws_every_stage_in_contract_order():
     )
 
 
+def test_the_diagram_draws_every_human_gate():
+    """Each gate in brief.GATES gets a band in the drawing and a row in the human
+    gates table. A gate added in code with neither is the same silent staleness as
+    a missing stage, and gate 4 was added after the drawing was.
+    """
+    renderer = _renderer()
+    bands = tuple(int(row["n"]) for row in renderer.ROWS if row["kind"] == "band")
+    tabled = tuple(int(n) for n in re.findall(r'<span class="n">(\d+)</span>', renderer.page()))
+    assert bands == brief.GATES, f"the diagram draws bands {bands}; brief.GATES is {brief.GATES}"
+    assert tabled == brief.GATES, (
+        f"the human gates table has rows {tabled}; brief.GATES is {brief.GATES}"
+    )
+
+
 def test_the_committed_diagram_matches_a_fresh_render():
     """The page is committed so a reader needs no build step; this is what keeps
     that copy honest. Fires on either mistake: a hand-edit to the HTML, or a

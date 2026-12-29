@@ -238,7 +238,7 @@ footer{
   dispatched at all. The magenta bands are where the run stops for a human.</p>
 
   <figure>
-    <div class="plate wide"><svg viewBox="0 0 1120 3117" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score and calibrate.">
+    <div class="plate wide"><svg viewBox="0 0 1120 3263" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score, calibrate and smoke.">
 <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar"/></marker><marker id="ar-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar-s"/></marker></defs>
 <text x="96" y="30" class="hd" text-anchor="end" font-size="11">dir</text>
 <text x="108" y="30" class="hd" text-anchor="start" font-size="11">stage · what runs it</text>
@@ -611,18 +611,26 @@ footer{
 <rect x="786" y="2921" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="2934" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
 <rect x="862" y="2921" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="2934" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
 <text x="786" y="2958" class="g-note" text-anchor="start" font-size="10">the compiler is code: same inputs, same bytes</text>
-<text x="96" y="3055" class="dir" text-anchor="end" font-size="12">07</text>
-<rect x="108" y="3029" width="286" height="62" rx="2" class="box-code"/>
-<text x="124" y="3055" class="st-name" text-anchor="start" font-size="15">smoke</text>
-<text x="124" y="3074" class="st-runs" text-anchor="start" font-size="10.5">code · runs the suite, replays the judge</text>
-<line x1="402" y1="3060" x2="458" y2="3060" class="edge" marker-end="url(#ar)"/>
-<text x="434" y="3052" class="edge-t" text-anchor="middle" font-size="9">writes</text>
-<rect x="466" y="3039" width="300" height="42" rx="2" class="artifact"/>
-<text x="478" y="3055" class="art-t" text-anchor="start" font-size="10">07-report.json (06-suite/ has a package)</text>
-<text x="478" y="3070" class="art-t" text-anchor="start" font-size="10">07-replay.json (06-dataset/ has a case)</text>
-<rect x="786" y="3038" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="3052" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
-<rect x="862" y="3038" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="3052" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
-<text x="786" y="3075" class="g-note" text-anchor="start" font-size="10">a gate: an unhealthy verdict or a replay finding stops</text>
+<text x="96" y="3060" class="dir" text-anchor="end" font-size="12">07</text>
+<rect x="108" y="3034" width="286" height="62" rx="2" class="box-code"/>
+<text x="124" y="3060" class="st-name" text-anchor="start" font-size="15">smoke</text>
+<text x="124" y="3079" class="st-runs" text-anchor="start" font-size="10.5">code · runs the suite, replays the judge</text>
+<line x1="402" y1="3065" x2="458" y2="3065" class="edge" marker-end="url(#ar)"/>
+<text x="434" y="3057" class="edge-t" text-anchor="middle" font-size="9">writes</text>
+<rect x="466" y="3029" width="300" height="72" rx="2" class="artifact"/>
+<text x="478" y="3045" class="art-t" text-anchor="start" font-size="10">07-report.json (06-suite/ has a package)</text>
+<text x="478" y="3060" class="art-t" text-anchor="start" font-size="10">07-replay.json (06-dataset/ has a case)</text>
+<text x="478" y="3075" class="art-t" text-anchor="start" font-size="10">07-trials/ (--runs imports the real runs)</text>
+<text x="478" y="3090" class="art-t" text-anchor="start" font-size="10">07-trials.json · 07-failures.md</text>
+<rect x="786" y="3043" width="68" height="19" rx="9.5" class="g-pill"/><text x="820" y="3056" class="g-pill-t" text-anchor="middle" font-size="10.5">validate</text>
+<rect x="862" y="3043" width="81" height="19" rx="9.5" class="g-pill"/><text x="903" y="3056" class="g-pill-t" text-anchor="middle" font-size="10.5">check-refs</text>
+<text x="786" y="3080" class="g-note" text-anchor="start" font-size="10">a gate: an unhealthy verdict or a replay finding stops</text>
+<rect x="60" y="3145" width="1040" height="42" rx="3" class="band"/>
+<rect x="60" y="3145" width="5" height="42" class="band-edge"/>
+<text x="80" y="3171" class="band-n" text-anchor="start" font-size="13">GATE 4</text>
+<text x="156" y="3171" class="band-t" text-anchor="start" font-size="13.5">Human gate 4 — rules on each cause</text>
+<text x="80" y="3204" class="band-s" text-anchor="start" font-size="12">The failure list of the real runs, when 06-dataset/ has a case. Each cause is ruled an agent error, a task defect or a pack defect; only a human passes it.</text>
+<text x="108" y="3243" class="loop-note" text-anchor="start" font-size="11">A task defect is removed: score, both seals, then emit and smoke again. A pack defect stops gate 4 until the pack is fixed.</text>
 <path d="M102 2296 H30 V1888 H102" class="edge loop" marker-end="url(#ar)"/>
 <text x="24" y="2092" class="loop-t" text-anchor="middle" font-size="9.5" transform="rotate(-90 24 2092)">continue</text>
 <path d="M102 2616 H44 V2534 H102" class="edge back" marker-end="url(#ar-s)"/>
@@ -650,7 +658,8 @@ footer{
 <span><b>artifact</b>a file or directory in the run — the only channel between stages</span></div>
 <div><svg class="swatch" viewBox="0 0 30 17" aria-hidden="true"><rect x="1" y="1" width="28"
         height="15" class="band"/><rect x="1" y="1" width="3" height="15" class="band-edge"/></svg>
-        <span><b>human gate</b>the run stops; only <code>--no-gate</code> skips one</span></div>
+        <span><b>human gate</b>the run stops; only <code>--no-gate</code> skips one, and only
+        gates 1 to 3</span></div>
     </div></div>
     <figcaption><b>Fig. 1</b> — Stage order and on-disk numbering come from
     <code>paths.STAGES</code>; the artifact each stage must produce comes from
@@ -963,6 +972,14 @@ meaningful once the last member has finished.">
         one more <code>instantiate</code> dispatch with the
         adversary's alternatives appended verbatim; a reject goes back to <code>score</code> to be
         marked and recounted.</td></tr>
+      <tr><td><span class="n">4</span> the real runs</td><td>smoke</td>
+        <td>rb-orchestrate</td>
+        <td>The failure list in <code>07-failures.md</code>, on a run whose
+        <code>06-dataset/</code> has a case. A human rules on each cause of a failed trial with
+        <code>rubrica rule</code>: an agent error, a task defect or a pack defect, kept in
+        <code>07-rulings.json</code>. A task ruled a task defect is removed, and the trials are
+        scored again without it; a pack defect stops the gate until the pack is fixed. Only a
+        human's word passes it.</td></tr>
     </tbody>
   </table>
   </div>
@@ -971,6 +988,8 @@ meaningful once the last member has finished.">
     <p>The only way to skip a human gate, and it substitutes an assumption — that the human would
     have approved — for the gate's entire content. Recording that it was passed is what keeps the
 reproducibility claim honest; claiming to have gated while skipping is worse than not gating.</p>
+    <p><code>--no-gate</code> skips gates 1 to 3 only. Gate 4 passes on a human's word alone,
+    so a run with it still stops there.</p>
   </div>
 </section>
 
@@ -980,7 +999,7 @@ reproducibility claim honest; claiming to have gated while skipping is worse tha
     <div>
       <h3>rb-orchestrate</h3>
       <p>A skill that declares no <code>stage</code> and no <code>schemas</code>. It dispatches
-      <code>extract</code> through <code>emit</code>, holds gates 1–3, and writes
+      <code>extract</code> through <code>emit</code>, holds gates 1–4, and writes
       <code>decisions.md</code>. It never runs <code>survey</code>, never dispatches any pass
       of the triage family, and never holds gate 0 — all three are finished before it is
       dispatched at all.</p>

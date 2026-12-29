@@ -378,9 +378,23 @@ ROWS: list[dict] = [
         art=[
             "07-report.json (06-suite/ has a package)",
             "07-replay.json (06-dataset/ has a case)",
+            "07-trials/ (--runs imports the real runs)",
+            "07-trials.json · 07-failures.md",
         ],
         gates=["validate", "check-refs"],
         note="a gate: an unhealthy verdict or a replay finding stops",
+    ),
+    dict(
+        kind="band",
+        n="4",
+        title="Human gate 4 — rules on each cause",
+        sub="The failure list of the real runs, when 06-dataset/ has a case. Each cause is ruled "
+        "an agent error, a task defect or a pack defect; only a human passes it.",
+    ),
+    dict(
+        kind="note",
+        text="A task defect is removed: score, both seals, then emit and smoke again. "
+        "A pack defect stops gate 4 until the pack is fixed.",
     ),
 ]
 
@@ -461,8 +475,8 @@ def hero() -> str:
         f'<svg viewBox="0 0 {W} {HEIGHT}" class="dia hero" role="img" '
         'aria-label="Every stage of a Rubrica run in order, each with what it runs as, '
         "the artifact it writes into the run directory, and the deterministic gates that "
-        "follow it. The human gates sit as full-width bands after triage, the seal, score "
-        'and calibrate.">'
+        "follow it. The human gates sit as full-width bands after triage, the seal, score, "
+        'calibrate and smoke.">'
     )
     a(
         '<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
@@ -1056,7 +1070,8 @@ def page() -> str:
 <span><b>artifact</b>a file or directory in the run — the only channel between stages</span></div>
 <div><svg class="swatch" viewBox="0 0 30 17" aria-hidden="true"><rect x="1" y="1" width="28"
         height="15" class="band"/><rect x="1" y="1" width="3" height="15" class="band-edge"/></svg>
-        <span><b>human gate</b>the run stops; only <code>--no-gate</code> skips one</span></div>
+        <span><b>human gate</b>the run stops; only <code>--no-gate</code> skips one, and only
+        gates 1 to 3</span></div>
     </div></div>
     <figcaption><b>Fig. 1</b> — Stage order and on-disk numbering come from
     <code>paths.STAGES</code>; the artifact each stage must produce comes from
@@ -1195,6 +1210,14 @@ skill file path. If a stage needs a fact, it reads it from an artifact, or it do
         one more <code>instantiate</code> dispatch with the
         adversary's alternatives appended verbatim; a reject goes back to <code>score</code> to be
         marked and recounted.</td></tr>
+      <tr><td><span class="n">4</span> the real runs</td><td>smoke</td>
+        <td>rb-orchestrate</td>
+        <td>The failure list in <code>07-failures.md</code>, on a run whose
+        <code>06-dataset/</code> has a case. A human rules on each cause of a failed trial with
+        <code>rubrica rule</code>: an agent error, a task defect or a pack defect, kept in
+        <code>07-rulings.json</code>. A task ruled a task defect is removed, and the trials are
+        scored again without it; a pack defect stops the gate until the pack is fixed. Only a
+        human's word passes it.</td></tr>
     </tbody>
   </table>
   </div>
@@ -1203,6 +1226,8 @@ skill file path. If a stage needs a fact, it reads it from an artifact, or it do
     <p>The only way to skip a human gate, and it substitutes an assumption — that the human would
     have approved — for the gate's entire content. Recording that it was passed is what keeps the
 reproducibility claim honest; claiming to have gated while skipping is worse than not gating.</p>
+    <p><code>--no-gate</code> skips gates 1 to 3 only. Gate 4 passes on a human's word alone,
+    so a run with it still stops there.</p>
   </div>
 </section>
 
@@ -1212,7 +1237,7 @@ reproducibility claim honest; claiming to have gated while skipping is worse tha
     <div>
       <h3>rb-orchestrate</h3>
       <p>A skill that declares no <code>stage</code> and no <code>schemas</code>. It dispatches
-      <code>extract</code> through <code>emit</code>, holds gates 1–3, and writes
+      <code>extract</code> through <code>emit</code>, holds gates 1–4, and writes
       <code>decisions.md</code>. It never runs <code>survey</code>, never dispatches any pass
       of the triage family, and never holds gate 0 — all three are finished before it is
       dispatched at all.</p>
