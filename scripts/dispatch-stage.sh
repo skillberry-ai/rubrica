@@ -506,7 +506,9 @@ else
   # The resolved skills root is denied beside the repository's: under
   # RUBRICA_SKILLS_DIR it may sit outside the repo, and its siblings are this
   # dispatch's answer key exactly as the repository's are. allowRead names this
-  # stage's own directory, and the more specific path wins in this scope.
+  # stage's own directory, and the more specific path wins in this scope. So
+  # the stage's own exercise.md, inside that directory, is denied by name (see
+  # the answer key below).
   jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
     --arg skillsroot "$SKILLS_ROOT" \
     --argjson rundeny "$(printf '%s\n' "${RUN_DENY[@]}" | jq -R . | jq -s .)" \
@@ -520,6 +522,7 @@ else
           denyRead: ([$repo + "/docs", $repo + "/tests", $repo + "/src/rubrica/skills"]
                      + (if $skillsroot == $repo + "/src/rubrica/skills" then []
                         else [$skillsroot] end)
+                     + [$skilldir + "/exercise.md"]
                      + $rundeny + $harnessdeny),
           allowWrite: [$run]
         },
@@ -530,6 +533,13 @@ fi
 # The answer key: the design spec under docs/, the golden fixture under tests/
 # that a skill is supposed to imitate, this repository's own CLAUDE.md and
 # README.md, and every sibling skill.
+#
+# And the stage's own exercise.md: the record of a measured dispatch of this
+# stage, with what it had to do to pass. The settings below deny that one file,
+# Read(/$SKILL_DIR/exercise.md), and still grant Read(/$SKILL_DIR/**), so the
+# stage reads its SKILL.md and nothing else of its folder is lost. No rubrica
+# command reads an exercise.md, so the deny takes nothing from the stage's
+# check-refs.
 #
 # permissions.deny beats permissions.allow unconditionally, so the skills root
 # cannot be denied wholesale and this stage's own directory re-allowed inside it
@@ -636,7 +646,7 @@ jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
   --argjson writes "$(printf '%s\n' "${WRITE_PATHS[@]}" \
       | jq -R '"Write(/" + . + ")", "Edit(/" + . + ")"' | jq -s .)" \
   '{permissions: {
-      deny: $deny,
+      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"]),
       allow: (["Read(/" + $skilldir + "/**)", "Read(/" + $run + "/**)",
                "Bash(rubrica *)", "Bash(" + $repo + "/.venv/bin/rubrica *)"] + $writes)
     }}' > "$SETTINGS_FILE"

@@ -2254,6 +2254,30 @@ def test_without_the_override_the_dispatch_names_the_shipped_skill(tmp_path, mon
     assert _summary_field(proc, "skill ") == str(SHIPPED_SKILLS / "rb-propose" / "SKILL.md")
 
 
+def test_the_stage_cannot_read_its_exercise(tmp_path, monkeypatch):
+    """The stage reads its own skill folder, but not the exercise.md in it.
+
+    exercise.md records a measured dispatch of the stage and its pass criteria, so
+    it is the stage's own answer key. Both scopes deny it, and the grant of the
+    folder stays, so the stage still reads its SKILL.md. Under RUBRICA_SKILLS_DIR
+    the denied file is the copy's.
+    """
+    monkeypatch.delenv("RUBRICA_SKILLS_DIR", raising=False)
+    run = tmp_path / "run"
+    run.mkdir()
+    copy = _candidate(tmp_path)
+    for skill, env in (
+        (SHIPPED_SKILLS.resolve() / "rb-propose", {}),
+        (copy / "rb-propose", {"RUBRICA_SKILLS_DIR": str(copy)}),
+    ):
+        perms, sandbox, _ = _paths(_dispatch(tmp_path, "propose", str(run), run=run, **env))
+        assert f"Read(/{skill}/exercise.md)" in perms["permissions"]["deny"]
+        assert f"Read(/{skill}/**)" in perms["permissions"]["allow"]
+        fs = sandbox["sandbox"]["filesystem"]
+        assert f"{skill}/exercise.md" in fs["denyRead"]
+        assert str(skill) in fs["allowRead"]
+
+
 # ---------------------------------------------------------------------------
 # A checkout reached through a symlink.
 #
@@ -2291,7 +2315,9 @@ def test_a_symlinked_checkout_never_denies_the_stages_own_skill_folder(tmp_path,
     perms, sandbox, _ = _paths(proc)
     deny = perms["permissions"]["deny"]
     own = [rule for rule in deny if "/rb-score/" in rule or rule.rstrip(")").endswith("/rb-score")]
-    assert not own, own
+    # The one rule inside the folder is its exercise.md, under the resolved
+    # spelling (test_the_stage_cannot_read_its_exercise).
+    assert own == [f"Read(/{SHIPPED_SKILLS}/rb-score/exercise.md)"], own
     assert f"Read(/{SHIPPED_SKILLS}/rb-score/**)" in perms["permissions"]["allow"]
     assert f"{SHIPPED_SKILLS}/rb-score" not in sandbox["sandbox"]["filesystem"]["denyRead"]
     # One spelling throughout: the symlinked path appears in no rule at all.
@@ -2305,7 +2331,10 @@ def test_without_the_override_the_extra_repository_deny_loop_does_not_fire(tmp_p
     # Each denied folder yields two rules (the folder and its `/**`), so count
     # the rules each folder got rather than the rules overall.
     marker = f"/{SHIPPED_SKILLS.name}/rb-"
-    skill_rules = [r for r in perms["permissions"]["deny"] if marker in r]
+    # Less the stage's own exercise.md, the one file denied inside its folder
+    # (test_the_stage_cannot_read_its_exercise).
+    exercise = f"Read(/{SHIPPED_SKILLS}/rb-score/exercise.md)"
+    skill_rules = [r for r in perms["permissions"]["deny"] if marker in r and r != exercise]
     per_folder = {}
     for rule in skill_rules:
         folder = rule.removeprefix("Read(/").removesuffix(")").removesuffix("/**")
