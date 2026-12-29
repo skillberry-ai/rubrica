@@ -182,7 +182,7 @@ inputs and ratifying the selection would make the whole run unfalsifiable.
 
 `rb-orchestrate` is a skill and **is not a stage**: it declares no `stage` and no
 `schemas`. It dispatches the prompt stages from `extract` through `emit`, holds
-gates 1 through 3, and writes `decisions.md`. It never runs `survey`, never
+gates 1 through 4, and writes `decisions.md`. It never runs `survey`, never
 dispatches any pass of the triage family, and never holds gate 0 — all three are
 finished before it is ever dispatched.
 
