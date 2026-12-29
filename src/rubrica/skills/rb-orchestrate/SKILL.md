@@ -288,7 +288,7 @@ rb-emit                                      → 06-suite/ and 06-dataset/, via 
 if 06-suite/ has a package                   → rubrica smoke --agents <roster> → 07-report.json, and 07-replay.json if 06-dataset/ has a case
 if 06-dataset/ has a case and 06-suite/ has none → rubrica smoke → 07-replay.json
 if 06-dataset/ has a case                    → STOP for real runs: the operator runs each case with the harness (B11)
-    on resume                                → rubrica smoke --runs <their folders> → 07-trials.json, 07-failures.md
+    on resume                                → rubrica smoke --runs <folder>, one per run folder → 07-trials.json, 07-failures.md
                                              → HUMAN GATE 4: rubrica gate-brief --gate 4, and stop (B12)
     on resume after a ruling                 → a task_defect: the removal path; a pack_defect: report and stop
 ```
@@ -1147,15 +1147,20 @@ verdict other than `healthy`, and do not repair it here.
 
 **Then stop for real runs, on a run whose `06-dataset/` has a case.** This
 first smoke imports no trial, so on the dataset it runs the replay only. When
-the replay is clean, record the stop with `decide`, then stop and tell the
-operator what to run outside Rubrica: each case of `06-dataset/` with
-agent-eval-harness, N trials of each, as many as they choose, each trial a
-harness run of its own with its own run id, since a trial's id is the name of
-its run folder; then
+the replay is clean, record the stop with
+`rubrica decide --run <run> --note "stop for real runs: <the cases to run>"`,
+then stop and tell the operator what to run outside Rubrica: each case of
+`06-dataset/` with agent-eval-harness, N trials of each, as many as they
+choose, each trial a harness run of its own with its own run id, since a
+trial's id is the name of its run folder; then
 
 ```bash
-rubrica smoke --run <run> --runs <their folders>
+rubrica smoke --run <run> --runs <folder>
 ```
+
+with one `--runs` for each run folder, or one `--runs` naming a folder that
+holds them. `--runs` takes one path each time it is given, so `--runs a b` is
+a usage error (exit 2).
 
 On resume, run that command, with the folders the operator names. It takes no
 `--agents` on any run: on a run that also has packages, it runs `06-dataset/`
@@ -1163,11 +1168,12 @@ only and says so in a `note:` on stderr, since the packages were run already.
 It imports each run folder as trials under `07-trials/`, scores every stored
 trial with the judge the dataset ships, and writes `07-trials.json` and
 `07-failures.md`. A score below 1 is not a finding: its causes are what a human
-rules on at gate 4. A line it prints at exit 1 is one of three kinds:
+rules on at gate 4. Besides the path of each file it wrote, a line it prints
+at exit 1 is one of three kinds:
 
 - `trial <trial> of <sid> has no score: <reason>`, on the trial's
-  `trial.json`, is gate 4's. `check-refs` prints the same line, and gate 4
-  presents it (B12).
+  `trial.json`, is gate 4's. `check-refs` prints the same message, tagged
+  `[refs]` where smoke tags it `[smoke]`, and gate 4 presents it (B12).
 - A finding of the import on `07-trials/<trial>/<sid>` says to run the case
   again and import it. That is the operator's to do: report it, and stop for
   real runs again.
@@ -1186,8 +1192,9 @@ cause of a failed trial with `rubrica rule`: `agent_error` when the agent was
 wrong, `task_defect` when the task was wrong, `pack_defect` when the target
 pack was wrong. **That command is theirs, and it is deliberately not in your
 `invokes`**: you never run it, and you do not choose a ruling for them. Record
-the stop with `decide`, and run no removal in the same turn: what to remove is
-the human's ruling, and it does not exist until they have made it.
+the stop with `decide --note "stop at gate 4: <what the brief leaves open>"`,
+and run no removal in the same turn: what to remove is the human's ruling, and
+it does not exist until they have made it.
 
 **Which `check-refs` lines are gate 4's.** A line is gate 4's when the brief
 lists it under "Open gate-4 findings", which gives each line as `check-refs`
@@ -1196,8 +1203,9 @@ prints it. Each is on `07-trials.json`, `07-failures.md`, `07-rulings.json`,
 with no score, a cause with no ruling, a ruling that asks for an action, a
 probe of the replay that is not ok, and a trials report or a stored trial that
 no longer matches the run. When those are the only lines `check-refs` prints,
-they are gate 4's to present, not a stage defect: spend no repair on them under
-A4. Not every line on those files is gate 4's, though. After an emit,
+and no ruling in force asks for a removal, they are gate 4's to present, not a
+stage defect: spend no repair on them under A4. Not every line on those files
+is gate 4's, though. After an emit,
 `the replay predates the current 06-dataset; run rubrica smoke again` on
 `07-replay.json` is not: it means smoke has not run since the emit, which the
 removal path below is ordered to prevent. Any other line is read as everywhere
@@ -1206,14 +1214,13 @@ else in this walk, by A3 and A4, before gate 4 is presented.
 **On resume, after a ruling,** read the rulings in force in `07-rulings.json`
 and run `rubrica check-refs --run <run>`, which names, on that file, each
 ruling in force that asks for an action. If the operator names new run folders
-as well, import them first with
-`rubrica smoke --run <run> --runs <their folders>`, as in B11. A `task_defect`
-in force on an assertion cause of a task that is still `active` asks for the
-task's removal: `check-refs` says
-`<sid> is ruled a task defect (<cause>); remove it`, and the removal path below
-is how. A `task_defect` on a cause that is not an assertion cause removes
-nothing: `rubrica rule` refuses one, so only a hand edit writes it, and the
-line `check-refs` prints on it is gate 4's to present.
+as well, import them first with `rubrica smoke --run <run> --runs <folder>`,
+one `--runs` for each, as in B11. A `task_defect` in force on an assertion
+cause of a task that is still `active` asks for the task's removal:
+`check-refs` says `<sid> is ruled a task defect (<cause>); remove it`, and the
+removal path below is how. A `task_defect` on a cause that is not an assertion
+cause removes nothing: `rubrica rule` refuses one, so only a hand edit writes
+it, and the line `check-refs` prints on it is gate 4's to present.
 
 **The removal path**, for the tasks a `task_defect` in force removes, in this
 order. It is B9's rejection, followed by a new dataset and a new score of the
@@ -1255,15 +1262,18 @@ the tasks that showed it would only hide it. The fix is the human's: they fix
 the pack with `rubrica repack`, then run `rubrica calibrate`,
 `rubrica emit --format aeh` and `rubrica smoke` to score the trials again with
 it. Run none of these for them. Report each line, record the stop with
-`decide`, and stop. When a task to remove is in force as well, run the removal
-path first: the removal is yours to run, and the pack is not.
+`decide --note "stop at gate 4: pack defect in force on <sid> <cause>"`, and
+stop. When a task to remove is in force as well, run the removal path first:
+the removal is yours to run, and the pack is not.
 
 **Gate 4 passes only on a human's word.** It passes when the brief lists no
 open gate-4 finding and the human says that it passes. Record their word, in
 the words they gave you, with
-`rubrica decide --run <run> --note "human gate 4: <their words>"`. Never pass
-it on your own reading of the brief, never because `check-refs` exits 0, and
-never by `--no-gate` (A7).
+`rubrica decide --run <run> --note "human gate 4: <their words>"`: only a
+human's note in that form passes gate 4. No note of yours starts with `gate 4`
+or `human gate 4`, since the console reads such a line as the gate passed.
+Never pass it on your own reading of the brief, never because `check-refs`
+exits 0, and never by `--no-gate` (A7).
 
 ### The branch table
 
@@ -1294,12 +1304,12 @@ points at:
 | Any other finding on a file under `05-calibration/` | Halt; report it as a harness problem | B9a |
 | `calibrate`, `reconcile-seal`, `propose-batches` or `score-seal` refuses an artifact run with exit 2, or `emit` refuses the pack or a suite template | Halt; report its stderr line as a known refusal | A3 |
 | After emit's gates, `06-dataset/` has a case and `06-suite/` has no package | Run `rubrica smoke --run <run>`, with no `--agents` | B11 |
-| After the replay, `06-dataset/` has a case and no trial is imported yet | Stop for real runs: the operator runs each case with the harness. On resume, run `rubrica smoke --run <run> --runs <their folders>`, with no `--agents` | B11 |
+| After the replay, `06-dataset/` has a case and no trial is imported yet | Stop for real runs: the operator runs each case with the harness. On resume, run `rubrica smoke --run <run> --runs <folder>`, one `--runs` per run folder, with no `--agents` | B11 |
 | A human gate reached, no `--no-gate` | Stop and present the artifact | A7, refusal 5 |
 | Gate 4 reached, with or without `--no-gate` | Present `rubrica gate-brief --run <run> --gate 4` and stop. It passes only on a human's word, recorded with `rubrica decide --note "human gate 4: ..."` | A7, B12, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
 | A `smoke` finding on a case under `06-dataset/` | Report it as a suite defect; do not repair it here | B11 |
-| `check-refs` prints only lines that the gate-4 brief lists as open gate-4 findings, on `07-trials.json`, `07-failures.md`, `07-rulings.json`, `07-replay.json` or `07-trials/` | They are gate 4's: present gate 4 and stop, with no repair spent | B12 |
+| `check-refs` prints only lines that the gate-4 brief lists as open gate-4 findings, on `07-trials.json`, `07-failures.md`, `07-rulings.json`, `07-replay.json` or `07-trials/`, and no ruling in force asks for a removal | They are gate 4's: present gate 4 and stop, with no repair spent | B12 |
 | On resume, a `task_defect` in force on an active task | The removal path: `rb-score` with `RUBRICA_REJECT`, both seals, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, and `check-refs` last | B12 |
 | After a removal, `check-refs` names a file under `06-dataset/` | Emit again first: `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, then `check-refs`, with no repair spent | B12 |
 | A `pack_defect` in force | Report it and stop. The human fixes the pack with `rubrica repack`, then runs calibrate, emit and smoke | B12 |
@@ -1373,16 +1383,16 @@ was removed, whose repairs were unbounded, or whose gaps were papered over is
 worse than a halted one, because a halt is legible and those are not: they look
 exactly like the run you wanted.
 
-- **You are asked to declare, change, or reverse a phase.** Refuse, and say where
-  the decision lives: `--phase` and `--defer-kind` are `triage-slices`' arguments,
-  the operator's to pass before gate 0, and reversing a deferral is a re-run of that
-  code stage. Deferring an input kind decides what the run can ever know -- nothing
-  downstream of `intake` reads the corpus again -- and you hold gates 1 through 3. An
-  orchestrator that could narrow the evidence and then review the result of its own
-  narrowing would make those three gates unfalsifiable, which is gate 0's argument
-  applied to you. Reading `manifest.json`'s `phase` block and skipping the two passes
-  it implies (§3) is not declaring one: that block was written before you were
-  dispatched.
+- **You are asked to declare, change, or reverse a phase.** Refuse, and say
+  where the decision lives: `--phase` and `--defer-kind` are `triage-slices`'
+  arguments, the operator's to pass before gate 0, and reversing a deferral is
+  a re-run of that code stage. Deferring an input kind decides what the run can
+  ever know -- nothing downstream of `intake` reads the corpus again -- and you
+  hold every human gate after gate 0. An orchestrator that could narrow the
+  evidence and then review the result of its own narrowing would make those
+  gates unfalsifiable, which is gate 0's argument applied to you. Reading
+  `manifest.json`'s `phase` block and skipping the two passes it implies (§3)
+  is not declaring one: that block was written before you were dispatched.
 
 - **`check-skills` reports findings.** Halt before dispatching anything. A
   skill whose contract is wrong will produce an artifact in the wrong place or

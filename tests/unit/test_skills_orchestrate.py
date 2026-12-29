@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from rubrica_console.pipeline import _GATE_LINE
+
 from rubrica.cli import CLEAN, FINDINGS, USAGE, subcommand_names
 from rubrica.paths import STAGES
 from rubrica.skills import (
@@ -1147,6 +1149,11 @@ def test_it_names_gate_4_and_b12():
     assert description, "SKILL.md has no description line"
     assert "every human gate" in description.group(1), "the description must hold every gate"
     assert "three human gates" not in description.group(1), "the description counts the gates"
+    phase = _refusal("**You are asked to declare, change, or reverse a phase")
+    assert "every human gate after gate 0" in phase, "the phase refusal must hold every gate"
+    assert "three gates" not in phase and "gates 1 through 3" not in phase, (
+        "the phase refusal counts the gates the orchestrator holds"
+    )
 
 
 def test_no_gate_does_not_skip_gate_4():
@@ -1240,6 +1247,13 @@ def test_b11_stops_for_real_runs_after_the_replay():
     """The first smoke on a dataset imports no trial, so it runs the replay only.
     Then the run stops: the operator runs each case with the harness, outside
     Rubrica, and on resume the orchestrator imports those runs.
+
+    `--runs` takes one path each time it is given (`action="append"`), so the
+    command shows one folder and the text says how to give more: `--runs a b`
+    is a usage error. Smoke prints the path of each file it wrote on stdout
+    before its findings, so those lines are no kind of finding, and a trial
+    with no score is the same message in check-refs, not the same line: smoke
+    tags it `[smoke]` and check-refs `[refs]`.
     """
     b11 = _b11()
     assert re.search(r"runs the replay only.{0,600}\bstop\b", b11, re.S), (
@@ -1249,9 +1263,19 @@ def test_b11_stops_for_real_runs_after_the_replay():
         "B11 must say the operator runs each case of 06-dataset/ with the harness"
     )
     assert "own run id" in b11, "B11 must say each trial is a harness run with its own run id"
-    hit = b11.find("rubrica smoke --run <run> --runs <their folders>")
+    hit = b11.find("rubrica smoke --run <run> --runs <folder>")
     assert hit >= 0, "B11 must name the import command"
     assert "on resume, run that command" in b11[hit:], "B11 must run the import on resume"
+    assert "one `--runs` for each run folder" in b11, "B11 must say how to give several folders"
+    assert "<their folders>" not in SKILL.read_text(encoding="utf-8"), (
+        "a `--runs <their folders>` form invites `--runs a b`, which is exit 2"
+    )
+    assert "besides the path of each file it wrote" in b11, (
+        "B11 must set aside the paths smoke prints before it sorts the lines of an exit 1"
+    )
+    assert "`check-refs` prints the same message" in b11, (
+        "B11 must say check-refs prints the same message, since the tags differ"
+    )
 
 
 def test_the_branch_table_has_the_gate_4_rows():
@@ -1262,9 +1286,9 @@ def test_the_branch_table_has_the_gate_4_rows():
     the replay predates 06-dataset is not one of them.
     """
     rows = _branch_rows()
-    assert any(
-        "B11" in row and "no trial" in row and "--runs <their folders>" in row for row in rows
-    ), "no branch row for the stop for real runs"
+    assert any("B11" in row and "no trial" in row and "--runs <folder>" in row for row in rows), (
+        "no branch row for the stop for real runs"
+    )
     assert any(
         "B12" in row and "`06-dataset/`" in row and "removal" in row and "emit" in row
         for row in rows
@@ -1273,6 +1297,11 @@ def test_the_branch_table_has_the_gate_4_rows():
     assert gate_4, "no branch row for check-refs lines that are gate 4's"
     for name in ("07-trials.json", "07-failures.md", "07-rulings.json", "07-replay.json"):
         assert name in gate_4[0], f"the gate-4 row does not name {name}"
+    # The removal row below matches the resume after a task_defect ruling, whose
+    # `... remove it` line is an open gate-4 finding too, so this row leaves it.
+    assert "no ruling in force asks for a removal" in gate_4[0], (
+        "the gate-4 row also matches the case the removal row is for"
+    )
     assert "07-trials/" in gate_4[0].replace("07-trials.json", "")
     assert any("B12" in row and "`task_defect`" in row and "removal path" in row for row in rows), (
         "no branch row for a task_defect in force"
@@ -1280,3 +1309,31 @@ def test_the_branch_table_has_the_gate_4_rows():
     assert any("B12" in row and "`pack_defect`" in row and "stop" in row for row in rows), (
         "no branch row for a pack_defect in force"
     )
+
+
+def test_no_stop_note_reads_as_a_gate_approval():
+    """Each stop at B11 and B12 has a fixed note, and no note form the skill gives
+    reads as a gate approval to the console, except a human's `human gate 4:`.
+
+    `_GATE_LINE` is the console's reading of a decisions.md line as a gate
+    passed (`rubrica_console/pipeline.py`). A stop note such as `gate 4: brief
+    presented` matches it, and the console would then show gate 4 as passed,
+    which only a human's word may do. `decide` writes `- <UTC stamp> <note>`.
+    """
+    text = SKILL.read_text(encoding="utf-8")
+    notes = re.findall(r'--note "([^"]*)"', text)
+    assert notes, "the skill gives no decide note form"
+    for note in notes:
+        line = f"- 2026-12-29T00:00:00Z {note}"
+        if note.startswith("human gate 4:"):
+            assert _GATE_LINE.match(line), f"the gate-4 pass no longer reads as one: {note!r}"
+        else:
+            assert not _GATE_LINE.match(line), f"this note reads as a gate passed: {note!r}"
+    assert '--note "stop for real runs: ' in _b11(), "B11's stop has no fixed note"
+    b12 = _norm(_b12())
+    assert b12.count('--note "stop at gate 4: ') >= 2, (
+        "B12's two stops, the brief presented and a pack defect, need fixed notes"
+    )
+    assert any(
+        "only" in s and '"human gate 4: ' in s and "passes gate 4" in s for s in _sentences(b12)
+    ), "B12 must say only a human's `human gate 4:` note passes gate 4"
