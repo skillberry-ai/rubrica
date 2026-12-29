@@ -7,7 +7,9 @@ person rules on each cause:
 - `agent_error`: the agent was wrong. The task stays as it is.
 - `task_defect`: the task is wrong, and it is removed. Only an assertion cause
   can be a task defect: an incomplete run and a validity penalty come from the
-  agent or the pack, never from the task's assertions.
+  agent or the pack, never from the task's assertions. A task_defect that would
+  remove every active artifact task of the run is refused: no command can
+  finish that removal yet (removes_every_artifact_task).
 - `pack_defect`: the target pack is wrong. The ruling records the pack digest
   (trials.pack_digest), so a later pack can be told from this one.
 
@@ -54,6 +56,20 @@ def not_an_assertion_cause(cause: str) -> str:
     return (
         f"a task_defect ruling must name an assertion cause; {cause} is not an assertion "
         "cause: it comes from the agent or the pack"
+    )
+
+
+def removes_every_artifact_task(sid: str, cause: str) -> str:
+    """-> why rule refuses a task_defect on `sid`'s `cause` that would remove every artifact task.
+
+    A run with no artifact task left has no dataset to smoke, and no command
+    clears gate 4 then, so the removal is refused before it starts. The
+    limitations entry it names says what a person can do by hand.
+    """
+    return (
+        f"a task_defect ruling on {sid} {cause} would remove every artifact task of the run, "
+        'and removing every artifact task is not supported yet; see "The last artifact task '
+        'cannot be ruled a task defect" in docs/design/limitations.md for what to do by hand'
     )
 
 
@@ -125,6 +141,49 @@ def _scenario_status(run: RunPaths, sid: str) -> str:
     return "none"
 
 
+def _rejected_by_latest_score(run: RunPaths, sid: str) -> str | None:
+    """-> the latest score part, as a path in the run, when it rules `sid` rejected, or None.
+
+    The latest part is 03-score/round-N.json with the highest N. propose-seal
+    folds every part into 02-scenarios.json in round order, so while `sid` is
+    still active there, a rejection in the latest part is a removal that score
+    has made and the seals have not folded in yet. A part that is not a JSON
+    object is no ruling here: check-refs names it.
+    """
+    rounds = run.score_part_rounds()
+    if not rounds:
+        return None
+    path = run.score_part(rounds[-1])
+    part = read_json_or_none(path)
+    rows = part.get("rulings") if isinstance(part, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        if row.get("scenario_id") == sid and row.get("status") == "rejected":
+            return path.relative_to(run.root).as_posix()
+    return None
+
+
+def _empties_the_run(run: RunPaths, entries: list[dict], sid: str, cause: str) -> bool:
+    """-> whether a task_defect on `sid`'s `cause`, after `entries`, removes every artifact task.
+
+    The removal set is task_defect_ids' after the new ruling: the scenarios with
+    a task defect to remove (removes_its_task) in force. It empties the run when
+    it holds every active artifact scenario of 02-scenarios.json
+    (refs.active_artifact_scenarios). A world model or scenario list that cannot
+    be parsed gives no active artifact scenario, so nothing is refused here.
+    """
+    new = {"scenario_id": sid, "cause_id": cause, "ruling": TASK_DEFECT}
+    removed = {s for (s, _), entry in in_force([*entries, new]).items() if removes_its_task(entry)}
+    active = {
+        s
+        for s, _ in refs.active_artifact_scenarios(
+            read_json_or_none(run.world_model), read_json_or_none(run.scenarios)
+        )
+    }
+    return bool(active) and active <= removed
+
+
 def record(
     run: RunPaths,
     sid: str,
@@ -143,8 +202,10 @@ def record(
     07-trials.json must be the report smoke would write now (refs.check_trials)
     and must have been scored with the run's pack as it is now (its
     `pack_sha256` is pack_digest), `sid` one of its tasks and active in
-    02-scenarios.json, and `cause` one of the task's causes. A task_defect must
-    name an assertion cause.
+    02-scenarios.json, not ruled rejected by the latest score part
+    (_rejected_by_latest_score), and `cause` one of the task's causes. A
+    task_defect must name an assertion cause, and must leave the run an active
+    artifact task (_empties_the_run).
 
     07-rulings.json is written first, then the line is appended. When the append
     fails, the ruling is recorded and in force, and the UsageError says so and
@@ -179,6 +240,14 @@ def record(
             f"{sid} is not active in 02-scenarios.json (status {status}); a ruling applies "
             "to an active task only"
         )
+    # A removal that stopped after score wrote its part and before propose-seal:
+    # the next propose-seal rejects the task whatever ruling is then in force.
+    started = _rejected_by_latest_score(run, sid)
+    if started is not None:
+        raise UsageError(
+            f"the removal of {sid} has started ({started} rules it rejected); finish it with "
+            "the task-defects step, or propose-seal and score-seal, before ruling again"
+        )
     found = next((entry for entry in task["causes"] if entry["id"] == cause), None)
     if found is None:
         ids = ", ".join(entry["id"] for entry in task["causes"]) or "none"
@@ -187,6 +256,8 @@ def record(
         raise UsageError(not_an_assertion_cause(cause))
     # Through load, so a malformed file is refused before anything is added to it.
     entries = load(run)
+    if ruling == TASK_DEFECT and _empties_the_run(run, entries, sid, cause):
+        raise UsageError(removes_every_artifact_task(sid, cause))
     stamp = utc_stamp(now)
     entries.append(
         {

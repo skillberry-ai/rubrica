@@ -3041,6 +3041,51 @@ ruling per trial would ask a person the same question once for each run. A
 person who sees new trials of a cause can rule it again, and the new entry is
 the one in force. Reasoned, not measured.
 
+### The last artifact task cannot be ruled a task defect
+
+`rubrica rule` refuses a `task_defect` that would remove every active artifact
+task of the run: with it, every active artifact scenario in `02-scenarios.json`
+would have a task defect to remove in force. It exits 2, writes nothing, and
+names this entry. The tasks ruled task defects before stay ruled, and the last
+one stays in the run.
+
+This matters because a run whose artifact tasks are all wrong cannot record
+that through `rule`, and its gate 4 waits on a cause that the person thinks is
+the task's.
+
+Parked because no command can finish that removal yet. With no artifact task
+left, `emit --format aeh` writes no `06-dataset/`, and `validate --stage emit`
+exits 1 on a run with no dataset. smoke has no case to score: it exits 1 with
+"no emitted packages to run" and leaves `07-replay.json`, `07-trials.json`,
+`07-failures.md` and `07-trials/` as they were, so `check-refs` names those
+reports until a person removes them, and the console's steps never finish.
+Making smoke, `check-refs` and the console handle a run with nothing left to
+smoke is work of its own.
+
+What a person can do by hand:
+
+- Start a new run, with the policy or the target pack changed where the tasks
+  went wrong.
+- Or finish this run without its artifact tasks, from the command line, since
+  the console's steps do not finish it:
+  1. Add the refused ruling to `07-rulings.json` by hand, as `rubrica rule`
+     writes one (a new last entry of `rulings`, with `pack_sha256` null), and
+     its line to `decisions.md`.
+  2. Run the removal `check-refs` asks for: dispatch `rb-score` with
+     `RUBRICA_REJECT` set to every task still to remove, then `propose-seal`,
+     `score-seal` and `rubrica emit --format aeh`. Leave out
+     `validate --stage emit` and `smoke`, which exit 1 on a run with no
+     dataset.
+  3. Move `07-replay.json`, `07-trials.json`, `07-failures.md` and
+     `07-trials/` out of the run.
+  4. `rubrica check-refs` then holds the run to no gate-4 finding. Pass gate 4
+     with `rubrica decide --note "human gate 4: <why every artifact task was
+     removed>"`. Its brief says that no real runs are imported, since
+     `07-trials.json` is gone.
+
+Measured on the toy artifact run, with the score part written by hand in place
+of the `rb-score` dispatch.
+
 ---
 
 ## Before you file a bug against the check layers or the CLI

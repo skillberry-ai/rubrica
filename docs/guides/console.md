@@ -301,7 +301,10 @@ Two more steps come after smoke on such a run, and only on such a run:
   cancel or a restart) leaves the step ready. The test is rejected by then, and
   `rubrica rule` refuses a ruling on a test that is not active, so the removal
   stands. Running the step again finishes it: it sends nothing to score and
-  picks up at emit. When
+  picks up at emit. A job that stopped after score and before the seals leaves
+  the test active while score's part already rules it rejected: `rubrica rule`
+  refuses a ruling on it then too, and running the step again sends it to
+  score again. When
   `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
   step is ready and its reason says so. The step cannot be accepted as it
   stands: to keep a test that is still active, rule its cause again with

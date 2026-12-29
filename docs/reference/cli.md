@@ -2057,9 +2057,11 @@ It refuses each of these at exit 2, with nothing written, in this order:
 | A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
 | A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
 | A `--scenario` that is not active in `02-scenarios.json`: a removal that stopped after score ruled it rejected, before `emit` and `smoke` ran again | `SID is not active in 02-scenarios.json (status STATUS); a ruling applies to an active task only` |
+| A `--scenario` that the latest score part (`03-score/round-N.json`, the highest N) rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
 | A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
 | A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
 | A `07-rulings.json` that does not parse, or is not a rulings document by its schema | `PATH is not a rulings document: WHY` |
+| A `task_defect` that would remove every active artifact task of the run: with it, every active artifact scenario of `02-scenarios.json` has a task defect to remove in force | `a task_defect ruling on SID CAUSE would remove every artifact task of the run, and removing every artifact task is not supported yet; see "The last artifact task cannot be ruled a task defect" in docs/design/limitations.md for what to do by hand` |
 
 `07-trials.json` is out of date when it is not the report smoke would write
 now, by `check-refs`' rules for it ([`trials`](artifacts.md#trials)): a trial
@@ -2070,6 +2072,13 @@ them, so the pack digest is checked on its own: after a repack, run
 `calibrate`, `emit --format aeh` and `smoke` again before ruling. A `--run`
 that is blank, is not a directory, or is not a run is exit 2 too, and so is a
 `--ruling` that is not one of the three.
+
+A removal that stopped between score and `propose-seal` (a halt, a cancel or a
+closed laptop) leaves the task active, while the score part already rules it
+rejected. The next `propose-seal` rejects it whatever ruling is in force then,
+so a ruling on it is refused until the seals have run. The last refusal keeps
+a run from losing its last artifact task: with none left, `emit` writes no
+dataset, smoke has no case to score, and no command clears gate 4.
 
 `07-rulings.json` is written first, then `decisions.md`. If the append fails,
 the command exits 2, and the message says that the ruling was recorded and is

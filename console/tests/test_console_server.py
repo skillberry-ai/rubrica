@@ -29,7 +29,7 @@ from rubrica import brief, summary
 from rubrica import cli as rubrica_cli
 from tests.harness_run import build_toy_trials_run
 from tests.toy import build_toy_run
-from tests.unit.test_trials import _three_trials
+from tests.unit.test_trials import _reference_a, _three_trials, _write
 
 TOKEN = "test-token-123"
 
@@ -719,6 +719,40 @@ def test_rule_route_refuses_a_list_reason(console, run):
     assert json.loads(reply) == {"error": "reason is a list, not a string"}
     assert not run.rulings.exists()
     assert console.jobs(run.root.name) == []
+
+
+def test_rule_route_shows_the_refusal_to_remove_every_artifact_task(tmp_path):
+    """scn-plan is already ruled a task defect, and a scn-quiet trial wrote no note, so
+    scn-quiet has an assertion cause too. Ruling that cause a task defect through the
+    route would leave no artifact task: rubrica rule refuses it, the job halts, its log
+    holds the refusal, and nothing is recorded."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(trials, harness)
+    quiet = {**_reference_a(trials, "scn-quiet"), "out/summary.txt": "count: 1\n"}
+    _write(trials, harness, "t4", {"scn-quiet": quiet})
+    rid = ["--run", str(trials.root)]
+    assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
+    rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
+    assert rubrica_cli.main([*rule, "--ruling", "task_defect", "--reason", "the task"]) == 0
+    before = (trials.rulings.read_bytes(), trials.decisions.read_bytes())
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    body = {"scenario": "scn-quiet", "cause": "assertion:q-note", "ruling": "task_defect"}
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/rule", {**body, "reason": "a quiet brief"}
+        )
+    assert status == 200, reply
+    job = json.loads(reply)
+    assert job["status"] == "halted" and job["message"].startswith("rule exited 2"), job
+    log = Path(job["entries"][-1]["log"]).read_text(encoding="utf-8")
+    assert (
+        "error: a task_defect ruling on scn-quiet assertion:q-note would remove every "
+        "artifact task of the run, and removing every artifact task is not supported yet"
+    ) in log
+    assert (trials.rulings.read_bytes(), trials.decisions.read_bytes()) == before
 
 
 def test_a_run_file_is_served_as_is(console, run):

@@ -270,6 +270,80 @@ def test_rule_refuses_a_scenario_that_is_no_longer_active(run, cli):
     )
 
 
+def test_rule_refuses_while_the_latest_score_part_rules_the_task_rejected(run, cli):
+    """A removal that halted after score wrote its part and before propose-seal folded it
+    in: the latest score part rules scn-plan rejected, and 02-scenarios.json still has it
+    active. The next propose-seal would reject it whatever the ruling in force says, so
+    rule refuses a ruling on it and writes nothing."""
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    round_n = run.score_part_rounds()[-1]
+    part = read_json(run.score_part(round_n))
+    for ruling in part["rulings"]:
+        if ruling["scenario_id"] == PLAN:
+            ruling.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.score_part(round_n), part)
+    statuses = {row["id"]: row["status"] for row in read_json(run.scenarios)["scenarios"]}
+    assert statuses[PLAN] == "active"
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, "agent_error", "keep it after all"),
+        f"the removal of {PLAN} has started (03-score/round-{round_n}.json rules it "
+        "rejected); finish it with the task-defects step, or propose-seal and score-seal, "
+        "before ruling again",
+    )
+
+
+QUIET_NOTE = "assertion:q-note"
+
+
+def _quiet_cause(run: RunPaths, harness: Path, cli) -> None:
+    """Import and score t4, a scn-quiet trial whose summary has no note: scn-quiet then has
+    the assertion cause `assertion:q-note`, so each artifact task has one."""
+    files = {**_reference_a(run, QUIET), "out/summary.txt": "count: 1\n"}
+    _write(run, harness, "t4", {QUIET: files})
+    _ok(cli("smoke", "--run", run.root, "--runs", harness / "t4"))
+    causes = {task["scenario_id"]: task["causes"] for task in read_json(run.trials_report)["tasks"]}
+    assert [cause["id"] for cause in causes[QUIET]] == [QUIET_NOTE], "fixture-cannot-reach"
+
+
+def _every_task_message(sid: str, cause: str) -> str:
+    return (
+        f"a task_defect ruling on {sid} {cause} would remove every artifact task of the run, "
+        'and removing every artifact task is not supported yet; see "The last artifact task '
+        'cannot be ruled a task defect" in docs/design/limitations.md for what to do by hand'
+    )
+
+
+def test_rule_refuses_a_task_defect_that_would_remove_every_artifact_task(run, harness, cli):
+    """Both artifact tasks have an assertion cause. The first task_defect leaves scn-quiet
+    in the run, so it is recorded. The second would leave no active artifact task, which
+    no command can finish yet, so rule refuses it and writes nothing."""
+    _quiet_cause(run, harness, cli)
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _refused(
+        cli,
+        run,
+        (QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note"),
+        _every_task_message(QUIET, QUIET_NOTE),
+    )
+    assert rulings.task_defect_ids(run) == [PLAN]
+    assert rulings.removes_every_artifact_task(QUIET, QUIET_NOTE) == _every_task_message(
+        QUIET, QUIET_NOTE
+    )
+
+
+def test_rule_records_a_task_defect_on_one_of_two_artifact_tasks(run, harness, cli):
+    """One of the two artifact tasks ruled a task defect leaves the other in the run, so
+    it is recorded. A ruling on the other's cause that is not a task_defect is recorded
+    too: only a task_defect can empty the run."""
+    _quiet_cause(run, harness, cli)
+    _ok(_rule(cli, run, QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early"))
+    assert [entry["ruling"] for entry in rulings.load(run)] == ["task_defect", "agent_error"]
+    assert rulings.task_defect_ids(run) == [QUIET]
+
+
 @pytest.mark.parametrize(
     ("sid", "cause", "message"),
     [
