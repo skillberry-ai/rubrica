@@ -2047,6 +2047,7 @@ It refuses each of these at exit 2, with nothing written, in this order:
 | No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
 | A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
 | A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
+| A `--scenario` that is not active in `02-scenarios.json`: a removal that stopped after score ruled it rejected, before `emit` and `smoke` ran again | `SID is not active in 02-scenarios.json (status STATUS); a ruling applies to an active task only` |
 | A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
 | A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
 | A `07-rulings.json` that does not parse, or is not a rulings document by its schema | `PATH is not a rulings document: WHY` |

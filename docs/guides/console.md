@@ -297,12 +297,10 @@ Two more steps come after smoke on such a run, and only on such a run:
   `06-dataset/cases/` or a task in `07-trials.json`. That second half reads no
   ruling, and holds the step for a scenario rejected for any reason. So a job
   that stopped after the seals and before emit or smoke had run (a halt, a
-  cancel or a restart) leaves the step ready, even if you rule the cause again
-  since: the test is rejected by then, and its case is still in the dataset.
-  Running the step again sends nothing to score and picks up at emit. If you did
-  rule the cause otherwise since, rule it `task_defect` again first, while
-  `07-trials.json` still lists the test: `check-refs` names a test rejected as
-  `task_defect` with no such ruling in force, and the step fails on it. When
+  cancel or a restart) leaves the step ready. The test is rejected by then, and
+  `rubrica rule` refuses a ruling on a test that is not active, so the removal
+  stands. Running the step again finishes it: it sends nothing to score and
+  picks up at emit. When
   `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
   step is ready and its reason says so. The step cannot be accepted as it
   stands: to keep a test that is still active, rule its cause again with

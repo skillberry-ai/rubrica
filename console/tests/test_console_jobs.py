@@ -3943,22 +3943,18 @@ def test_a_task_defects_halt_after_the_seals_resumes_at_emit(
     assert pipeline.find(steps, "gate-4").status == pipeline.READY
 
 
-_NO_RULING_IN_FORCE = (
-    f"scenario {_PLAN} is rejected as task_defect, but 07-rulings.json has no task_defect "
-    "ruling in force for it; that reason records a gate-4 ruling"
+_NOT_ACTIVE = (
+    f"{_PLAN} is not active in 02-scenarios.json (status rejected); a ruling applies to "
+    "an active task only"
 )
 
 
-@pytest.mark.parametrize("rule_back", [False, True])
-def test_a_ruling_again_after_a_halt_does_not_pass_the_step(tmp_path, fake, monkeypatch, rule_back):
-    """After a halt between the seals and emit, the task is rejected and cannot be kept:
-    ruling its cause agent_error now takes it out of the task defects in force, but
-    its case is still in 06-dataset/. The step reads that, not the rulings, so it stays
-    ready, gate 4 is not ready and Approve refuses. A Run sends nothing to score and
-    runs emit, validate, smoke and check-refs. check-refs then names the rejection,
-    whose task_defect ruling is no longer in force, so the step fails and gate 4 stays
-    shut. With the cause ruled task_defect again first, while 07-trials.json still
-    lists the task, the step is done and gate 4 ready."""
+def test_a_ruling_again_after_a_halt_is_refused_and_the_step_finishes(tmp_path, fake, monkeypatch):
+    """After a halt between the seals and emit, the task is rejected and its case is
+    still in 06-dataset/: the step stays ready, gate 4 is not ready and Approve
+    refuses. The task cannot be kept: rubrica rule refuses a ruling on it, and writes
+    nothing. A Run sends nothing to score, runs emit, validate, smoke and check-refs,
+    and then the step is done and gate 4 ready."""
     run, console, name = _trials_console(tmp_path, fake)
     for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
         assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
@@ -3966,9 +3962,12 @@ def test_a_ruling_again_after_a_halt_does_not_pass_the_step(tmp_path, fake, monk
     _halt_once_at(console, monkeypatch, "emit")
     job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
     assert (job.status, job.message) == (HALTED, "halted at emit for the test")
+    before = (run.rulings.read_bytes(), run.decisions.read_bytes())
     job = console.rule(name, _PLAN, _SOUTH, "agent_error", "keep it after all")
-    assert job.status == SUCCEEDED, job.message
-    assert rulings.task_defect_ids(run) == []
+    assert job.status == HALTED and job.message.startswith("rule exited 2"), job.message
+    assert _NOT_ACTIVE in Path(job.entries[-1].log).read_text(encoding="utf-8")
+    assert (run.rulings.read_bytes(), run.decisions.read_bytes()) == before
+    assert rulings.task_defect_ids(run) == [_PLAN]
     assert run.scenario_ids_with_cases() == sorted(ARTIFACT_SIDS)
     steps = console.steps(name)
     defects = pipeline.find(steps, "task-defects")
@@ -3976,29 +3975,15 @@ def test_a_ruling_again_after_a_halt_does_not_pass_the_step(tmp_path, fake, monk
     assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
     with pytest.raises(ConsoleError, match=r"^gate 4 is not the next thing to do in this run$"):
         console.approve_gate(name, 4, "every cause is ruled")
-    if rule_back:
-        job = console.rule(name, _PLAN, _SOUTH, "task_defect", "the task after all")
-        assert job.status == SUCCEEDED, job.message
-        assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
     order = _record_order(console, monkeypatch)
     job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
     assert order == ["emit", "validate emit", "smoke", "check-refs"]
     assert len([c for c in _calls(fake) if c["stage"] == "score"]) == 1
     assert run.scenario_ids_with_cases() == [_QUIET]
     steps = console.steps(name)
-    if rule_back:
-        assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
-        assert pipeline.find(steps, "task-defects").status == pipeline.DONE
-        assert pipeline.find(steps, "gate-4").status == pipeline.READY
-    else:
-        assert (job.status, job.message) == (FAILED, "check-refs reported 1 finding(s)")
-        lines = Path(job.findings_file).read_text(encoding="utf-8").splitlines()
-        at = f"{run.scenarios}#/scenarios/0/rejected_reason"
-        assert lines == [f"[refs] {at}: {_NO_RULING_IN_FORCE}"]
-        assert pipeline.find(steps, "task-defects").status == pipeline.FAILED
-        assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
-        with pytest.raises(ConsoleError, match=r"^gate 4 is not the next thing"):
-            console.approve_gate(name, 4, "every cause is ruled")
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
     assert 4 not in pipeline.approved_gates(run)
 
 

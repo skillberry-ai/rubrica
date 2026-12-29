@@ -28,7 +28,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from rubrica import refs
-from rubrica.artifacts import append_decision, read_json, write_json
+from rubrica.artifacts import append_decision, read_json, read_json_or_none, write_json
 from rubrica.errors import UsageError
 from rubrica.manifest import checked_line, read_run_id, utc_stamp
 from rubrica.paths import RunPaths
@@ -115,6 +115,16 @@ def task_defect_ids(run: RunPaths) -> list[str]:
     )
 
 
+def _scenario_status(run: RunPaths, sid: str) -> str:
+    """-> `sid`'s status in 02-scenarios.json, or `none` when the file has no row for it."""
+    doc = read_json_or_none(run.scenarios)
+    rows = doc.get("scenarios") if isinstance(doc, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("id") == sid:
+            return str(row.get("status"))
+    return "none"
+
+
 def record(
     run: RunPaths,
     sid: str,
@@ -132,8 +142,9 @@ def record(
     cause is written into it, so each is held to manifest.checked_line. Then
     07-trials.json must be the report smoke would write now (refs.check_trials)
     and must have been scored with the run's pack as it is now (its
-    `pack_sha256` is pack_digest), `sid` one of its tasks, and `cause` one of
-    the task's causes. A task_defect must name an assertion cause.
+    `pack_sha256` is pack_digest), `sid` one of its tasks and active in
+    02-scenarios.json, and `cause` one of the task's causes. A task_defect must
+    name an assertion cause.
 
     07-rulings.json is written first, then the line is appended. When the append
     fails, the ruling is recorded and in force, and the UsageError says so and
@@ -159,6 +170,15 @@ def record(
     task = next((task for task in report["tasks"] if task["scenario_id"] == sid), None)
     if task is None:
         raise UsageError(f"{sid} is not a case in 07-trials.json")
+    # A removal that stopped after the seals leaves the task rejected while
+    # 07-trials.json still lists it. A ruling on it would change nothing but whether
+    # its task_defect rejection still has a ruling in force (refs._task_defect_findings).
+    status = _scenario_status(run, sid)
+    if status != "active":
+        raise UsageError(
+            f"{sid} is not active in 02-scenarios.json (status {status}); a ruling applies "
+            "to an active task only"
+        )
     found = next((entry for entry in task["causes"] if entry["id"] == cause), None)
     if found is None:
         ids = ", ".join(entry["id"] for entry in task["causes"]) or "none"

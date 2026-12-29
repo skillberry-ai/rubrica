@@ -251,6 +251,25 @@ def test_rule_refuses_a_scenario_that_is_not_a_case(run, cli):
     )
 
 
+def test_rule_refuses_a_scenario_that_is_no_longer_active(run, cli):
+    """A task score has ruled rejected, but whose case 07-trials.json still lists (a
+    removal that stopped after the seals, before emit and smoke), takes no ruling: it
+    would change nothing but the rule that its rejection records a task defect."""
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    listed = read_json(run.scenarios)
+    for scenario in listed["scenarios"]:
+        if scenario["id"] == PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, listed)
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, "agent_error", "keep it after all"),
+        "scn-plan is not active in 02-scenarios.json (status rejected); a ruling applies to "
+        "an active task only",
+    )
+
+
 @pytest.mark.parametrize(
     ("sid", "cause", "message"),
     [
