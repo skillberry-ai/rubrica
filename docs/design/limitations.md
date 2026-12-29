@@ -3431,6 +3431,26 @@ Parked because a trial id is a harness run id, and the harness keeps one run
 folder for each id too. A history of replaced trials needs a place and a format
 of its own, and nothing would read it yet. Reasoned, not measured.
 
+### An import holds every run folder in memory
+
+`rubrica smoke --runs` reads every run folder it is given before it writes
+anything (`harness_runs.plan_import`): each file a judge would be given, of
+every case of every run folder, is held in memory until the import is written.
+Under `_modified/` it copies every regular file the harness collected, except
+the paths the harness prunes, whatever their size or number. Nothing limits
+how many run folders, cases or files an import takes, or how large a file is.
+
+This matters because an agent that wrote large files, or a great many, under a
+declared output or under `_modified/` makes the import use as much memory as
+all of them together, and all of them are copied into `07-trials/`.
+
+Parked because the import was built for the scale of a person's review at gate
+4: a few harness runs of each artifact task at a time, whose agents write small
+text files that a person reads in the failure list. Reading and checking
+everything before writing anything is what keeps a failed import from leaving
+half a trial behind, and doing that without holding the files would mean
+reading each one twice. Reasoned, not measured.
+
 ### Trials are files, not transcripts
 
 smoke scores a trial on the files the agent wrote, as the harness's function
