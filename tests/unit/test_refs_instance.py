@@ -1131,6 +1131,21 @@ def test_a_non_boolean_decisive_mark_in_a_judged_instance_is_one_finding(tmp_pat
     assert "true or false" in findings[0].message
 
 
+@pytest.mark.parametrize("mark", ["true", 1], ids=["string", "one"])
+def test_a_non_boolean_mark_does_not_hide_its_own_operations_args_defect(tmp_path, mark):
+    """Review round 4: only a mark that was exactly true had its args checked, so
+    one operation with a bad mark and no args got the mark finding alone, and the
+    args finding only after the mark was fixed. Both now come in one pass."""
+    expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
+    operation = expected["trajectory"]["operations"][0]
+    operation["decisive"] = mark
+    operation.pop("args", None)
+    run = _judged(tmp_path, expected=expected)
+    pointers = {f.pointer for f in check_instances(run) if "/operations/0" in f.pointer}
+    assert "/trajectory/operations/0/decisive" in pointers
+    assert "/trajectory/operations/0/args" in pointers
+
+
 def test_a_decisive_operation_with_args_is_clean(tmp_path):
     expected = minimal_expected(assertions=[TOOL_CALLED, JUDGE])
     expected["trajectory"]["operations"][0]["decisive"] = True

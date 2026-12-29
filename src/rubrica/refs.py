@@ -6924,8 +6924,12 @@ def _fixed_args_by_capability(world: object) -> dict[str, dict]:
 
 
 def decisive_args_defects(operations: object, world: object = None) -> list[tuple[int, str]]:
-    """`(index, message)` for each operation marked `decisive: true` whose args it
-    can't compare safely. Shared with emit's backstop, so the two cannot disagree.
+    """`(index, message)` for each operation marked decisive whose args it can't
+    compare safely. Shared with emit's backstop, so the two cannot disagree.
+
+    "Marked" is any `decisive` value but `false`: a mark written as "true" or 1 is
+    reported by decisive_mark_defects, and its args are checked here too, so fixing
+    the mark never reveals an args defect on the same operation a pass later.
 
     The empty-args, fixed-args-only and empty-value tests read the operation's own
     args, since fixed_args name the tool's action, not the record, and an empty one
@@ -6944,7 +6948,11 @@ def decisive_args_defects(operations: object, world: object = None) -> list[tupl
     defects = []
     fixed_args = _fixed_args_by_capability(world)
     for i, operation in enumerate(_as_list(operations)):
-        if not (isinstance(operation, dict) and operation.get("decisive") is True):
+        if not (
+            isinstance(operation, dict)
+            and "decisive" in operation
+            and operation["decisive"] is not False
+        ):
             continue
         args = operation.get("args")
         if not (isinstance(args, dict) and args):
