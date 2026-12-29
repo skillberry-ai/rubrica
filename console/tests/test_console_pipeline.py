@@ -16,7 +16,9 @@ import pytest
 from rubrica_console import pipeline
 from rubrica_console.pipeline import DONE, FAILED, READY, WAITING, Ledger
 
+from rubrica import cli as rubrica_cli
 from rubrica.calibrate_stage import calibrate_run
+from tests.harness_run import build_toy_trials_run, write_reference_harness_run
 from tests.toy import build_toy_run
 from tests.toy_artifact import build_toy_artifact_run, reference_b_below_1
 
@@ -392,6 +394,83 @@ def test_emit_is_done_on_a_run_whose_only_output_is_the_dataset(tmp_path):
     gate = pipeline.find(after, "gate-3")
     assert gate.status == DONE
     assert gate.reason == "passed: a later stage already ran (no approval line recorded)"
+
+
+# -- smoke: the outputs due, and what it needs from a human ------------------------
+
+
+def _smoke(run, ledger: Ledger | None = None) -> pipeline.Step:
+    return pipeline.find(pipeline.steps(run, ledger or _artifact_ledger()), "smoke")
+
+
+def _smoke_with_runs(run, harness: Path) -> None:
+    """`smoke --run RUN --runs FOLDER` with one harness run whose trials all score 1.0."""
+    folder = write_reference_harness_run(run, harness, "t1")
+    code = rubrica_cli.main(["smoke", "--run", str(run.root), "--runs", str(folder)])
+    assert code == 0, "fixture-cannot-reach: smoke --runs must exit 0"
+
+
+def test_smoke_step_needs_trials_on_a_dataset_run(tmp_path, capsys):
+    """On a run whose only output is 06-dataset/, smoke is done once it has written
+    07-replay.json and 07-trials.json. After the replay alone it is not: its reason
+    asks for harness runs, and for no roster, since only 06-suite/'s packages run
+    agents. Once trials are scored the step is done, and its op still takes --runs,
+    so more runs can be imported."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    assert pipeline.smoke_needs_runs(run) and not pipeline.smoke_needs_roster(run)
+    smoke = _smoke(run)
+    assert (smoke.status, smoke.reason) == (READY, pipeline.RUNS_DUE)
+    assert smoke.recipe == [{"op": "smoke", "agents": False, "runs": True}]
+    _smoke_with_runs(run, tmp_path / "harness")
+    assert not pipeline.smoke_needs_runs(run)
+    smoke = _smoke(run)
+    assert (smoke.status, smoke.reason) == (DONE, "")
+    assert smoke.recipe == [{"op": "smoke", "agents": False, "runs": True}]
+
+
+@pytest.mark.parametrize("missing", ["07-report.json", "07-replay.json", "07-trials.json"])
+def test_a_mixed_run_is_smoked_only_when_each_output_due_exists(tmp_path, capsys, missing):
+    """With packages in 06-suite/ and cases in 06-dataset/, all three outputs are due.
+    The reason asks for a roster and, until a trial is stored, for harness runs."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    smoke = _smoke(run)
+    assert smoke.reason == f"{pipeline.ROSTER_DUE}; {pipeline.RUNS_DUE}"
+    assert smoke.recipe == [{"op": "smoke", "agents": True, "runs": True}]
+    # Without --agents smoke scores the dataset only; the packages' report stands in.
+    _smoke_with_runs(run, tmp_path / "harness")
+    run.report.write_text("{}\n", encoding="utf-8")
+    assert (_smoke(run).status, _smoke(run).reason) == (DONE, pipeline.ROSTER_DUE)
+    (run.root / missing).unlink()
+    assert (_smoke(run).status, _smoke(run).reason) == (READY, pipeline.ROSTER_DUE)
+
+
+def test_a_run_with_only_packages_is_smoked_once_07_report_exists(tmp_path):
+    run = build_toy_run(tmp_path)
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    smoke = _smoke(run, Ledger())
+    assert (smoke.status, smoke.reason) == (READY, pipeline.ROSTER_DUE)
+    assert smoke.recipe == [{"op": "smoke", "agents": True, "runs": False}]
+    run.report.write_text("{}\n", encoding="utf-8")
+    assert _smoke(run, Ledger()).status == DONE
+
+
+def test_app_js_asks_for_a_roster_only_when_one_is_due():
+    """The page asks for what smoke's reason says is due, in pipeline's own words,
+    never because the step is smoke: a run whose only output is 06-dataset/ needs
+    no roster. The roster and runs inputs follow the op's flags, which an accepted
+    step's reason no longer shows."""
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert f'const ROSTER_DUE = "{pipeline.ROSTER_DUE}";' in app
+    runs = re.search(r'^const RUNS_DUE = "([^"]+)";$', app, re.M)
+    assert runs and pipeline.RUNS_DUE.startswith(runs.group(1))
+    needs = re.search(r"^  const needs = (.*);\n  const needsInput = needs.length > 0;$", app, re.M)
+    assert needs, "needsInput must come from `needs`, which reads the step's reason"
+    assert "nxt.reason.includes(ROSTER_DUE)" in needs.group(1)
+    assert "nxt.reason.includes(RUNS_DUE)" in needs.group(1)
+    assert '.id === "smoke"' not in app
+    assert app.count("smoke.agents") >= 2 and app.count("smoke.runs") >= 2
 
 
 def test_the_instance_fanouts_calibrate_before_check_refs_once_calibrate_has_run(tmp_path):

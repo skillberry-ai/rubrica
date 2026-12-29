@@ -740,6 +740,8 @@ class Options:
     effort: str
     budget: str | None = None
     agents: str | None = None
+    # The harness run folders smoke imports as trials, one --runs each.
+    runs: tuple[str, ...] = ()
 
 
 class _RunState:
@@ -1115,6 +1117,24 @@ class Console:
             and pipeline.smoke_needs_roster(self.run_paths(name))
         )
 
+    def _smoke_left_undone(self, name: str) -> str | None:
+        """Why a chain stops after smoke ran clean, or None when smoke is done.
+
+        A chain runs smoke once, with no --runs when none were given, so the replay
+        is written. Running it again would write nothing new, so a smoke step still
+        not done stops the chain, and is not failed. With 07-trials.json alone
+        missing, the cases need harness runs, which only a human can give.
+        """
+        run = self.run_paths(name)
+        smoke = pipeline.find(pipeline.steps(run, self._state(name).ledger()), "smoke")
+        if smoke is None or smoke.status == pipeline.DONE:
+            return None
+        unwritten = pipeline.smoke_unwritten(run)
+        if unwritten == [run.trials_report]:
+            return pipeline.RUNS_DUE
+        missing = ", ".join(path.name for path in unwritten)
+        return f"did not write {missing}" if missing else "is still not done"
+
     def _check_runnable(self, name: str, step: pipeline.Step, opts: Options, *, repair: bool):
         if self.active_job(name) is not None:
             raise ConsoleError("this run already has a job running; wait or cancel it")
@@ -1387,6 +1407,9 @@ class Console:
                     why = f": {job.message}" if job.message else ""
                     raise _Stop(status, f"stopped: {step.title} ended {status}{why}")
                 ran += 1
+                if step.id == "smoke" and (left := self._smoke_left_undone(job.run)):
+                    job.message = f"ran {ran} step(s); smoke {left}"
+                    break
             job.status = SUCCEEDED
         except _Stop as stop:
             job.status, job.message = stop.status, stop.message
@@ -1680,10 +1703,13 @@ class Console:
         elif kind == "calibrate-followup":
             self._calibrate_followup(job, run, step, op, opts)
         elif kind == "smoke":
-            # --agents only with a roster: a run whose only output is 06-dataset/
-            # is replayed with none (_smoke_needs_roster).
-            agents = ["--agents", str(opts.agents)] if opts.agents else []
-            self._gate(job, ["smoke", *rid, *agents], "smoke", repairable=False)
+            # --agents only when a roster is due, when 06-suite/ has a package: a run
+            # whose only output is 06-dataset/ needs none (_smoke_needs_roster), even
+            # when one is given. One --runs for each harness run folder given.
+            due = opts.agents and pipeline.smoke_needs_roster(run)
+            agents = ["--agents", str(opts.agents)] if due else []
+            argv = ["smoke", *rid, *agents, *[a for p in opts.runs for a in ("--runs", p)]]
+            self._gate(job, argv, "smoke", repairable=False)
         else:
             raise _Stop(HALTED, f"unknown recipe op {kind!r}")
 

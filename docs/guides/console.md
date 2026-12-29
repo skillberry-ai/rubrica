@@ -108,16 +108,28 @@ action, and each command's log.
   check that reports findings, at a step that exits 2, or at anything that needs you.
   It stops at smoke for an agents roster file only when `06-suite/` has a package,
   since only the packages run agents; a `06-suite/` that cannot be listed counts as
-  having one. On a run whose only output is `06-dataset/`, a chain that started
-  before smoke, at emit for example, runs smoke's replay with no roster. A round's
-  later steps are only known once the round before them finishes, so the
-  confirmation is a lower bound across the round loop.
-- **When smoke is the next step**, the page asks for an agents roster file on every
-  run, even one with no package. It offers no **Run to next gate** then: it says
-  that smoke needs a roster file and sends you to the step, whose **Run** will not
-  start without one. On a run with no package, give it a valid roster file anyway:
-  smoke still reads and checks it, then notes that the roster is unused and replays
-  the dataset.
+  having one. On a run whose only output is `06-dataset/`, a chain that reaches
+  smoke from emit needs no roster: it runs smoke once, with no harness runs, so the
+  replay is written and any trials already imported are scored. If none has been
+  imported, smoke is still not done, so the chain stops there with the step's
+  reason, and the step is not failed: only you can give harness runs. A chain
+  never runs smoke twice; if smoke exits clean with an output it owes still
+  missing, the chain stops and names it. A round's later steps are only known once
+  the round before them finishes, so the confirmation is a lower bound across the
+  round loop.
+- **When smoke is the next step**, the page asks for what the step still needs: an
+  agents roster file only when `06-suite/` has a package, and harness run folders
+  while `06-dataset/` has a case and no trial has been imported. It offers no
+  **Run to next gate** then: it says what smoke needs and sends you to the step.
+  There the roster field shows only when a package needs one, and **Run** will not
+  start without it. A roster given on a run with no package is not passed to
+  smoke. Whenever `06-dataset/` has a case, the step also shows a **Harness run
+  folders** box, one folder per line: run each case of `06-dataset/` with the
+  harness, then give its run folders, or a folder that holds them, and each line
+  becomes one `--runs`. With none, smoke replays the dataset and scores the trials
+  already imported. The step is done once each output due is written:
+  `07-report.json` for the packages, and `07-replay.json` and `07-trials.json` for
+  the cases, so a run with both needs all three.
 - **Model, effort and cap** in the top bar are passed to each dispatch as
   `RUBRICA_MODEL`, `RUBRICA_EFFORT` and `RUBRICA_BUDGET`, and recorded with
   `record-stage`. They are remembered per browser. One exception: once some of a

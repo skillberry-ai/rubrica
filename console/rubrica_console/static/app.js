@@ -656,6 +656,16 @@ async function settingsPage() {
 
 const RUN = { name: null, data: null, selected: null, settings: null, staticFor: null, dynamic: null };
 
+// What smoke still needs from you, as its step's reason says it, in pipeline.py's
+// words (ROSTER_DUE, RUNS_DUE): a roster only when 06-suite/ has a package, harness
+// runs while 07-trials/ holds no trial.
+const ROSTER_DUE = "needs an agents roster file";
+const RUNS_DUE = "needs harness runs";
+// The flags smoke's command takes, from its op: --agents when 06-suite/ has a
+// package, --runs when 06-dataset/ has a case. The inputs follow these, not the
+// reason, which an accepted step no longer shows.
+const smokeOp = (step) => step.recipe.find((op) => op.op === "smoke");
+
 const OP_TEXT = {
   dispatch: (op) => `scripts/dispatch-stage.sh ${op.stage} RUN`,
   fanout: (op) => op.ids.length ? `scripts/dispatch-stage.sh ${op.stage} RUN <id>   × ${op.ids.length} still to do, at most 3 at once`
@@ -675,7 +685,8 @@ const OP_TEXT = {
     const redo = n ? `calibrate, then ${n} × instantiate with its lines in RUBRICA_FINDINGS_FILE, then ${n} × challenge, then calibrate` : "none";
     return `redo once: ${redo}; rejects: ${op.reject.length} → score with RUBRICA_REJECT, propose-seal, score-seal, calibrate; check-refs`;
   },
-  smoke: () => "rubrica smoke --run RUN --agents ROSTER",
+  smoke: (op) => "rubrica smoke --run RUN" + (op.agents ? " --agents ROSTER" : "")
+    + (op.runs ? " --runs PATH  (one --runs for each harness run folder given)" : ""),
   "approve-gate": () => 'rubrica decide --note "human gate N (console): YOUR NOTE"',
   "approve-gate-0": () => 'rubrica intake --run RUN; record-stage for the triage passes; rubrica decide --note "human gate 0 (console): YOUR NOTE"',
 };
@@ -824,14 +835,16 @@ function renderNext() {
     h("div", { class: "what" }, h("div", { class: "k" }, "Complete"), h("div", { class: "t" }, "Every step of this run is done"))));
   const failed = nxt.status === "failed";
   const gate = nxt.kind === "gate";
-  const needsInput = nxt.id === "smoke";
+  // From the step's reason, never its id: smoke on a run with no package needs no roster.
+  const needs = [nxt.reason.includes(ROSTER_DUE) && "an agents roster file", nxt.reason.includes(RUNS_DUE) && "harness run folders"].filter(Boolean);
+  const needsInput = needs.length > 0;
   put(box, h("div", { class: `next-card ${failed ? "failed" : gate ? "gate" : ""}` },
     h("div", { class: "what" },
       h("div", { class: `k ${failed ? "s-failed" : gate ? "s-gate" : "s-ready"}` }, failed ? "Needs attention" : gate ? "Waiting for you" : "Next step"),
       h("div", { class: "t truncate" }, nxt.title),
       h("div", { class: "d" }, failed ? "A check reported findings: repair, accept or re-run them."
         : gate ? "Read the brief, then approve with a note."
-        : needsInput ? "Needs an agents roster file — choose one on the step."
+        : needsInput ? `Needs ${needs.join(" and ")} — open the step.`
         : nxt.calls_model ? "Calls a model." : "Code only — no model.")),
     h("button", { class: needsInput ? "primary big" : "", onclick: goto(nxt.id) }, gate || failed || needsInput ? "Open" : "Details"),
     !gate && !failed && !needsInput ? h("button", { class: "primary big", onclick: runToGate, disabled: nxt.calls_model && !STATE.prompt_ready,
@@ -912,10 +925,16 @@ async function runToGate() {
 async function runStep(step, repair = false) {
   const n = dispatchCount(step);
   const extra = {};
-  if (step.id === "smoke") {
+  const smoke = smokeOp(step);
+  if (smoke && smoke.agents) {
     const roster = $("#smoke-roster");
     extra.agents = roster && roster.value.trim();
     if (!extra.agents) return toast("Choose an agents roster file first", true);
+  }
+  if (smoke && smoke.runs) {
+    // None given runs the replay, and scores the trials already stored.
+    const runs = $("#smoke-runs");
+    extra.runs = runs ? runs.value.split("\n").map((s) => s.trim()).filter(Boolean) : [];
   }
   if (step.calls_model) {
     const avg = averageCost();
@@ -987,7 +1006,17 @@ function staticDetail(step) {
     const actions = h("div", { class: "actions" });
     const canRun = !busy && ["ready", "failed", "done"].includes(step.status);
     const noModel = step.calls_model && !STATE.prompt_ready;
-    if (step.id === "smoke") {
+    const smoke = smokeOp(step);
+    if (smoke && smoke.runs) {
+      const runs = h("textarea", { id: "smoke-runs", placeholder: "one folder per line: a harness run folder, or a folder of them" });
+      out.push(h("div", {}, h("label", { for: "smoke-runs" }, "Harness run folders"), runs,
+        h("div", { class: "muted" }, "Run each case of 06-dataset/ with the harness, then give its run folders here. With none, smoke replays the dataset and scores the trials already imported."),
+        h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: async () => {
+          const p = await pickOne({ mode: "dir", start: STATE.root });
+          if (p) runs.value = [runs.value.trim(), p[0]].filter(Boolean).join("\n");
+        } }, "Add folder…"))));
+    }
+    if (smoke && smoke.agents) {
       const roster = h("input", { id: "smoke-roster", style: "flex:1;min-width:240px", placeholder: "agents roster file (never invented)" });
       actions.append(roster, h("button", { onclick: async () => { const p = await pickOne({ mode: "file", start: STATE.root }); if (p) roster.value = p[0]; } }, "Choose…"));
     }

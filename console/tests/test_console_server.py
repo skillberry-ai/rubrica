@@ -20,11 +20,13 @@ from html import escape
 from pathlib import Path
 
 import pytest
+from rubrica_console import pipeline
 from rubrica_console import server as console_server
 from rubrica_console.cli import main
 from rubrica_console.jobs import Console, Entry, Job, Member
 
 from rubrica import brief, summary
+from tests.harness_run import build_toy_trials_run
 from tests.toy import build_toy_run
 
 TOKEN = "test-token-123"
@@ -1621,12 +1623,18 @@ def test_trimmed_good_options_reach_the_dispatch(console, run, monkeypatch, rout
 
     monkeypatch.setattr(Console, "run_step", record)
     monkeypatch.setattr(Console, "run_to_gate", record)
-    body = {"model": "  some-model  ", "effort": " high ", "agents": " roster.json "}
+    body = {
+        "model": "  some-model  ",
+        "effort": " high ",
+        "agents": " roster.json ",
+        "runs": [" runs/a ", "runs/b"],
+    }
     with _serving(console) as port:
         status, _, _ = _req(port, "POST", f"/api/runs/{run.root.name}/{route}", body)
     assert status == 409
     [opts] = seen
     assert (opts.model, opts.effort, opts.agents) == ("some-model", "high", "roster.json")
+    assert opts.runs == ("runs/a", "runs/b")
 
 
 @pytest.mark.parametrize("body", [{}, {"model": None}, {"model": ""}, {"model": "   "}])
@@ -1634,6 +1642,61 @@ def test_a_blank_model_is_the_default_and_blank_agents_is_none(bare_console, bod
     opts = console_server._opts(bare_console, {**body, "agents": "  "})
     assert opts.model == bare_console.defaults.model.strip()
     assert opts.agents is None
+
+
+@pytest.mark.parametrize(
+    ("runs", "read"),
+    [
+        (None, ()),
+        ("", ()),
+        ("  ", ()),
+        (" runs/a ", ("runs/a",)),
+        ([], ()),
+        (["runs/a", " runs/b "], ("runs/a", "runs/b")),
+    ],
+    ids=repr,
+)
+def test_opts_reads_runs_as_folder_paths(bare_console, runs, read):
+    """`runs` is a list of folder paths, or one; a missing key, null or blank text is none."""
+    body = {} if runs is None else {"runs": runs}
+    assert console_server._opts(bare_console, body).runs == read
+
+
+@pytest.mark.parametrize(
+    "runs", [5, 0, False, True, {}, {"a": "b"}, [1], [""], ["  "], ["runs/a", None], [["a"]]]
+)
+def test_opts_refuses_runs_that_are_not_strings(bare_console, runs):
+    with pytest.raises(console_server.ConsoleError) as refused:
+        console_server._opts(bare_console, {"runs": runs})
+    assert str(refused.value) == "runs must be a list of folder paths"
+
+
+@pytest.mark.parametrize("route", ["steps/extract/run", "run-to-gate"])
+def test_runs_that_are_not_folder_paths_are_a_409_and_dispatch_nothing(
+    console, run, monkeypatch, route
+):
+    seen = _no_dispatch(monkeypatch)
+    with _serving(console) as port:
+        path = f"/api/runs/{run.root.name}/{route}"
+        status, _, body = _req(port, "POST", path, {"runs": [3]})
+    assert status == 409, body
+    assert b"runs must be a list of folder paths" in body
+    assert seen == []
+
+
+def test_smoke_needs_no_roster_on_a_dataset_only_run(tmp_path):
+    """The page reads smoke's step from this payload: on a run whose only output is
+    06-dataset/ it carries no roster reason and an op that takes no --agents, so
+    no roster is asked for. It asks for harness runs instead."""
+    trials_run = build_toy_trials_run(tmp_path / "runs")
+    console = Console(trials_run.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "x.sh")
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{trials_run.root.name}", token=None)
+    assert status == 200, body
+    smoke = next(s for s in json.loads(body)["steps"] if s["id"] == "smoke")
+    assert pipeline.ROSTER_DUE not in smoke["reason"]
+    assert smoke["reason"] == pipeline.RUNS_DUE
+    assert smoke["recipe"] == [{"op": "smoke", "agents": False, "runs": True}]
 
 
 @pytest.mark.parametrize("value", _WRONG_TYPES, ids=repr)

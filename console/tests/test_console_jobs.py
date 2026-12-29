@@ -19,6 +19,7 @@ import textwrap
 import threading
 import time
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ from rubrica_console.jobs import (
 
 from rubrica import skills
 from rubrica.calibrate_stage import calibrate_run
+from tests.harness_run import write_reference_harness_run
 from tests.toy import build_toy_run
 from tests.toy_artifact import (
     ARTIFACT_SIDS,
@@ -98,6 +100,8 @@ _FAKE = textwrap.dedent(
         "reconcile-services": "01-services.json",
         "triage-objective": "00-objective.json",
         "triage-audit": "00-audit.json",
+        # A folder: copied from a reference run that was emitted with --format aeh.
+        "emit": "06-dataset",
     }
     fanned = {
         "extract": "01-claims/{}.json",
@@ -3560,13 +3564,8 @@ def _emitted_artifact_console(tmp_path, fake, monkeypatch, ref: Path):
     return run, console, name
 
 
-def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
-    tmp_path, fake, monkeypatch, artifact_reference
-):
-    """smoke replays the dataset, which needs no agents, so the console does not
-    refuse the step and its command has no --agents. The replay's report marks
-    the step done, so "Run to next gate" does not run it again."""
-    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+def _record_commands(console, monkeypatch) -> list[list[str]]:
+    """The argv of each `rubrica` command a job runs, in the order they start."""
     commands: list[list[str]] = []
     cli = console._cli
 
@@ -3575,11 +3574,125 @@ def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
         return cli(job, args, label)
 
     monkeypatch.setattr(console, "_cli", record)
+    return commands
+
+
+def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """smoke replays the dataset, which needs no agents, so the console does not
+    refuse the step and its command has no --agents. The replay's report alone
+    does not make the step done: 07-trials.json is due too, so the step asks for
+    harness runs, and it is not failed."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    commands = _record_commands(console, monkeypatch)
     job = console.wait(console.run_step(name, "smoke", OPTS).id, timeout=120)
     assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
     assert commands == [["smoke", "--run", str(run.root)]]
     assert run.replay_report.is_file() and not run.report.exists()
-    assert pipeline.find(console.steps(name), "smoke").status == pipeline.DONE
+    smoke = pipeline.find(console.steps(name), "smoke")
+    assert (smoke.status, smoke.reason) == (pipeline.READY, pipeline.RUNS_DUE)
+
+
+def test_smoke_op_passes_each_runs_folder(tmp_path, fake, monkeypatch, artifact_reference):
+    """One --runs for each harness run folder given, in order; the trials they hold
+    are scored into 07-trials.json, and the step is done."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    folders = [str(write_reference_harness_run(run, tmp_path / "h", tid)) for tid in ("t1", "t2")]
+    commands = _record_commands(console, monkeypatch)
+    opts = replace(OPTS, runs=tuple(folders))
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    runs = ["--runs", folders[0], "--runs", folders[1]]
+    assert commands == [["smoke", "--run", str(run.root), *runs]]
+    assert run.trials_report.is_file()
+    assert run.stored_trials() == [(tid, sid) for tid in ("t1", "t2") for sid in ARTIFACT_SIDS]
+    smoke = pipeline.find(console.steps(name), "smoke")
+    assert (smoke.status, smoke.reason) == (pipeline.DONE, "")
+
+
+def test_smoke_op_passes_agents_only_when_a_roster_is_due(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A roster given on a run whose only output is 06-dataset/ is not passed: it
+    has no package to run. With a package in 06-suite/ it is, and smoke reads it:
+    this roster does not exist, so that smoke exits 2."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    commands = _record_commands(console, monkeypatch)
+    opts = replace(OPTS, agents=str(tmp_path / "missing-roster.json"))
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == HALTED and "smoke exited 2" in job.message
+    assert commands == [
+        ["smoke", "--run", str(run.root)],
+        ["smoke", "--run", str(run.root), "--agents", opts.agents],
+    ]
+
+
+@pytest.fixture(scope="module")
+def emitted_reference(tmp_path_factory) -> Path:
+    """The toy artifact run, emitted with --format aeh: what the fake copies for emit."""
+    from rubrica.emit_aeh import emit_dataset
+
+    run = build_toy_artifact_run(tmp_path_factory.mktemp("emitted-ref"))
+    assert emit_dataset(run) == (list(ARTIFACT_SIDS), [])
+    return run.root
+
+
+def test_run_to_gate_on_a_dataset_only_run_runs_the_replay_and_stops_for_runs(
+    tmp_path, fake, monkeypatch, emitted_reference
+):
+    """A chain reaches smoke from emit. It needs no roster, so it runs smoke once,
+    with no --runs, and the replay is written. smoke is then still not done, for
+    07-trials.json alone, so the chain stops with the step's reason instead of
+    running it again, and the step is not failed."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, emitted_reference, fail=False
+    )
+    assert console.approve_gate(name, 3, "the instances read right").status == SUCCEEDED
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_to_gate(name, OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert job.message == f"ran 2 step(s); smoke {pipeline.RUNS_DUE}"
+    assert order == [
+        "check-skills",
+        "dispatch emit",
+        "validate emit",
+        "check-refs",
+        "record-stage emit",
+        "smoke",
+    ]
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    smoke = pipeline.find(console.steps(name), "smoke")
+    assert (smoke.status, smoke.reason) == (pipeline.READY, pipeline.RUNS_DUE)
+    assert "smoke" not in console._state(name).data["failed"]
+
+
+def test_a_chain_runs_smoke_once_when_it_exits_clean_and_writes_nothing(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A smoke that exits 0 but leaves the outputs it owes unwritten stops the
+    chain, which names them, instead of being run again and again."""
+    from rubrica_console.jobs import Entry
+
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    labels: list[str] = []
+    cli = console._cli
+
+    def clean_smoke(job, args, label):
+        labels.append(label)
+        if label != "smoke":
+            return cli(job, args, label)
+        job.entries.append(Entry(label, log=str(tmp_path / "smoke.log")))
+        return 0, ""
+
+    monkeypatch.setattr(console, "_cli", clean_smoke)
+    job = console.wait(console.run_to_gate(name, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, job.message
+    assert job.message == "ran 1 step(s); smoke did not write 07-replay.json, 07-trials.json"
+    assert labels.count("smoke") == 1
 
 
 def test_smoke_still_needs_a_roster_when_the_suite_has_packages(

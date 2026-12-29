@@ -298,17 +298,74 @@ def _emitted(run: RunPaths) -> bool:
     return False
 
 
+# What the smoke step needs from a human, as its reason says. app.js reads the
+# reason with these same words.
+ROSTER_DUE = "needs an agents roster file"
+RUNS_DUE = (
+    "needs harness runs: run each case of 06-dataset/ with the harness, then give their "
+    "folders here"
+)
+
+
 def smoke_needs_roster(run: RunPaths) -> bool:
     """True when 06-suite/ has a Harbor package, the only part of smoke that runs agents.
 
-    smoke's replay of 06-dataset/ runs no agent, so a run whose only output is
-    the dataset needs no roster. A 06-suite/ that cannot be listed counts as
-    having a package, so the console asks for a roster as it always did.
+    smoke's replay of 06-dataset/ and its trials run no agent, so a run whose only
+    output is the dataset needs no roster. A 06-suite/ that cannot be listed counts
+    as having a package, so the console asks for a roster as it always did.
     """
     try:
         return bool(run.scenario_ids_with_tasks())
     except Exception:
         return True
+
+
+def _has_a_case(run: RunPaths) -> bool:
+    """True when 06-dataset/ has a case, which smoke replays and scores the trials of.
+
+    A 06-dataset/ that cannot be listed counts as having one, as smoke_needs_roster
+    counts a 06-suite/ it cannot list: the step is not read as done on a folder
+    that could not be read.
+    """
+    try:
+        return bool(run.scenario_ids_with_cases())
+    except Exception:
+        return True
+
+
+def smoke_needs_runs(run: RunPaths) -> bool:
+    """True when 06-dataset/ has a case and 07-trials/ holds no trial.
+
+    smoke scores only stored trials, and only `smoke --runs` stores them, so until
+    the harness has run the cases and its run folders are given, 07-trials.json
+    cannot be written. A 07-trials/ that cannot be listed counts as holding none,
+    so the console asks for runs, as it asks for a roster on a 06-suite/ it cannot
+    list.
+    """
+    if not _has_a_case(run):
+        return False
+    try:
+        return not run.stored_trials()
+    except Exception:
+        return True
+
+
+def smoke_outputs(run: RunPaths) -> list[Path]:
+    """The outputs smoke owes for what emit wrote: the smoke step is done when each exists.
+
+    07-report.json when 06-suite/ has a package (smoke_needs_roster), and
+    07-replay.json and 07-trials.json when 06-dataset/ has a case. A run with both
+    owes all three; a run with neither owes nothing, and its smoke is never done.
+    """
+    due = [run.report] if smoke_needs_roster(run) else []
+    if _has_a_case(run):
+        due += [run.replay_report, run.trials_report]
+    return due
+
+
+def smoke_unwritten(run: RunPaths) -> list[Path]:
+    """The outputs in smoke_outputs that are not on disk, in the same order."""
+    return [path for path in smoke_outputs(run) if not _exists(path)]
 
 
 def _scenarios_by_status(run: RunPaths) -> dict[str, str]:
@@ -878,6 +935,8 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         follow.notes.append(f"{len(reject_todo)} scenario(s) to rule rejected via score")
     # A re-dispatch of either fan-out is calibrated before its check-refs (B9a).
     calibrated = calibration_ran(run)
+    roster, runs = smoke_needs_roster(run), smoke_needs_runs(run)
+    smoked = smoke_outputs(run)
     steps = [
         Step(
             "gate-2",
@@ -939,10 +998,11 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             CODE,
             "smoke",
             phase=phase,
-            # Done from either of smoke's outputs, as emit is from either of its own.
-            done_on_disk=_exists(run.report) or _exists(run.replay_report),
-            reason="needs an agents roster file" if smoke_needs_roster(run) else "",
-            recipe=[{"op": "smoke"}],
+            done_on_disk=bool(smoked) and all(_exists(path) for path in smoked),
+            reason="; ".join(why for due, why in ((roster, ROSTER_DUE), (runs, RUNS_DUE)) if due),
+            # The flags its command takes, which the page shows and asks for:
+            # --agents when 06-suite/ has a package, --runs when 06-dataset/ has a case.
+            recipe=[{"op": "smoke", "agents": roster, "runs": _has_a_case(run)}],
         ),
     ]
     return steps

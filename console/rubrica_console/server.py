@@ -245,6 +245,23 @@ def _choice(body: dict, name: str) -> str | None:
     return text or None
 
 
+def _runs(body: dict) -> tuple[str, ...]:
+    """The harness run folders smoke imports, each trimmed: a list of paths, or one path.
+
+    A missing key, null, or one string that trims to nothing is none, as `_choice`
+    reads a blank field. Anything else, an item of a list that is not a string or
+    trims to nothing included, is refused: `jobs` gives each one to `--runs`.
+    """
+    raw = body.get("runs")
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        raw = [raw] if raw.strip() else []
+    if not isinstance(raw, list) or not all(isinstance(p, str) and p.strip() for p in raw):
+        raise ConsoleError("runs must be a list of folder paths")
+    return tuple(p.strip() for p in raw)
+
+
 def _opts(console: Console, body: dict) -> Options:
     effort = _choice(body, "effort") or console.defaults.effort
     if effort not in validate.manifest_stage_efforts():
@@ -255,7 +272,13 @@ def _opts(console: Console, body: dict) -> Options:
         raise ConsoleError("a model id has no spaces")
     # Checked here too: `jobs` hands `str(opts.agents)` to `rubrica smoke`, so a
     # list became the roster path "['a']" and failed later as "no such file".
-    return Options(model=model, effort=effort, budget=budget, agents=_choice(body, "agents"))
+    return Options(
+        model=model,
+        effort=effort,
+        budget=budget,
+        agents=_choice(body, "agents"),
+        runs=_runs(body),
+    )
 
 
 def _is_continuation(byte: int) -> bool:

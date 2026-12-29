@@ -114,6 +114,18 @@ def render_toy_files(run: RunPaths, sid: str, graph: dict) -> dict[str, str]:
     return load_pack(run.pack_dir).render(graph, read_json(run.seed(sid)))
 
 
+def write_reference_harness_run(run: RunPaths, parent: Path, run_id: str) -> Path:
+    """-> a harness run folder in which each case of 06-dataset/ wrote its reference_a files.
+
+    Each trial scores 1.0, so `smoke --run --runs` on it has no finding and exits 0.
+    """
+    cases = {
+        sid: render_toy_files(run, sid, read_json(run.reference_a(sid)))
+        for sid in run.scenario_ids_with_cases()
+    }
+    return write_harness_run(parent, run_id, run.dataset_cases_dir, cases)
+
+
 def build_toy_trials_run(runs_dir: Path) -> RunPaths:
     """-> the toy artifact run, calibrated, emitted with `emit --format aeh`, and replayed.
 
