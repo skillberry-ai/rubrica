@@ -1,6 +1,6 @@
 ---
 name: rb-orchestrate
-description: Drive one whole rubrica run -- dispatch each stage with nothing but its run directory, stage name and skill, gate every artifact before the next stage sees it, hold the round loop and the three human gates, spend at most one repair attempt per failure, and record every stage and every branch.
+description: Drive one whole rubrica run -- dispatch each stage with nothing but its run directory, stage name and skill, gate every artifact before the next stage sees it, hold the round loop and every human gate after gate 0, spend at most one repair attempt per failure, and record every stage and every branch.
 ---
 
 # rb-orchestrate
@@ -29,14 +29,14 @@ not. The rules below are the whole of the enforcement.
 ```toml
 reads = [
   "manifest", "world_model", "batches", "scenarios", "coverage_latest", "verdict",
-  "calibration",
+  "calibration", "report", "replay_report", "trials_report", "rulings",
 ]
 writes = ["decisions"]
 invokes = [
   "check-skills", "validate", "check-refs", "record-stage", "decide",
   "synthesise-interfaces", "reconcile-seal",
   "propose-batches", "propose-seal", "score-seal", "dedupe-candidates",
-  "calibrate", "emit", "smoke", "claim-utilisation",
+  "calibrate", "emit", "smoke", "claim-utilisation", "gate-brief",
 ]
 ```
 
@@ -49,10 +49,10 @@ stage's gate is responsible for.
 
 ## 1. Inputs
 
-Seven artifacts, and this is the widest `reads` list in the build. That is
-correct rather than a lapse: every other skill's narrow boundary buys the
-independence of a judgment about the target, and you make no such judgment.
-What you need is the state of the run, and no slice of it will do.
+This is the widest `reads` list in the build. That is correct rather than a
+lapse: every other skill's narrow boundary buys the independence of a judgment
+about the target, and you make no such judgment. What you need is the state of
+the run, and no slice of it will do.
 
 - **`manifest.json` (`manifest`)** -- `limits.max_rounds`, which is the `K`
   the round loop below is bounded by, and `limits.max_scenarios`, the bound
@@ -96,19 +96,29 @@ What you need is the state of the run, and no slice of it will do.
   gate 3 (B10) beside the challenge verdicts. You branch on none of its fields:
   B9a acts on the exit codes and the lines of `calibrate`, `validate` and
   `check-refs`. On a run with no artifact scenario there is no such file.
+- **`07-report.json` (`report`), `07-replay.json` (`replay_report`) and
+  `07-trials.json` (`trials_report`)** -- what `smoke` wrote, which you report
+  at B11: the suite's `verdict`, the replay of the dataset's probes, and the
+  scores of the real runs. You branch on none of their fields: B11 acts on
+  smoke's exit code and lines, and B12 on the lines of `check-refs`.
+- **`07-rulings.json` (`rulings`)** -- the human's rulings at gate 4 (B12), one
+  per cause of a failed trial, written only through `rubrica rule`. The last
+  ruling on a task's cause is the one in force, and you read which ruling is in
+  force for two things: which tasks the removal path of B12 removes, and
+  whether a pack defect stops the run.
 
 **Your read licence is not a write licence, and the asymmetry is the point.**
 `writes` names exactly one thing: `decisions.md`, appended through
 `rubrica decide`. You never edit an artifact a stage owns -- not the world
 model, not a scenario's `status`, not a coverage document, not a seed, not a
 verdict, and not a package under `06-suite/` or a case under `06-dataset/`.
-Every one of those has an owning
-stage, and the reason to re-dispatch that stage instead of editing its output
-by hand is not etiquette: an artifact you edited is an artifact no run can
-reproduce, and the stage-level attribution that makes this whole pipeline
-measurable dies with it. `manifest.stages` is the one further thing that
-changes on your behalf, and it changes through `rubrica record-stage` -- code
-writing a digest and a timestamp-free record, never you writing JSON.
+Every one of those has an owning stage, and the reason to re-dispatch that
+stage instead of editing its output by hand is not etiquette: an artifact you
+edited is an artifact no run can reproduce, and the stage-level attribution
+that makes this whole pipeline measurable dies with it. `manifest.stages` is
+the one further thing that changes on your behalf, and it changes through
+`rubrica record-stage` -- code writing a digest and a timestamp-free record,
+never you writing JSON.
 
 **The verdicts are declared, and what you may do with them is narrow.** You
 read each one for two things and no third: which branch of B9 to take, and what
@@ -199,7 +209,7 @@ You never run `rubrica survey`, never dispatch `triage-slices`,
 `rb-triage-objective`, `rb-triage-rule`, `rb-triage-audit`, or `triage-seal`,
 and never hold gate 0 -- none of it is yours.
 
-**Gate 0 is different in kind from the three gates you do hold (B5, B7, B10),
+**Gate 0 is different in kind from the gates you do hold (B5, B7, B10, B12),
 and the difference is worth carrying with you rather than filing as one more
 item on a list.** Gates 1 through 3 review a judgment made *from* evidence
 that is already in the run -- a world model, a scenario list, a set of
@@ -277,6 +287,10 @@ if the run has an artifact scenario          → rubrica calibrate --run → val
 rb-emit                                      → 06-suite/ and 06-dataset/, via rubrica emit
 if 06-suite/ has a package                   → rubrica smoke --agents <roster> → 07-report.json, and 07-replay.json if 06-dataset/ has a case
 if 06-dataset/ has a case and 06-suite/ has none → rubrica smoke → 07-replay.json
+if 06-dataset/ has a case                    → STOP for real runs: the operator runs each case with the harness (B11)
+    on resume                                → rubrica smoke --runs <their folders> → 07-trials.json, 07-failures.md
+                                             → HUMAN GATE 4: rubrica gate-brief --gate 4, and stop (B12)
+    on resume after a ruling                 → a task_defect: the removal path; a pack_defect: report and stop
 ```
 
 **If `manifest.json` carries a `phase` block**, do not dispatch
@@ -373,7 +387,9 @@ a conclusion:
    adversary's reading reaches the stage that has to act on it). A rejection of
    an instance that failed calibration appends the scenario id, the reason
    `failed_calibration`, and calibrate's own lines for that instance, verbatim
-   (step B9a).
+   (step B9a). A rejection of a task ruled a task defect at gate 4 appends the
+   scenario id, the reason `task_defect`, and the rulings in force on it,
+   quoted from `07-rulings.json` (step B12).
 
 If what you are about to append is not a finding, a verdict field quoted from
 the file that holds it, or a named artifact defect, it does not go in the prompt.
@@ -413,21 +429,21 @@ second failure. And a **`1` always comes with lines on stdout**: if you ever
 see an exit 1 with nothing printed, that is a bug in the tool, not a stage
 defect to guess at -- report it and halt rather than re-dispatching blind.
 
-**Some exit 2s are known refusals.** `rubrica calibrate
---run` exits 2 when the run's target pack is not usable, or when the pack's
-own code fails to load (a `PackError`; when PyYAML is missing, it names the
-`packs` extra to install). `reconcile-seal`, `propose-batches` and `score-seal`
-exit 2 when the run's target pack is not usable and a capability is
-artifact-bound: they cannot tell which artifact cells are drivable, so they
-write nothing. `emit --format aeh` exits 2 when the target pack is not usable,
-its code fails to load, its `render_input` returns a value of the wrong type,
-a context file in it is over the size limit, or it has no `render_input.py`,
-and `emit` in either format exits 2 when the suite template folder lacks a
-file it copies. Each prints one line on stderr that
-names the cause. None of them is a mistyped path or a broken file: each is the
-code saying that this run, as it is, cannot go on. So report the line as the
-known refusal it is, and halt, with no repair spent. No re-dispatch of a stage
-changes the pack, installs a library, or puts a suite template in place.
+**Some exit 2s are known refusals.** `rubrica calibrate --run` exits 2 when the
+run's target pack is not usable, or when the pack's own code fails to load (a
+`PackError`; when PyYAML is missing, it names the `packs` extra to install).
+`reconcile-seal`, `propose-batches` and `score-seal` exit 2 when the run's
+target pack is not usable and a capability is artifact-bound: they cannot tell
+which artifact cells are drivable, so they write nothing. `emit --format aeh`
+exits 2 when the target pack is not usable, its code fails to load, its
+`render_input` returns a value of the wrong type, a context file in it is over
+the size limit, or it has no `render_input.py`, and `emit` in either format
+exits 2 when the suite template folder lacks a file it copies. Each prints one
+line on stderr that names the cause. None of them is a mistyped path or a
+broken file: each is the code saying that this run, as it is, cannot go on. So
+report the line as the known refusal it is, and halt, with no repair spent. No
+re-dispatch of a stage changes the pack, installs a library, or puts a suite
+template in place.
 
 **A4. One bounded repair, then halt.** On a gate failure at exit 1,
 re-dispatch **the same stage, once**, with the validator's findings appended
@@ -538,17 +554,17 @@ coverage went from 40% to 71% between rounds and whose notebook says nothing
 about either round is a run nobody can read, including you an hour later.
 
 **A7. What a human gate is, and what `--no-gate` does.** The walk below places
-three of them: gate 1 at **B5**, after B3's seal and after B4's
-blocking-gap check; gate 2 at **B7**, after the round loop; and gate 3 at
-**B10**, after the verdicts. At each one, stop, present the artifact, and
-wait. Do not proceed on the assumption
-that the human would have approved -- that assumption is the gate's entire
-content, and skipping it while claiming to have gated is worse than not gating
-at all, because `decisions.md` then says a review happened.
+them: gate 1 at **B5**, after B3's seal and after B4's blocking-gap check; gate
+2 at **B7**, after the round loop; gate 3 at **B10**, after the verdicts; and,
+on a run whose `06-dataset/` has a case, gate 4 at **B12**, after the real runs
+are scored. At each one, stop, present the artifact, and wait. Do not proceed
+on the assumption that the human would have approved -- that assumption is the
+gate's entire content, and skipping it while claiming to have gated is worse
+than not gating at all, because `decisions.md` then says a review happened.
 
-All three are skippable, and only in one way: **`--no-gate`**, passed to you
-when you were dispatched. If it was passed, skip all three and record that you
-skipped them. **`--no-gate` is what makes the reproducibility criterion
+Gates 1 to 3 are skippable, and only in one way: **`--no-gate`**, passed to you
+when you were dispatched. If it was passed, skip those three and record that
+you skipped them. **`--no-gate` is what makes the reproducibility criterion
 possible at all**: the design measures this pipeline by running five identical
 runs and attributing the variance, and five identical runs cannot exist if a
 human intervenes in each. So it is not a convenience flag or a way to save
@@ -556,6 +572,15 @@ time on a run somebody is watching -- it is the switch between "a pipeline
 with a human in it" and "an experiment". What it does not do is lift any of
 the halts: not the blocking gap of B4, not the twice-failed stage of A4, not
 an exit 2.
+
+**Gate 4 is not skippable: `--no-gate` skips gates 1 to 3 only.** Gate 4 passes
+only on a human's word, because each of its findings is closed by a person's
+ruling or by a fix: whether the agent, the task or the pack caused a failed
+trial is the judgment the gate exists for, and nothing in the run can make it
+for them. So a run dispatched with `--no-gate` still stops for the real runs of
+B11 and at gate 4, as an unattended run stops at a blocking gap (B4). By then
+the experiment `--no-gate` exists for has run its course: the suite and the
+dataset are built, and smoke has replayed the dataset.
 
 ### B. The walk
 
@@ -846,8 +871,9 @@ human is already deciding whether the input set was right.
    scenario the run has already paid for. Proceed to gate 2 and then to
    instantiation with whatever is `active`. The only things that stop the
    whole pipeline are a blocking gap (B4), a stage that failed its gate twice
-   (A4), an exit 2 (A3), an unskipped human gate (A7), and a `smoke` verdict
-   or finding you report rather than repair (B11).
+   (A4), an exit 2 (A3), an unskipped human gate (A7), a `smoke` verdict or
+   finding you report rather than repair, the real runs that B11 stops for,
+   and a pack defect at gate 4 (B12).
 
 **Rule for the denominator, which applies throughout this loop: it can move,
 but never silently.** If `rb-propose` or `rb-score` reports that the world
@@ -1119,6 +1145,126 @@ Rubrica's scorer, so no score that judge gives can be trusted until it is fixed.
 The repair is upstream, in the pack or in emit, so report it as you report a
 verdict other than `healthy`, and do not repair it here.
 
+**Then stop for real runs, on a run whose `06-dataset/` has a case.** This
+first smoke imports no trial, so on the dataset it runs the replay only. When
+the replay is clean, record the stop with `decide`, then stop and tell the
+operator what to run outside Rubrica: each case of `06-dataset/` with
+agent-eval-harness, N trials of each, as many as they choose, each trial a
+harness run of its own with its own run id, since a trial's id is the name of
+its run folder; then
+
+```bash
+rubrica smoke --run <run> --runs <their folders>
+```
+
+On resume, run that command, with the folders the operator names. It takes no
+`--agents` on any run: on a run that also has packages, it runs `06-dataset/`
+only and says so in a `note:` on stderr, since the packages were run already.
+It imports each run folder as trials under `07-trials/`, scores every stored
+trial with the judge the dataset ships, and writes `07-trials.json` and
+`07-failures.md`. A score below 1 is not a finding: its causes are what a human
+rules on at gate 4. A line it prints at exit 1 is one of three kinds:
+
+- `trial <trial> of <sid> has no score: <reason>`, on the trial's
+  `trial.json`, is gate 4's. `check-refs` prints the same line, and gate 4
+  presents it (B12).
+- A finding of the import on `07-trials/<trial>/<sid>` says to run the case
+  again and import it. That is the operator's to do: report it, and stop for
+  real runs again.
+- Any other line is a suite defect, as above: report it, and do not repair it
+  here.
+
+Then run `rubrica check-refs --run <run>`, and go to gate 4 (B12).
+
+**B12. Human gate 4: the real runs.** On a run whose `06-dataset/` has a case,
+gate 4 follows the real runs of B11. Once `smoke --runs` has scored them, and
+`check-refs` prints no line but gate 4's (below), present
+`rubrica gate-brief --run <run> --gate 4` and stop. The brief holds the failure
+list of `07-failures.md`, the ruling in force on each cause, the tasks that
+still need real runs, and the open gate-4 findings. The human rules on each
+cause of a failed trial with `rubrica rule`: `agent_error` when the agent was
+wrong, `task_defect` when the task was wrong, `pack_defect` when the target
+pack was wrong. **That command is theirs, and it is deliberately not in your
+`invokes`**: you never run it, and you do not choose a ruling for them. Record
+the stop with `decide`, and run no removal in the same turn: what to remove is
+the human's ruling, and it does not exist until they have made it.
+
+**Which `check-refs` lines are gate 4's.** A line is gate 4's when the brief
+lists it under "Open gate-4 findings", which gives each line as `check-refs`
+prints it. Each is on `07-trials.json`, `07-failures.md`, `07-rulings.json`,
+`07-replay.json` or a file under `07-trials/`: a task with no real run, a trial
+with no score, a cause with no ruling, a ruling that asks for an action, a
+probe of the replay that is not ok, and a trials report or a stored trial that
+no longer matches the run. When those are the only lines `check-refs` prints,
+they are gate 4's to present, not a stage defect: spend no repair on them under
+A4. Not every line on those files is gate 4's, though. After an emit,
+`the replay predates the current 06-dataset; run rubrica smoke again` on
+`07-replay.json` is not: it means smoke has not run since the emit, which the
+removal path below is ordered to prevent. Any other line is read as everywhere
+else in this walk, by A3 and A4, before gate 4 is presented.
+
+**On resume, after a ruling,** read the rulings in force in `07-rulings.json`
+and run `rubrica check-refs --run <run>`, which names, on that file, each
+ruling in force that asks for an action. If the operator names new run folders
+as well, import them first with
+`rubrica smoke --run <run> --runs <their folders>`, as in B11. A `task_defect`
+in force on an assertion cause of a task that is still `active` asks for the
+task's removal: `check-refs` says
+`<sid> is ruled a task defect (<cause>); remove it`, and the removal path below
+is how. A `task_defect` on a cause that is not an assertion cause removes
+nothing: `rubrica rule` refuses one, so only a hand edit writes it, and the
+line `check-refs` prints on it is gate 4's to present.
+
+**The removal path**, for the tasks a `task_defect` in force removes, in this
+order. It is B9's rejection, followed by a new dataset and a new score of the
+trials:
+
+1. Dispatch `rb-score` once, for every task to remove, with a rejection
+   notice: each scenario id, the reason `task_defect`, and the rulings in force
+   on it, quoted from `07-rulings.json`. `scripts/dispatch-stage.sh` builds
+   this notice from `RUBRICA_REJECT=<scenario_id>`, one id or several. Then
+   `rubrica validate --stage score --run <run>`.
+2. `rubrica propose-seal --run <run>`, then
+   `rubrica validate --stage propose-seal --run <run>`.
+3. `rubrica score-seal --run <run> --round <latest>`, where `<latest>` is the
+   round `rb-score` scored: the highest-numbered `round-N.json` under
+   `02-batches/`. Then `rubrica validate --stage score-seal --run <run>`. If a
+   task to remove is still `active` in `02-scenarios.json`, `rb-score` did not
+   rule it rejected: halt, report it, and run neither emit nor smoke, which
+   would remove nothing.
+4. `rubrica emit --run <run> --format aeh`, which writes `06-dataset/` without
+   the task's case, then `rubrica validate --stage emit --run <run>`.
+5. `rubrica smoke --run <run>`, with no `--runs` and no `--agents`. It scores
+   the trials already stored again, and leaves the removed task's trials out
+   of `07-trials.json`, with one note on stderr. Read its lines as in B11.
+6. Last, `rubrica check-refs --run <run>`. It comes after smoke because the
+   emit writes a new `06-dataset/index.json` and leaves `07-replay.json` as it
+   was, so between the two `check-refs` reports that the replay predates the
+   current `06-dataset`.
+
+**After the removal path, read `check-refs` as above.** When it names a file
+under `06-dataset/`, the dataset was not emitted again since the removal -- a
+run that halted between steps 3 and 4, say. Run steps 4 to 6 again, emit
+first, with no repair spent. When it prints only gate 4's lines, present gate 4
+again, as above, and stop.
+
+**A `pack_defect` in force: report it and stop.** `check-refs` names it on
+`07-rulings.json` for as long as the report lists its cause. The pack is what
+every task is scored with, so no stage you dispatch can fix it, and removing
+the tasks that showed it would only hide it. The fix is the human's: they fix
+the pack with `rubrica repack`, then run `rubrica calibrate`,
+`rubrica emit --format aeh` and `rubrica smoke` to score the trials again with
+it. Run none of these for them. Report each line, record the stop with
+`decide`, and stop. When a task to remove is in force as well, run the removal
+path first: the removal is yours to run, and the pack is not.
+
+**Gate 4 passes only on a human's word.** It passes when the brief lists no
+open gate-4 finding and the human says that it passes. Record their word, in
+the words they gave you, with
+`rubrica decide --run <run> --note "human gate 4: <their words>"`. Never pass
+it on your own reading of the brief, never because `check-refs` exits 0, and
+never by `--no-gate` (A7).
+
 ### The branch table
 
 Every branch this document defines, and the next action in each. If you are
@@ -1148,9 +1294,15 @@ points at:
 | Any other finding on a file under `05-calibration/` | Halt; report it as a harness problem | B9a |
 | `calibrate`, `reconcile-seal`, `propose-batches` or `score-seal` refuses an artifact run with exit 2, or `emit` refuses the pack or a suite template | Halt; report its stderr line as a known refusal | A3 |
 | After emit's gates, `06-dataset/` has a case and `06-suite/` has no package | Run `rubrica smoke --run <run>`, with no `--agents` | B11 |
+| After the replay, `06-dataset/` has a case and no trial is imported yet | Stop for real runs: the operator runs each case with the harness. On resume, run `rubrica smoke --run <run> --runs <their folders>`, with no `--agents` | B11 |
 | A human gate reached, no `--no-gate` | Stop and present the artifact | A7, refusal 5 |
+| Gate 4 reached, with or without `--no-gate` | Present `rubrica gate-brief --run <run> --gate 4` and stop. It passes only on a human's word, recorded with `rubrica decide --note "human gate 4: ..."` | A7, B12, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
 | A `smoke` finding on a case under `06-dataset/` | Report it as a suite defect; do not repair it here | B11 |
+| `check-refs` prints only lines that the gate-4 brief lists as open gate-4 findings, on `07-trials.json`, `07-failures.md`, `07-rulings.json`, `07-replay.json` or `07-trials/` | They are gate 4's: present gate 4 and stop, with no repair spent | B12 |
+| On resume, a `task_defect` in force on an active task | The removal path: `rb-score` with `RUBRICA_REJECT`, both seals, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, and `check-refs` last | B12 |
+| After a removal, `check-refs` names a file under `06-dataset/` | Emit again first: `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, then `check-refs`, with no repair spent | B12 |
+| A `pack_defect` in force | Report it and stop. The human fixes the pack with `rubrica repack`, then runs calibrate, emit and smoke | B12 |
 
 ## 4. Invariants
 
@@ -1187,7 +1339,10 @@ points at:
 9. **If any gap blocked a stage still to come, the run halted there**, and the
    halt names the gap and the input artifact that would close it.
 
-10. **No human gate was passed without either a human or `--no-gate`.**
+10. **No human gate was passed without either a human or `--no-gate`, and
+    gate 4 not without a human.** `--no-gate` skips gates 1 to 3 only, and
+    gate 4's pass is a `human gate 4:` line in `decisions.md`, in a human's
+    words.
 
 Before you report a run *completed*, confirm the two things that are yours
 rather than any stage's: run `rubrica check-refs --run <run>` once more against
@@ -1262,7 +1417,11 @@ exactly like the run you wanted.
   the artifact for review. Do not proceed on the assumption the human would
   have approved, and do not present it and continue in the same breath. If
   waiting is impossible, that is a fact to report, not a licence to infer the
-  approval.
+  approval. Gate 4 is reached the same way with `--no-gate` or without it:
+  `--no-gate` does not skip it. Its rulings are the human's, made with
+  `rubrica rule`, which you never run -- it is not in your `invokes` -- and
+  you do not pick a ruling for them, rule a cause by any other route, or pass
+  the gate while a cause has no ruling.
 
 - **`smoke` reports `broken_labels`.** Report it as a suite defect, not an
   agent result. If the oracle -- an agent handed the reference answer -- cannot

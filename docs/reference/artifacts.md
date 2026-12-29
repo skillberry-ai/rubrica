@@ -2462,13 +2462,14 @@ that no longer matches is named on its own [`trial.json`](#trial).
 
 - **Schema:** `src/rubrica/schema/rulings-0.1.json`
 - **Written by:** a human, through `rubrica rule` (the code is in
-  `rulings.py`). No stage writes it, and no skill declares it in `reads` or
-  `writes`
+  `rulings.py`). No stage writes it, and no skill declares it in `writes`
 - **Read by:** `rubrica rule`, through `rulings.load`, which schema-validates it
   and raises, before it adds a ruling; `check-refs`, through `rulings.load` too,
   once `07-trials.json` is a trials report, for gate 4's rules, and whenever a
   scenario is rejected with `task_defect`; `scripts/dispatch-stage.sh`, through
-  `rulings.load`, for the task_defect notice of a `score` re-dispatch
+  `rulings.load`, for the task_defect notice of a `score` re-dispatch;
+  `rb-orchestrate`, which declares it in `reads`, for the rulings in force at
+  gate 4. It never runs `rubrica rule`
 - **Path:** `07-rulings.json`, at the run root beside `07-trials.json`
 
 A human's rulings on the causes of the trials' scores, at gate 4. A cause is

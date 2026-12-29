@@ -261,9 +261,9 @@ corpus that simply never contained the excluded fact. A separate human at
 gate 0 is what keeps "we decided not to look at this" a decision someone
 else can see and overturn, rather than a foregone conclusion the run
 rubber-stamps on its own input selection. `rb-orchestrate` — the skill that
-holds gates 1 through 3 — dispatches no pass of the triage family and never
-holds gate 0; by the time it is ever dispatched, triage and gate 0 are both
-already finished.
+holds every human gate after gate 0 — dispatches no pass of the triage family
+and never holds gate 0; by the time it is ever dispatched, triage and gate 0
+are both already finished.
 
 ## Why refusal conditions are the most important prompt-level decision
 
