@@ -3003,12 +3003,14 @@ gate a line cannot pass alone. Reasoned, not measured.
 ### Gate 4 is held by a person only
 
 Gates 1 to 3 can be skipped with `--no-gate`, and gate 4 cannot. It passes only
-by a person's line in `decisions.md`, and each finding it is held to is closed
-by a ruling, which only a person makes with `rubrica rule`, or by the fix the
-ruling asks for. No skill invokes `rule`, and the console's accept action, which
-can mark a step done as it stands, refuses gate 4. So a run with an artifact
-scenario does not finish unattended: `rb-orchestrate` stops at gate 4 even with
-`--no-gate`, and a console chain stops there too.
+by a person's line in `decisions.md`. Each cause it lists is closed by a
+ruling, which only a person makes with `rubrica rule`, or by the fix the ruling
+asks for, and each artifact task with no imported trial, and each trial with no
+score, by real runs imported with `smoke --runs`. No skill invokes `rule`, and
+the console's accept action, which can mark a step done as it stands, refuses
+gate 4. So a run with an artifact scenario does not finish unattended:
+`rb-orchestrate` stops at gate 4 even with `--no-gate`, and a console chain
+stops there too.
 
 This matters because the unattended runs that `--no-gate` exists for, several
 identical pipelines for example, all stop after smoke when the run has an
