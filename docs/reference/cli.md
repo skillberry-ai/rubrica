@@ -1558,9 +1558,10 @@ report can still match the old dataset then: a removal that stopped after the
 seals and before `emit`, for one. The brief ends with the
 [`rubrica rule`](#rubrica-rule) command that rules a cause. Only when no
 gate-4 finding is open and `06-dataset/` is not out of date does it then say
-that gate 4 passes with a `decisions.md` line. A `07-trials.json`
-that is not a readable trials report gives one line in place of the failure list
-and the rulings, and the open findings name it. The brief reads
+that gate 4 passes with a `human gate 4: <note>` line in `decisions.md`, in a
+human's words. The console does not read a `gate 4:` line as gate 4 passed. A
+`07-trials.json` that is not a readable trials report gives one line in place of
+the failure list and the rulings, and the open findings name it. The brief reads
 `07-rulings.json` only for the rulings, as `check-refs` reads it only once
 `07-trials.json` is a trials report. When the OS will not read `07-trials.json`,
 or a file under `07-trials/` such as a stored trial, one line takes the place of

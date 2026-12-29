@@ -342,7 +342,10 @@ GATE_4_DATASET_OUT_OF_DATE = (
     "smoke --run {root} again before gate 4."
 )
 # Printed only when no gate-4 finding is open and 06-dataset/ is not out of date.
-GATE_4_PASSES = "Gate 4 passes with a decisions.md line, when the open findings are none."
+GATE_4_PASSES = (
+    "No gate-4 finding is open: gate 4 passes with a `human gate 4: <note>` line in "
+    "decisions.md, in a human's words."
+)
 
 
 def gate_brief(run: RunPaths, gate: int) -> str:

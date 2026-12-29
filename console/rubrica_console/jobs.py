@@ -221,7 +221,7 @@ def _smoke_paths(run: RunPaths) -> frozenset[str]:
 
 
 def _with_gate_4_lines(run: RunPaths, command: str, leave: Container[str]) -> Container[str]:
-    """`leave`, with the lines gate 4 is held to when `command` is check-refs or smoke (P26).
+    """`leave`, with the lines gate 4 is held to when `command` is check-refs or smoke.
 
     Every check-refs and smoke before gate 4 leaves gate 4's lines through
     (pipeline.Gate4Lines): gate 4 shows them, and its Approve refuses while one
@@ -315,7 +315,7 @@ _UNKNOWN_MODEL = (
 # The recipe ops of the two follow-up steps: B9's acts on the challenge verdicts
 # (`reseed`, `reject`), B9a's on the calibration verdicts (`recalibrate`, `reject`).
 _FOLLOWUP_OPS = ("followup", "calibrate-followup")
-# The task-defects step's op (P27). It lists no ids: it reads the tasks to remove when
+# The task-defects step's op. It lists no ids: it reads the tasks to remove when
 # it runs (pipeline.task_defects_to_remove).
 _REMOVE_TASK_DEFECTS = "remove-task-defects"
 
@@ -1933,7 +1933,7 @@ class Console:
         self._gate(job, ["validate", "--stage", "score-seal", *rid], "validate score-seal")
 
     def _remove_task_defects(self, job, run, op: dict, opts) -> None:
-        """P27: remove each active task ruled a task defect, then emit and smoke again.
+        """Remove each active task ruled a task defect, then emit and smoke again.
 
         The removal is B9's rejection through score and both seals
         (_reject_via_score): dispatch-stage.sh gives score the task_defect notice
@@ -2578,7 +2578,7 @@ class Console:
         if step.status != pipeline.READY:
             raise ConsoleError(f"gate {gate} is not the next thing to do in this run")
         run = self.run_paths(name)
-        # C14: gate 4 is held to the findings every check-refs and smoke before it
+        # Gate 4 is held to the findings every check-refs and smoke before it
         # left through, and none can be waived: each is ruled, or the run fixed.
         if gate == 4 and pipeline.gate_4_open(run):
             raise ConsoleError("gate 4 has open findings: run rubrica check-refs to list them")
@@ -2665,7 +2665,7 @@ class Console:
         if step is None:
             raise ConsoleError(f"no step {step_id} in this run")
         # An accepted step reads as done, and gate 4 has no later stage to prove it
-        # passed: only Approve's line does, after its open-findings guard (C14).
+        # passed: only a human's line does, Approve's after its open-findings guard.
         if step.kind == pipeline.GATE and step.gate == 4:
             raise ConsoleError("gate 4 passes only through Approve, which checks its open findings")
         # Accepted, the task-defects step would read as done with a ruled task still in

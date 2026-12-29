@@ -899,7 +899,10 @@ def test_gate_3_is_unchanged_on_a_tool_run(tmp_path):
 # out) and `assertion:r-south` (t2 wrote only the north item), and scn-quiet has none.
 
 INCOMPLETE, SOUTH = "incomplete", "assertion:r-south"
-PASSES = "Gate 4 passes with a decisions.md line, when the open findings are none."
+PASSES = (
+    "No gate-4 finding is open: gate 4 passes with a `human gate 4: <note>` line in "
+    "decisions.md, in a human's words."
+)
 
 
 def _scored_trials_run(tmp_path) -> RunPaths:

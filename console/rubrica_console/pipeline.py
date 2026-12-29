@@ -58,8 +58,13 @@ _RECONCILE_PASSES = (
 # from going on into paid dispatches. Anchored after the timestamp so a gate
 # mentioned mid-sentence ("... Gate 2 passed without review ...") is not read as
 # that gate's approval -- a later stage having run is what proves that one, and
-# `inferred` says so. Gate 4 has no later stage, so only its line passes it.
-_GATE_LINE = re.compile(r"^- \S+ (?:human )?gate ([0-4])( \(console\))?:\s*(.*)", re.IGNORECASE)
+# `inferred` says so. Gate 4 has no later stage, so only its line passes it, and
+# only a line that starts `human gate 4`: only a human passes gate 4, and a
+# `gate 4:` or `Gate 4:` line is what an agent could write in passing.
+_GATE_LINE = re.compile(
+    r"^- \S+ (?P<human>human )?gate (?P<gate>[0-4])(?P<console> \(console\))?:\s*(?P<note>.*)",
+    re.IGNORECASE,
+)
 # A hand-written line in an approving form can still say no: "Gate 1: changes
 # requested ...". The text right after the colon starting with one of these means
 # the gate is not passed. Kept short on purpose -- it catches the plain refusals a
@@ -266,9 +271,11 @@ def approved_gates(run: RunPaths) -> set[int]:
         match = _GATE_LINE.match(line)
         if not match:
             continue
-        by_console, note = match.group(2), match.group(3)
-        if by_console or not note.lower().startswith(_GATE_REFUSALS):
-            gates.add(int(match.group(1)))
+        gate = int(match["gate"])
+        if gate == 4 and not match["human"]:
+            continue
+        if match["console"] or not match["note"].lower().startswith(_GATE_REFUSALS):
+            gates.add(gate)
     return gates
 
 
@@ -548,7 +555,7 @@ LEFT_UNREAD = (
 
 
 def task_defects_to_remove(run: RunPaths) -> list[str]:
-    """-> the active scenarios with a task defect to remove in force, sorted (P27).
+    """-> the active scenarios with a task defect to remove in force, sorted.
 
     rulings.task_defect_ids, the one removal set, which check-refs' gate-4 rule
     and dispatch-stage.sh's notice read too, narrowed to the scenarios that
@@ -572,7 +579,7 @@ def removed_but_still_emitted(run: RunPaths) -> list[str]:
     Not active by 02-scenarios.json, as task_defects_to_remove reads it: a status
     other than `active`, or no row there. Still emitted: 06-dataset/cases/ has its
     case, or 07-trials.json lists its task. The task-defects step removes a task
-    and then emits and smokes again (P27), so it is not done while this is not
+    and then emits and smokes again, so it is not done while this is not
     empty. It reads no ruling on purpose: after a halt between the seals and emit,
     the task is rejected for good, and ruling its cause again takes it out of the
     task defects in force while its case is still in the dataset. Any scenario
@@ -607,7 +614,8 @@ def _without_layer(line: str) -> str | None:
 
 
 class Gate4Lines:
-    """A `leave` for jobs._gate: each line of a finding gate 4 is held to (P26).
+    """A `leave` for jobs._gate: each line of a finding gate 4 is held to, which no
+    check-refs or smoke before gate 4 halts on, since gate 4 shows it.
 
     The findings are refs.gate_4_findings, read the first time a line is asked
     about. jobs._gate asks only after its command has run, so they are of the
@@ -1156,7 +1164,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             recipe=[{"op": "smoke", "agents": roster, "runs": _has_a_case(run)}],
         ),
     ]
-    # P24: gate 4 exists only on a run with an artifact scenario, by the rule
+    # Gate 4 exists only on a run with an artifact scenario, by the rule
     # `gate-brief --gate 4` uses.
     if refs.has_artifact_scenario(world, listed):
         steps += _gate_4_steps(run, latest_round)
@@ -1164,7 +1172,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
 
 
 def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
-    """After smoke: remove the tasks ruled task defects (P27), then gate 4.
+    """After smoke: remove the tasks ruled task defects, then gate 4.
 
     The removal is a follow-up: score rules each such task rejected, and the
     dataset is emitted and smoked again. Its members are the tasks score must
@@ -1172,10 +1180,10 @@ def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
     none, and no scenario that is not active still has a case in 06-dataset/ or
     a task in 07-trials.json (removed_but_still_emitted), which reads no ruling.
     It is not done when those cannot be read. Approve at gate 4 needs this step
-    done, so holding it holds gate 4. Gate 4 is passed by an approval line alone
-    (steps). It is ready only once the steps before it are done, and smoke is
-    done only once 07-trials.json exists, so gate 4 is never ready before real
-    runs are scored (C14).
+    done, so holding it holds gate 4. Gate 4 is passed by a human's approval line
+    alone (steps). It is ready only once the steps before it are done, and smoke
+    is done only once 07-trials.json exists, so gate 4 is never ready before
+    real runs are scored.
     """
     phase = "Suite"
     remove: list[str] | None = None
@@ -1337,9 +1345,9 @@ def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:
                 step.reason = "passed: a later stage already ran (no approval line recorded)"
         if step.kind == GATE and step.gate == 0 and step.done_on_disk and 0 not in approved:
             step.reason = "passed: intake has admitted the inputs"
-        # Gate 4: an approval line alone passes it (C14), since no stage comes after
-        # it. Once passed it stays passed, whatever a later import or ruling finds
-        # (P28): docs/design/limitations.md says so.
+        # Gate 4: a human's approval line alone passes it (approved_gates), since no
+        # stage comes after it. Once passed it stays passed, whatever a later import
+        # or ruling finds: docs/design/limitations.md says so.
         if step.kind == GATE and step.gate == 4:
             step.done_on_disk = 4 in approved
 

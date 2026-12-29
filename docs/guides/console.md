@@ -356,16 +356,21 @@ cause, halts the job with nothing recorded. A `task_defect` makes **Remove the
 tasks ruled task defects** ready again. **Approve** at gate 4 refuses while gate 4
 has an open finding (a cause with no ruling, a trial with no score, a test with no
 real run, a ruling that asks for a fix) and says to run `rubrica check-refs` to
-list them. It is the only way past gate 4: the console's accept action, which
-can mark a step done as it stands, refuses gate 4. Gate 4 has no waive form because each of its findings is closed by a
-ruling or a fix, never waived, and it has no limit to change. Once approved, gate
-4 stays done, even when a later import or ruling opens a finding again; see
+list them. Approve, or a `human gate 4: <note>` line in `decisions.md` written
+with `rubrica decide`, is the only way past gate 4: the console's accept action,
+which can mark a step done as it stands, refuses gate 4. Gate 4 has no waive
+form because each of its findings is closed by a ruling or a fix, never waived,
+and it has no limit to change. Once approved, gate 4 stays done, even when a
+later import or ruling opens a finding again; see
 [`docs/design/limitations.md`](../design/limitations.md).
 
 A gate counts as passed when `decisions.md` has a line starting
 `human gate N (console):` (what **Approve** writes) or `Gate N:` (the form
 hand-written decisions have used), or, for gates 0 to 3, when a later stage has
-already run. The
+already run. Gate 4 counts as passed only on a line starting `human gate 4`:
+`human gate 4 (console):`, or a `human gate 4: <note>` line, the form
+`rb-orchestrate` records a human's word in. A `gate 4:` or `Gate 4:` line does
+not pass it, whoever wrote it, since only a human passes gate 4. The
 colon is required, so a note such as `gate 2 not approved: ...` or
 `gate 3 is still open` does not pass the gate. Nor does a hand-written
 `Gate N:` or `human gate N:` line whose text after the colon starts with

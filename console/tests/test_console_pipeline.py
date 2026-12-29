@@ -604,16 +604,26 @@ def _step(run, step_id: str) -> pipeline.Step:
 
 
 @pytest.mark.parametrize(
-    "line",
+    ("line", "passes"),
     [
-        "- 2026-12-29T00:00:00Z human gate 4 (console): every cause is ruled",
-        "- 2026-12-29T00:00:00Z Gate 4: the rulings read right",
+        # What Approve writes, and what rb-orchestrate records of a human's word.
+        ("- 2026-12-29T00:00:00Z human gate 4 (console): every cause is ruled", True),
+        ("- 2026-12-29T00:00:00Z human gate 4: the rulings read right", True),
+        # Any writer's note: a model's included. Only a human passes gate 4.
+        ("- 2026-12-29T00:00:00Z gate 4: rulings read", False),
+        ("- 2026-12-29T00:00:00Z Gate 4: the rulings read right", False),
+        ("- 2026-12-29T00:00:00Z gate 4 (console): every cause is ruled", False),
     ],
 )
-def test_gate_line_reads_gate_4(tmp_path, line):
+def test_only_a_human_gate_4_line_passes_gate_4(tmp_path, line, passes):
+    """Gate 4 passes only on a line that starts `human gate 4`. Gates 0 to 3 keep their
+    forms: `gate 3: ...` still passes gate 3 beside it."""
     run = build_toy_run(tmp_path, upto="reconcile-seal")
-    run.decisions.write_text(line + "\n- 2026-12-29T00:00:01Z Gate 5: no such gate\n")
-    assert pipeline.approved_gates(run) == {4}
+    run.decisions.write_text(
+        f"{line}\n- 2026-12-29T00:00:01Z Gate 5: no such gate\n"
+        "- 2026-12-29T00:00:02Z gate 3: verdicts read\n"
+    )
+    assert pipeline.approved_gates(run) == ({3, 4} if passes else {3})
 
 
 def test_gate_4_step_only_on_an_artifact_run(tmp_path):
