@@ -375,6 +375,23 @@ def test_a_case_that_is_not_in_the_dataset_is_skipped_with_one_note(run, harness
     assert run.stored_trials() == [("t1", PLAN)]
 
 
+def test_a_case_folder_that_is_a_link_is_skipped_with_the_note(run, harness, tmp_path):
+    """cases/<sid> as a link to a case folder elsewhere is not read: what it points at is
+    not the run folder's, as for a _modified/ that is a link. run_result.json lists the
+    case, so the link alone is why it is skipped, with the note for the run folder."""
+    folder = _write(run, harness, cases={QUIET: _reference_a(run, QUIET)})
+    elsewhere = _write(run, tmp_path / "elsewhere", "t1")
+    (folder / "cases" / PLAN).symlink_to(elsewhere / "cases" / PLAN)
+    _rewrite(
+        folder / "run_result.json",
+        lambda doc: doc["per_case"].update({PLAN: {"exit_code": 0}}),
+    )
+    plan, notes = _import(run, folder)
+    assert plan.notes == [f"note: {folder}: skipped 1 case folder(s) that are not imported: {PLAN}"]
+    assert (plan.findings, notes) == ([], [])
+    assert run.stored_trials() == [("t1", QUIET)]
+
+
 @pytest.mark.parametrize(
     ("extra", "why"),
     [
@@ -532,6 +549,65 @@ def test_a_timeout_is_not_unscorable(run, harness):
     _import(run, folder)
     record = _trial(run)
     assert (record["exit_code"], record["error"], record["unscorable"]) == (-1, None, None)
+
+
+def _list_one_more(monkeypatch, rel: str, data: bytes) -> None:
+    """Make the import find one more regular file, `rel` under the case folder's `out/`.
+
+    For a name this disk cannot hold: APFS, which macOS uses, refuses a name that is
+    not UTF-8 and holds two names that differ only in case as one file. On Linux a
+    harness folder can hold both, and Path.rglob lists a name that is not UTF-8 as
+    os.listdir does, with each byte that is not UTF-8 as a lone surrogate. The file
+    is listed in sorted order, as _regular_files lists every file.
+    """
+    listed = harness_runs._regular_files
+
+    def regular_files(top: Path) -> list[tuple[Path, bytes]]:
+        found = listed(top)
+        if top.name == "out":
+            found = sorted([*found, (top / rel, data)], key=lambda pair: pair[0])
+        return found
+
+    monkeypatch.setattr(harness_runs, "_regular_files", regular_files)
+
+
+def test_a_file_name_that_is_not_utf_8_makes_the_trial_unscorable(run, harness, monkeypatch):
+    """A name that is not UTF-8 (byte 0xe9, as Latin-1 writes "e acute") cannot be
+    written into trial.json, which is UTF-8. The import finds it before anything is
+    written: the trial is unscorable, its other files are stored, and trial.json is
+    written. The name is shown with the byte escaped. The test adds the name through
+    _list_one_more, since this disk cannot hold it."""
+    folder = _write(run, harness, counts={PLAN: {"out": 4}})
+    _list_one_more(monkeypatch, "caf\udce9.txt", b"a note\n")
+    plan, _ = _import(run, folder)
+    record = _trial(run)
+    assert record["unscorable"] == (
+        "the file name out/caf\\xe9.txt is not UTF-8, so it cannot be stored"
+    )
+    assert _paths(run) == list(_reference_a(run))
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
+    assert [f.path for f in plan.trials[0].files] == list(_reference_a(run))
+
+
+def test_file_names_that_differ_only_in_case_make_the_trial_unscorable(run, harness, monkeypatch):
+    """out/I1.txt beside out/i1.txt: a disk that ignores case stores them as one file,
+    so the record would list a file the disk no longer holds. The import finds the pair
+    before anything is written: the trial is unscorable, and only the first of the two,
+    in the import's order, is stored. The test adds the second name through
+    _list_one_more, since this disk cannot hold both."""
+    folder = _write(run, harness, counts={PLAN: {"out": 4}})
+    _list_one_more(monkeypatch, "I1.txt", b"name: north\n")
+    _import(run, folder)
+    record = _trial(run)
+    assert record["unscorable"] == (
+        "the file names out/I1.txt and out/i1.txt differ only in case, and a disk that "
+        "ignores case stores them as one file"
+    )
+    assert _paths(run) == ["out/I1.txt", "out/i2.txt", "out/summary.txt"]
+    stored = run.trial_files("t1", PLAN) / "out"
+    assert sorted(p.name for p in stored.iterdir()) == ["I1.txt", "i2.txt", "summary.txt"]
+    assert (stored / "I1.txt").read_bytes() == b"name: north\n"
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
 
 
 # -- writing ---------------------------------------------------------------------

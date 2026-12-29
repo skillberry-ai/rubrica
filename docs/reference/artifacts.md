@@ -2327,8 +2327,10 @@ declared output that is one file into a folder of that name, so an output
 
 A case folder in a run folder that is not imported:
 
-- a folder that is not a case of `06-dataset/`, or that `run_result.json`
-  does not list, is skipped. One note on stderr per run folder names them.
+- a folder that is not a case of `06-dataset/`, that `run_result.json` does
+  not list, or that is a link, is skipped. One note on stderr per run folder
+  names them. A link is not read: what it points at is not the run folder's,
+  as for a `_modified/` that is a link.
 - a case with no `input.yaml` (the harness did not run it), and a case whose
   `input.yaml` is not byte for byte the dataset case's, are findings on
   `07-trials/<trial_id>/<scenario_id>`, which say to run the case again and
@@ -2357,7 +2359,15 @@ import found it. The first reason that applies:
 - a declared output path leaves the case folder: it is absolute, has a `..`
   part, or resolves outside the folder. Its files are not copied;
 - `collection.json` counts a number of files under a declared output other
-  than the number of files found there.
+  than the number of files found there;
+- a file name that is not UTF-8, which `trial.json`, a UTF-8 file, cannot
+  hold. The file is not copied, and the reason shows each byte that is not
+  UTF-8 as `\xNN`;
+- two file names that differ only in case, which a disk that ignores case
+  stores as one file. Only the first of the two, in the order of the judge's
+  `files` record, is copied.
+
+The import finds each of these before it writes anything.
 
 A trial that timed out, exit code `-1` with no error, is not unscorable: the
 harness scores what it wrote.

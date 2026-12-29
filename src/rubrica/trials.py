@@ -479,7 +479,8 @@ def render_failures(report: dict) -> str:
                 else _number(trial["value"])
             )
             lines.append(f"| {trial['trial_id']} | {exit_code} | {_cell(score)} |")
-        if not task["causes"]:
+        # Said only of a task with a scored trial: with none, no trial is 1.
+        if not task["causes"] and task["scored"]:
             lines += ["", NO_CAUSE]
         for cause in task["causes"]:
             named = ", ".join(entry["trial_id"] for entry in cause["trials"])

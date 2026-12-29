@@ -29,10 +29,11 @@ smoke imports run folders in three steps, and only the last writes anything:
 2. plan_import reads every run folder and changes nothing. A run_result.json
    or collection.json that is missing, is not JSON or has the wrong shape is a
    UsageError, exit 2. Each case folder is then, in name order: skipped, when
-   it is not a case of 06-dataset/ or run_result.json does not list it (one
-   note per run folder names them); a finding, when it has no input.yaml (the
-   harness did not run the case) or one that is not byte for byte the dataset
-   case's (the agent answered another input); or a planned trial.
+   it is not a case of 06-dataset/, run_result.json does not list it, or it
+   is a link (one note per run folder names them); a finding, when it has no
+   input.yaml (the harness did not run the case) or one that is not byte for
+   byte the dataset case's (the agent answered another input); or a planned
+   trial.
 3. write_import copies each planned trial into 07-trials/<tid>/<sid>/: the
    files under files/, at their paths in the harness case folder, and then
    trial.json (schema/trial-0.1.json). Each trial id's folder is built aside
@@ -56,9 +57,13 @@ run on it. trial.json records the first reason that applies: the harness
 recorded an error or an error class for the case; collection.json lists paths
 the harness could not collect; a declared output path leaves the case folder
 (it is absolute, has a `..` part, or resolves outside it), whose files are not
-copied; or collection.json counts other than the number of files found under a
-declared output. A timeout, exit code -1 with no error, is scored, as the
-harness's own rollouts score it.
+copied; collection.json counts other than the number of files found under a
+declared output; a file name that is not UTF-8, which trial.json cannot hold;
+or two file names that differ only in case, which a disk that ignores case
+stores as one file. A file of the last two reasons is not copied (of two names
+that differ only in case, the second), and plan_import finds both, so neither
+stops write_import half way. A timeout, exit code -1 with no error, is scored,
+as the harness's own rollouts score it.
 
 The findings are on 07-trials/<tid>/<sid>, with the pointer "". The notes are
 lines a caller prints to stderr.
@@ -256,7 +261,9 @@ def _plan_folder(
     skipped: list[str] = []
     for case in _case_folders(folder / CASES):
         sid = case.name
-        if sid not in sids or sid not in per_case:
+        # A case folder that is a link is not read: what it points at is not the
+        # run folder's, as for a _modified/ that is a link.
+        if case.is_symlink() or sid not in sids or sid not in per_case:
             skipped.append(sid)
             continue
         entry = _case_entry(folder / RUN_RESULT, sid, per_case[sid])
@@ -337,9 +344,55 @@ def _files(
     lost = None
     if unlistable:
         lost = f"{COLLECTION} lists paths the harness could not collect: {', '.join(unlistable)}"
-    reasons = (_harness_error(entry), lost, leaves, mismatch)
+    named = _drop_unstorable(files)
+    reasons = (_harness_error(entry), lost, leaves, mismatch, named)
     unscorable = next((reason for reason in reasons if reason), None)
     return tuple(PlannedFile(rel, data) for rel, data in files.items()), unscorable
+
+
+def _drop_unstorable(files: dict[str, bytes]) -> str | None:
+    """Drop from `files` each path the store cannot hold; -> why the first went, or None.
+
+    A path that is not UTF-8 cannot be written into trial.json, a UTF-8 file:
+    on Linux, os.listdir gives each byte of a name that is not UTF-8 as a lone
+    surrogate. Of two paths that differ only in case, the second is dropped: a
+    disk that ignores case, as macOS's does, stores the two as one file, and
+    the record would list a file the disk no longer holds. Both are found
+    here, before anything is written.
+    """
+    why = None
+    seen: dict[str, str] = {}
+    for rel in list(files):
+        if not _is_utf_8(rel):
+            reason = f"the file name {_shown(rel)} is not UTF-8, so it cannot be stored"
+        elif (first := seen.setdefault(rel.casefold(), rel)) != rel:
+            reason = (
+                f"the file names {first} and {rel} differ only in case, and a disk "
+                "that ignores case stores them as one file"
+            )
+        else:
+            continue
+        del files[rel]
+        why = why or reason
+    return why
+
+
+def _is_utf_8(text: str) -> bool:
+    """-> whether `text` encodes as UTF-8: it holds no lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _shown(rel: str) -> str:
+    """-> `rel` with each byte of it that is not UTF-8 shown as \\xNN."""
+    try:
+        raw = rel.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return rel.encode("utf-8", "backslashreplace").decode("utf-8")
+    return raw.decode("utf-8", "backslashreplace")
 
 
 def _harness_error(entry: dict[str, Any]) -> str | None:

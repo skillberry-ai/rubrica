@@ -946,6 +946,54 @@ def test_render_failures_is_deterministic_and_matches_the_template(run, harness,
     assert trials.render_failures(json.loads(json.dumps(report))) == text
 
 
+def test_a_cause_found_in_two_trials_is_one_cause_that_lists_both(run, harness, cli):
+    """t2 and t5 both write only the north item, so both miss r-south. The task has one
+    cause for it, with the assertion's polarity, weight and rationale once, and each
+    trial's own detail in trial order. The failure list names both trials on the
+    cause's line, then one line for each."""
+    north = {"out/i1.txt": _item("north"), "out/summary.txt": _summary(1)}
+    _write(run, harness, "t2", {PLAN: north})
+    _write(run, harness, "t5", {PLAN: north})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    plan = _task(read_json(run.trials_report))
+    shown = {"detail": "0 selected (none); need at least 1", "selected": {"select": []}}
+    assert plan["causes"] == [
+        {
+            "id": "assertion:r-south",
+            "kind": "assertion",
+            "key": "r-south",
+            "polarity": "required",
+            "weight": 1.0,
+            "rationale": R_SOUTH,
+            "trials": [{"trial_id": "t2", **shown}, {"trial_id": "t5", **shown}],
+        }
+    ]
+    assert [trial["causes"] for trial in plan["trials"]] == [["assertion:r-south"]] * 2
+    failures = run.failures.read_text(encoding="utf-8")
+    line = "- {}: 0 selected (none); need at least 1; selected select: none"
+    assert (
+        "### assertion:r-south\n\n"
+        "Required assertion that did not hold, weight 1. Trials: t2, t5.\n"
+        f"{R_SOUTH}\n\n{line.format('t2')}\n{line.format('t5')}\n"
+    ) in failures
+
+
+def test_no_cause_is_said_only_of_a_task_with_a_scored_trial(run, harness, cli):
+    """scn-plan's one trial has no score (the harness recorded an error), so it has no
+    cause, and the failure list does not say that every scored trial is 1: none is.
+    scn-quiet's one trial scores 1, and the list says so."""
+    cases = {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)}
+    extra = {PLAN: {"exit_code": 1, "error": "the agent crashed"}}
+    _write(run, harness, "t1", cases, per_case_extra=extra)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 1
+    report = read_json(run.trials_report)
+    assert [(task["scored"], task["causes"]) for task in report["tasks"]] == [(0, []), (1, [])]
+    failures = run.failures.read_text(encoding="utf-8")
+    plan, quiet = failures.split(f"## {QUIET}\n")
+    assert trials.NO_CAUSE not in plan
+    assert quiet.endswith(f"\n{trials.NO_CAUSE}\n")
+
+
 def test_render_failures_writes_each_kind_of_cause_and_trial():
     report = minimal_trials(
         tasks=[
