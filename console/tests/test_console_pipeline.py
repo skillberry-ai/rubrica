@@ -529,6 +529,32 @@ def test_no_verdict_is_unwritten_while_there_is_no_calibration_directory(tmp_pat
     assert pipeline.unwritten_calibrations(run) == frozenset()
 
 
+def test_calibrate_steps_take_the_late_phase(tmp_path):
+    """Carry 39: the calibrate steps sit between B9's follow-up and gate 3, so they
+    take the phase _late_steps gives the steps around them, not one of their own."""
+    made = pipeline._calibrate_steps(None, Ledger(), [], {}, 1, phase="Late")
+    assert [(s.id, s.phase) for s in made] == [
+        ("calibrate", "Late"),
+        ("calibrate-followup", "Late"),
+    ]
+    steps = pipeline.steps(build_toy_artifact_run(tmp_path, upto="challenge"), _artifact_ledger())
+    ids = [s.id for s in steps]
+    assert {s.phase for s in steps[ids.index("followup") : ids.index("gate-3") + 1]} == {"Suite"}
+
+
+def test_a_hand_made_calibration_folder_on_a_tool_run_adds_no_op(tmp_path):
+    """Carry 42: calibrate writes 05-calibration/ only for an artifact instance, so on
+    a tool run the folder is hand-made and holds no verdict to keep current. The
+    instance fan-outs keep their plain check-refs, and no step runs calibrate. B9's
+    follow-up asks calibration_ran too (Jobs._calibrated_check_refs)."""
+    run = build_toy_run(tmp_path)
+    run.calibration_dir.mkdir()
+    steps = pipeline.steps(run)
+    assert [s.id for s in steps if s.phase == "Suite"] == _TOOL_SUITE
+    assert not [op for s in steps for op in s.recipe if op["op"].startswith("calibrate")]
+    assert not pipeline.calibration_ran(run)
+
+
 def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     """app.js shows each op as the commands it runs (OP_TEXT), before anything runs.
 

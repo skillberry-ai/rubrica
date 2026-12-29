@@ -2937,6 +2937,29 @@ def test_an_instance_calibrate_cannot_read_is_repaired_with_its_verdict_line(
     assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
 
 
+def test_a_malformed_old_verdict_names_its_member(tmp_path, fake, monkeypatch, artifact_reference):
+    """Carry 40: scn-plan's old verdict does not parse, and calibrate cannot read its
+    instance, so it does not write the verdict again. Like an out-of-date or missing
+    one, it is a verdict calibrate could not write, so in the instantiate step's
+    repair its line goes to scn-plan with the line on the instance's file. The
+    repair starts rather than stopping on a line that names no member."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    run.reference_b("scn-plan").unlink()
+    run.calibration("scn-plan").write_text("{not json", encoding="utf-8")
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan"
+    sent = inst["findings_text"]
+    assert f"[refs] {run.reference_b('scn-plan')}: " in sent
+    assert f"[refs] {run.calibration('scn-plan')}: malformed JSON" in sent
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.DONE
+
+
 def test_a_stray_verdict_stops_an_instantiate_repair_unspent(
     tmp_path, fake, monkeypatch, artifact_reference
 ):
@@ -2999,6 +3022,35 @@ def test_a_calibrate_step_that_can_read_no_instance_fails_on_each_verdict(
     for sid in ARTIFACT_SIDS:
         assert str(run.calibration(sid)) in findings
     assert pipeline.find(console.steps(name), "calibrate").status == pipeline.FAILED
+
+
+def test_calibrate_failure_cause_reaches_the_findings_file(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """Carry 41: calibrate could read no instance, so validate's lines on the verdicts
+    it owes fail the step. calibrate's own lines name the cause, each instance file
+    it could not read. They go into the findings file after validate's lines, not
+    only into calibrate's log, and the count in the message stays validate's."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
+    )
+    for sid in ARTIFACT_SIDS:
+        run.reference_b(sid).unlink()
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert [(e.label, e.exit) for e in job.entries] == [
+        ("calibrate", 1),
+        ("validate calibrate", 1),
+    ]
+    assert job.message == "validate calibrate reported 2 finding(s)"
+    log = Path(job.entries[0].log).read_text(encoding="utf-8").splitlines()
+    cause = [line for line in log if line.startswith("[calibrate] ")]
+    for sid, line in zip(ARTIFACT_SIDS, cause, strict=True):
+        assert line.startswith(f"[calibrate] {run.reference_b(sid)}: missing artifact")
+    findings = Path(job.findings_file).read_text(encoding="utf-8").splitlines()
+    assert findings[2:] == cause
+    for sid, line in zip(ARTIFACT_SIDS, findings[:2], strict=True):
+        assert line.startswith(f"[schema] {run.calibration(sid)}: missing artifact")
 
 
 # -- the console's own credentials ---------------------------------------------------

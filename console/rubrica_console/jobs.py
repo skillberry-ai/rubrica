@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Container
+from collections.abc import Container, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -1820,14 +1820,16 @@ class Console:
         own_unaccepted: bool = False,
         unjudged: frozenset[str] = frozenset(),
     ) -> None:
-        """check-refs, with calibrate before it once 05-calibration/ exists (B9a).
+        """check-refs, with calibrate before it once calibrate has run (B9a).
 
-        From then on check-refs holds each calibration verdict to its instance's
-        files, so after a re-dispatch of instantiate or challenge calibrate runs
-        first, and check-refs never reads a verdict older than the instance. With
-        `always`, calibrate runs even before then: the calibrate step writes the
-        first verdicts. With no 05-calibration/ and no `always`, as on every tool
-        run, this is a plain check-refs.
+        That is once 05-calibration/ exists on a run with an artifact scenario
+        (pipeline.calibration_ran). From then on check-refs holds each calibration
+        verdict to its instance's files, so after a re-dispatch of instantiate or
+        challenge calibrate runs first, and check-refs never reads a verdict older
+        than the instance. With `always`, calibrate runs even before then: the
+        calibrate step writes the first verdicts. With no 05-calibration/ and no
+        `always`, and on every tool run, even one with a hand-made 05-calibration/,
+        this is a plain check-refs.
 
         A failing verdict is a follow-up's to act on, not a finding of the step
         that runs this. An instance challenge accepted is the calibration
@@ -1982,8 +1984,13 @@ class Console:
         read, pipeline.unwritten_calibrations) do not fail this gate. check-refs
         reports that verdict too, beside the lines on the instance's own files, so
         a repair gets both. That holds only once 05-calibration/ exists, so with
-        none (calibrate could read no instance) no line is left: validate's are
-        then the only report, and they fail the step.
+        none no line is left, and validate's lines fail the step.
+
+        05-calibration/ is still missing after calibrate only when it could read
+        no instance. Then each line it printed names an instance file it could
+        not read: the cause of validate's lines. Those lines go into the findings
+        file after validate's (`_gate`'s `cause`), so the step shows the cause,
+        not only calibrate's log.
         """
         rid = ["--run", str(run.root)]
         out = self._gate(job, ["calibrate", *rid], "calibrate", go_on=True)
@@ -1992,8 +1999,14 @@ class Console:
             if unwritten_to_check_refs
             else frozenset()
         )
+        printed = [] if pipeline.calibration_ran(run) else out.splitlines()
+        cause = [ln for ln in printed if ln.strip()]
         self._gate(
-            job, ["validate", "--stage", "calibrate", *rid], "validate calibrate", leave=leave
+            job,
+            ["validate", "--stage", "calibrate", *rid],
+            "validate calibrate",
+            leave=leave,
+            cause=cause,
         )
         return out
 
@@ -2138,6 +2151,7 @@ class Console:
         repairable: bool = True,
         leave: Container[str] = frozenset(),
         go_on: bool = False,
+        cause: Sequence[str] = (),
     ) -> str:
         """Run one CLI command; turn its exit code into continue / findings / halt.
 
@@ -2147,6 +2161,10 @@ class Console:
         lines gate 4 is held to, read once the command has run (_with_gate_4_lines).
         With `go_on`, an exit 1 is no failure at all: calibrate's lines are a
         follow-up's (B9a). Either way the lines stay in the command's log.
+
+        `cause` holds lines an earlier command printed that name why this one
+        has findings (_calibrate). On a failure they go into the findings file
+        after the open lines, and they are not counted in the message.
         """
         code, out = self._cli(job, args, label)
         entry = job.entries[-1]
@@ -2173,7 +2191,7 @@ class Console:
                 self._persist(job)
                 return out
             findings = Path(entry.log).with_suffix(".findings.txt")
-            findings.write_text("\n".join(open_lines) + "\n", encoding="utf-8")
+            findings.write_text("\n".join([*open_lines, *cause]) + "\n", encoding="utf-8")
             job.findings_file = str(findings)
             entry.status = FAILED
             self._persist(job)

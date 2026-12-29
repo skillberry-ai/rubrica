@@ -440,11 +440,17 @@ def _calibration_states(run: RunPaths, world, listed) -> list[refs.CalibrationSt
 
 
 def calibration_ran(run: RunPaths) -> bool:
-    """True when 05-calibration/ exists: check-refs holds each verdict from then on."""
+    """True when 05-calibration/ exists on a run with an artifact scenario.
+
+    check-refs holds each verdict from then on. calibrate writes the folder only
+    for an artifact instance (_has_artifact_scenario), so on a tool run the folder
+    is hand-made and holds no verdict to keep current: no step calibrates there.
+    """
     try:
-        return run.calibration_dir.is_dir()
+        made = run.calibration_dir.is_dir()
     except OSError:
         return False
+    return made and _has_artifact_scenario(_quietly(run.world_model), _quietly(run.scenarios))
 
 
 def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str]:
@@ -474,27 +480,28 @@ def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str
 
 
 def unwritten_calibrations(run: RunPaths) -> frozenset[str]:
-    """The active artifact instances whose calibration verdict is out of date or missing.
+    """The active artifact instances whose calibration verdict is out of date, missing or malformed.
 
     Read after calibrate has run, each one is an instance calibrate could not
-    read. It writes a verdict for every instance whose files it can read, and its
-    own lines name the file it could not. So the instance is what needs repair,
-    and a re-dispatch of instantiate for it is the fix (B9a). Only an active
-    artifact instance has a state (refs.calibration_states), so a stray verdict,
-    for an unknown or a tool scenario's id, is never one of these. Empty when the
-    states cannot be read.
+    read. It writes a verdict for every instance whose files it can read, even
+    over an old verdict that does not parse, and its own lines name the file it
+    could not read. So the instance is what needs repair, and a re-dispatch of
+    instantiate for it is the fix (B9a). Only an active artifact instance has a
+    state (refs.calibration_states), so a stray verdict, for an unknown or a tool
+    scenario's id, is never one of these. Empty when the states cannot be read.
 
     Empty, too, while 05-calibration/ does not exist. check-refs reports a verdict
     only from then on (refs.check_calibration), and both callers lean on that
     report: _VerdictLines leaves validate's line on such a verdict to check-refs,
     and an instantiate repair takes check-refs' line. A calibrate that could read
     no instance writes no verdict and so no directory, and then validate's lines
-    are the only report of the verdicts it owes.
+    are the only report of the verdicts it owes. calibrate's own lines go into
+    the findings file beside them (Jobs._calibrate).
     """
     if not calibration_ran(run):
         return frozenset()
     states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
-    unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING)
+    unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING, refs.CALIBRATION_MALFORMED)
     return frozenset(state.scenario_id for state in states if state.state in unwritten)
 
 
@@ -660,10 +667,11 @@ def _fanout(
     """A fan-out's recipe. With `calibrate`, the calibrate op takes check-refs' place.
 
     The calibrate op runs calibrate, `validate --stage calibrate` and then
-    check-refs. instantiate and challenge pass `calibrate` once 05-calibration/
-    exists: from then on check-refs holds each calibration verdict to its
-    instance's files, so a re-dispatch is calibrated before check-refs reads it
-    (B9a). With no 05-calibration/, as on every tool run, the recipe is as before.
+    check-refs. instantiate and challenge pass `calibrate` once calibrate has run
+    (calibration_ran): from then on check-refs holds each calibration verdict to
+    its instance's files, so a re-dispatch is calibrated before check-refs reads it
+    (B9a). With no 05-calibration/, and on every tool run, even one with a
+    hand-made 05-calibration/, the recipe is as before.
     """
     recipe: list[dict] = [
         {"op": "fanout", "stage": stage, "ids": list(todo)},
@@ -1075,7 +1083,8 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         follow.notes.append(f"{len(reseed_todo)} re-seed(s) to re-instantiate once")
     if reject_todo:
         follow.notes.append(f"{len(reject_todo)} scenario(s) to rule rejected via score")
-    # A re-dispatch of either fan-out is calibrated before its check-refs (B9a).
+    # A re-dispatch of either fan-out is calibrated before its check-refs (B9a),
+    # once calibrate has run: never on a tool run, hand-made 05-calibration/ or not.
     calibrated = calibration_ran(run)
     roster, runs = smoke_needs_roster(run), smoke_needs_runs(run)
     smoked = smoke_outputs(run)
@@ -1115,7 +1124,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     world, listed = _quietly(run.world_model), _quietly(run.scenarios)
     if _has_artifact_scenario(world, listed):
         states = _calibration_states(run, world, listed)
-        steps += _calibrate_steps(states, ledger, instances, verdicts, latest_round)
+        steps += _calibrate_steps(states, ledger, instances, verdicts, latest_round, phase=phase)
     steps += [
         Step(
             "gate-3",
@@ -1217,12 +1226,15 @@ def _calibrate_steps(
     instances: list[str],
     verdicts: dict[str, str],
     latest_round: int,
+    *,
+    phase: str,
 ) -> list[Step]:
     """B9a: calibrate, then its repair, between B9's follow-up and gate 3.
 
-    `states` is `_calibration_states`'s answer. `calibrate` is code. It is done
-    when every active artifact instance has a verdict that is current, passing or
-    failing: a verdict that is out of date or missing is fixed by running it
+    `phase` is the one _late_steps gives the steps around them. `states` is
+    `_calibration_states`'s answer. `calibrate` is code. It is done when every
+    active artifact instance has a verdict that is current, passing or failing: a
+    verdict that is out of date, missing or malformed is fixed by running it
     again. A failure is not its finding; the follow-up acts on it.
 
     The follow-up lists each instance whose verdict is current and failing and
@@ -1235,7 +1247,6 @@ def _calibrate_steps(
     (a stray one) is listed nowhere: no re-dispatch or rejection clears it, so
     check-refs shows it as a finding.
     """
-    phase = "Suite"
     current = states is not None and all(
         state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL) for state in states
     )
