@@ -1548,7 +1548,7 @@ _GLOSSARY = (
     (
         "hole",
         "A cell or goal no scenario covers yet. An open hole could still be filled; "
-        "a closed one (unreachable) never can.",
+        "a closed one (unreachable, or task_defect) never can.",
     ),
     ("round", "One pass of propose then score. A run repeats rounds up to max_rounds."),
     (

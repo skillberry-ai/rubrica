@@ -5550,6 +5550,7 @@ def test_render_marks_a_task_defect_hole_closed(tmp_path):
     assert '<td class="hole-reason open">blocked_by_gap ' in html
     assert html.count("(closed question)") == 1
     assert html.count("(open question)") == 2
+    assert "a closed one (unreachable, or task_defect) never can." in html
 
 
 def test_render_marks_a_clipped_gap_rationale(tmp_path):
