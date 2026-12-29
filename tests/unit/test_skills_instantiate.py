@@ -546,18 +546,29 @@ def test_it_requires_the_reference_answer_to_satisfy_the_criterion():
     reference answer as it is" and "Keep the reference answer and reword the
     criterion" turned it red. Re-measured: both green, "Fix the criterion, never
     the reference answer" green, red with the sentence deleted.
+
+    Polarity pinned 2026-12-29 after review: the reversal "If the reference
+    answer does not satisfy it, fix the reference answer, never the criterion"
+    stayed green, because `[^.]*` let "fix" reach "criterion" across "the
+    reference answer, never the" and let the "not" of "does not satisfy" reach
+    "reference answer". Each part now binds its word to its object directly.
+    Measured: red on that reversal; red with the sentence deleted; green on all
+    eight rewordings above ("Reword/Change/Fix/Rewrite/Edit the criterion,
+    never/not the reference answer", "Change the criterion rather than the
+    reference answer", "Reword the criterion; leave the reference answer as it
+    is", "Keep the reference answer and reword the criterion").
     """
     # Two parts, looked for on their own within one sentence: a verb on the
     # criterion, and the reference answer kept. One combined pattern pinned the
     # order and the joining word, so "Reword the criterion; leave the reference
-    # answer as it is" failed it.
-    verb_on_criterion = (
-        r"\b(reword|change|fix|rewrite|edit|revise|amend|adjust)\b[^.]*\bcriterion\b"
-    )
+    # answer as it is" failed it. Each word is bound to its object with nothing
+    # but an article between them: a `[^.]*` gap is what let the reversed rule
+    # ("fix the reference answer, never the criterion") satisfy both parts.
+    det = r"(?:the |your |its |that )?"
+    verb_on_criterion = rf"\b(reword|change|fix|rewrite|edit|revise|amend|adjust) {det}criterion\b"
     reference_kept = (
-        r"\b(never|not|rather than|instead of)\b[^.]*\breference answer\b"
-        r"|\b(leave|keep)\b[^.]*\breference answer\b"
-        r"|\breference answer\b[^.]*\b(as it is|unchanged|alone)\b"
+        rf"\b(never|not|rather than|instead of) {det}reference answer\b"
+        rf"|\b(leave|keep) {det}reference answer\b"
     )
     owning = [
         para
@@ -2013,14 +2024,29 @@ def test_a_decisive_write_keeps_two_unpaired_lists_apart():
     correct call that orders one differently. The rule says to list only the one
     that picks the record. Measured: red with the sentence deleted; green reworded as
     "If the question fixes two such lists, keep just the one that identifies the
-    record" and "Of two unpaired lists the question fixes, list only the record's"."""
+    record" and "Of two unpaired lists the question fixes, list only the record's".
+
+    Polarity pinned 2026-12-29 after review: the reversal "list both, never only
+    the one that picks the record" stayed green, because `only` and `one` were
+    looked for anywhere in the paragraph. Now one sentence must carry the two
+    fixed lists and a verb directly followed by `only`/`just` and the one kept,
+    with no `never`/`not` in front of that `only`. Measured: red on the reversal;
+    red with the clause deleted; green on both rewordings above.
+    """
     owning = [p.lower() for p in _flat_paragraphs(SECTIONS[1]) if "decisive" in p and "pairs" in p]
     assert owning, "no Output paragraph says a decisive operation's lists are paired"
+    sentences = [s for p in owning for s in re.split(r"(?<=[.!?])\s+", p)]
+    # "list only the one" / "keep just the one" / "list only the record's": the
+    # instruction itself, verb first, so "list both" does not read as it. The
+    # negation guard catches "never only the one", which the verb pin alone
+    # would miss if a reversal kept "list only" behind a "not".
+    keep_one = r"\b(list|keep|name|give)s? (only|just) (the )?(one|record)"
     assert any(
-        re.search(r"\b(only|just)\b[^.]*\b(one|record'?s?)\b[^.]*\b(picks|identifies)?", p)
-        and re.search(r"\b(two|both)\b[^.]*\blists?\b", p)
-        and re.search(r"\bfix(es|ed)?\b", p)
-        for p in owning
+        re.search(keep_one, s)
+        and not re.search(r"\b(never|not)\b (list |keep )?(only|just)\b", s)
+        and re.search(r"\b(two|both)\b[^.]*\blists?\b", s)
+        and re.search(r"\bfix(es|ed)?\b", s)
+        for s in sentences
     ), "the decisive rule does not say to keep only one of two unpaired fixed lists"
 
 
@@ -2032,13 +2058,28 @@ def test_a_decisive_write_names_at_least_one_arg_that_picks_the_record():
     deleted; green reworded as "It always lists one or more args that identify the
     record", "Never leave a decisive operation without an arg that picks its
     record", "It must always name an arg that selects the record" and "Every
-    decisive operation has an arg that singles out the record"."""
+    decisive operation has an arg that singles out the record".
+
+    Polarity pinned 2026-12-29 after review: the reversal "It never needs an arg
+    that picks the record: with none, it matches any call to its tool, which is
+    what a write wants" stayed green, because `never` was in the alternation and
+    the polarity word could sit anywhere in the sentence. Now the requiring
+    phrase must come right before `arg`: "at least one", "one or more",
+    "without a(n)", "must (always) <verb> a(n)", "always <verb> a(n)", or
+    "every ... has a(n)". Measured: red on the reversal; red with the sentence
+    deleted; green on all four rewordings above.
+    """
     owning = [p.lower() for p in _flat_paragraphs(SECTIONS[1]) if "decisive" in p and "args" in p]
     sentences = [s for p in owning for s in re.split(r"(?<=[.!?])\s+", p)]
+    # Bare `never` is gone: it requires in "never leave one without an arg"
+    # (caught by `without`) and exempts in "never needs an arg", so it cannot
+    # tell the rule from its reversal.
+    requires_arg = (
+        r"\b(at least one|one or more|without an?|must (always )?\w+ an?|always \w+ an?"
+        r"|every\b[^.]*\bhas an?) `?args?\b"
+    )
     assert any(
-        re.search(r"\b(at least one|one or more|without an?|always|must|every|never)\b", s)
-        and re.search(r"\bargs?\b[^.]*\brecord", s)
-        for s in sentences
+        re.search(requires_arg, s) and re.search(r"\bargs?\b[^.]*\brecord", s) for s in sentences
     ), "the decisive rule does not require at least one arg that picks the record"
 
 
@@ -2046,8 +2087,20 @@ def test_with_judging_off_a_re_seeded_judge_is_replaced_at_step_5():
     """With judging off rb-challenge re-seeds any `llm_judge`, naming the
     deterministic kind; the re-seed paragraph must list that reason among those
     that can arrive, or the new instance has no rule for it. Measured: red on the
-    text that listed two; green with "replaces with" reworded as "swaps for"."""
+    text that listed two; green with "replaces with" reworded as "swaps for".
+
+    Polarity pinned 2026-12-29 after review: the reversal "which step 5 keeps as
+    it is, whatever deterministic kind the `notes` name" stayed green, because
+    only the nouns were pinned. Now a replacing verb must sit between
+    `llm_judge` and "deterministic kind". Measured: red on the reversal; red
+    with the clause deleted; green with "replaces with" reworded as "swaps for"
+    and with "which step 5 replaces with" as "which is replaced at step 5 by".
+    """
     assert any(
-        re.search(r"judging off[^.]*\bllm_judge\b[^.]*\bdeterministic kind\b", p)
+        re.search(
+            r"judging off[^.]*\bllm_judge\b[^.]*\b(replac|swap|substitut|exchang)\w*\b"
+            r"[^.]*\bdeterministic kind\b",
+            p,
+        )
         for p in (q.lower() for q in _flat_paragraphs(METHOD))
     ), "the re-seed paragraph does not say a judge re-seeded with judging off is replaced"

@@ -862,10 +862,25 @@ def test_the_method_re_seeds_a_text_check_on_a_fragile_fact():
     """Every fact is checked exactly once, and a text check on a fragile fact --
     several renderings, or an exclusion of a trap a correct answer would name --
     is a re-seed naming the fact and the kind that should check it. Co-occurrence
-    in one Method block, since `re-seed` and `fragile` alone are not the rule."""
+    in one Method block, since `re-seed` and `fragile` alone are not the rule.
+
+    Polarity pinned 2026-12-29 after review: "checked exactly once" changed to
+    "checked at least once" stayed green, because a bare word `once` matches
+    both. Now "once" must follow "each/every fact is checked" with only
+    "exactly/only/just" between, or the block must say "exactly/only one"
+    check or assertion per fact. Measured: red on "at least once"; red with
+    "exactly once" deleted; green with "checked exactly once" reworded as
+    "checked only once" and as "each fact gets exactly one check".
+    """
     flat = [" ".join(block.lower().split()) for block in paragraphs(_method_body())]
+    # "once" alone is not the rule: "at least once" permits the duplicate
+    # checks the per-fact table exists to forbid, so the count word is pinned.
+    once_rule = (
+        r"\b(each|every) fact (is|gets) checked (exactly |only |just )?once\b"
+        r"|\b(each|every) fact\b[^.]{0,40}\b(exactly|only|just) one (check|assertion)\b"
+    )
     assert any(
-        re.search(r"\bonce\b", b)
+        re.search(once_rule, b)
         and "fragile" in b
         and "re-seed" in b
         and "rendering" in b
@@ -1141,18 +1156,35 @@ def test_with_judging_off_a_decisive_mark_is_a_re_seed_too():
     Measured in a /tmp copy: red with the mark clause deleted; green with "Two
     things do re-seed" reworded to "Both of these re-seed", with "a `decisive`
     mark" reworded to "an operation marked `decisive`", and with "to unmark"
-    reworded to "so it is unmarked"."""
+    reworded to "so it is unmarked".
+
+    Polarity pinned 2026-12-29 after review: replacing the mark clause with "but
+    a `decisive` mark on a trajectory operation is never a re-seed with judging
+    off: leave it, and do not ask to unmark it" stayed green, because `re-seed`,
+    `decisive` and `unmark` were looked for anywhere in the paragraph. Now one
+    sentence must carry `re-seed`, the mark, and the remedy -- the operation
+    named so it can be unmarked -- with no "never/not a re-seed" in it.
+    Measured: red on that reversal; red with the mark clause deleted; green on
+    the three rewordings above.
+    """
     owner = [
         p
         for p in _section_paragraphs(SECTIONS[2])
         if "judging off" in p and re.search(r"(skip|pass over) the per-fact check", p)
     ]
     assert owner, "Method does not skip the per-fact check with judging off"
-    p = owner[0]
-    assert re.search(r"re-seed", p)
-    assert re.search(r"\bdecisive\b", p) and re.search(r"unmark", p), (
-        "the judging-off paragraph does not make a decisive mark a re-seed"
-    )
+    sentences = re.split(r"(?<=[.!?])\s+", " ".join(owner[0].split()))
+    # The remedy is the polarity: a re-seed of a mark names the operation to
+    # take it off, and a clause that leaves the mark alone has nothing to name.
+    # The negation guard covers a reversal that keeps the naming but denies
+    # the re-seed in the same sentence.
+    assert any(
+        "re-seed" in s
+        and re.search(r"\bdecisive\b", s)
+        and re.search(r"\b(nam|giv|cit)\w* the operation\b[^.]*\bunmark", s)
+        and not re.search(r"\b(never|not) an? `?re-seed", s)
+        for s in sentences
+    ), "the judging-off paragraph does not make a decisive mark a re-seed"
 
 
 def test_row_8_and_its_refusal_are_scoped_to_judging_on():
