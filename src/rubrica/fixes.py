@@ -135,6 +135,21 @@ def records(run: RunPaths) -> tuple[dict[str, dict], dict[str, str]]:
     return found, unreadable
 
 
+def valid_records(run: RunPaths) -> dict[str, dict]:
+    """-> {sid: record} for each record under 07-fixes/ that is one, in scenario id order.
+
+    records' first half: the records check-refs' gate-4 rules read
+    (refs.check_rulings, which takes records whole, to name the others too).
+    gate-brief's gate 4 and run-summary read the records through this, so the
+    three agree on what a task's fix has done. A record that is not one is left
+    out, so it spends no ruling (rulings.standing), and check-refs names it
+    (refs.check_fixes). A folder that cannot be listed is a UsageError, and a
+    file that cannot be read an OSError (exit 2), as for records.
+    """
+    found, _ = records(run)
+    return found
+
+
 def start(
     run: RunPaths,
     sid: str,

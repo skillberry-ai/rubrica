@@ -1706,8 +1706,12 @@ in this order:
 
   An open fix names each cause it answers. A passed fix names the assertions
   its check found changed and removed, or "none". A failed fix gives its first
-  problem; once its task is no longer active, the line ends `; removed` in
-  place of `; to be removed`;
+  problem. When removing its task would remove the run's last artifact task,
+  the line ends `; to be removed, but removing the last artifact task is not
+  supported yet`, as `check-refs` says too. Once its task is no longer active,
+  the line ends `; removed` in place of `; to be removed`. A `fix.json` that
+  is not a fix record gets no line: the brief reads the records as `check-refs`
+  does, so it spends no ruling, and the open findings name it;
 - **Tasks that need real runs**: each active artifact task with no imported
   trial, in the words `check-refs` uses for it;
 - **Open gate-4 findings**: each finding gate 4 is held to, as `check-refs`
@@ -1738,12 +1742,12 @@ human's words. The console does not read a `gate 4:` line as gate 4 passed. A
 the failure list and the rulings, and the open findings name it. The brief reads
 `07-rulings.json` only for the rulings, as `check-refs` reads it only once
 `07-trials.json` is a trials report. A `07-rulings.json` that is not a rulings
-document, or that cannot be read, is exit 2, as it is for `check-refs`. So is
-a fix record under `07-fixes/` that is not one, or that cannot be read: the
-brief cannot tell which rulings stand without it. When the OS will not read
-`07-trials.json`, or a file under `07-trials/` such as a stored trial, one line
-takes the place of every part and the closing lines: it names that file and
-`rubrica check-refs --run RUN`, and the brief exits 0.
+document, or that cannot be read, is exit 2, as it is for `check-refs`: a
+person wrote it, and no stage can repair it. So, as for `check-refs`, is a
+`07-fixes/` that cannot be listed, or a fix record the OS will not read. When
+the OS will not read `07-trials.json`, or a file under `07-trials/` such as a
+stored trial, one line takes the place of every part and the closing lines: it
+names that file and `rubrica check-refs --run RUN`, and the brief exits 0.
 
 Every gate after gate 0 leads with **the waivers in force**, on a run that carries
 any: each waiver's id, the check and subject it suppresses, where its remedy lies,

@@ -1904,18 +1904,17 @@ def trials(run: RunPaths) -> Trials | Marker:
 
 
 def _fix_records(run: RunPaths) -> dict[str, dict] | None:
-    """-> {scenario id: its fix record} for each record under 07-fixes/, or None.
+    """-> {scenario id: its fix record} for each record under 07-fixes/ that is one, or None.
 
-    fixes.records, as check-refs reads them (refs.check_rulings): a record that
-    is not one is left out, and check-refs names it. None when 07-fixes/ or a
-    record in it cannot be read, which check-refs makes exit 2: a report cannot
-    raise.
+    fixes.valid_records, the reading check-refs and gate-brief take: a record
+    that is not one is left out, and check-refs names it. None when 07-fixes/
+    cannot be listed or a record in it cannot be read, which check-refs and
+    gate-brief make exit 2: a report cannot raise.
     """
     try:
-        found, _ = fixes.records(run)
+        return fixes.valid_records(run)
     except Exception:  # deliberate: an unreadable folder is a UsageError, a file an OSError
         return None
-    return found
 
 
 def orphaned_temp_files(run: RunPaths) -> list[str]:

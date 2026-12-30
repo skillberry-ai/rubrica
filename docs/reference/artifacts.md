@@ -2649,10 +2649,10 @@ a repair prompt to.
   that has a folder here; `rubrica fix-check`, which checks an open fix against
   its copy under `before/`, and puts the copy back after a failed one;
   `gate-brief --gate 4`, which lists each fix and its state and reads which
-  rulings stand through it, and exits 2 on a record that is not one or cannot
-  be read; `run-summary`, which counts the causes with no ruling that stands
-  and marks a task whose fix passed or failed, and leaves out a record that is
-  not one, as `check-refs` does
+  rulings stand through it; `run-summary`, which counts the causes with no
+  ruling that stands and marks a task whose fix passed or failed. Both read
+  the records as `check-refs` does (`fixes.valid_records`): a record that is
+  not one is left out, and `check-refs` names it
 - **Path:** `07-fixes/<scenario_id>/` (`RunPaths.fix_dir`), at the run root
   beside `07-rulings.json`: `fix.json` (`RunPaths.fix`) and `before/`
   (`RunPaths.fix_before`)

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from rubrica import brief, cli, refs, rulings, skills, survey, trials
+from rubrica import brief, cli, fixes, refs, rulings, skills, survey, trials
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.errors import UsageError
@@ -1389,34 +1389,85 @@ def test_a_run_with_no_fix_has_no_fixes_part(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("bad", ["not-json", "not-a-record", "locked"])
-def test_gate_4_on_a_fix_record_that_cannot_be_read_is_exit_2(tmp_path, capsys, bad):
-    """As for 07-rulings.json: a fix record that is not one is a usage error that names
-    it (rulings.fix_records), and one the OS will not read stays exit 2 on cli.py's
-    shared catch. The brief prints nothing."""
-    if bad == "locked" and os.geteuid() == 0:
+def test_gate_4_on_the_last_artifact_task_says_its_removal_is_not_supported(tmp_path):
+    """With scn-quiet rejected, scn-plan is the run's one active artifact task. Its
+    failed fix asks for a removal that no command can make yet, and the line says so,
+    as check-refs' finding in the same brief does. With no trials report no ruling is
+    read, so nothing asks for a removal, and the plain form stays."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, problems=[SEED_CHANGED]))
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == QUIET:
+            scenario.update(status="rejected", rejected_reason="ambiguous")
+    write_json(run.scenarios, document)
+    assert rulings.removal_empties_the_run(run, rulings.load(run))
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.FIXES_HEADER) == [
+        f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; to be removed, but removing the "
+        "last artifact task is not supported yet"
+    ]
+    not_supported = "removing the last artifact task is not supported yet; see "
+    assert any(not_supported in line for line in _part(text, brief.OPEN_FINDINGS_HEADER))
+    run.trials_report.write_text("{not json", encoding="utf-8")
+    text = brief.gate_brief(run, 4)
+    assert brief.TRIALS_UNREADABLE in text.splitlines()
+    assert _part(text, brief.FIXES_HEADER) == [
+        f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; to be removed"
+    ]
+
+
+@pytest.mark.parametrize("bad", ["not-json", "not-a-record"])
+def test_gate_4_leaves_out_a_fix_record_that_is_not_one(tmp_path, capsys, bad):
+    """The brief reads the records as check-refs and run-summary do
+    (fixes.valid_records). A hand-edited fix.json that is not a record is left out: it
+    gets no line, and the passed fix it was spends no ruling. The open findings name
+    it, in check-refs' words, and the brief exits 0."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, changed=["r-south"]))
+    path = run.fix(PLAN)
+    path.write_text("{" if bad == "not-json" else "{}", encoding="utf-8")
+    with pytest.raises(fixes.FixUnreadable) as raised:
+        fixes.load(run, PLAN)
+    not_one = Finding(path, "refs", "", f"07-fixes/{PLAN} is not a fix record: {raised.value.why}")
+    assert not_one in refs.check_fixes(run)
+    text = brief.gate_brief(run, 4)
+    assert brief.FIXES_HEADER not in text.splitlines()
+    assert _part(text, brief.RULINGS_HEADER) == [
+        f"  {PLAN} {INCOMPLETE}: agent_error: the agent timed out",
+        f"  {PLAN} {SOUTH}: task_defect: {SOUTH_REASON}",
+    ]
+    assert f"  {not_one}" in _part(text, brief.OPEN_FINDINGS_HEADER)
+    capsys.readouterr()
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+    # print() adds its own newline after the brief.
+    assert capsys.readouterr().out == text + "\n"
+
+
+@pytest.mark.parametrize("locked", ["folder", "record"])
+def test_gate_4_on_a_fixes_folder_or_record_the_os_will_not_read_is_exit_2(
+    tmp_path, capsys, locked
+):
+    """As for check-refs: a 07-fixes/ that cannot be listed (fixes.fixed_ids) is a
+    usage error, and a fix.json the OS will not read an OSError, both exit 2 on cli.py's
+    shared catch. The brief prints nothing, and the error names the path."""
+    if os.geteuid() == 0:
         pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
     run = _ruled_a_task_defect(tmp_path)
     _fix_south(run)
-    path = run.fix(PLAN)
-    if bad == "not-json":
-        path.write_text("{", encoding="utf-8")
-    elif bad == "not-a-record":
-        path.write_text("{}", encoding="utf-8")
-    else:
-        path.chmod(0o000)
+    path = {"folder": run.fixes_dir, "record": run.fix(PLAN)}[locked]
+    path.chmod(0o000)
     try:
-        if bad != "locked":
-            with pytest.raises(UsageError, match=f"07-fixes/{PLAN} is not a fix record: "):
+        if locked == "folder":
+            with pytest.raises(UsageError, match="cannot read run directory: "):
                 brief.gate_brief(run, 4)
         capsys.readouterr()
         assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 2
         out, err = capsys.readouterr()
     finally:
-        path.chmod(0o644)
+        path.chmod(0o755 if locked == "folder" else 0o644)
     assert out == ""
-    named = str(path) if bad == "locked" else f"07-fixes/{PLAN} is not a fix record: "
-    assert named in err
+    assert str(path) in err
 
 
 @pytest.mark.parametrize("label", ["malformed", "non-object", "locked-file"])

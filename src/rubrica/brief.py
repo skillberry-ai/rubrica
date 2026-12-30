@@ -138,17 +138,19 @@ hand-edited `01-claims/` shapes raise out of that report, taking
 `gate-brief --gate 1` to exit 1 with them. `docs/design/limitations.md` records
 which shapes and why the half that was closed did not reach this one.
 
-Gate 4 exits 2 on two kinds of file on purpose. A 07-rulings.json that is not a
-rulings document, or that cannot be read, raises out of `rulings.load`, exit 2 as
-it is for check-refs. That happens only when 07-trials.json is a readable trials
+Gate 4 exits 2 on one file on purpose: a 07-rulings.json that is not a rulings
+document, or that cannot be read, raises out of `rulings.load`, exit 2 as it is
+for check-refs. That happens only when 07-trials.json is a readable trials
 report: with no report, or one that is not a trials report, the brief does not
 read 07-rulings.json, as check-refs does not. A person writes that file, and no
-stage can repair it. A fix record under 07-fixes/ that is not one, or that cannot
-be read, raises out of `rulings.fix_records` the same way, whatever
-07-trials.json is: what a task's rulings ask for depends on its fix, as for
-`rubrica rule`. 07-trials.json, or a file under 07-trials/, that the OS
-will not read is content instead, as gate 3's calibration input is: one line
-names the file and `rubrica check-refs`, and the brief exits 0. A run
+stage can repair it. A fix record under 07-fixes/ that is not one is not such a
+file: the brief reads the records as check-refs and run-summary do
+(fixes.valid_records), so it is left out and spends no ruling, and the open
+findings name it in check-refs' words. A 07-fixes/ that cannot be listed, or a
+record the OS will not read, raises as it does for check-refs: exit 2.
+07-trials.json, or a file under 07-trials/, that the OS will not read is content
+instead, as gate 3's calibration input is: one line names the file and
+`rubrica check-refs`, and the brief exits 0. A run
 directory that cannot be read at all is a different failure (the harness pointed
 at something broken), and is left to raise -- `cli.py`'s shared catch maps that
 to exit 2 like every other subcommand's. So, at gate 4, is any other file the
@@ -335,11 +337,17 @@ RULINGS_HEADER = "Rulings in force"
 RULING_SPENT = "no ruling since its fix (the fix answered task_defect: {reason})"
 FIXES_HEADER = "Fixes"
 # One line per fix record (_fix_lines), by its state (fixes.state). A failed fix asks
-# for its task's removal (rulings.task_defects); once the task is no longer active,
-# the removal is done.
+# for its task's removal (rulings.task_defects). When that removal would remove the
+# run's last artifact task, no command can make it yet, which check-refs says too
+# (refs.check_rulings, rule 6c); once the task is no longer active, the removal is
+# done.
 FIX_OPEN = "{sid}: open since {stamp}; answers {causes}"
 FIX_PASSED = "{sid}: passed at {stamp}; changed {changed}, removed {removed}"
 FIX_FAILED = "{sid}: failed at {stamp}: {problem}; to be removed"
+FIX_FAILED_LAST = (
+    "{sid}: failed at {stamp}: {problem}; to be removed, but removing the last artifact "
+    "task is not supported yet"
+)
 FIX_FAILED_REMOVED = "{sid}: failed at {stamp}: {problem}; removed"
 UNTRIED_HEADER = "Tasks that need real runs"
 OPEN_FINDINGS_HEADER = "Open gate-4 findings"
@@ -2316,7 +2324,7 @@ def _gate_4(run: RunPaths) -> str:
        the ruling that stands on it (rulings.standing), or "no ruling"; a cause
        whose ruling in force a passed fix answered has no ruling since its fix
        (RULING_SPENT), and the line gives the reason the fix answered;
-    3. the fixes, one line per record under 07-fixes/ (fixes.records, in
+    3. the fixes, one line per record under 07-fixes/ (fixes.valid_records, in
        scenario id order), by its state (_fix_lines); left out when the run
        has no record;
     4. the tasks that need real runs: check-refs' rule-1 tasks, in its words
@@ -2337,12 +2345,13 @@ def _gate_4(run: RunPaths) -> str:
     names the report. 07-rulings.json is read only for part 2, as check-refs
     reads it only once 07-trials.json is a trials report, and one that is not a
     rulings document, or that cannot be read, raises out of rulings.load: exit
-    2. A fix record is read for parts 2 and 3 alike, so the same holds for one
-    that is not a fix record (rulings.fix_records) or that cannot be read,
-    whatever 07-trials.json is: check-refs names the first as a finding, but a
-    brief cannot tell what a task's rulings ask for without it.
-    07-trials.json, or a file under 07-trials/, that the OS will not read gives
-    one line in place of every part and the closing lines
+    2. The fix records, read for parts 2 and 3 whatever 07-trials.json is, are
+    the ones check-refs and run-summary read (fixes.valid_records): a record
+    that is not one is left out, so it spends no ruling and gets no line, and
+    part 5 names it with check-refs' finding. A 07-fixes/ that cannot be
+    listed, or a record the OS will not read, raises as it does for check-refs:
+    exit 2. 07-trials.json, or a file under 07-trials/, that the OS will not
+    read gives one line in place of every part and the closing lines
     (_trials_file_unreadable): with a file unread, no part is whole and gate 4
     cannot pass.
     """
@@ -2361,11 +2370,12 @@ def _gate_4(run: RunPaths) -> str:
         report = trials_report(run)
     except OSError as exc:
         return _trials_file_unreadable(run, lines, exc)
-    # Outside any catch: a 07-rulings.json that is not a rulings document, a fix
-    # record that is not one, or either that the OS will not read, is exit 2, as a
-    # rulings file is for check-refs.
+    # Outside any catch, as for check-refs: a 07-rulings.json that is not a rulings
+    # document, or that the OS will not read, is exit 2, and so is a 07-fixes/ that
+    # cannot be listed or a record the OS will not read. A record that is not one is
+    # left out, and gate_4_findings names it (refs.check_fixes).
     entries = [] if report is None else rulings.load(run)
-    records = rulings.fix_records(run)
+    records = fixes.valid_records(run)
     try:
         untried = [finding.message for finding in untried_tasks(run)]
         findings = [str(finding) for finding in gate_4_findings(run)]
@@ -2382,7 +2392,9 @@ def _gate_4(run: RunPaths) -> str:
         lines += ["", RULINGS_HEADER, *_ruling_lines(report, force, stand)]
     if records:
         active = {sid for sid, _ in active_artifact_scenarios(world, scenarios)}
-        lines += ["", FIXES_HEADER, *_fix_lines(records, active)]
+        # With no trials report no ruling is read, so nothing asks for a removal.
+        last = rulings.removal_empties_the_run(run, entries, records=records)
+        lines += ["", FIXES_HEADER, *_fix_lines(records, active, last=last)]
     lines += ["", UNTRIED_HEADER, *_listed(untried)]
     lines += ["", OPEN_FINDINGS_HEADER, *_listed(findings)]
     if stale:
@@ -2442,14 +2454,17 @@ def _ruling_lines(
     return lines or ["  None."]
 
 
-def _fix_lines(records: dict[str, dict], active: set[str]) -> list[str]:
+def _fix_lines(records: dict[str, dict], active: set[str], *, last: bool) -> list[str]:
     """One line per fix record of `records` ({scenario id: record}), by its state.
 
-    `active` holds the ids of the run's active artifact tasks. An open fix
-    names each cause it answers, in the record's order; a passed one the named
-    assertions its check found changed and removed, or "none"; a failed one its
-    first problem, and that its task is to be removed, or removed once the task
-    is no longer active.
+    `active` holds the ids of the run's active artifact tasks, and `last` says
+    whether the removals the rulings ask for would remove every one of them
+    (rulings.removal_empties_the_run). An open fix names each cause it
+    answers, in the record's order; a passed one the named assertions its check
+    found changed and removed, or "none"; a failed one its first problem, and
+    that its task is to be removed (FIX_FAILED), with check-refs' clause that
+    no command can do it yet when `last` holds (FIX_FAILED_LAST), or that it
+    was removed once the task is no longer active (FIX_FAILED_REMOVED).
     """
     lines = []
     for sid, record in records.items():
@@ -2465,7 +2480,10 @@ def _fix_lines(records: dict[str, dict], active: set[str]) -> list[str]:
                 removed=", ".join(check["removed"]) or "none",
             )
         else:
-            failed = FIX_FAILED if sid in active else FIX_FAILED_REMOVED
+            if sid not in active:
+                failed = FIX_FAILED_REMOVED
+            else:
+                failed = FIX_FAILED_LAST if last else FIX_FAILED
             line = failed.format(sid=sid, stamp=check["checked_at"], problem=check["problems"][0])
         lines.append(f"  {line}")
     return lines
