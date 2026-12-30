@@ -59,9 +59,26 @@ def test_reads_and_writes():
     `pack_target` in `reads` the pass would read a file its contract does not
     give it. Measured: deleting `pack_target` from `reads`, or `artifact_task`
     from `writes`, turns this red.
+
+    In a task's one fix after gate 4, nothing is moved aside: the member reads
+    its own instance and changes it. So `reads` names the instance's five files
+    too, and §1 says they are read only in a fix. Everywhere else they are moved
+    aside before a re-dispatch. Measured both ways in a RUBRICA_SKILLS_DIR copy:
+    red on the skill before the fix section, and red with "only in a fix" turned
+    to "on every dispatch" or to "not only in a fix". Green with it reworded to
+    "you read them only in a fix of your task".
     """
     contract = load(SKILL).contract
-    assert set(contract["reads"]) == {"world_model", "scenarios", "pack_target"}
+    assert set(contract["reads"]) == {
+        "world_model",
+        "scenarios",
+        "pack_target",
+        "seed",
+        "artifact_task",
+        "reference_a",
+        "reference_b",
+        "rationale",
+    }
     assert set(contract["writes"]) == {
         "seed",
         "expected",
@@ -70,6 +87,13 @@ def test_reads_and_writes():
         "reference_a",
         "reference_b",
     }
+    own = (SEED_JSON, TASK_JSON, REFERENCE_A, REFERENCE_B, RATIONALE)
+    assert any(
+        all(f"`{name}`" in s for name in own)
+        and re.search(r"\bonly in a fix\b", s)
+        and not _negated(r"only\b", 0).search(s)
+        for s in _sentences(_section(0))
+    ), "§1 does not say that the instance's own files in `reads` are read only in a fix"
 
 
 def test_it_has_the_five_sections():
@@ -408,6 +432,7 @@ EXPECTED_JSON = _RUN.expected(_SID).name
 TASK_JSON = _RUN.artifact_task(_SID).name
 REFERENCE_A = _RUN.reference_a(_SID).name
 REFERENCE_B = _RUN.reference_b(_SID).name
+RATIONALE = _RUN.rationale(_SID).name
 VERDICTS_DIR = f"{_RUN.verdicts_dir.name}/"
 CALIBRATION_DIR = f"{_RUN.calibration_dir.name}/"
 
@@ -1063,3 +1088,287 @@ def test_findings_outside_the_instance_directory_are_not_yours():
         and _negated(r"open\b|edit\b", 0).search(s)
         for s in sentences
     ), "the self-check does not tell the pass to leave those verdict files alone"
+
+
+# --- the one fix after gate 4 ---------------------------------------------------
+#
+# A task ruled a task defect at gate 4 gets one fix. `rubrica fix-start` copies
+# the instance under 07-fixes/<sid>/before/, scripts/dispatch-stage.sh dispatches
+# this skill for the task with RUBRICA_FIX=1 and the fix notice, and `rubrica
+# fix-check` then holds what the member wrote to the copy (fixes.check_problems):
+# seed.json byte for byte, only the named assertions changed or removed, nothing
+# added. Nothing is moved aside, so the member reads its own instance. The section
+# that says so is the last part of Method, led by FIX_LEAD. Each test below is red
+# on the skill as it was before the section was written, and each docstring names
+# the probes it was measured with in a RUBRICA_SKILLS_DIR copy.
+
+FIX_LEAD = "**The one fix after gate 4.**"
+TRIALS_DIR = f"{_RUN.trials_dir.name}/"
+TRIALS_REPORT = _RUN.trials_report.name
+FIXES_DIR = f"{_RUN.fixes_dir.name}/"
+
+
+def fix_section() -> str:
+    """The fix section: Method from the paragraph FIX_LEAD leads to the section's end.
+
+    It is the last part of Method, after *Re-seeding* and *Repairing from
+    calibration findings*. A skill without it fails here, named.
+    """
+    method = method_body()
+    start = method.find(FIX_LEAD)
+    assert start >= 0, f"Method has no part led by {FIX_LEAD}"
+    return method[start:]
+
+
+def test_the_fix_section_keeps_the_seed_byte_for_byte():
+    """fix-check's first rule: seed.json's bytes are the copy's, so a seed written
+    again with equal JSON and other bytes fails. The fix section says to keep it
+    byte for byte and not to write it, and §4 holds it as an invariant.
+
+    Red with "Keep" turned to "Do not keep", with "do not write it" turned to
+    "write it", and with the invariant's "is not written" turned to "is written".
+    Green with "Leave `seed.json` byte for byte as it is, and never write it".
+    """
+    sentences = _sentences(fix_section())
+    assert any(
+        f"`{SEED_JSON}`" in s
+        and "byte for byte" in s
+        and re.search(r"\b(?:keep|leave)\b", s, re.I)
+        and not _negated(r"keep\b|leave\b", 1).search(s)
+        for s in sentences
+    ), "the fix section does not say to keep seed.json byte for byte"
+    assert any(
+        f"`{SEED_JSON}`" in s and _negated(r"write\b|rewrite\b|edit\b", 1).search(s)
+        for s in sentences
+    ), "the fix section does not say not to write seed.json"
+    assert any(
+        re.search(r"\bfix\b", s)
+        and f"`{SEED_JSON}`" in s
+        and _negated(r"written\b|rewritten\b|write\b", 0).search(s)
+        for s in _sentences(_section(3))
+    ), "no invariant says that in a fix seed.json is not written"
+
+
+# The sentence that touches no other assertion, which the two tests below share.
+def _touches_no_other_assertion(sentences: list[str]) -> bool:
+    return any(
+        re.search(r"\bother assertions?\b", s) and _negated(r"touch\b|change\b|edit\b", 1).search(s)
+        for s in sentences
+    )
+
+
+def test_the_fix_section_changes_only_the_named_assertions():
+    """fix-check's rules 2, 4 and 5: each assertion the rulings name is changed or
+    removed, its weight with it, and no other assertion and no other key of
+    task.json changes. The fix section needs:
+
+    - a sentence that changes or removes each named assertion. Each such sentence
+      turned to "do not change or remove" turns this red;
+    - a sentence that lets the named assertion's `weight` change. "may change"
+      turned to "may not change" turns this red;
+    - a sentence that touches no other assertion. "Never touch" turned to "Touch"
+      turns this red;
+    - a sentence that keeps each key of task.json other than the two lists as it
+      is. "stays as it is too" turned to "may change too" turns this red.
+
+    Green with "Alter or remove each assertion a ruling names" for the first and
+    "Do not change any other assertion" for the third.
+    """
+    sentences = _sentences(fix_section())
+    assert any(
+        re.search(r"\b(?:change|alter)\b", s, re.I)
+        and re.search(r"\bremove\b", s, re.I)
+        and re.search(r"\beach\b|\bevery\b", s, re.I)
+        and re.search(r"\bassertions?\b", s)
+        and re.search(r"\bnam(?:e|es|ed)\b", s)
+        and not _negated(r"change\b|alter\b|remove\b", 1).search(s)
+        for s in sentences
+    ), "the fix section does not say to change or remove each assertion the rulings name"
+    assert any(
+        "`weight`" in s and re.search(r"\bchange\b", s) and not _negated(r"change\b", 1).search(s)
+        for s in sentences
+    ), "the fix section does not say that a named assertion's weight may change"
+    assert _touches_no_other_assertion(sentences), (
+        "the fix section does not say to touch no other assertion"
+    )
+    assert any(
+        f"`{TASK_JSON}`" in s
+        and re.search(r"\bkeys?\b", s)
+        and re.search(r"\bother than\b", s)
+        and re.search(r"\bstays?\b[^.;]*\bas it (?:is|was)\b", s)
+        and not _negated(r"stays?\b", 0).search(s)
+        and not re.search(r"\bmay change\b", s)
+        for s in sentences
+    ), "the fix section does not keep each key of task.json other than the two lists"
+
+
+def test_the_fix_section_may_keep_an_assertion_whose_cause_was_not_listed():
+    """fix-check holds a named assertion to a change only when its answer has
+    evidence. An answer whose `cause` is null names a cause that 07-trials.json did
+    not list when the fix started, and the notice adds a line saying so. Its
+    assertion may change or be removed, and may also stay as it was when the
+    ruling's reason no longer applies. No other assertion is touched. The fix
+    section needs:
+
+    - a list item that changes or removes the assertion of each answer with
+      evidence. Its "change" turned to "do not change" turns this red;
+    - a list item that lets the assertion of an answer the notice marks as not
+      listed stay as it is when the ruling's reason no longer applies. "may also
+      leave" turned to "may not leave", or "no longer applies" to "still applies",
+      turns this red;
+    - the sentence that touches no other assertion, as in the test above.
+
+    Green with "You may also keep it as it was, when the ruling's reason no longer
+    holds for it".
+    """
+    section = fix_section()
+    items = _items(section)
+    assert any(
+        re.search(r"\bevidence\b", item)
+        and re.search(r"\bchange\b", item)
+        and re.search(r"\bremove\b", item)
+        and not _negated(r"change\b|remove\b", 1).search(item)
+        and "null" not in item
+        for item in items
+    ), "the fix section does not say to change or remove the assertion of an answer with evidence"
+    assert any(
+        ("null" in item or TRIALS_REPORT in item)
+        and re.search(r"\bmay\b[^.;]*\b(?:leave|keep)\b[^.;]*\bas it (?:is|was)\b", item)
+        and re.search(r"\breason\b[^.;]*\bno longer\b", item)
+        and not _negated(r"leave\b|keep\b", 1).search(item)
+        for item in items
+    ), (
+        "the fix section does not let the assertion of an answer whose cause was not listed stay "
+        "as it is when the ruling's reason no longer applies"
+    )
+    assert _touches_no_other_assertion(_sentences(section)), (
+        "the fix section does not say to touch no other assertion"
+    )
+
+
+def test_the_fix_section_adds_nothing():
+    """fix-check's rule 3: no assertion is added to either list, and an id moved
+    from one list to the other counts as added. The fix section needs a sentence
+    that adds nothing, and one that says a move between `required` and `forbidden`
+    counts as an addition.
+
+    Red with "Add nothing." turned to "Add what the reasons need.", and with the
+    clause about a move deleted. Green with "Do not add anything."
+    """
+    sentences = _sentences(fix_section())
+    assert any(
+        re.search(r"\badds?\s+nothing\b|\b(?:do\s+not|never)\s+add\b", s, re.I) for s in sentences
+    ), "the fix section does not say to add nothing"
+    assert any(
+        "`required`" in s
+        and "`forbidden`" in s
+        and re.search(r"\bmov(?:e|es|ed)\b", s)
+        and re.search(r"\badd(?:ed|ition|s)?\b", s)
+        for s in sentences
+    ), "the fix section does not say that an assertion moved between the lists counts as added"
+
+
+def test_the_fix_section_reads_no_trial():
+    """The fix answers the rulings, not the runs. The notice quotes each cause's
+    evidence as it was when the fix started, and `07-trials/` is not in `reads`, so
+    the member reads no stored trial. The fix section needs a clause that does
+    not read a file under it: the negation comes before `07-trials/`, with no
+    full stop, semicolon or colon between them, so a "do not open" later in the
+    same sentence, about another file, does not count.
+
+    Red with "Do not read" turned to "Read", measured: the sentence's later "do
+    not open the fix record" kept a looser version green. Green with "Never open a
+    file under `07-trials/`".
+    """
+    not_read = re.compile(
+        rf"{_NOT}\s+(?:{_GAP})?(?:read|open)\b(?:(?![.;:]\s).)*?{re.escape(TRIALS_DIR)}", re.I
+    )
+    assert any(not_read.search(s) for s in _sentences(fix_section())), (
+        f"the fix section does not say to read no file under {TRIALS_DIR}"
+    )
+
+
+def test_the_notices_list_names_the_fix():
+    """§1 lists the notices a dispatch can carry, and a fix brings one of its own.
+    §1 also says the earlier instance is not on disk, which is true before a
+    re-seed and a calibration repair and not in a fix, where nothing is moved
+    aside. So §1 needs:
+
+    - the paragraph that lists the kinds of notice names the fix notice. Its
+      sentence deleted turns this red;
+    - the lead of the paragraph that says the earlier instance is not on disk
+      says "except in a fix". The clause deleted turns this red.
+    """
+    blocks = [_flat(p) for p in paragraphs(_section(0))]
+    listing = [
+        p
+        for p in blocks
+        if re.search(r"\bkinds? of notice\b", p) and "re-seed" in p and "findings" in p
+    ]
+    assert listing, "§1 has no paragraph that lists the kinds of notice"
+    assert any(re.search(r"\bfix notice\b", p) and "gate 4" in p for p in listing), (
+        "the paragraph that lists the kinds of notice does not name the fix notice"
+    )
+    leads = [_sentences(p)[0] for p in blocks if "not on disk" in _sentences(p)[0]]
+    assert leads, "§1 has no paragraph led by the earlier instance not being on disk"
+    assert any(re.search(r"\bexcept in a fix\b", s) for s in leads), (
+        "§1 says the earlier instance is not on disk, but not that a fix is the exception"
+    )
+
+
+def test_the_refusals_name_a_fix_with_a_reseed():
+    """§5 holds the two fix refusals. A fix notice beside a re-seed notice asks for
+    two changes no one instance can answer: a fix keeps the seed and a re-seed
+    builds a new one. A fix notice that names no assertion leaves nothing a fix may
+    change. Each is a condition whose action writes nothing.
+
+    Red with each "Do not write anything" turned to "Write the fix", with the
+    re-seed item's lead turned to "A fix notice arrives alone", and with the other
+    item's "names no assertion" turned to "names one assertion".
+    """
+    items = _items(_section(4))
+    write_none = re.compile(rf"{_negated(r'write\b|change\b', 0).pattern}|\bwrite nothing\b", re.I)
+    assert any(
+        re.search(r"\bfix notice\b", _sentences(item)[0])
+        and "re-seed" in _sentences(item)[0]
+        and write_none.search(item)
+        for item in items
+    ), "§5 has no condition that writes nothing for a fix notice beside a re-seed notice"
+    assert any(
+        re.search(r"\bfix notice\b", _sentences(item)[0])
+        and re.search(r"\bnames?\s+no\s+assertion\b", _sentences(item)[0])
+        and write_none.search(item)
+        for item in items
+    ), "§5 has no condition that writes nothing for a fix notice that names no assertion"
+
+
+def test_the_fix_section_leaves_the_check_to_the_orchestrator():
+    """The member does not check, start or rule its own fix. The dispatch's settings
+    deny `rubrica fix-check`, `rubrica fix-start` and `rubrica rule`, and a check
+    run part-way would check a half-made fix, and a failing one would spend it.
+    Measured: the member's own check-refs names `07-fixes/<sid>/fix.json` with
+    "then run rubrica fix-check". So the contract invokes none of the three, the
+    fix section says that fix-check runs after the dispatch and not by the member,
+    and says not to run the three, and §4 says a line on `07-fixes/` is not the
+    member's.
+
+    Red with "after your dispatch ends" turned to "before you report", with "Do not
+    run" turned to "Run", and with §4's "not yours" turned to "yours".
+    """
+    assert not {"fix-check", "fix-start", "rule"} & set(load(SKILL).declared("invokes"))
+    sentences = _sentences(fix_section())
+    assert any(
+        "fix-check" in s
+        and "orchestrator" in s
+        and re.search(r"\bafter\b", s)
+        and re.search(rf"{_NOT}\s+yours\b", s)
+        for s in sentences
+    ), "the fix section does not say that fix-check is the orchestrator's, after the dispatch"
+    commands = ("`rubrica fix-check`", "`rubrica fix-start`", "`rubrica rule`")
+    assert any(
+        all(command in s for command in commands) and _negated(r"run\b", 0).search(s)
+        for s in sentences
+    ), "the fix section does not say not to run fix-check, fix-start or rule"
+    assert any(
+        FIXES_DIR in s and re.search(rf"{_NOT}\s+yours\b", s) for s in _sentences(_section(3))
+    ), f"§4 does not say that a check-refs line on {FIXES_DIR} is not the member's"

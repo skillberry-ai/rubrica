@@ -1213,7 +1213,8 @@ percentages this round reports are meaningless).
   active scenario)
 - **Read by:** `rb-challenge`, `emit` (code); `check-refs` (seed conformance,
   invariant evaluation, the reachability gate); `rubrica calibrate --run` (an
-  artifact scenario's seed)
+  artifact scenario's seed); `rb-instantiate`, in a task's one fix, which
+  keeps it byte for byte
 - **Path:** `04-instances/<scenario_id>/seed.json`
 
 The concrete world one scenario's test runs against, distractors included.
@@ -1295,7 +1296,8 @@ list to know that.
   scenario. It is in `validate.ARTIFACT_SCHEMAS` and in no
   `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
 - **Read by:** `rb-challenge`, which also knows an artifact instance by it;
-  `check-refs`; `rubrica calibrate --run`
+  `check-refs`; `rubrica calibrate --run`; `rb-instantiate`, in a task's one
+  fix, which changes it
 - **Path:** `04-instances/<scenario_id>/task.json`
 
 An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
@@ -1344,7 +1346,8 @@ so with a usable pack that task gets that finding too.
   scenario. Like `artifact-task`, it is in no `validate.STAGE_ARTIFACTS` entry.
 - **Read by:** `rb-challenge`, only after it has answered questions 1, 2 and
   4 (questions 1 and 2 of each assertion, and question 4 of each forbidden
-  one); `check-refs`; `rubrica calibrate --run`
+  one); `check-refs`; `rubrica calibrate --run`; `rb-instantiate`, in a
+  task's one fix, which may change them
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
 A reference plan for an artifact scenario's task: a
