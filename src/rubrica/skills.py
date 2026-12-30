@@ -25,7 +25,7 @@ from typing import Any
 
 from rubrica.artifacts import sha256_of
 from rubrica.errors import UsageError
-from rubrica.findings import Finding
+from rubrica.findings import Finding, reporter
 from rubrica.paths import STAGES, RunPaths
 
 SKILL_FILENAME = "SKILL.md"
@@ -323,8 +323,7 @@ def check_contract(skill: Skill) -> list[Finding]:
 
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(skill.path, "skill", pointer, message))
+    report = reporter(out, skill.path, "skill")
 
     stage = skill.contract.get("stage")
     # A wrong-typed stage is checked before every branch below that assumes

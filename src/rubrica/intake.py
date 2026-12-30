@@ -32,7 +32,7 @@ from rubrica.artifacts import (
 )
 from rubrica.digest import is_message_list
 from rubrica.errors import UsageError
-from rubrica.findings import Finding
+from rubrica.findings import Finding, reporter
 from rubrica.manifest import is_encodable, utc_stamp
 from rubrica.pack import (
     CONTEXT_DIR,
@@ -993,8 +993,7 @@ def _registration_from_catalogue(run: RunPaths, catalogue: dict) -> tuple[dict, 
     """
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.catalogue, "internal", pointer, message))
+    report = reporter(out, run.catalogue, "internal")
 
     request = catalogue.get("request")
     if not isinstance(request, dict):

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from rubrica.artifacts import read_json_or_none
+from rubrica.artifacts import dict_members, read_json_or_none
 from rubrica.metrics import jaccard
 from rubrica.paths import RunPaths
 from rubrica.refs import OPEN_STATUSES
@@ -115,10 +115,7 @@ def _entries(document: Any, key: str) -> list[dict[str, Any]]:
     """
     if not isinstance(document, dict):
         return []
-    entries = document.get(key, [])
-    if not isinstance(entries, list):
-        return []
-    return [entry for entry in entries if isinstance(entry, dict)]
+    return dict_members(document.get(key))
 
 
 def capability_ids(run: RunPaths) -> frozenset[str]:

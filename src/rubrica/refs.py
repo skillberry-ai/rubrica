@@ -43,7 +43,7 @@ from rubrica.artifacts import (
 )
 from rubrica.calibrate import OUTCOME_CLASSES, TASK_FILES
 from rubrica.errors import UsageError
-from rubrica.findings import Finding
+from rubrica.findings import Finding, reporter
 from rubrica.interfaces import (
     TOOL_NAME,
     claims_shape_problem,
@@ -1105,8 +1105,7 @@ def check_catalogue(run: RunPaths) -> list[Finding]:
         return []
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.catalogue, "refs", pointer, message))
+    report = reporter(out, run.catalogue)
 
     # Shape only for `excluded`: check_slices walks it, and this is the
     # catalogue's owner, so a wrong-shaped one is named once, here.
@@ -1204,8 +1203,7 @@ def check_slices(run: RunPaths) -> list[Finding]:
         return []
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.slices, "refs", pointer, message))
+    report = reporter(out, run.slices)
 
     # The plan's two walked containers: a wrong-shaped one is named here, the
     # plan's owner, rather than every check over its contents passing silently.
@@ -1261,9 +1259,7 @@ def check_slices(run: RunPaths) -> list[Finding]:
         # three clauses below must agree with is the shard the *writer* produced,
         # and recomputing would check the catalogue against itself while leaving a
         # writer that ignored its own declaration undetected.
-        deferred_ids = [
-            c for c in _as_list(entry.get("deferred_candidate_ids")) if isinstance(c, str)
-        ]
+        deferred_ids = str_members(entry.get("deferred_candidate_ids"))
         expected_shard_ids = [c for c in candidate_ids if c not in set(deferred_ids)]
 
         # Check 10: a deferred id must be one this slice actually owns. A plan
@@ -1530,9 +1526,7 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
     for entry in dict_members(slice_entries):
         sid = _str_or_none(entry.get("id"))
         if sid is not None:
-            slice_deferred[sid] = {
-                c for c in _as_list(entry.get("deferred_candidate_ids")) if isinstance(c, str)
-            }
+            slice_deferred[sid] = set(str_members(entry.get("deferred_candidate_ids")))
 
     have_parts = set(run.slice_ids_with_parts())
     out: list[Finding] = []
@@ -1578,9 +1572,7 @@ def check_disposition_parts(run: RunPaths) -> list[Finding]:
             _array(
                 doc,
                 key,
-                lambda pointer, message, path=path: out.append(
-                    Finding(path, "refs", pointer, message)
-                ),
+                reporter(out, path),
             )
         readable_sids.add(sid)
         parts[sid] = doc
@@ -1751,7 +1743,7 @@ def check_objective(run: RunPaths) -> list[Finding]:
         _object(
             objective,
             "objective_review",
-            lambda pointer, message: out.append(Finding(run.objective, "refs", pointer, message)),
+            reporter(out, run.objective),
         )
         return out
     surfaces = _as_list(review.get("surfaces"))
@@ -1960,8 +1952,7 @@ def check_triage(run: RunPaths) -> list[Finding]:
     catalogue = _load(run.catalogue)
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.triage, "refs", pointer, message))
+    report = reporter(out, run.triage)
 
     # Every list read below goes through _as_list, and every id that will
     # touch a dict or set goes through _str_or_none, because none of this is
@@ -2126,8 +2117,7 @@ def check_manifest(run: RunPaths) -> list[Finding]:
         return []
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.manifest, "refs", pointer, message))
+    report = reporter(out, run.manifest)
 
     # A JSON Schema `format` keyword cannot express calendar validity: the
     # schema declares created_utc's format as date-time, but jsonschema's
@@ -2227,8 +2217,7 @@ def check_manifest(run: RunPaths) -> list[Finding]:
         # is owned here, so a wrong-shaped `evidence` or evidence entry is a finding
         # against this file rather than a skip or an `[internal]` line.
 
-        def report_claims(pointer: str, message: str, path: Path = path) -> None:
-            out.append(Finding(path, "refs", pointer, message))
+        report_claims = reporter(out, path)
 
         for i, claim in enumerate(_as_list(payload.get("claims"))):
             if not isinstance(claim, dict):
@@ -2850,7 +2839,7 @@ def check_partials(run: RunPaths) -> list[Finding]:
         _array(
             manifest,
             "partials",
-            lambda pointer, message: out.append(Finding(run.manifest, "refs", pointer, message)),
+            reporter(out, run.manifest),
         )
         return out
 
@@ -3088,8 +3077,7 @@ def check_limits(run: RunPaths) -> list[Finding]:
         return []
     out: list[Finding] = []
 
-    def report_manifest(pointer: str, message: str) -> None:
-        out.append(Finding(run.manifest, "refs", pointer, message))
+    report_manifest = reporter(out, run.manifest)
 
     # An absent `limits` is reported here, unlike _object's other callers: with
     # no bound the run's cost is unbounded, which is the defect this checker
@@ -3119,8 +3107,7 @@ def check_limits(run: RunPaths) -> list[Finding]:
         # is one line.
         scenarios = dict_members(scenarios_doc.get("scenarios"))
 
-        def report(pointer: str, message: str) -> None:
-            out.append(Finding(run.scenarios, "refs", pointer, message))
+        report = reporter(out, run.scenarios)
 
         for i, scenario in enumerate(_as_list(scenarios_doc.get("scenarios"))):
             if not isinstance(scenario, dict) or max_rounds is None:
@@ -3194,8 +3181,7 @@ def check_subjects(run: RunPaths) -> list[Finding]:
         return []
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.subjects, "refs", pointer, message))
+    report = reporter(out, run.subjects)
 
     subjects = _array(cover, "subjects", report)
     # By paths.segment_key, not exactly: a subject id becomes
@@ -3417,20 +3403,19 @@ def check_outcomes(run: RunPaths) -> list[Finding]:
         return []
     out: list[Finding] = []
 
-    def reporter(path: Path) -> Callable[[str, str], None]:
-        return lambda pointer, message: out.append(Finding(path, "refs", pointer, message))
-
     # Hashable ids only: an array or object one cannot enter a set, and its shape
     # is layer 1's to describe. A number is kept, as before the sweep, so its
     # "no outcome classes" finding still prints; key=str sorts it beside strings.
     declared = [
         c["id"]
-        for c in dict_members(_array(capabilities, "capabilities", reporter(run.capabilities_part)))
+        for c in dict_members(
+            _array(capabilities, "capabilities", reporter(out, run.capabilities_part))
+        )
         if c.get("id") is not None and _hashable(c.get("id"))
     ]
     recorded = {
         e["capability_id"]
-        for e in dict_members(_array(outcomes, "outcomes", reporter(run.outcomes_part)))
+        for e in dict_members(_array(outcomes, "outcomes", reporter(out, run.outcomes_part)))
         if e.get("capability_id") is not None and _hashable(e.get("capability_id"))
     }
     for capability_id in sorted(set(declared) - recorded, key=str):
@@ -3480,8 +3465,7 @@ def check_world_model(run: RunPaths) -> list[Finding]:
     out: list[Finding] = []
     path = run.world_model
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(path, "refs", pointer, message))
+    report = reporter(out, path)
 
     groups = {
         group: _array(world, group, report)
@@ -3915,11 +3899,10 @@ def check_input_dispositions(run: RunPaths) -> list[Finding]:
             # finding of its own.
             continue
 
-        # `path=path` binds the loop variable deliberately: ruff's B023 fires
-        # otherwise, and it would be a real bug -- every finding in the run would
-        # be reported against the last partial this loop reached.
-        def report(pointer: str, message: str, path: Path = path) -> None:
-            out.append(Finding(path, "refs", pointer, message))
+        # `reporter` binds this iteration's `path` when it is made. A bare closure
+        # over the loop variable would be a real bug (ruff's B023) -- every finding
+        # in the run would be reported against the last partial this loop reached.
+        report = reporter(out, path)
 
         rows = dict_members(part.get("inputs_seen"))
         cited_ids = set(_claim_refs_in(part))
@@ -4270,8 +4253,7 @@ def check_services(run: RunPaths) -> list[Finding]:
 
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(run.services_part, "refs", pointer, message))
+    report = reporter(out, run.services_part)
 
     # Clauses 3, 4 and 5 are collected during the one walk and emitted after it,
     # so each arrives as a group rather than interleaved per tool. Clauses 1 and 2
@@ -4680,13 +4662,13 @@ def _batch_plan_findings(
 ) -> list[Finding]:
     """One round's batch plan, checked.
 
-    Split out of check_batches so the per-round `report` closure does not capture
-    a loop variable, and so every finding is anchored on this round's own file.
+    Split out of check_batches so the per-round `report` is bound to this round's
+    `path` rather than to a loop variable, and so every finding is anchored on
+    this round's own file.
     """
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(path, "refs", pointer, message))
+    report = reporter(out, path)
 
     declared_round = plan.get("round")
     if declared_round != round_n:
@@ -4843,7 +4825,7 @@ def _scenario_part_findings(
     """One propose part, checked against the batch it was dispatched with.
 
     Split out of check_scenario_parts for the reason _batch_plan_findings is: the
-    `report` closure must not capture a loop variable, and every finding here
+    `report` must not be bound to a loop variable, and every finding here
     belongs on this part rather than on 02-scenarios.json, which no member wrote.
     """
     try:
@@ -4854,8 +4836,7 @@ def _scenario_part_findings(
         return [Finding(path, "refs", "", "propose part is not a JSON object")]
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(path, "refs", pointer, message))
+    report = reporter(out, path)
 
     # The field against the filename, for the reason check_contradiction_parts
     # compares subject_id against its own stem: the filename is the batch the
@@ -4981,9 +4962,8 @@ def _scenario_round_findings(run: RunPaths, round_n: int) -> list[Finding]:
         if bid is None:
             continue
         roster.add(bid)
-        for ref in _as_list(batch.get("hole_refs")):
-            if isinstance(ref, str):
-                owners.setdefault(ref, bid)
+        for ref in str_members(batch.get("hole_refs")):
+            owners.setdefault(ref, bid)
 
     on_disk = set(run.scenario_part_batch_ids(round_n))
     for bid in sorted(roster - on_disk):
@@ -5058,8 +5038,7 @@ def _score_part_findings(
         return [Finding(path, "refs", "", "score part is not a JSON object")]
     out: list[Finding] = []
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(path, "refs", pointer, message))
+    report = reporter(out, path)
 
     declared_round = part.get("round")
     if declared_round != round_n:
@@ -5266,8 +5245,7 @@ def check_scenarios(run: RunPaths) -> list[Finding]:
     out: list[Finding] = []
     path = run.scenarios
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(path, "refs", pointer, message))
+    report = reporter(out, path)
 
     # None for a world-model container this cannot read, which turns the check
     # that resolves against it off -- see the docstring.
@@ -5423,8 +5401,7 @@ def check_coverage(run: RunPaths) -> list[Finding]:
     out: list[Finding] = []
     path = run.coverage_latest
 
-    def report(pointer: str, message: str) -> None:
-        out.append(Finding(path, "refs", pointer, message))
+    report = reporter(out, path)
 
     walkable = _cells_walkable(world)
     cells = _cells(world) if walkable else None
@@ -6676,14 +6653,9 @@ def check_instances(run: RunPaths) -> list[Finding]:
         if not shape_ok:
             continue
 
-        def out_seed(pointer: str, message: str, path=seed_path) -> None:
-            out.append(Finding(path, "refs", pointer, message))
-
-        def out_inv(pointer: str, message: str, path=seed_path) -> None:
-            out.append(Finding(path, "invariant", pointer, message))
-
-        def out_exp(pointer: str, message: str, path=expected_path) -> None:
-            out.append(Finding(path, "refs", pointer, message))
+        out_seed = reporter(out, seed_path)
+        out_inv = reporter(out, seed_path, "invariant")
+        out_exp = reporter(out, expected_path)
 
         _check_seed_conformance(out_seed, world, seed)
         _check_invariants(out_inv, world, seed)
@@ -6779,8 +6751,7 @@ def check_verdicts(run: RunPaths) -> list[Finding]:
             out.append(Finding(run.instance_dir(sid), "refs", "", f"instance {sid} has no verdict"))
             continue
 
-        def report(pointer: str, message: str, path=path) -> None:
-            out.append(Finding(path, "refs", pointer, message))
+        report = reporter(out, path)
 
         # A gate-3 verdict is a file a human is invited to hand-edit, so a
         # non-object one is an expected shape, not a corruption: name the file
@@ -8251,8 +8222,7 @@ def check_report(run: RunPaths) -> list[Finding]:
         ]
     out: list[Finding] = []
 
-    def report_finding(pointer: str, message: str) -> None:
-        out.append(Finding(run.report, "refs", pointer, message))
+    report_finding = reporter(out, run.report)
 
     manifest = _load(run.manifest)
     if isinstance(manifest, dict) and report.get("run_id") != manifest.get("run_id"):
