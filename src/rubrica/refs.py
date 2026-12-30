@@ -8342,8 +8342,17 @@ def _malformed_task_results(task: dict) -> str | None:
 
 
 def finite_number(value: object) -> bool:
-    """Whether `value` is an int or float, not a bool, and neither NaN nor infinite."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    """Whether `value` is an int or float, not a bool, and neither NaN nor infinite.
+
+    An int too large for a float is not finite: JSON can carry an int of any
+    size, and math.isfinite converts it to a float, which raises OverflowError.
+    """
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _name_too_long(path: Path) -> bool:

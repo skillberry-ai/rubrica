@@ -36,7 +36,7 @@ from pathlib import Path
 import pytest
 
 from rubrica import cli as rubrica_cli
-from rubrica import emit_harbor, judge_child, replay
+from rubrica import emit_harbor, judge_child, refs, replay
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.emit_aeh import ANNOTATIONS, emit_dataset
 from rubrica.findings import Finding
@@ -637,9 +637,22 @@ def test_with_no_case_replayed_no_report_is_written(run, cli):
     assert not run.replay_report.exists()
 
 
-def test_a_verdict_whose_built_probes_have_no_score_is_a_finding_on_it(run):
+def test_finite_number_reads_an_int_too_large_for_a_float_as_not_finite():
+    """JSON can carry an int of any size, and math.isfinite converts it to a float,
+    which raises OverflowError past the float range: that is not a finite number."""
+    assert refs.finite_number(10**400) is False
+    assert refs.finite_number(-(10**400)) is False
+    assert refs.finite_number(10**300) is True
+    assert refs.finite_number(1.5) is True
+    assert refs.finite_number(float("nan")) is False
+    assert refs.finite_number(True) is False
+
+
+@pytest.mark.parametrize("score", [None, 10**400], ids=["none", "too-large-for-a-float"])
+def test_a_verdict_whose_built_probes_have_no_score_is_a_finding_on_it(run, score):
+    """An int too large for a float is no score: the same finding, not an OverflowError."""
     verdict = read_json(run.calibration(PLAN))
-    verdict["probes"][0]["score"] = None
+    verdict["probes"][0]["score"] = score
     write_json(run.calibration(PLAN), verdict)
     report, findings = replay_run(run)
     assert findings == [
