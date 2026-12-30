@@ -2990,9 +2990,9 @@ any time. Typed by hand before any real run is imported, it passes gate 4 in
 the console with no trial scored and no cause ruled on. The console tells a
 person's gate-4 line from an agent's only by its `human gate 4:` prefix, and
 `rb-orchestrate` writes that `decide --note` itself, with the person's words, so
-the prefix is a convention the orchestrator is trusted to keep, as its never
-running `rubrica rule` rests on `rule` not being among its allowed commands, its
-`invokes`.
+the prefix is a convention the orchestrator is trusted to keep. Its never
+running `rubrica rule` rests on the same trust: `rule` is not among the
+commands its `invokes` allows.
 
 This matters because gate 4 is where a person sees the artifact tests run by a
 real agent. Until `07-trials.json` exists, `check-refs` holds the run to none of
