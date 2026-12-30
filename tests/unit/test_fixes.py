@@ -33,7 +33,7 @@ from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.validate import validate_artifact
 from tests.harness_run import build_toy_trials_run
-from tests.toy_artifact import ARTIFACT_SIDS
+from tests.toy_artifact import ARTIFACT_SIDS, toy_artifact_verdict
 from tests.toy_fix import checked, fix_task, write_check, write_fix
 from tests.unit.test_repack import COMMENT, _new_pack
 from tests.unit.test_trials import _import, _item, _reference_a, _summary, _three_trials, _write
@@ -468,29 +468,92 @@ def test_a_task_defect_whose_cause_is_gone_asks_for_no_fix(run, cli, tmp_path):
     _refused(cli, run, f"{PLAN} has no task_defect ruling to fix")
 
 
-def test_fix_start_refuses_a_task_defect_whose_cause_is_gone_while_another_is_listed(
+def _ruled_with_south_gone(run: RunPaths, tmp_path: Path, cli) -> list[dict]:
+    """r-south (entry 0) and r-areas (entry 1) ruled task defects and f-elsewhere an agent
+    error (entry 2); a re-score that no longer finds r-south; then `incomplete` (entry 3)
+    and the vocabulary cause (entry 4) ruled agent errors. -> the entries."""
+    _rule(cli, run, SOUTH, "task_defect", "the brief never names south")
+    _rule(cli, run, AREAS, "task_defect", "the brief does not say every item has an area")
+    _rule(cli, run, ELSEWHERE, "agent_error", "the agent built outside the brief")
+    _south_gone(run, tmp_path, cli)
+    assert [cause["id"] for cause in _task(run)["causes"]] == [
+        INCOMPLETE,
+        VOCABULARY,
+        AREAS,
+        ELSEWHERE,
+    ]
+    _rule(cli, run, INCOMPLETE, "agent_error", "the agent timed out")
+    _rule(cli, run, VOCABULARY, "agent_error", "the agent made up an area")
+    return rulings.load(run)
+
+
+def test_the_fix_answers_a_task_defect_whose_cause_is_gone_while_another_is_listed(
     four, cli, tmp_path
 ):
-    """r-south and r-areas are ruled task defects, and a re-score no longer finds
-    r-south. r-areas keeps the task's fix, with both rulings, but the record has no cause
-    entry to copy for r-south."""
-    _rule(cli, four, SOUTH, "task_defect", "the brief never names south")
-    _rule(cli, four, AREAS, "task_defect", "the brief does not say every item has an area")
-    _rule(cli, four, ELSEWHERE, "agent_error", "the agent built outside the brief")
-    _south_gone(four, tmp_path, cli)
+    """r-areas, still listed, keeps the task's fix, and the fix answers every standing
+    task_defect of the task: r-south too, with a null cause, since the report the fix
+    starts from does not list it. check-refs then names the open fix, not the rulings."""
+    entries = _ruled_with_south_gone(four, tmp_path, cli)
+    assert [defect.action for defect in rulings.task_defects(four)] == [rulings.FIX]
+    assert _start(cli, four) == _started(PLAN, SOUTH, AREAS)
+    assert validate_artifact(four.fix(PLAN), "fix") == []
+    record = read_json(four.fix(PLAN))
+    areas = next(cause for cause in _task(four)["causes"] if cause["id"] == AREAS)
+    assert record["answered"] == [
+        {
+            "index": i,
+            "cause_id": entries[i]["cause_id"],
+            "reason": entries[i]["reason"],
+            "recorded_at": entries[i]["recorded_at"],
+            "cause": cause,
+        }
+        for i, cause in ((0, None), (1, areas))
+    ]
+    assert fixes.named_ids(record) == ["r-south", "r-areas"]
+    open_fix = Finding(
+        four.fix(PLAN),
+        "refs",
+        "/check",
+        f"the fix of {PLAN} is open; dispatch rb-instantiate for {PLAN} with RUBRICA_FIX=1 if "
+        f"it has not run, then run rubrica fix-check --run {four.root} --scenario {PLAN}",
+    )
+    assert cli("check-refs", "--run", four.root) == Result(1, f"{open_fix}\n", "")
+
+
+def test_a_passed_fix_spends_the_answer_whose_cause_was_gone(four, cli, tmp_path):
+    """The fix changes r-south, which a null-cause answer names, and passes. Once the task
+    is challenged, calibrated, emitted and scored again, neither answered ruling stands:
+    the r-south one is not read as a task_defect after the fix, and the task is not to be
+    removed. r-areas is still found, and asks for a ruling since its fix."""
+    entries = _ruled_with_south_gone(four, tmp_path, cli)
+    _ok(_start(cli, four))
+    fix_task(four, PLAN, _weigh_south)
+    write_check(four, PLAN, checked(four, PLAN, changed=["r-south"]))
+    # fix-check removes the verdict of a passed fix, and rb-challenge judges the task again.
+    four.verdict(PLAN).unlink()
+    write_json(four.verdict(PLAN), toy_artifact_verdict(PLAN))
+    for argv in (
+        ("calibrate", "--run", four.root),
+        ("emit", "--run", four.root, "--format", "aeh"),
+        ("smoke", "--run", four.root),
+    ):
+        _ok(cli(*argv))
     assert [cause["id"] for cause in _task(four)["causes"]] == [
         INCOMPLETE,
         VOCABULARY,
         AREAS,
         ELSEWHERE,
     ]
-    assert [defect.action for defect in rulings.task_defects(four)] == [rulings.FIX]
-    _refused(
-        cli,
-        four,
-        f"{PLAN}'s cause {SOUTH} is ruled a task defect, but 07-trials.json no longer lists "
-        "it; a fix answers a cause the trials show",
-    )
+    stand = rulings.standing(four, rulings.load(four))
+    assert (PLAN, SOUTH) not in stand
+    assert (PLAN, AREAS) not in stand
+    assert stand[(PLAN, ELSEWHERE)] == entries[2]
+    assert rulings.task_defects(four) == []
+    assert rulings.task_defect_ids(four) == []
+    checked_refs = cli("check-refs", "--run", four.root)
+    assert checked_refs.exit_code == 1, checked_refs
+    assert f"the cause {AREAS} of {PLAN} has no ruling since its fix" in checked_refs.stdout
+    assert "remove it" not in checked_refs.stdout
 
 
 def test_fix_start_refuses_while_an_assertion_cause_has_no_ruling(four, cli):

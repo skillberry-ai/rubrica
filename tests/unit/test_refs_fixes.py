@@ -425,6 +425,32 @@ def test_the_schema_holds_each_record_field(ruled, over, valid):
     assert (validate_artifact(_record(ruled, **over), "fix") == []) is valid
 
 
+def _without_cause(answer: dict) -> None:
+    del answer["cause"]
+
+
+def _null_cause(answer: dict) -> None:
+    answer["cause"] = None
+
+
+def _cause_of_another_kind(answer: dict) -> None:
+    answer["cause"] = {"id": "incomplete", "kind": "incomplete", "trials": []}
+
+
+@pytest.mark.parametrize(
+    ("change", "valid"),
+    [(_null_cause, True), (_without_cause, False), (_cause_of_another_kind, False)],
+    ids=["a-null-cause", "no-cause", "a-cause-that-is-not-an-assertion-cause"],
+)
+def test_the_schema_holds_each_answer(ruled, change, valid):
+    """An answer's cause is its entry in 07-trials.json when the fix started, or null when
+    that report did not list it then. It is never left out."""
+    write_fix(ruled, PLAN, answered=_answered(ruled))
+    answered = read_json(ruled.fix(PLAN))["answered"]
+    change(answered[0])
+    assert (validate_artifact(_record(ruled, answered=answered), "fix") == []) is valid
+
+
 @pytest.mark.parametrize(
     ("check", "valid"),
     [

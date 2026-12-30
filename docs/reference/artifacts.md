@@ -2669,7 +2669,12 @@ Fields of `fix.json`:
   `pack_sha256`, the run's pack digest when the fix started;
 - `answered`, each `task_defect` ruling of the task the fix answers: its
   `index` in `07-rulings.json`, its `cause_id`, `reason` and `recorded_at`, and
-  `cause`, the cause's entry in `07-trials.json` when the fix started;
+  `cause`, the cause's entry in `07-trials.json` when the fix started, or null
+  when that report did not list it then. A re-score can lose one cause of a
+  task while another stays listed, and the fix answers every `task_defect` of
+  the task. An answer with a null cause still names its assertion, which the
+  fix may change or remove, and a passed fix spends its ruling like the
+  others;
 - `before`, the sha256 of each file under `before/`, by its name;
 - `check`, null while the fix is open. `rubrica fix-check` then records `ok`,
   `checked_at`, `problems` (none for a pass, at least one for a failure),

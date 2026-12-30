@@ -136,9 +136,11 @@ def start(
     `answered` holds (the entry's index in 07-rulings.json, the entry) for each
     standing task_defect ruling of the task, in the file's order, as
     rulings.TaskDefect.rulings does. Each answer's `cause` is copied from the
-    task's causes in 07-trials.json. The caller has found nothing to refuse
-    (rulings.fix_refusal): the task has no folder under 07-fixes/, and
-    07-trials.json lists each answered cause.
+    task's causes in 07-trials.json, or is null for a cause it does not list:
+    a re-score lost that cause, and the fix answers its ruling all the same.
+    The caller has found nothing to refuse (rulings.fix_refusal): the task has
+    no folder under 07-fixes/, and at least one answered cause is listed, which
+    rulings.task_defects asks of a fix.
 
     A leftover 07-fixes/.<sid>.tmp, from a start that halted, is cleared
     first. Under that name it writes before/, a byte copy of each of the
@@ -180,7 +182,7 @@ def start(
                     "cause_id": entry["cause_id"],
                     "reason": entry["reason"],
                     "recorded_at": entry["recorded_at"],
-                    "cause": causes[entry["cause_id"]],
+                    "cause": causes.get(entry["cause_id"]),
                 }
                 for index, entry in answered
             ],
@@ -224,6 +226,8 @@ def state(record: dict) -> str:
 def named_ids(record: dict) -> list[str]:
     """-> the assertion id of each cause the fix answers, in the record's order.
 
-    A fix may change or remove these assertions of task.json, and no other.
+    A fix may change or remove these assertions of task.json, and no other. An
+    answer whose cause is null names its assertion too: a person ruled it a
+    task defect.
     """
     return [answer["cause_id"].removeprefix(_ASSERTION_PREFIX) for answer in record["answered"]]

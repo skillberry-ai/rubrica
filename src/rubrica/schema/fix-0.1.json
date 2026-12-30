@@ -67,8 +67,8 @@
         "reason": { "$ref": "rulings-0.1.json#/$defs/ruling/properties/reason" },
         "recorded_at": { "$ref": "manifest-0.1.json#/properties/created_utc" },
         "cause": {
-          "description": "The cause's entry in 07-trials.json when the fix started.",
-          "$ref": "trials-0.1.json#/$defs/assertion_cause"
+          "description": "The cause's entry in 07-trials.json when the fix started, or null when that report did not list it then: a re-score had lost the cause while another task_defect of the task was still listed. The ruling is answered either way.",
+          "oneOf": [{ "type": "null" }, { "$ref": "trials-0.1.json#/$defs/assertion_cause" }]
         }
       }
     },

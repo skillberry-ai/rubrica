@@ -402,18 +402,19 @@ def fix_refusal(run: RunPaths, sid: str) -> str | None:
     5. 06-dataset/ is not what emit would write now (refs.check_dataset):
        rule's out-of-date text again. It comes after the fix, as in record, so
        a fix under way that has changed the instance is named as the fix;
-    6. the task has no standing task_defect (task_defects);
+    6. the task has no standing task_defect that asks for a fix
+       (task_defects), as when every one it has names a cause 07-trials.json
+       no longer lists. When one of them names a listed cause, the fix
+       answers them all: the record gives a null cause for each one the
+       report does not list (fixes.start);
     7. one was ruled with `--remove`: the task is to be removed without a fix;
-    8. a cause a standing task_defect names is not in 07-trials.json any more,
-       while another one is, so the record has no cause entry to copy. When
-       none is listed, task_defects asks for no fix, and 6 is the refusal;
-    9. an assertion cause of the task, in the report's order, has no ruling
+    8. an assertion cause of the task, in the report's order, has no ruling
        that stands: a task_defect ruled on it after the fix would remove the
        task. `incomplete` and a validity cause never wait: neither can be a
        task defect;
-    10. a cause of the task has a standing pack_defect ruled on the pack the
-        trials were scored with: the pack is fixed first;
-    11. the instance is not accepted with a passing calibration: the copy must
+    9. a cause of the task has a standing pack_defect ruled on the pack the
+       trials were scored with: the pack is fixed first;
+    10. the instance is not accepted with a passing calibration: the copy must
         be the task smoke scored. While 06-dataset/ is current (5), each case
         is accepted with a passing calibration (refs.check_dataset's rule 6),
         so this guards the copy behind that refusal.
@@ -458,13 +459,6 @@ def fix_refusal(run: RunPaths, sid: str) -> str | None:
         return f"{sid} has no task_defect ruling to fix"
     if defect.action == REMOVE:
         return f"{sid} is ruled a task defect to remove (--remove); it gets no fix"
-    listed = {cause["id"] for cause in task["causes"]}
-    gone = next((e["cause_id"] for _, e in defect.rulings if e["cause_id"] not in listed), None)
-    if gone is not None:
-        return (
-            f"{sid}'s cause {gone} is ruled a task defect, but 07-trials.json no longer lists "
-            "it; a fix answers a cause the trials show"
-        )
     stand = standing(run, entries, records=records)
     for cause in task["causes"]:
         if cause["kind"] == ASSERTION and (sid, cause["id"]) not in stand:

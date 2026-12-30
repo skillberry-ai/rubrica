@@ -488,7 +488,9 @@ real run is imported yet. The findings:
 
       A fix answers what the trials show, so a task with no fix yet whose
       `task_defect`s all name causes the report no longer lists asks for
-      nothing: those causes are history, and there is no line.
+      nothing: those causes are history, and there is no line. When one of
+      them names a listed cause, the task asks for its fix, and the fix
+      answers them all.
 
     - the fix's check, while the task's fix is open: one finding for the
       task, at `07-fixes/SID/fix.json#/check`:
@@ -2308,7 +2310,8 @@ It writes [`07-fixes/SID/`](artifacts.md#07-fixes):
   its challenge verdict, `05-verdicts/SID.json`, as `verdict.json`;
 - `fix.json`, the record. It answers each `task_defect` of the task that
   stands, in the order of `07-rulings.json`, with the cause's entry in
-  `07-trials.json`. Its `check` is null: the fix is open.
+  `07-trials.json`, or null for a cause the report no longer lists. Its
+  `check` is null: the fix is open.
 
 The folder is written as `07-fixes/.SID.tmp` and renamed last, so
 `07-fixes/SID/` is always a whole record. A leftover temporary folder, from a
@@ -2336,9 +2339,8 @@ to.
 | A `--scenario` that the latest score part rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
 | A `--scenario` with a folder under `07-fixes/`, whether its fix is open, checked, or not a fix record | `SID has had its one fix (07-fixes/SID/); a task defect after it removes the task` |
 | A `06-dataset/` that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
-| A task with no `task_defect` that stands, or whose `task_defect`s all name causes `07-trials.json` no longer lists | `SID has no task_defect ruling to fix` |
+| A task with no `task_defect` that stands, or whose `task_defect`s all name causes `07-trials.json` no longer lists. When one of them names a listed cause, the fix starts and answers them all | `SID has no task_defect ruling to fix` |
 | A task whose `task_defect` was ruled with `--remove` | `SID is ruled a task defect to remove (--remove); it gets no fix` |
-| A `task_defect` on a cause that `07-trials.json` no longer lists, while another `task_defect` of the task names one it lists, so the record has no cause entry to copy | `SID's cause CAUSE is ruled a task defect, but 07-trials.json no longer lists it; a fix answers a cause the trials show` |
 | An assertion cause of the task with no ruling: the first one, in the order of `07-trials.json` | `SID's cause CAUSE has no ruling; rule every assertion cause of SID before its fix, since a task_defect ruled after the fix removes the task` |
 | A `pack_defect` on a cause of the task, ruled on the pack the trials were scored with | `SID CAUSE is ruled a pack defect; fix the pack first, with rubrica repack` |
 | An instance whose challenge verdict is not `accept`, or whose calibration verdict is not current and passing | `SID's instance is not accepted with a passing calibration (challenge verdict VERDICT, calibration STATE); a fix starts from the task smoke scored` |

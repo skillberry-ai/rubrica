@@ -45,8 +45,9 @@ def write_fix(
 
     `answered` holds (the entry's index in 07-rulings.json, the entry) for each
     ruling the fix answers, as rulings.TaskDefect.rulings does. Each entry's
-    cause is copied from 07-trials.json. `check` is the record's `check`: None
-    for an open fix, or what checked gives.
+    cause is copied from 07-trials.json, or is None for a cause it does not
+    list. `check` is the record's `check`: None for an open fix, or what
+    checked gives.
     """
     report = read_json(run.trials_report)
     causes = {
@@ -76,7 +77,7 @@ def write_fix(
                 "cause_id": entry["cause_id"],
                 "reason": entry["reason"],
                 "recorded_at": entry["recorded_at"],
-                "cause": causes[entry["cause_id"]],
+                "cause": causes.get(entry["cause_id"]),
             }
             for index, entry in answered
         ],
