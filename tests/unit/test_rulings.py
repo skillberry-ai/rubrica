@@ -70,7 +70,9 @@ def run(tmp_path, harness, cli) -> RunPaths:
     return run
 
 
-def _rule(cli, run: RunPaths, sid: str, cause: str, ruling: str, reason: str) -> Result:
+def _rule(
+    cli, run: RunPaths, sid: str, cause: str, ruling: str, reason: str, *flags: str
+) -> Result:
     return cli(
         "rule",
         "--run",
@@ -83,6 +85,7 @@ def _rule(cli, run: RunPaths, sid: str, cause: str, ruling: str, reason: str) ->
         ruling,
         "--reason",
         reason,
+        *flags,
     )
 
 
@@ -101,10 +104,13 @@ def _snapshot(run: RunPaths) -> tuple[bytes | None, bytes | None]:
     )
 
 
-def _refused(cli, run: RunPaths, argv: tuple[str, str, str, str], message: str) -> None:
-    """`rule` with `argv` (sid, cause, ruling, reason) is exit 2 with `message`, writing nothing."""
+def _refused(
+    cli, run: RunPaths, argv: tuple[str, str, str, str], message: str, *flags: str
+) -> None:
+    """`rule` with `argv` (sid, cause, ruling, reason) and `flags` is exit 2 with `message`,
+    writing nothing."""
     before = _snapshot(run)
-    result = _rule(cli, run, *argv)
+    result = _rule(cli, run, *argv, *flags)
     assert result == Result(2, "", f"error: {message}\n"), result
     assert _snapshot(run) == before
 
@@ -143,12 +149,12 @@ def test_the_latest_ruling_is_in_force(run, cli):
 
 def test_task_defect_ids_are_the_scenarios_with_a_task_defect_in_force(run, cli):
     assert rulings.task_defect_ids(run) == []
-    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
     _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
     assert rulings.task_defect_ids(run) == [PLAN]
     _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "south is in the brief after all"))
     assert rulings.task_defect_ids(run) == []
-    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
     # Read from the rulings file alone: a removed task's causes leave the report.
     run.trials_report.unlink()
     assert rulings.task_defect_ids(run) == [PLAN]
@@ -162,13 +168,119 @@ def test_task_defect_ids_count_only_a_task_defect_on_an_assertion_cause(tmp_path
         run.rulings,
         minimal_rulings(
             rulings=[
-                _ruling(scenario_id=PLAN, cause_id="validity:dangling", ruling="task_defect"),
-                _ruling(scenario_id=QUIET, cause_id="incomplete", ruling="task_defect"),
-                _ruling(scenario_id="scn-third", cause_id=SOUTH, ruling="task_defect"),
+                _ruling(
+                    scenario_id=PLAN,
+                    cause_id="validity:dangling",
+                    ruling="task_defect",
+                    remove=True,
+                ),
+                _ruling(
+                    scenario_id=QUIET, cause_id="incomplete", ruling="task_defect", remove=True
+                ),
+                _ruling(scenario_id="scn-third", cause_id=SOUTH, ruling="task_defect", remove=True),
             ]
         ),
     )
     assert rulings.task_defect_ids(run) == ["scn-third"]
+
+
+def test_a_first_task_defect_asks_for_a_fix(run, cli):
+    """A task_defect with no --remove removes nothing: its task gets one fix first."""
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    result = _rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south")
+    assert result == Result(0, f"recorded: {PLAN} {SOUTH} task_defect\n", ""), result
+    entries = rulings.load(run)
+    assert "remove" not in entries[1]
+    assert [rulings.names_a_task_defect(entry) for entry in entries] == [False, True]
+    assert (rulings.FIX, rulings.CHECK, rulings.REMOVE) == ("fix", "check", "remove")
+    assert rulings.task_defects(run) == [rulings.TaskDefect(PLAN, rulings.FIX, ((1, entries[1]),))]
+    assert rulings.task_defect_ids(run) == []
+
+
+def test_a_task_defect_with_remove_asks_for_removal(run, cli):
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    result = _rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove")
+    assert result == Result(0, f"recorded: {PLAN} {SOUTH} task_defect --remove\n", ""), result
+    assert validate_artifact(run.rulings, "rulings") == []
+    entries = rulings.load(run)
+    entry = dict(entries[1])
+    assert re.fullmatch(STAMP, entry.pop("recorded_at"))
+    assert entry == {
+        "scenario_id": PLAN,
+        "cause_id": SOUTH,
+        "ruling": "task_defect",
+        "remove": True,
+        "reason": "the brief never names south",
+        "pack_sha256": None,
+    }
+    assert rulings.task_defects(run) == [
+        rulings.TaskDefect(PLAN, rulings.REMOVE, ((1, entries[1]),))
+    ]
+    assert rulings.task_defect_ids(run) == [PLAN]
+
+
+def test_task_defects_hold_every_standing_task_defect_of_each_task(tmp_path):
+    """Per task, sorted by scenario id: the task_defect entries in force, each with its
+    index in the file. One entry with remove makes the task a removal. An entry overruled
+    since, and a task_defect on a cause that is not an assertion cause, are left out."""
+    run = RunPaths(tmp_path)
+    entries = [
+        _ruling(scenario_id=QUIET, cause_id=QUIET_NOTE, ruling="task_defect"),
+        _ruling(scenario_id=PLAN, cause_id="assertion:r-north", ruling="task_defect"),
+        _ruling(scenario_id=PLAN, cause_id=SOUTH, ruling="task_defect", remove=True),
+        _ruling(scenario_id=PLAN, cause_id="incomplete", ruling="task_defect", remove=True),
+        _ruling(scenario_id="scn-third", cause_id=SOUTH, ruling="task_defect", remove=True),
+        _ruling(scenario_id="scn-third", cause_id=SOUTH, ruling="agent_error"),
+    ]
+    write_json(run.rulings, minimal_rulings(rulings=entries))
+    assert rulings.task_defects(run) == [
+        rulings.TaskDefect(PLAN, rulings.REMOVE, ((1, entries[1]), (2, entries[2]))),
+        rulings.TaskDefect(QUIET, rulings.FIX, ((0, entries[0]),)),
+    ]
+    assert rulings.task_defect_ids(run) == [PLAN]
+
+
+@pytest.mark.parametrize("ruling", ["agent_error", "pack_defect"])
+def test_remove_on_another_ruling_is_exit_2(run, cli, ruling):
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, ruling, "the agent stopped early"),
+        "rule's --remove applies to a task_defect ruling only",
+        "--remove",
+    )
+    # After the reason and cause checks, and before 07-trials.json is read.
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, ruling, " "),
+        "rule's reason (--reason) cannot be empty",
+        "--remove",
+    )
+    _refused(
+        cli,
+        run,
+        (PLAN, "caf\udce9", ruling, "the agent stopped early"),
+        "rule's cause (--cause) is not valid UTF-8; decisions.md is a UTF-8 file",
+        "--remove",
+    )
+    run.trials_report.unlink()
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, ruling, "the agent stopped early"),
+        "rule's --remove applies to a task_defect ruling only",
+        "--remove",
+    )
+
+
+def test_rule_remove_writes_its_decisions_line(run, cli):
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
+    last = _decisions(run)[-1]
+    assert re.fullmatch(
+        rf"- {STAMP} ruled {PLAN} {SOUTH} task_defect --remove: the brief never names south",
+        last,
+    ), last
 
 
 def test_a_pack_defect_records_the_pack_digest(run, cli):
@@ -255,7 +367,7 @@ def test_rule_refuses_a_scenario_that_is_no_longer_active(run, cli):
     """A task score has ruled rejected, but whose case 07-trials.json still lists (a
     removal that stopped after the seals, before emit and smoke), takes no ruling: it
     would change nothing but the rule that its rejection records a task defect."""
-    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
     listed = read_json(run.scenarios)
     for scenario in listed["scenarios"]:
         if scenario["id"] == PLAN:
@@ -275,7 +387,7 @@ def test_rule_refuses_while_the_latest_score_part_rules_the_task_rejected(run, c
     in: the latest score part rules scn-plan rejected, and 02-scenarios.json still has it
     active. The next propose-seal would reject it whatever the ruling in force says, so
     rule refuses a ruling on it and writes nothing."""
-    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
     round_n = run.score_part_rounds()[-1]
     part = read_json(run.score_part(round_n))
     for ruling in part["rulings"]:
@@ -311,26 +423,45 @@ def _every_task_message(sid: str, cause: str) -> str:
     return (
         f"a task_defect ruling on {sid} {cause} would remove every artifact task of the run, "
         'and removing every artifact task is not supported yet; see "The last artifact task '
-        'cannot be ruled a task defect" in docs/design/limitations.md for what to do by hand'
+        'cannot be removed" in docs/design/limitations.md for what to do by hand'
     )
 
 
-def test_rule_refuses_a_task_defect_that_would_remove_every_artifact_task(run, harness, cli):
-    """Both artifact tasks have an assertion cause. The first task_defect leaves scn-quiet
+def test_a_first_task_defect_on_the_last_task_is_recorded(run, harness, cli):
+    """scn-plan is to be removed without a fix, so scn-quiet is the last artifact task.
+    A first task_defect on it removes nothing: it asks for a fix, so rule records it."""
+    _quiet_cause(run, harness, cli)
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
+    result = _rule(cli, run, QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note")
+    assert result == Result(0, f"recorded: {QUIET} {QUIET_NOTE} task_defect\n", ""), result
+    assert [(d.scenario_id, d.action) for d in rulings.task_defects(run)] == [
+        (PLAN, rulings.REMOVE),
+        (QUIET, rulings.FIX),
+    ]
+    assert rulings.task_defect_ids(run) == [PLAN]
+    assert not rulings.removal_empties_the_run(run, rulings.load(run))
+
+
+def test_a_remove_on_the_last_task_is_refused(run, harness, cli):
+    """Both artifact tasks have an assertion cause. The first --remove leaves scn-quiet
     in the run, so it is recorded. The second would leave no active artifact task, which
     no command can finish yet, so rule refuses it and writes nothing."""
     _quiet_cause(run, harness, cli)
-    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south", "--remove"))
     _refused(
         cli,
         run,
         (QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note"),
         _every_task_message(QUIET, QUIET_NOTE),
+        "--remove",
     )
     assert rulings.task_defect_ids(run) == [PLAN]
     assert rulings.removes_every_artifact_task(QUIET, QUIET_NOTE) == _every_task_message(
         QUIET, QUIET_NOTE
     )
+    # The removal set after the new entry: with it, both tasks are to be removed.
+    new = _ruling(scenario_id=QUIET, cause_id=QUIET_NOTE, ruling="task_defect", remove=True)
+    assert rulings.removal_empties_the_run(run, [*rulings.load(run), new])
 
 
 def test_rule_records_a_task_defect_on_one_of_two_artifact_tasks(run, harness, cli):
@@ -338,7 +469,9 @@ def test_rule_records_a_task_defect_on_one_of_two_artifact_tasks(run, harness, c
     it is recorded. A ruling on the other's cause that is not a task_defect is recorded
     too: only a task_defect can empty the run."""
     _quiet_cause(run, harness, cli)
-    _ok(_rule(cli, run, QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note"))
+    _ok(
+        _rule(cli, run, QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note", "--remove")
+    )
     _ok(_rule(cli, run, PLAN, SOUTH, "agent_error", "the agent stopped early"))
     assert [entry["ruling"] for entry in rulings.load(run)] == ["task_defect", "agent_error"]
     assert rulings.task_defect_ids(run) == [QUIET]
@@ -488,6 +621,10 @@ def _ruling(**over) -> dict:
     [
         (_ruling(), True),
         (_ruling(ruling="task_defect", cause_id=SOUTH), True),
+        (_ruling(ruling="task_defect", cause_id=SOUTH, remove=True), True),
+        (_ruling(ruling="task_defect", cause_id=SOUTH, remove=False), False),
+        (_ruling(remove=True), False),
+        (_ruling(ruling="pack_defect", pack_sha256="a" * 64, remove=True), False),
         (_ruling(ruling="pack_defect", pack_sha256="a" * 64), True),
         (_ruling(ruling="pack_defect"), False),
         (_ruling(pack_sha256="a" * 64), False),
@@ -501,6 +638,10 @@ def _ruling(**over) -> dict:
     ids=[
         "agent-error",
         "task-defect",
+        "task-defect-with-remove",
+        "remove-false",
+        "remove-on-an-agent-error",
+        "remove-on-a-pack-defect",
         "pack-defect-with-a-digest",
         "pack-defect-with-no-digest",
         "a-digest-on-another-ruling",

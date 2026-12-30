@@ -5,20 +5,21 @@ smoke scores each imported trial and lists the causes of each task's scores in
 person rules on each cause:
 
 - `agent_error`: the agent was wrong. The task stays as it is.
-- `task_defect`: the task is wrong, and it is removed. Only an assertion cause
-  can be a task defect: an incomplete run and a validity penalty come from the
-  agent or the pack, never from the task's assertions. A task_defect that would
-  remove every active artifact task of the run is refused: no command can
-  finish that removal yet (removes_every_artifact_task).
+- `task_defect`: the task is wrong. Only an assertion cause can be a task
+  defect: an incomplete run and a validity penalty come from the agent or the
+  pack, never from the task's assertions. A first task_defect asks for one fix
+  of the task; one made with `--remove` asks for its removal, with no fix
+  (task_defects). A removal that would remove every active artifact task of the
+  run is refused: no command can finish it yet (removes_every_artifact_task).
 - `pack_defect`: the target pack is wrong. The ruling records the pack digest
   (trials.pack_digest), so a later pack can be told from this one.
 
-`rubrica rule --run RUN --scenario SID --cause ID --ruling RULING --reason TEXT`
-records one (record). 07-rulings.json (schema/rulings-0.1.json) keeps every
-ruling in the order it was made and is never rewritten, so a cause ruled again
-gets a new entry: the last entry for a (scenario, cause) is the one in force
-(in_force). Each ruling also gets one line in decisions.md. check-refs holds
-gate 4 to the rulings in force (refs.check_rulings).
+`rubrica rule --run RUN --scenario SID --cause ID --ruling RULING --reason TEXT
+[--remove]` records one (record). 07-rulings.json (schema/rulings-0.1.json)
+keeps every ruling in the order it was made and is never rewritten, so a cause
+ruled again gets a new entry: the last entry for a (scenario, cause) is the one
+in force (in_force). Each ruling also gets one line in decisions.md. check-refs
+holds gate 4 to the rulings in force (refs.check_rulings).
 
 Only a person writes this file, as for waivers.json, so a file that is not a
 rulings document is a usage error (exit 2) wherever it is read (load), not a
@@ -27,6 +28,7 @@ finding: there is no stage to hand a repair to.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from rubrica import refs
@@ -45,6 +47,23 @@ RULINGS = ("agent_error", "task_defect", "pack_defect")
 AGENT_ERROR, TASK_DEFECT, PACK_DEFECT = RULINGS
 # The start of every assertion cause id, "assertion:" (trials.cause_id).
 _ASSERTION_PREFIX = cause_id(ASSERTION, "")
+# What the standing task_defects of a task ask for (task_defects): a fix, the
+# check of an open fix, or the task's removal.
+FIX, CHECK, REMOVE = "fix", "check", "remove"
+
+
+@dataclass(frozen=True)
+class TaskDefect:
+    """What the standing task_defect rulings of one task ask for (task_defects).
+
+    `action` is FIX, CHECK or REMOVE. `rulings` holds each standing task_defect
+    entry of the task (names_a_task_defect), with its index in 07-rulings.json,
+    in the file's order.
+    """
+
+    scenario_id: str
+    action: str
+    rulings: tuple[tuple[int, dict], ...]
 
 
 def not_an_assertion_cause(cause: str) -> str:
@@ -63,13 +82,14 @@ def removes_every_artifact_task(sid: str, cause: str) -> str:
     """-> why rule refuses a task_defect on `sid`'s `cause` that would remove every artifact task.
 
     A run with no artifact task left has no dataset to smoke, and no command
-    clears gate 4 then, so the removal is refused before it starts. The
-    limitations entry it names says what a person can do by hand.
+    clears gate 4 then, so the removal is refused before it starts
+    (removal_empties_the_run). The limitations entry it names says what a
+    person can do by hand.
     """
     return (
         f"a task_defect ruling on {sid} {cause} would remove every artifact task of the run, "
         'and removing every artifact task is not supported yet; see "The last artifact task '
-        'cannot be ruled a task defect" in docs/design/limitations.md for what to do by hand'
+        'cannot be removed" in docs/design/limitations.md for what to do by hand'
     )
 
 
@@ -105,30 +125,54 @@ def in_force(entries: list[dict]) -> dict[tuple[str, str], dict]:
     return {(entry["scenario_id"], entry["cause_id"]): entry for entry in entries}
 
 
-def removes_its_task(entry: dict) -> bool:
-    """-> whether `entry` is a task defect to remove: a task_defect on an assertion cause.
+def names_a_task_defect(entry: dict) -> bool:
+    """-> whether `entry` rules its task wrong: a task_defect on an assertion cause.
 
     Read from the ruling alone, by its cause id (trials.cause_id), not from
     07-trials.json. record refuses a task_defect on another cause, so one comes
-    only from a hand-edited file: it removes nothing, and check-refs names it
-    while the report lists its cause. The one definition, for task_defect_ids
-    and check-refs' rule that a task defect is removed (refs.check_rulings).
+    only from a hand-edited file: it asks for nothing, and check-refs names it
+    while the report lists its cause. What such a ruling asks for, a fix or a
+    removal, is the task's, not the entry's (task_defects). The one definition,
+    for task_defects and check-refs' rule on a task ruled a task defect
+    (refs.check_rulings).
     """
     return entry["ruling"] == TASK_DEFECT and entry["cause_id"].startswith(_ASSERTION_PREFIX)
 
 
-def task_defect_ids(run: RunPaths) -> list[str]:
-    """-> the sorted ids of the scenarios with a task defect to remove (removes_its_task) in force.
+def task_defects(run: RunPaths, entries: list[dict] | None = None) -> list[TaskDefect]:
+    """-> what the standing task_defects of each task ask for, sorted by scenario id.
 
-    Read from 07-rulings.json alone, not from 07-trials.json: once a task ruled
-    a task defect is removed, its causes leave the report, and the ruling is
+    `entries` are the rulings to read, in the file's order: load(run)'s when
+    None. The standing task_defects of a task are the ones in force
+    (in_force) on its assertion causes (names_a_task_defect), and a task with
+    any has a TaskDefect. It asks for REMOVE when one of those entries was made
+    with `--remove` (`remove: true`), and for FIX otherwise.
+
+    Read from the rulings alone, not from 07-trials.json: once a task ruled a
+    task defect is removed, its causes leave the report, and the ruling is
     still what the removal rests on. A re-score that no longer finds the cause
-    does not undo the ruling either. A task_defect in force on a cause that is
-    not an assertion cause is left out.
+    does not undo the ruling either.
     """
-    return sorted(
-        {sid for (sid, _), entry in in_force(load(run)).items() if removes_its_task(entry)}
-    )
+    ruled = load(run) if entries is None else entries
+    force = in_force(ruled)
+    by_task: dict[str, list[tuple[int, dict]]] = {}
+    for i, entry in enumerate(ruled):
+        sid = entry["scenario_id"]
+        if force[(sid, entry["cause_id"])] is entry and names_a_task_defect(entry):
+            by_task.setdefault(sid, []).append((i, entry))
+    return [
+        TaskDefect(sid, REMOVE if any(e.get("remove") for _, e in pairs) else FIX, tuple(pairs))
+        for sid, pairs in sorted(by_task.items())
+    ]
+
+
+def task_defect_ids(run: RunPaths) -> list[str]:
+    """-> the sorted ids of the scenarios whose task_defects ask for removal (task_defects).
+
+    The one removal set: the tasks to reject with `task_defect`. A task whose
+    task_defect asks for a fix is not in it.
+    """
+    return [defect.scenario_id for defect in task_defects(run) if defect.action == REMOVE]
 
 
 def _scenario_status(run: RunPaths, sid: str) -> str:
@@ -164,17 +208,20 @@ def _rejected_by_latest_score(run: RunPaths, sid: str) -> str | None:
     return None
 
 
-def _empties_the_run(run: RunPaths, entries: list[dict], sid: str, cause: str) -> bool:
-    """-> whether a task_defect on `sid`'s `cause`, after `entries`, removes every artifact task.
+def removal_empties_the_run(run: RunPaths, entries: list[dict]) -> bool:
+    """-> whether the removal set of `entries` holds every active artifact task.
 
-    The removal set is task_defect_ids' after the new ruling: the scenarios with
-    a task defect to remove (removes_its_task) in force. It empties the run when
-    it holds every active artifact scenario of 02-scenarios.json
-    (refs.active_artifact_scenarios). A world model or scenario list that cannot
-    be parsed gives no active artifact scenario, so nothing is refused here.
+    `entries` are the rulings with a new one last, as record would write them.
+    The removal set is task_defect_ids' over them: the tasks whose task_defects
+    ask for removal (task_defects). So a first task_defect, which asks for a fix,
+    never empties the run. It empties the run when it holds every active
+    artifact scenario of 02-scenarios.json (refs.active_artifact_scenarios). A
+    world model or scenario list that cannot be parsed gives no active artifact
+    scenario, so nothing is refused here.
     """
-    new = {"scenario_id": sid, "cause_id": cause, "ruling": TASK_DEFECT}
-    removed = {s for (s, _), entry in in_force([*entries, new]).items() if removes_its_task(entry)}
+    removed = {
+        defect.scenario_id for defect in task_defects(run, entries) if defect.action == REMOVE
+    }
     active = {
         s
         for s, _ in refs.active_artifact_scenarios(
@@ -191,6 +238,7 @@ def record(
     ruling: str,
     reason: str,
     *,
+    remove: bool = False,
     now: datetime | None = None,
 ) -> str:
     """Append one ruling to 07-rulings.json, and a line to decisions.md. -> what rule prints.
@@ -198,14 +246,16 @@ def record(
     Every check comes before either write, so a refusal (a UsageError, exit 2)
     leaves both files as they were. The ruling and the texts are checked first,
     before anything is read. The reason ends the decisions.md line, and the
-    cause is written into it, so each is held to manifest.checked_line. Then
+    cause is written into it, so each is held to manifest.checked_line. `remove`
+    (rule's `--remove`) is for a task_defect only: the entry gains `remove:
+    true`, and the task is to be removed without a fix. Then
     07-trials.json must be the report smoke would write now (refs.check_trials)
     and must have been scored with the run's pack as it is now (its
     `pack_sha256` is pack_digest), `sid` one of its tasks and active in
     02-scenarios.json, not ruled rejected by the latest score part
     (_rejected_by_latest_score), and `cause` one of the task's causes. A
     task_defect must name an assertion cause, and must leave the run an active
-    artifact task (_empties_the_run).
+    artifact task (removal_empties_the_run, with the new entry).
 
     07-rulings.json is written first, then the line is appended. When the append
     fails, the ruling is recorded and in force, and the UsageError says so and
@@ -217,6 +267,8 @@ def record(
     # Only checked: the cause is matched as given. A cause id in 07-trials.json
     # holds no CR or LF, but may hold another line break.
     checked_line(cause, "rule's cause (--cause)")
+    if remove and ruling != TASK_DEFECT:
+        raise UsageError("rule's --remove applies to a task_defect ruling only")
     if not run.trials_report.is_file() or refs.check_trials(run):
         raise UsageError(
             f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first"
@@ -256,24 +308,25 @@ def record(
         raise UsageError(not_an_assertion_cause(cause))
     # Through load, so a malformed file is refused before anything is added to it.
     entries = load(run)
-    if ruling == TASK_DEFECT and _empties_the_run(run, entries, sid, cause):
-        raise UsageError(removes_every_artifact_task(sid, cause))
     stamp = utc_stamp(now)
-    entries.append(
-        {
-            "scenario_id": sid,
-            "cause_id": cause,
-            "ruling": ruling,
-            "reason": text,
-            "recorded_at": stamp,
-            "pack_sha256": digest if ruling == PACK_DEFECT else None,
-        }
-    )
+    entry = {
+        "scenario_id": sid,
+        "cause_id": cause,
+        "ruling": ruling,
+        **({"remove": True} if remove else {}),
+        "reason": text,
+        "recorded_at": stamp,
+        "pack_sha256": digest if ruling == PACK_DEFECT else None,
+    }
+    if ruling == TASK_DEFECT and removal_empties_the_run(run, [*entries, entry]):
+        raise UsageError(removes_every_artifact_task(sid, cause))
+    entries.append(entry)
     write_json(
         run.rulings,
         {"schema_version": SCHEMA_VERSION, "run_id": read_run_id(run), "rulings": entries},
     )
-    line = f"- {stamp} ruled {sid} {cause} {ruling}: {text}"
+    ruled = f"{ruling} --remove" if remove else ruling
+    line = f"- {stamp} ruled {sid} {cause} {ruled}: {text}"
     try:
         append_decision(run.decisions, line)
     except OSError as exc:
@@ -283,4 +336,4 @@ def record(
             f"the ruling was recorded in {run.rulings} and is in force, but {run.decisions} "
             f"could not be appended to: {exc}. Add this line by hand: {line}"
         ) from exc
-    return f"recorded: {sid} {cause} {ruling}"
+    return f"recorded: {sid} {cause} {ruled}"

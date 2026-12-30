@@ -686,7 +686,8 @@ def test_accept_refuses_the_task_defects_step(tmp_path):
     rid = ["--run", str(trials.root)]
     assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
     rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
-    assert rubrica_cli.main([*rule, "--ruling", "task_defect", "--reason", "the task"]) == 0
+    ruling = ["--ruling", "task_defect", "--reason", "the task", "--remove"]
+    assert rubrica_cli.main([*rule, *ruling]) == 0
     name = trials.root.name
     console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
     defects = pipeline.find(console.steps(name), "task-defects")
@@ -721,11 +722,12 @@ def test_rule_route_refuses_a_list_reason(console, run):
     assert console.jobs(run.root.name) == []
 
 
-def test_rule_route_shows_the_refusal_to_remove_every_artifact_task(tmp_path):
-    """scn-plan is already ruled a task defect, and a scn-quiet trial wrote no note, so
-    scn-quiet has an assertion cause too. Ruling that cause a task defect through the
-    route would leave no artifact task: rubrica rule refuses it, the job halts, its log
-    holds the refusal, and nothing is recorded."""
+def test_rule_route_records_a_first_task_defect_on_the_last_task(tmp_path):
+    """scn-plan is already ruled a task defect to remove without a fix, and a scn-quiet
+    trial wrote no note, so scn-quiet has an assertion cause too and is the last artifact
+    task. The route sends no --remove, so a task_defect on that cause through it is a
+    first one: it asks for a fix and removes nothing, so rubrica rule records it, the job
+    succeeds, and scn-quiet stays in the run."""
     trials = build_toy_trials_run(tmp_path / "trials")
     harness = tmp_path / "harness"
     harness.mkdir()
@@ -735,8 +737,8 @@ def test_rule_route_shows_the_refusal_to_remove_every_artifact_task(tmp_path):
     rid = ["--run", str(trials.root)]
     assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
     rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
-    assert rubrica_cli.main([*rule, "--ruling", "task_defect", "--reason", "the task"]) == 0
-    before = (trials.rulings.read_bytes(), trials.decisions.read_bytes())
+    ruling = ["--ruling", "task_defect", "--reason", "the task", "--remove"]
+    assert rubrica_cli.main([*rule, *ruling]) == 0
     name = trials.root.name
     console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
     body = {"scenario": "scn-quiet", "cause": "assertion:q-note", "ruling": "task_defect"}
@@ -746,13 +748,16 @@ def test_rule_route_shows_the_refusal_to_remove_every_artifact_task(tmp_path):
         )
     assert status == 200, reply
     job = json.loads(reply)
-    assert job["status"] == "halted" and job["message"].startswith("rule exited 2"), job
-    log = Path(job["entries"][-1]["log"]).read_text(encoding="utf-8")
-    assert (
-        "error: a task_defect ruling on scn-quiet assertion:q-note would remove every "
-        "artifact task of the run, and removing every artifact task is not supported yet"
-    ) in log
-    assert (trials.rulings.read_bytes(), trials.decisions.read_bytes()) == before
+    assert job["status"] == "succeeded", job
+    entry = json.loads(trials.rulings.read_text(encoding="utf-8"))["rulings"][-1]
+    assert (entry["scenario_id"], entry["cause_id"], entry["ruling"]) == (
+        "scn-quiet",
+        "assertion:q-note",
+        "task_defect",
+    )
+    assert "remove" not in entry
+    last = trials.decisions.read_text(encoding="utf-8").splitlines()[-1]
+    assert last.endswith(" ruled scn-quiet assertion:q-note task_defect: a quiet brief"), last
 
 
 def test_a_run_file_is_served_as_is(console, run):

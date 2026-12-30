@@ -7760,11 +7760,12 @@ def _task_defect_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Fin
     """-> a finding on 02-scenarios.json per task_defect rejection with no ruling for it.
 
     A scenario with status `rejected` and rejected_reason `task_defect` must be
-    an artifact scenario that rulings.task_defect_ids names: a task defect to
-    remove (rulings.removes_its_task) is in force for it. That set is read from
-    07-rulings.json alone, as gate 4's rule 6 reads it (check_rulings), since a
-    removed task's causes leave 07-trials.json. The pointer, the skipped ids
-    and an unknown binding kind are as in _failed_calibration_findings.
+    an artifact scenario that rulings.task_defect_ids names: its task_defects
+    in force (rulings.names_a_task_defect) ask for its removal
+    (rulings.task_defects). That set is read from 07-rulings.json alone, as gate
+    4's rule 6 reads it (check_rulings), since a removed task's causes leave
+    07-trials.json. The pointer, the skipped ids and an unknown binding kind
+    are as in _failed_calibration_findings.
 
     07-rulings.json is read only when a scenario is rejected as `task_defect`,
     so a run with no such rejection is not held to that file here. One that is
@@ -8943,21 +8944,25 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        rule refuses.
     4. A task_defect in force on a cause that is not an assertion cause, at the
        ruling. `rubrica rule` refuses one, so the file was edited by hand; the
-       ruling is named, not the removal it would ask for (rule 6).
+       ruling is named, not a fix or a removal (rule 6).
     5. A pack_defect in force, at the ruling: while the report still lists its
        cause, it never passes. A report scored with another pack than the
        run's now, or a run whose manifest records no pack, says to score
        again first. Then a ruling made on the pack the report scored says to
        fix the pack, and one made on an earlier pack says to rule again.
-    6. A task defect to remove (rulings.removes_its_task: a task_defect on an
-       assertion cause) in force on a scenario that is still active, at the
-       ruling: the task is to be removed.
+    6. A task_defect on an assertion cause (rulings.names_a_task_defect) in
+       force on a scenario that is still active, at the ruling, by what the
+       task's task_defects ask for (rulings.task_defects):
+       6a. FIX: fix the task once, with rubrica fix-start, an rb-instantiate
+           dispatch with RUBRICA_FIX=1 and rubrica fix-check;
+       6d. REMOVE: remove the task. A ruling made with `--remove` says the
+           task is removed without a fix.
 
     Rules 4 and 5 read only the rulings in force on a cause the report lists. A
     ruling on a cause it no longer lists, a pack fixed since, is history. Rule
-    6 reads every ruling in force, listed or not: the removal rests on the
-    ruling, not on the report (rulings.task_defect_ids, the same set), so a
-    re-score that no longer finds the cause does not pass gate 4 while the
+    6 reads every ruling in force, listed or not: the fix or the removal rests
+    on the ruling, not on the report (rulings.task_defects, the same rulings),
+    so a re-score that no longer finds the cause does not pass gate 4 while the
     task is still active.
 
     Nothing when 07-trials.json is absent, does not parse or is not a trials
@@ -9065,6 +9070,7 @@ def _ruling_findings(
         for i, entry in enumerate(entries)
         if force[(entry["scenario_id"], entry["cause_id"])] is entry
     ]
+    asks = {defect.scenario_id: defect.action for defect in rulings.task_defects(run, entries)}
     active = {
         sid
         for scenario in _scenario_members(_load(run.scenarios))
@@ -9077,12 +9083,8 @@ def _ruling_findings(
         listed = (sid, cause) in kinds
         if listed and ruling == rulings.TASK_DEFECT and kinds[(sid, cause)] != trials.ASSERTION:
             message = rulings.not_an_assertion_cause(cause)
-        elif rulings.removes_its_task(entry) and sid in active:
-            message = (
-                f"{sid} is ruled a task defect ({cause}); remove it: dispatch rb-score with "
-                f"RUBRICA_REJECT={sid}, then propose-seal and score-seal, then rubrica emit "
-                "--format aeh and rubrica smoke"
-            )
+        elif rulings.names_a_task_defect(entry) and sid in active:
+            message = _task_defect_message(run, sid, cause, entry, asks[sid])
         elif not listed:
             continue
         elif ruling == rulings.PACK_DEFECT and report["pack_sha256"] != pack_now:
@@ -9103,6 +9105,28 @@ def _ruling_findings(
             continue
         out.append(Finding(run.rulings, "refs", f"/rulings/{i}", message))
     return out
+
+
+def _task_defect_message(run: RunPaths, sid: str, cause: str, entry: dict, action: str) -> str:
+    """-> check_rulings' rule 6 text for `entry`, a task_defect on `sid`'s `cause`.
+
+    `action` is what the task's task_defects ask for (rulings.task_defects):
+    a fix (6a), or a removal (6d). A removal ruled with `--remove` says so.
+    """
+    from rubrica import rulings
+
+    if action == rulings.FIX:
+        return (
+            f"{sid} is ruled a task defect ({cause}); fix it once: run rubrica fix-start --run "
+            f"{run.root} --scenario {sid}, dispatch rb-instantiate for {sid} with RUBRICA_FIX=1, "
+            f"then run rubrica fix-check --run {run.root} --scenario {sid}"
+        )
+    why = " to remove without a fix" if entry.get("remove") else ""
+    return (
+        f"{sid} is ruled a task defect ({cause}){why}; remove it: dispatch rb-score with "
+        f"RUBRICA_REJECT={sid}, then propose-seal and score-seal, then rubrica emit "
+        "--format aeh and rubrica smoke"
+    )
 
 
 def _current_pack_digest(run: RunPaths) -> str | None:

@@ -837,14 +837,15 @@ def test_a_calibration_verdict_check_refs_holds_to_nothing_is_exit_2(tmp_path):
 
 # --- the task_defect rejection notice --------------------------------------------
 #
-# A task ruled a task defect at gate 4 is removed through rb-score, with
-# `task_defect`. Its challenge verdict is `accept` and its calibration passes, so
-# neither of the two notices above has anything to say. The task_defect notice
-# quotes the entries of 07-rulings.json in force for the scenario that remove its
-# task, which the script's one Python call reads through rulings.load,
-# rulings.in_force and rulings.removes_its_task: a task_defect on an assertion
-# cause. Any other ruling, an overruled entry, and a task_defect on a cause that
-# is not an assertion cause leave the "would invent one" exit 2 as it was.
+# A task ruled a task defect at gate 4 to be removed is removed through rb-score,
+# with `task_defect`. Its challenge verdict is `accept` and its calibration passes,
+# so neither of the two notices above has anything to say. The script's one Python
+# call selects the scenario by rulings.task_defect_ids, the tasks to remove: here,
+# a task with a task_defect ruled with --remove. The notice quotes that task's
+# rulings (rulings.task_defects): each task_defect on an assertion cause in force
+# for it (rulings.names_a_task_defect). A task_defect that asks for a fix, any
+# other ruling, an overruled entry, and a task_defect on a cause that is not an
+# assertion cause leave the "would invent one" exit 2 as it was.
 #
 # These tests build the toy artifact run with calibrate run over it, both
 # verdicts passing, and write 07-rulings.json by hand: the script reads only the
@@ -858,11 +859,12 @@ TASK_DEFECT_HEADING = (
 )
 
 
-def _ruling(cause, ruling="task_defect", sid=PLAN):
+def _ruling(cause, ruling="task_defect", sid=PLAN, remove=False):
     return {
         "scenario_id": sid,
         "cause_id": cause,
         "ruling": ruling,
+        **({"remove": True} if remove else {}),
         "reason": f"CANARY {ruling} on {sid} {cause}",
         "recorded_at": _RULED_AT,
         "pack_sha256": "a" * 64 if ruling == "pack_defect" else None,
@@ -883,7 +885,8 @@ def _would_invent_one(sid=PLAN):
 
 
 def test_a_task_defect_notice_quotes_the_rulings_in_force(tmp_path):
-    """The entries in force for scn-plan that remove its task, in the file's order.
+    """The task_defects in force for scn-plan, which one ruled with --remove makes a
+    task to remove, in the file's order.
 
     An agent_error, an entry overruled since, a task_defect on a validity cause,
     and scn-quiet's task_defect stay out. Neither the challenge notice nor the
@@ -894,10 +897,10 @@ def test_a_task_defect_notice_quotes_the_rulings_in_force(tmp_path):
     entries = [
         _ruling("incomplete", "agent_error"),
         _ruling(north, "agent_error"),
-        _ruling(south),
-        _ruling("validity:dangling"),
+        _ruling(south, remove=True),
+        _ruling("validity:dangling", remove=True),
         _ruling(north),
-        _ruling(south, sid=QUIET),
+        _ruling(south, sid=QUIET, remove=True),
     ]
     path = _write_rulings(run, *entries)
     proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
@@ -919,7 +922,7 @@ def test_a_task_defect_notice_quotes_the_rulings_in_force(tmp_path):
     [
         None,
         [_ruling("incomplete", "agent_error"), _ruling("assertion:r-south", "pack_defect")],
-        [_ruling("assertion:r-south", sid=QUIET)],
+        [_ruling("assertion:r-south", sid=QUIET, remove=True)],
     ],
     ids=["no-rulings-file", "no-task-defect", "another-scenario"],
 )
@@ -934,7 +937,11 @@ def test_a_reject_of_an_accepted_scenario_with_no_ruling_is_still_exit_2(tmp_pat
 def test_a_task_defect_notice_ignores_an_overruled_entry(tmp_path):
     """The last entry for a cause is the one in force: here an agent_error."""
     run = _calibrated_artifact_run(tmp_path, failing=False)
-    _write_rulings(run, _ruling("assertion:r-south"), _ruling("assertion:r-south", "agent_error"))
+    _write_rulings(
+        run,
+        _ruling("assertion:r-south", remove=True),
+        _ruling("assertion:r-south", "agent_error"),
+    )
     proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
     assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", _would_invent_one())
 
@@ -942,7 +949,16 @@ def test_a_task_defect_notice_ignores_an_overruled_entry(tmp_path):
 def test_a_task_defect_on_a_validity_cause_gets_no_notice(tmp_path):
     """`rubrica rule` refuses it, so only a hand edit writes one, and it removes nothing."""
     run = _calibrated_artifact_run(tmp_path, failing=False)
-    _write_rulings(run, _ruling("validity:dangling"))
+    _write_rulings(run, _ruling("validity:dangling", remove=True))
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", _would_invent_one())
+
+
+def test_a_task_defect_that_asks_for_a_fix_gets_no_removal_notice(tmp_path):
+    """A first task_defect, with no --remove, asks for a fix, not a removal: the task is
+    not one rulings.task_defect_ids names, so there is no notice to build."""
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    _write_rulings(run, _ruling("incomplete", "agent_error"), _ruling("assertion:r-south"))
     proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
     assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", _would_invent_one())
 

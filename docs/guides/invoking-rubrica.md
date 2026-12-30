@@ -261,7 +261,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration passes or says nothing about the scenario, and a task defect to remove is in force for the scenario (§5) |
+| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration passes or says nothing about the scenario, and `07-rulings.json` makes the scenario a task to remove (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
 | `RUBRICA_PRINT_TRANSCRIPT` | unset | as above, then print the transcript path this dispatch would write, dispatch nothing |
@@ -441,7 +441,7 @@ by whoever dispatches:
 |---|---|---|
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
-| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that has a task defect to remove in force in `07-rulings.json`, those rulings and the reason `task_defect` |
+| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that `07-rulings.json` makes a task to remove, its task_defect rulings in force and the reason `task_defect` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
@@ -480,19 +480,22 @@ does not count the re-dispatch: the caller keeps that budget, so the script says
 on stderr that it carries the caller's ruling.
 
 A task_defect rejection removes a task that a person ruled a task defect at
-gate 4. `check-refs` names a task defect to remove in force on a scenario that
-is still active, and says to dispatch `score` with `RUBRICA_REJECT=<sid>`. Such
+gate 4, to be removed. `check-refs` names such a ruling on a scenario that is
+still active, and says to dispatch `score` with `RUBRICA_REJECT=<sid>`. Such
 a task's challenge verdict is `accept`, and the calibration check above comes
 first. When calibration passes, or says nothing about the scenario, and
-`07-rulings.json` has a task defect to remove in force for it, the notice quotes
-those rulings, in the file's order, under the heading "The following scenarios
-were ruled task defects at gate 4. The reason to record for each is
-`task_defect`. For each, the rulings in force:". A task defect to remove is a
-`task_defect` on an assertion cause (`rulings.removes_its_task`), and the one in
-force is the last entry for its cause (`rulings.in_force`): these are the rules
-`check-refs` uses, read in the same Python call as the calibration state. An
-entry overruled since, or a `task_defect` on another cause, is none, and an
-`accept` with none is refused as it always was. A `07-rulings.json` that is not
+`07-rulings.json` makes it a task to remove (`rulings.task_defect_ids`), the
+notice quotes the task's `task_defect` rulings in force
+(`rulings.task_defects`), in the file's order, under the heading "The
+following scenarios were ruled task defects at gate 4. The reason to record for
+each is `task_defect`. For each, the rulings in force:". A task is to be
+removed when a `task_defect` on one of its assertion causes
+(`rulings.names_a_task_defect`) was ruled with `rubrica rule --remove`, and the
+one in force is the last entry for its cause (`rulings.in_force`): these are
+the rules `check-refs` uses, read in the same Python call as the calibration
+state. A `task_defect` that asks for a fix, an entry overruled since, or a
+`task_defect` on another cause, is none, and an `accept` with none is refused
+as it always was. A `07-rulings.json` that is not
 a rulings document, or cannot be read, is exit `2` with one line that names it.
 A person made the ruling, not a judging stage, and `task_defect` is the one
 reason that records it. check-refs holds that reason to a ruling in force too.

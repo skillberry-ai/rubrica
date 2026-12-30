@@ -555,11 +555,12 @@ LEFT_UNREAD = (
 
 
 def task_defects_to_remove(run: RunPaths) -> list[str]:
-    """-> the active scenarios with a task defect to remove in force, sorted.
+    """-> the active scenarios whose task_defects ask for their removal, sorted.
 
     rulings.task_defect_ids, the one removal set, which check-refs' gate-4 rule
     and dispatch-stage.sh's notice read too, narrowed to the scenarios that
     02-scenarios.json still has active: the ones score must still rule rejected.
+    A task whose task_defect asks for a fix (rulings.task_defects) is not one.
     The task-defects step's op sends these to score; the step is done when this
     and removed_but_still_emitted are both empty. Raises what rulings.load raises
     for a 07-rulings.json that is not a rulings document (UsageError) or cannot be

@@ -787,27 +787,29 @@ fi
 # tell the two apart. So "after its one re-dispatch" is the caller's ruling, and
 # it is announced on stderr, as an escalated re-seed is.
 #
-# The task_defect notice. A task that a person ruled a task defect at gate 4 is
-# removed with `task_defect`: check-refs names a task defect to remove in force
-# on a scenario still active, and says to dispatch this stage with
-# RUBRICA_REJECT (refs.check_rulings, rule 6). Such a task's challenge verdict
-# is `accept` and its calibration passes, so this notice comes after the
-# calibration check:
+# The task_defect notice. A task that a person ruled a task defect at gate 4,
+# and whose task_defects ask for its removal, is removed with `task_defect`:
+# check-refs names each such ruling on a scenario still active, and says to
+# dispatch this stage with RUBRICA_REJECT (refs.check_rulings, rule 6). Such a
+# task's challenge verdict is `accept` and its calibration passes, so this
+# notice comes after the calibration check:
 #
-#   - `accept`, calibration "pass" or nothing at all, and a task defect to remove
-#     in force for the scenario in 07-rulings.json: the task_defect notice. Its
-#     payload is those entries of the file, in the file's order.
-#   - `accept`, and no such entry: "would invent one", as above. An entry
-#     overruled since is no such entry, nor is a task_defect on a cause that is
-#     not an assertion cause.
+#   - `accept`, calibration "pass" or nothing at all, and the scenario one of
+#     rulings.task_defect_ids, the tasks to remove (here, a task with a
+#     task_defect ruled with --remove): the task_defect notice. Its payload is
+#     that task's rulings (TaskDefect.rulings of rulings.task_defects): each
+#     task_defect on an assertion cause in force for it, in the file's order.
+#   - `accept`, and no such task: "would invent one", as above. A task_defect
+#     that asks for a fix is no removal, an entry overruled since is none, nor
+#     is a task_defect on a cause that is not an assertion cause.
 #   - A 07-rulings.json that rulings.load refuses, or that cannot be read: exit 2,
 #     one stderr line, and nothing is dispatched.
 #
 # The entries come from the same Python call as the calibration state, through
-# rulings.load, rulings.in_force and rulings.removes_its_task, the definition
-# that rule 6 and rulings.task_defect_ids use. So this script and check-refs
-# cannot disagree about which task is to be removed, and no "in force" rule is
-# written a second time here. The path comes from RunPaths.rulings.
+# rulings.task_defect_ids and rulings.task_defects, the sets that rule 6 uses.
+# So this script and check-refs cannot disagree about which task is to be
+# removed, and no "in force" rule is written a second time here. The path comes
+# from RunPaths.rulings.
 #
 # This notice names its reason too. A person made the ruling, not a judging
 # stage, `task_defect` is the one reason in the enum that records it, and
@@ -837,9 +839,9 @@ if [ -n "${RUBRICA_REJECT:-}" ]; then
       accept)
         # Three lines: the calibration state of this scenario ("none" when
         # calibration_states has no entry for it), its verdict's path, and the
-        # path of 07-rulings.json. Then, only when there are any, the entries
-        # in force for it that remove its task, as one JSON array. Any failure
-        # is one stderr line from Python, not a traceback, and exit 2.
+        # path of 07-rulings.json. Then, only when it is a task to remove, its
+        # task_defects in force, as one JSON array. Any failure is one stderr
+        # line from Python, not a traceback, and exit 2.
         CAL_OUT=$("$REPO/.venv/bin/python" -c '
 import json
 import sys
@@ -856,23 +858,17 @@ except Exception as exc:
     print(f"cannot tell whether {sys.argv[2]} failed calibration: {exc}", file=sys.stderr)
     sys.exit(2)
 try:
-    entries = rulings.load(run)
+    defect = None
+    if sid in rulings.task_defect_ids(run):
+        defect = next(d for d in rulings.task_defects(run) if d.scenario_id == sid)
 except Exception as exc:
     print(f"cannot tell whether {sid} is ruled a task defect: {exc}", file=sys.stderr)
     sys.exit(2)
-force = rulings.in_force(entries)
-defects = [
-    entry
-    for entry in entries
-    if entry["scenario_id"] == sid
-    and force[(sid, entry["cause_id"])] is entry
-    and rulings.removes_its_task(entry)
-]
 print(next((s.state for s in states if s.scenario_id == sid), "none"))
 print(path)
 print(run.rulings)
-if defects:
-    print(json.dumps(defects, indent=2, ensure_ascii=False))
+if defect is not None:
+    print(json.dumps([entry for _, entry in defect.rulings], indent=2, ensure_ascii=False))
 ' "$RUN" "$sid") || exit 2
         mapfile -t CAL_LINES <<<"$CAL_OUT"
         cal_state=${CAL_LINES[0]:-}
@@ -907,7 +903,7 @@ $(jq '.findings' "$CAL")
             ;;
         esac
         # "pass", or no calibration verdict at all: the task_defect notice when
-        # a task defect to remove is in force for it.
+        # it is a task to remove.
         if [ -n "$TASK_DEFECTS" ]; then
           TASK_DEFECT_BLOCK="$TASK_DEFECT_BLOCK
 $sid, quoted verbatim from $RULINGS:

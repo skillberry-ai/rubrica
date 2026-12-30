@@ -3046,17 +3046,19 @@ ruling per trial would ask a person the same question once for each run. A
 person who sees new trials of a cause can rule it again, and the new entry is
 the one in force. Reasoned, not measured.
 
-### The last artifact task cannot be ruled a task defect
+### The last artifact task cannot be removed
 
 `rubrica rule` refuses a `task_defect` that would remove every active artifact
 task of the run: with it, every active artifact scenario in `02-scenarios.json`
-would have a task defect to remove in force. It exits 2, writes nothing, and
-names this entry. The tasks ruled task defects before stay ruled, and the last
-one stays in the run.
+would be a task to remove, as a task with a `task_defect` ruled with
+`--remove` is. It exits 2, writes nothing, and names this entry. The tasks
+ruled task defects before stay ruled, and the last one stays in the run. A
+first `task_defect` without `--remove` asks for a fix of its task and removes
+nothing, so it is never refused for this.
 
 This matters because a run whose artifact tasks are all wrong cannot record
-that through `rule`, and its gate 4 waits on a cause that the person thinks is
-the task's.
+their removal through `rule`, and its gate 4 waits on a cause that the person
+thinks is the task's.
 
 Parked because no command can finish that removal yet. With no artifact task
 left, `emit --format aeh` writes no `06-dataset/`, and `validate --stage emit`
@@ -3074,8 +3076,8 @@ What a person can do by hand:
 - Or finish this run without its artifact tasks, from the command line, since
   the console's steps do not finish it:
   1. Add the refused ruling to `07-rulings.json` by hand, as `rubrica rule`
-     writes one (a new last entry of `rulings`, with `pack_sha256` null), and
-     its line to `decisions.md`.
+     writes one (a new last entry of `rulings`, with `"remove": true` and
+     `pack_sha256` null), and its line to `decisions.md`.
   2. Run the removal `check-refs` asks for: dispatch `rb-score` with
      `RUBRICA_REJECT` set to every task still to remove, then `propose-seal`,
      `score-seal` and `rubrica emit --format aeh`. Leave out

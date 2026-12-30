@@ -83,9 +83,11 @@ def scored(tmp_path, harness, cli) -> RunPaths:
 
 
 # -- helpers -----------------------------------------------------------------------------
-def _rule(run: RunPaths, cause: str, ruling: str = "agent_error", sid: str = PLAN) -> None:
-    """Rule on one cause, as `rubrica rule` does."""
-    rulings.record(run, sid, cause, ruling, f"ruled {ruling} by a test")
+def _rule(
+    run: RunPaths, cause: str, ruling: str = "agent_error", sid: str = PLAN, *, remove: bool = False
+) -> None:
+    """Rule on one cause, as `rubrica rule` does (with `--remove` when `remove`)."""
+    rulings.record(run, sid, cause, ruling, f"ruled {ruling} by a test", remove=remove)
 
 
 def _rule_every_cause(run: RunPaths) -> None:
@@ -93,11 +95,14 @@ def _rule_every_cause(run: RunPaths) -> None:
         _rule(run, cause)
 
 
-def _entry(sid: str, cause: str, ruling: str, digest: str | None = None) -> dict:
+def _entry(
+    sid: str, cause: str, ruling: str, digest: str | None = None, *, remove: bool = False
+) -> dict:
     return {
         "scenario_id": sid,
         "cause_id": cause,
         "ruling": ruling,
+        **({"remove": True} if remove else {}),
         "reason": "ruled by hand",
         "recorded_at": STAMP,
         "pack_sha256": digest,
@@ -454,15 +459,58 @@ def _remove_it(run: RunPaths, i: int) -> Finding:
     return _on_ruling(
         run,
         i,
-        f"{PLAN} is ruled a task defect ({SOUTH}); remove it: dispatch rb-score with "
-        f"RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica emit "
-        "--format aeh and rubrica smoke",
+        f"{PLAN} is ruled a task defect ({SOUTH}) to remove without a fix; remove it: dispatch "
+        f"rb-score with RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica "
+        "emit --format aeh and rubrica smoke",
     )
 
 
 def _task_defect_on_south(run: RunPaths) -> None:
     _rule(run, INCOMPLETE)
-    _rule(run, SOUTH, "task_defect")
+    _rule(run, SOUTH, "task_defect", remove=True)
+
+
+def test_rule_6a_asks_for_the_fix(scored):
+    """A first task_defect, with no --remove: the task gets one fix, through fix-start, the
+    fix dispatch and fix-check. Nothing once the task is no longer active."""
+    _rule(scored, INCOMPLETE)
+    _rule(scored, SOUTH, "task_defect")
+    fix_it = _on_ruling(
+        scored,
+        1,
+        f"{PLAN} is ruled a task defect ({SOUTH}); fix it once: run rubrica fix-start --run "
+        f"{scored.root} --scenario {PLAN}, dispatch rb-instantiate for {PLAN} with "
+        f"RUBRICA_FIX=1, then run rubrica fix-check --run {scored.root} --scenario {PLAN}",
+    )
+    assert check_rulings(scored) == [fix_it]
+    assert gate_4_findings(scored) == [fix_it]
+    _set_status(scored, PLAN, "rejected")
+    assert check_rulings(scored) == []
+
+
+def test_rule_6d_names_a_removal_without_a_fix(scored):
+    """A task with a task_defect ruled with --remove is to be removed. Each of its
+    task_defects in force is named: the one with --remove says it is removed without a
+    fix, and another (here on a cause the report does not list) has today's text."""
+    north = "assertion:r-north"
+    _write_rulings(
+        scored,
+        _entry(PLAN, INCOMPLETE, "agent_error"),
+        _entry(PLAN, SOUTH, "task_defect", remove=True),
+        _entry(PLAN, north, "task_defect"),
+    )
+    assert check_rulings(scored) == [
+        _remove_it(scored, 1),
+        _on_ruling(
+            scored,
+            2,
+            f"{PLAN} is ruled a task defect ({north}); remove it: dispatch rb-score with "
+            f"RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica emit "
+            "--format aeh and rubrica smoke",
+        ),
+    ]
+    _set_status(scored, PLAN, "rejected")
+    assert check_rulings(scored) == []
 
 
 def _south_gone(run: RunPaths, tmp_path: Path, cli) -> None:

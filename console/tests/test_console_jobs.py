@@ -3882,6 +3882,15 @@ def test_rule_records_through_the_cli(tmp_path, fake, monkeypatch):
         console.rule(name, _PLAN, "incomplete", "agent_error", "  ")
 
 
+def _rule_south_to_remove(run) -> None:
+    """Rule scn-plan's `assertion:r-south` a task defect to remove without a fix, with
+    `rubrica rule --remove`: Console.rule passes no --remove."""
+    argv = ["rule", "--run", run.root, "--scenario", _PLAN, "--cause", _SOUTH]
+    assert (
+        _rubrica(*argv, "--ruling", "task_defect", "--reason", "ruled task_defect", "--remove") == 0
+    )
+
+
 def _task_defect_ref(tmp_path) -> Path:
     """What the fake copies for score: the part a dispatch with the task_defect notice
     writes, scn-plan rejected as `task_defect` and a hole for each row only it covered."""
@@ -3910,8 +3919,9 @@ def test_remove_task_defects_runs_score_seals_emit_and_smoke(tmp_path, fake, mon
     the dataset without its case, validate --stage emit, smoke scores the stored
     trials again (no --runs, no --agents), and check-refs runs last."""
     run, console, name = _trials_console(tmp_path, fake)
-    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
-        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    job = console.rule(name, _PLAN, "incomplete", "agent_error", "ruled agent_error")
+    assert job.status == SUCCEEDED
+    _rule_south_to_remove(run)
     monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
     defects = pipeline.find(console.steps(name), "task-defects")
     assert (defects.status, defects.members_todo) == (pipeline.READY, [_PLAN])
@@ -3969,8 +3979,9 @@ def test_a_task_defects_halt_after_the_seals_resumes_at_emit(
     since no ruled task is active, and does not halt for that: it runs emit,
     validate, smoke and check-refs, and is done."""
     run, console, name = _trials_console(tmp_path, fake)
-    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
-        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    job = console.rule(name, _PLAN, "incomplete", "agent_error", "ruled agent_error")
+    assert job.status == SUCCEEDED
+    _rule_south_to_remove(run)
     monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
     _halt_once_at(console, monkeypatch, halt_at)
     job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
@@ -4009,8 +4020,9 @@ def test_a_ruling_again_after_a_halt_is_refused_and_the_step_finishes(tmp_path, 
     nothing. A Run sends nothing to score, runs emit, validate, smoke and check-refs,
     and then the step is done and gate 4 ready."""
     run, console, name = _trials_console(tmp_path, fake)
-    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
-        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    job = console.rule(name, _PLAN, "incomplete", "agent_error", "ruled agent_error")
+    assert job.status == SUCCEEDED
+    _rule_south_to_remove(run)
     monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
     _halt_once_at(console, monkeypatch, "emit")
     job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
@@ -4083,7 +4095,7 @@ def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, mo
     and smoking again would remove nothing, and a chain would pay for score again.
     The job halts there and names it."""
     run, console, name = _trials_console(tmp_path, fake)
-    assert console.rule(name, _PLAN, _SOUTH, "task_defect", "the task").status == SUCCEEDED
+    _rule_south_to_remove(run)
     ref = tmp_path / "unchanged-ref"
     shutil.copytree(run.root / "03-score", ref / "03-score")
     monkeypatch.setenv("FAKE_REF", str(ref))

@@ -338,7 +338,8 @@ current verdict that fails is one finding per recorded finding, on the instance
 file the gate blamed. A scenario rejected as `failed_calibration` without a failing verdict
 is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists. So
 is a scenario rejected as `task_defect` that is not an artifact scenario, or
-that has no task defect to remove in force for it in `07-rulings.json`; a
+that `07-rulings.json` does not make a task to remove (a task with a
+`task_defect` ruled with `--remove`); a
 `07-rulings.json` that is not a rulings document is exit 2 then.
 The rules are under [`calibration`](artifacts.md#calibration) in the artifact
 reference.
@@ -461,15 +462,28 @@ none of these rules fire, since no real run is imported yet. The findings:
     `rubrica repack` and score again, and one made on an earlier pack says the
     cause is still found after the pack changed, so rule it again;
   - a `task_defect` on an assertion cause of a task that is still active,
-    whether or not the report still lists the cause, which says to remove it:
-    dispatch `rb-score` with `RUBRICA_REJECT=SID`, then `propose-seal` and
-    `score-seal`, then `rubrica emit --format aeh` and `rubrica smoke`.
+    whether or not the report still lists the cause. What it says depends on
+    what the task's task defects ask for:
+    - a fix, for a first `task_defect`: fix the task once. Run `rubrica
+      fix-start --run RUN --scenario SID`, dispatch `rb-instantiate` for SID
+      with `RUBRICA_FIX=1`, then run `rubrica fix-check --run RUN --scenario
+      SID`:
+
+      ```
+      SID is ruled a task defect (CAUSE); fix it once: run rubrica fix-start --run RUN --scenario SID, dispatch rb-instantiate for SID with RUBRICA_FIX=1, then run rubrica fix-check --run RUN --scenario SID
+      ```
+
+    - a removal, when a `task_defect` of the task was ruled with `--remove`:
+      remove it. Dispatch `rb-score` with `RUBRICA_REJECT=SID`, then
+      `propose-seal` and `score-seal`, then `rubrica emit --format aeh` and
+      `rubrica smoke`. The ruling made with `--remove` says
+      `SID is ruled a task defect (CAUSE) to remove without a fix; remove it: ...`.
 
 Any other ruling on a cause the report no longer lists, a pack fixed since, is
-history, and is not named. A `task_defect` is named until its task is removed:
-the removal rests on the ruling, not on the report, so a re-score that no
-longer finds the cause does not pass gate 4. A `task_defect` on a cause that
-is not an assertion cause removes nothing. A `07-rulings.json` that does not parse,
+history, and is not named. A `task_defect` is named while its task is active:
+the fix or the removal rests on the ruling, not on the report, so a re-score
+that no longer finds the cause does not pass gate 4. A `task_defect` on a cause
+that is not an assertion cause asks for nothing. A `07-rulings.json` that does not parse,
 or is not a rulings document by its schema, is exit 2 here, as in `rubrica
 rule`: a person wrote it, so there is no stage to hand a repair to.
 
@@ -2057,9 +2071,9 @@ list, `07-failures.md` ("The trials" under [`rubrica smoke`](#rubrica-smoke)):
 what cost a trial score. A person rules on each cause:
 
 - `agent_error`: the agent was wrong. The task stays as it is.
-- `task_defect`: the task is wrong. A task ruled a task defect is removed.
-  Only an assertion cause can be a task defect: `incomplete` and a
-  `validity:<rule>` cause come from the agent or the pack.
+- `task_defect`: the task is wrong. A task ruled a task defect gets one fix,
+  or is removed with `--remove`. Only an assertion cause can be a task defect:
+  `incomplete` and a `validity:<rule>` cause come from the agent or the pack.
 - `pack_defect`: the target pack is wrong. The ruling records the run's pack
   digest when it is made, the digest `07-trials.json` records as
   `pack_sha256` when smoke scores, so a later pack can be told from this one.
@@ -2070,12 +2084,20 @@ Required: `--run RUN`, `--scenario SID`, `--cause ID`, `--ruling RULING` and
 `07-trials.json`: `incomplete`, `validity:<rule>` or `assertion:<assertion id>`.
 `--ruling` is one of the three above. It prints `recorded: SID CAUSE RULING`.
 
+Optional: `--remove`, with `--ruling task_defect` only. The task is to be
+removed without a fix, and the entry records `"remove": true`. It prints
+`recorded: SID CAUSE task_defect --remove`. Without it, a task defect asks for
+one fix of the task first, and `check-refs` names the steps of the fix.
+
 It appends the ruling to [`07-rulings.json`](artifacts.md#rulings), with the
 reason without its outer white space, and one line to `decisions.md`:
 
 ```
 - <UTC stamp> ruled <sid> <cause> <ruling>: <reason>
+- <UTC stamp> ruled <sid> <cause> task_defect --remove: <reason>
 ```
+
+The second form is for a `task_defect` with `--remove`.
 
 A cause can be ruled again. Each ruling is a new entry, nothing is rewritten,
 and the last ruling for a (scenario, cause) is the one in force.
@@ -2086,6 +2108,7 @@ It refuses each of these at exit 2, with nothing written, in this order:
 |---|---|
 | A `--reason` that is empty, whitespace only, holds a line break, or is not valid UTF-8 | `rule's reason (--reason) cannot be empty`, `... cannot contain a line break; decisions.md is one line per entry` or `... is not valid UTF-8; decisions.md is a UTF-8 file` |
 | A `--cause` that is empty, holds a line break, or is not valid UTF-8, since it is written into the `decisions.md` line | the same texts, for `rule's cause (--cause)` |
+| `--remove` with a `--ruling` other than `task_defect` | `rule's --remove applies to a task_defect ruling only` |
 | No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
 | A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
 | A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
@@ -2094,7 +2117,7 @@ It refuses each of these at exit 2, with nothing written, in this order:
 | A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
 | A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
 | A `07-rulings.json` that does not parse, or is not a rulings document by its schema | `PATH is not a rulings document: WHY` |
-| A `task_defect` that would remove every active artifact task of the run: with it, every active artifact scenario of `02-scenarios.json` has a task defect to remove in force | `a task_defect ruling on SID CAUSE would remove every artifact task of the run, and removing every artifact task is not supported yet; see "The last artifact task cannot be ruled a task defect" in docs/design/limitations.md for what to do by hand` |
+| A `task_defect` that would remove every artifact task: with it, every active artifact scenario of `02-scenarios.json` is to be removed, as a task with a `task_defect` ruled with `--remove` is. A first `task_defect` without `--remove` asks for a fix and removes nothing, so it is never refused here | `a task_defect ruling on SID CAUSE would remove every artifact task of the run, and removing every artifact task is not supported yet; see "The last artifact task cannot be removed" in docs/design/limitations.md for what to do by hand` |
 
 `07-trials.json` is out of date when it is not the report smoke would write
 now, by `check-refs`' rules for it ([`trials`](artifacts.md#trials)): a trial

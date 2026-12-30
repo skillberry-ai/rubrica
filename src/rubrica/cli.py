@@ -543,6 +543,13 @@ def _build_parser() -> argparse.ArgumentParser:
     # read theirs from the registry.
     p_rule.add_argument("--ruling", required=True, choices=rulings.RULINGS)
     p_rule.add_argument("--reason", required=True)
+    # A flag, not a fourth ruling: the ruling is still task_defect, and record
+    # refuses --remove on another (exit 2), after the reason and cause checks.
+    p_rule.add_argument(
+        "--remove",
+        action="store_true",
+        help="with --ruling task_defect only: remove the task without a fix",
+    )
 
     p_utilisation = parsers["claim-utilisation"]
     p_utilisation.add_argument("--run", required=True)
@@ -1861,7 +1868,11 @@ def main(argv: list[str] | None = None) -> int:
         # UsageError says the ruling stands.
         if args.command == "rule":
             run = _real_run(args.run)
-            print(rulings.record(run, args.scenario, args.cause, args.ruling, args.reason))
+            print(
+                rulings.record(
+                    run, args.scenario, args.cause, args.ruling, args.reason, remove=args.remove
+                )
+            )
             return CLEAN
     except (OSError, UsageError, ArtifactError, UnknownStage) as exc:
         # A run directory that cannot be read, an artifact that is absent or is

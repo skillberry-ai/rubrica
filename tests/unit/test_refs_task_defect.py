@@ -1,9 +1,10 @@
 """A task ruled a task defect at gate 4, and its removal.
 
-A task_defect ruling in force on an assertion cause removes its task
-(rulings.removes_its_task). The removal is a rejection through rb-score, with
-`rejected_reason` `task_defect`, dispatched with `RUBRICA_REJECT` as for a failed
-calibration. Then propose-seal and score-seal, `emit --format aeh` and smoke.
+A task_defect ruling in force on an assertion cause (rulings.names_a_task_defect)
+and made with `rubrica rule --remove` removes its task (rulings.task_defect_ids).
+The removal is a rejection through rb-score, with `rejected_reason`
+`task_defect`, dispatched with `RUBRICA_REJECT` as for a failed calibration.
+Then propose-seal and score-seal, `emit --format aeh` and smoke.
 
 check-refs holds the reason to its evidence (refs._task_defect_findings): a
 scenario rejected as `task_defect` must be an artifact scenario that
@@ -58,11 +59,12 @@ def cli(capsys):
     return invoke
 
 
-def _entry(sid: str, cause: str, ruling: str) -> dict:
+def _entry(sid: str, cause: str, ruling: str, *, remove: bool = False) -> dict:
     return {
         "scenario_id": sid,
         "cause_id": cause,
         "ruling": ruling,
+        **({"remove": True} if remove else {}),
         "reason": "ruled by hand",
         "recorded_at": STAMP,
         "pack_sha256": None,
@@ -108,7 +110,9 @@ def _rejected_as_task_defect(run: RunPaths, i: int, sid: str, problem: str) -> F
 def test_a_task_defect_rejection_with_a_ruling_is_clean(tmp_path):
     run = build_toy_artifact_run(tmp_path / "runs")
     _write_rulings(
-        run, _entry(PLAN, "incomplete", "agent_error"), _entry(PLAN, SOUTH, "task_defect")
+        run,
+        _entry(PLAN, "incomplete", "agent_error"),
+        _entry(PLAN, SOUTH, "task_defect", remove=True),
     )
     _reject(run, PLAN)
     assert _findings(run) == []
@@ -116,9 +120,12 @@ def test_a_task_defect_rejection_with_a_ruling_is_clean(tmp_path):
 
 NO_RULING_IN_FORCE = {
     "no rulings file": (),
-    "overruled": (_entry(PLAN, SOUTH, "task_defect"), _entry(PLAN, SOUTH, "agent_error")),
-    "on a validity cause": (_entry(PLAN, "validity:dangling", "task_defect"),),
-    "on another scenario": (_entry(QUIET, SOUTH, "task_defect"),),
+    "overruled": (
+        _entry(PLAN, SOUTH, "task_defect", remove=True),
+        _entry(PLAN, SOUTH, "agent_error"),
+    ),
+    "on a validity cause": (_entry(PLAN, "validity:dangling", "task_defect", remove=True),),
+    "on another scenario": (_entry(QUIET, SOUTH, "task_defect", remove=True),),
 }
 
 
@@ -142,7 +149,7 @@ def test_a_task_defect_rejection_of_a_tool_scenario_is_a_finding(tmp_path):
     """Only an artifact task has trials to rule on, even with a ruling in force for it."""
     run = build_toy_run(tmp_path / "runs", upto="challenge")
     sid = SIDS[0]
-    _write_rulings(run, _entry(sid, SOUTH, "task_defect"))
+    _write_rulings(run, _entry(sid, SOUTH, "task_defect", remove=True))
     i = _reject(run, sid)
     assert _findings(run) == [
         _rejected_as_task_defect(run, i, sid, "it is not an artifact scenario")
@@ -194,17 +201,20 @@ def test_the_removal_path_on_the_toy_run(tmp_path, cli):
 
     The toy trials run with test_trials' three trials imported and scored, and
     scn-plan's two causes ruled: `incomplete` an agent error, and
-    `assertion:r-south` a task defect, which check-refs says to remove. rb-score's
-    part is the one a dispatch with the task_defect notice writes: scn-plan
-    rejected as `task_defect`, scn-quiet still active, and a `task_defect` hole
-    for each row only scn-plan covered.
+    `assertion:r-south` a task defect with --remove, which check-refs says to remove
+    without a fix. rb-score's part is the one a dispatch with the task_defect notice
+    writes: scn-plan rejected as `task_defect`, scn-quiet still active, and a
+    `task_defect` hole for each row only scn-plan covered.
     """
     run = build_toy_trials_run(tmp_path / "runs")
     harness = tmp_path / "harness"
     harness.mkdir()
     _three_trials(run, harness)
     assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
-    for cause, ruling in (("incomplete", "agent_error"), (SOUTH, "task_defect")):
+    for cause, ruling, flags in (
+        ("incomplete", "agent_error", ()),
+        (SOUTH, "task_defect", ("--remove",)),
+    ):
         ruled = cli(
             "rule",
             "--run",
@@ -217,15 +227,17 @@ def test_the_removal_path_on_the_toy_run(tmp_path, cli):
             ruling,
             "--reason",
             f"ruled {ruling} by a test",
+            *flags,
         )
-        assert ruled == Result(0, f"recorded: {PLAN} {cause} {ruling}\n", ""), ruled
+        recorded = " ".join(("recorded:", PLAN, cause, ruling, *flags))
+        assert ruled == Result(0, f"{recorded}\n", ""), ruled
     remove_it = Finding(
         run.rulings,
         "refs",
         "/rulings/1",
-        f"{PLAN} is ruled a task defect ({SOUTH}); remove it: dispatch rb-score with "
-        f"RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica emit "
-        "--format aeh and rubrica smoke",
+        f"{PLAN} is ruled a task defect ({SOUTH}) to remove without a fix; remove it: dispatch "
+        f"rb-score with RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica "
+        "emit --format aeh and rubrica smoke",
     )
     assert cli("check-refs", "--run", run.root) == Result(1, f"{remove_it}\n", "")
 

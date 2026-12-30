@@ -1979,8 +1979,8 @@ with `failed_calibration` must be an artifact scenario whose verdict has
 `ok: false`. Otherwise it is a finding on `02-scenarios.json`, at
 `/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
 the evidence the rejection cites. A scenario rejected with `task_defect` must
-be an artifact scenario with a task defect to remove in force for it in
-[`07-rulings.json`](#rulings) (`rulings.task_defect_ids`). Otherwise it is a
+be an artifact scenario that [`07-rulings.json`](#rulings) makes a task to
+remove (`rulings.task_defect_ids`). Otherwise it is a
 finding at the same pointer: "scenario SID is rejected as task_defect, but
 07-rulings.json has no task_defect ruling in force for it; that reason records
 a gate-4 ruling", or, for a scenario that is not artifact-bound, "... but it is
@@ -2551,9 +2551,10 @@ one that [`trials`](#trials) lists for a task: what cost a trial score. A
 person rules on each with [`rubrica rule`](cli.md#rubrica-rule):
 
 - `agent_error`: the agent was wrong. The task stays as it is.
-- `task_defect`: the task is wrong. A task ruled a task defect is removed.
-  Only an assertion cause can be a task defect: `incomplete` and a
-  `validity:<rule>` cause come from the agent or the pack.
+- `task_defect`: the task is wrong. A task ruled a task defect gets one fix,
+  or is removed with `rubrica rule --remove`. Only an assertion cause can be a
+  task defect: `incomplete` and a `validity:<rule>` cause come from the agent
+  or the pack.
 - `pack_defect`: the target pack is wrong, and the ruling records the pack
   digest, so a later pack can be told from this one.
 
@@ -2564,20 +2565,24 @@ without its outer white space; `recorded_at`, the UTC stamp; and
 `pack_sha256`. For a `pack_defect` that is the run's pack digest when it was
 ruled: the SHA-256 of the canonical JSON bytes of the manifest's `pack.files`,
 the digest `07-trials.json` records as its own `pack_sha256` when smoke scores.
-For the other two rulings it is null.
+For the other two rulings it is null. A `task_defect` ruled with `--remove`
+also has `remove`, which is always `true`: the task is to be removed without a
+fix. No other ruling may have it.
 
 The file is append-only through `rubrica rule`, and nothing in it is rewritten:
 a cause ruled again gets a new entry, and the last entry for a (scenario,
-cause) is the one in force (`rulings.in_force`). The scenarios with a
-`task_defect` in force on an assertion cause are read from this file alone
-(`rulings.task_defect_ids`), not from `07-trials.json`: once a task ruled a
-task defect is removed, its causes leave the report, and the ruling is still
-what the removal rests on. A `task_defect` on another cause, which only a
-hand edit can write, removes nothing.
+cause) is the one in force (`rulings.in_force`). What the `task_defect`
+rulings in force on a task's assertion causes ask for is read from this file
+alone (`rulings.task_defects`), not from `07-trials.json`: a removal when one
+of them has `remove`, and one fix otherwise. The tasks to remove
+(`rulings.task_defect_ids`) are read the same way: once a task ruled a task
+defect is removed, its causes leave the report, and the ruling is still what
+the removal rests on. A `task_defect` on another cause, which only a hand edit
+can write, asks for nothing.
 
 A task is removed through `rb-score`: dispatched with `RUBRICA_REJECT=<sid>`,
-it gets the task_defect notice, which quotes the rulings in force that remove
-the task ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
+it gets the task_defect notice, which quotes the task's `task_defect` rulings
+in force ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
 the scenario with `rejected_reason` `task_defect`. Each row only that scenario
 covered gets a `task_defect` hole, which no later round closes. Then, in this
 order: `propose-seal` and `score-seal`; `rubrica emit --format aeh`, which

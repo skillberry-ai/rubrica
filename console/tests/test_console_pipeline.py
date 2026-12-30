@@ -593,9 +593,9 @@ def _trials(tmp_path) -> RunPaths:
     return run
 
 
-def _rule(run, cause: str, ruling: str) -> None:
+def _rule(run, cause: str, ruling: str, *flags: str) -> None:
     argv = ["rule", "--run", str(run.root), "--scenario", _PLAN, "--cause", cause]
-    argv += ["--ruling", ruling, "--reason", f"ruled {ruling} by a test"]
+    argv += ["--ruling", ruling, "--reason", f"ruled {ruling} by a test", *flags]
     assert rubrica_cli.main(argv) == 0, f"fixture-cannot-reach: rule {cause} {ruling}"
 
 
@@ -681,15 +681,15 @@ def test_gate_4_is_never_inferred(tmp_path):
 
 
 def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
-    """P27: a task_defect in force on an assertion cause of an active task makes the
-    step ready, with that task as its member, and gate 4 waits for it. Once score
-    has ruled the task rejected the step is still ready while 06-dataset/ has its
-    case or 07-trials.json lists its task: emit and smoke must run again. It is done
-    once neither does. A 07-rulings.json that is not a rulings document is not read
-    as nothing to remove."""
+    """P27: a task_defect in force on an assertion cause of an active task, ruled with
+    --remove, makes the step ready, with that task as its member, and gate 4 waits for
+    it. Once score has ruled the task rejected the step is still ready while
+    06-dataset/ has its case or 07-trials.json lists its task: emit and smoke must run
+    again. It is done once neither does. A 07-rulings.json that is not a rulings
+    document is not read as nothing to remove."""
     run = _trials(tmp_path)
     _rule(run, "incomplete", "agent_error")
-    _rule(run, _SOUTH, "task_defect")
+    _rule(run, _SOUTH, "task_defect", "--remove")
     steps = pipeline.steps(run, _artifact_ledger())
     defects = pipeline.find(steps, "task-defects")
     assert (defects.status, defects.members_todo) == (READY, [_PLAN])
