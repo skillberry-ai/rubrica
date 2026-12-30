@@ -2427,22 +2427,33 @@ fix gets none.
   it answers an assertion the task no longer has. So `emit` does not carry the
   task until `rb-challenge` judges it again, and `check-refs` names the steps:
   dispatch `rb-challenge` for the task, then run `calibrate`, `emit --format
-  aeh` and `smoke`. The verdict goes first so that a check that halts between
-  the two leaves an open fix with no verdict, which `check-refs` names as
-  open. The next `fix-check` passes it again, since the instance is as it was,
-  and writes the record. The other order would leave a passed fix beside its
-  old verdict, and a fix is checked once.
-- A failure prints `failed: SID: PROBLEM`, with the first problem. It puts the
-  copy back first, then writes the record. Each file under `before/` goes back
-  to its place byte for byte, the challenge verdict too, and each own file the
-  copy lacks is removed, such as an `expected.json` or a `rationale.md` the fix
-  wrote. `task.json` goes back first: a check that halts during the restore
-  leaves an open fix whose task is the copy, and that fails again. The task is
-  then to be removed, and `check-refs` says so at the record.
+  aeh` and `smoke`. The verdict goes first: the other order could leave a
+  passed fix beside its old verdict, and a fix is checked once.
+- A failure prints `failed: SID: PROBLEM`, with the first problem. It writes
+  the record first, then puts the copy back. Each file under `before/` goes
+  back to its place byte for byte, the challenge verdict too, and each own file
+  the copy lacks is removed, such as an `expected.json` or a `rationale.md` the
+  fix wrote. The task is then to be removed, and `check-refs` says so at the
+  record.
+
+A check can halt at two points. Neither changes the outcome, and neither gives
+the task a second fix:
+
+- Between a pass's verdict removal and its record: the fix is open with no
+  verdict, and `check-refs` names it as open. The next `fix-check` passes it
+  again, since the instance is as it was, and writes the record.
+- During a failure's restore: the record already says the fix failed, so it is
+  not open. `check-refs` names each own file that is not the copy, with `run
+  rubrica fix-check --run RUN --scenario SID to put it back`, beside the
+  removal line, and the next `fix-check` puts the copy back. Writing the record
+  first is what keeps an open fix one that only its `rb-instantiate` dispatch
+  has changed: a restore that halted with every own file back would otherwise
+  leave an open fix that looks as if it never ran, and it would be dispatched
+  again.
 
 A fix is checked once. On a failed fix whose instance or verdict is not the
-copy, as after a later edit, it puts the copy back again, prints `restored:
-SID`, exits 0 and leaves the record as it was.
+copy, after a halted restore or a later edit, it puts the copy back again,
+prints `restored: SID`, exits 0 and leaves the record as it was.
 
 It refuses each of these at exit 2, with one line on stderr and nothing
 written:

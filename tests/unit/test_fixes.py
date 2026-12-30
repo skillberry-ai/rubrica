@@ -939,8 +939,8 @@ def _compact(path: Path) -> None:
 
 
 def test_fix_check_fails_a_seed_with_equal_json_but_other_bytes(run, cli):
-    """Rule 1 is bytes, not meaning. The failure puts the copy back before it is
-    recorded, and check-refs then asks for the task's removal (rule 6c)."""
+    """Rule 1 is bytes, not meaning. The failure is recorded, then the copy is put back,
+    and check-refs then asks for the task's removal (rule 6c)."""
     _fixing(cli, run)
     fix_task(run, PLAN, _weigh_south)
     _compact(run.seed(PLAN))
@@ -1194,18 +1194,23 @@ def test_fix_check_restores_a_failed_fix_again(run, cli):
     assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
 
 
-def test_a_check_that_halts_in_the_restore_fails_again(run, cli, monkeypatch):
-    """The fix's task is good and its seed is not. The restore puts task.json back first,
-    so a check that halts after it leaves an open fix whose task is the copy: the next
-    check fails it again (rule 5) and does not pass the fix's task on the seed's copy."""
+def test_a_failed_check_that_halts_in_the_restore_is_put_back_again(run, cli, monkeypatch):
+    """The fix's task is good, its seed is not, and it wrote a rationale.md the copy lacks.
+    fix-check writes the failed record before it puts the copy back, so a check that halts
+    in the restore, after task.json, leaves a failed fix, never an open one: it is not
+    checked again, so the fix's task never passes on the seed's copy, and it is not
+    dispatched again, though the instance may look untouched. check-refs names each file
+    that is not the copy and asks for the removal (rule 6c); the next fix-check puts the
+    copy back."""
     _fixing(cli, run)
     fix_task(run, PLAN, _weigh_south)
     _compact(run.seed(PLAN))
+    _write_rationale(run)
     copied: list[str] = []
     copyfile = shutil.copyfile
 
     def halt(source, target):
-        if copied:
+        if "task.json" in copied:
             raise OSError("the disk is full")
         copied.append(Path(target).name)
         return copyfile(source, target)
@@ -1213,11 +1218,52 @@ def test_a_check_that_halts_in_the_restore_fails_again(run, cli, monkeypatch):
     monkeypatch.setattr(shutil, "copyfile", halt)
     assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
     monkeypatch.undo()
-    assert copied == ["task.json"]
-    assert fixes.state(fixes.load(run, PLAN)) == fixes.OPEN
-    assert _check(cli, run) == _failed(SEED_CHANGED)
-    assert _check_of(run)["problems"] == [SEED_CHANGED, UNCHANGED_SOUTH]
+    assert "task.json" in copied
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.FAILED
+    assert _check_of(run)["problems"] == [SEED_CHANGED]
+    assert run.rationale(PLAN).is_file()
+    assert fixes.untouched(run, PLAN) is False
+    put_back = Finding(
+        run.rationale(PLAN),
+        "refs",
+        "",
+        f"04-instances/{PLAN}/rationale.md is not the copy before the fix; run rubrica "
+        f"fix-check --run {run.root} --scenario {PLAN} to put it back",
+    )
+    halted = f"{put_back}\n{_failed_line(run, SEED_CHANGED)}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, halted, "")
+    record = run.fix(PLAN).read_bytes()
+    assert _check(cli, run) == Result(0, f"restored: {PLAN}\n", "")
     _is_the_copy(run)
+    assert run.fix(PLAN).read_bytes() == record
+    stamp = read_json(run.fix(PLAN))["check"]["checked_at"]
+    once = f"the fix of {PLAN} was checked at {stamp} (failed); it is checked once"
+    assert _check(cli, run) == Result(2, "", f"error: {once}\n")
+    expected = f"{_failed_line(run, SEED_CHANGED)}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
+
+
+def test_a_failed_check_that_halts_before_its_verdict_goes_back_is_not_open(run, cli, monkeypatch):
+    """Every own file is back when the restore halts, so the instance is untouched. The
+    record already says failed, so the fix is not open: it is not dispatched again, and
+    check-refs asks for the removal (rule 6c)."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    _compact(run.seed(PLAN))
+    copyfile = shutil.copyfile
+
+    def halt(source, target):
+        if Path(target) == run.verdict(PLAN):
+            raise OSError("the disk is full")
+        return copyfile(source, target)
+
+    monkeypatch.setattr(shutil, "copyfile", halt)
+    assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
+    monkeypatch.undo()
+    assert fixes.untouched(run, PLAN) is True
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.FAILED
+    expected = f"{_failed_line(run, SEED_CHANGED)}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
 
 
 def test_a_pass_that_halts_before_its_record_is_checked_again(run, cli, monkeypatch):

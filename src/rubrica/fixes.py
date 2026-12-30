@@ -429,11 +429,14 @@ def check(
     refs. `after` is the sha256 of each own file that exists, as it was
     checked, before any restore.
 
-    - A failure puts the copy back first (restore), then writes the record.
-      A check that halts in between leaves the fix open. restore puts
-      task.json back first, so the next check finds the instance as the fix
-      left it, or a task that is the copy, which fails rule 5: a failed fix
-      is never passed on half a restore.
+    - A failure writes the failed record first, then puts the copy back
+      (restore). A check that halts in the restore leaves a failed fix whose
+      instance is not all the copy: check-refs names each such file, and the
+      next fix-check puts the copy back again (to_check). So an open fix is
+      never one this check has touched, and an untouched open fix is one whose
+      dispatch changed nothing. The other order would let a halt after the
+      last own file went back leave an open fix that looks untouched, which
+      would be dispatched again: a second fix.
     - A pass removes the task's challenge verdict, 05-verdicts/<sid>.json,
       first, then writes the record. The verdict's copy stays under before/.
       Its answers are for the task before the fix, so emit cannot carry the
@@ -466,11 +469,11 @@ def check(
         "removed": removed,
         "after": after,
     }
-    if problems:
-        restore(run, sid)
-    else:
+    if not problems:
         run.verdict(sid).unlink(missing_ok=True)
     write_json(run.fix(sid), record)
+    if problems:
+        restore(run, sid)
     return record["check"]
 
 
@@ -480,9 +483,8 @@ def restore(run: RunPaths, sid: str) -> None:
     Each file under before/ goes back to its place byte for byte, and each own
     file the copy lacks is removed, so the instance is the copy again
     (untouched) and the removal finds the task accepted with a passing
-    calibration. task.json goes back first, for check's halt. A link or a
-    folder at a file's place is removed, not written through. A file that
-    cannot be read or written is an OSError.
+    calibration. A link or a folder at a file's place is removed, not
+    written through. A file that cannot be read or written is an OSError.
     """
     before = run.fix_before(sid)
     for name, place in _places(run, sid):
@@ -496,10 +498,9 @@ def restore(run: RunPaths, sid: str) -> None:
 
 
 def _places(run: RunPaths, sid: str) -> list[tuple[str, Path]]:
-    """-> (name under before/, its place) for each own file, task.json first, then the verdict."""
-    names = ("task.json", *(name for name in OWN_FILES if name != "task.json"))
+    """-> (name under before/, its place) for each own file, then the challenge verdict."""
     return [
-        *((name, run.instance_dir(sid) / name) for name in names),
+        *((name, run.instance_dir(sid) / name) for name in OWN_FILES),
         (VERDICT, run.verdict(sid)),
     ]
 
@@ -510,9 +511,15 @@ def untouched(run: RunPaths, sid: str) -> bool:
     True when each own file (OWN_FILES) the copy holds is a file of the same
     bytes, and no own file exists that the copy lacks. A link is not an own
     file of the same bytes. The challenge verdict is not an own file, so it is
-    not read. A resumed open fix that is untouched has not run, and is
-    dispatched again; one that is not is checked as it stands. A file that
-    cannot be read is an OSError.
+    not read, and neither is the record.
+
+    It answers for an open fix: fix-check writes a failed record before it
+    puts the copy back (check), so nothing but the fix's dispatch changes the
+    instance while the fix is open. An untouched open fix is one whose
+    dispatch changed nothing, or did not run, and is dispatched again; one
+    that is not untouched is checked as it stands. A failed fix may be
+    untouched once its copy is back, and is not open. A file that cannot be
+    read is an OSError.
     """
     before = run.fix_before(sid)
     return all(_same_file(run.instance_dir(sid) / name, before / name) for name in OWN_FILES)
