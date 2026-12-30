@@ -9312,11 +9312,15 @@ def check_fixes(run: RunPaths) -> list[Finding]:
        that is not what the check recorded, at the file: a task gets one fix.
     6. After a failed fix, each own file that is not the copy before the fix,
        and each one the copy lacks, at the file: fix-check puts the copy back.
-    7. A passed fix of an active task that is not finished, by the task's own
-       state (_unfinished_fix): one finding, at the record's check, that names
-       the first step left. Gate 4's other rules find nothing then (rule 3
-       waits for the re-score), so without it gate 4 would read clear. A task
-       no longer active has nothing to finish.
+    7. A passed fix of an active task that emit leaves out for good, for a
+       reject or re-seed verdict or a calibration that fails
+       (_why_a_fixed_task_is_left_out): one finding, at the record's check,
+       that says to reject the task. Else one that is not finished, by the
+       task's own state (_unfinished_fix): one finding there that names the
+       first step left. Gate 4's other rules find nothing in either state
+       (rule 3 waits for the re-score), so without it gate 4 would read clear.
+       A task no longer active has nothing to finish, and once rb-score has
+       rejected it, nothing to reject.
 
     An open fix's instance is not held to anything: the fix may be under way.
     fix-start's temporary folder is no record (fixes.fixed_ids). Nothing when
@@ -9364,11 +9368,51 @@ def check_fixes(run: RunPaths) -> list[Finding]:
             active = _active_ids(run)
         if sid not in active:
             continue
+        if "emit" not in seen:
+            seen["emit"] = _emit_case_inputs(run)
+        inputs = seen["emit"]
+        why = None if inputs is None else _why_a_fixed_task_is_left_out(run, sid, inputs)
+        if why is not None:
+            message = (
+                f"the fix of {sid} passed, but {why}; a fixed task gets no second change: "
+                "reject it: dispatch rb-score with the rejection quoted from its verdict, then "
+                f"run rubrica propose-seal --run {run.root} and rubrica score-seal --run "
+                f"{run.root} --round N, then rubrica emit --run {run.root} --format aeh and "
+                f"rubrica smoke --run {run.root}"
+            )
+            out.append(Finding(path, "refs", "/check", message))
+            continue
         steps = _unfinished_fix(run, sid, seen)
         if steps is not None:
             message = f"the fix of {sid} passed; finish it: {steps}"
             out.append(Finding(path, "refs", "/check", message))
     return out
+
+
+def _why_a_fixed_task_is_left_out(
+    run: RunPaths, sid: str, inputs: tuple[set[str], dict[str, str]]
+) -> str | None:
+    """-> why emit leaves `sid`'s fixed task out for good, as a clause, or None.
+
+    Of the reasons emit would not write the case now (_why_emit_skips_case,
+    over `inputs`), the ones that running the steps again does not change: a
+    challenge verdict that is reject or re-seed, and a current calibration
+    verdict that fails. A fixed task gets no re-seed and no calibration repair:
+    the fix was its one change, so it is rejected, by rb-orchestrate's
+    challenge path (B9). None for every other reason: no verdict, a
+    calibration out of date, and a task that is not active are _unfinished_fix's
+    or no fix's.
+    """
+    active, states = inputs
+    if _why_emit_skips_case(run, sid, active, states) is None:
+        return None
+    verdict = _load(run.verdict(sid))
+    value = verdict.get("verdict") if isinstance(verdict, dict) else None
+    if value in ("reject", "re-seed"):
+        return f"its verdict is {value}"
+    if states.get(sid) == CALIBRATION_FAIL:
+        return "its calibration does not pass"
+    return None
 
 
 def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None:
@@ -9383,10 +9427,10 @@ def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None
        emit and smoke.
     2. Its case is not current: check_dataset has a finding on the case folder
        or a file in it, or 06-dataset/ has no folder for it while emit would
-       write one now (_why_emit_skips_case): calibrate, emit and smoke. A case
-       emit leaves out on purpose, for a reject or re-seed verdict or a
-       calibration that does not pass, gets no line: the task is rejected on
-       that path (B9, B9a), whose findings lead.
+       write one now (_why_emit_skips_case): calibrate, emit and smoke. A
+       folder emit leaves out for any other reason gets no line here: a reject
+       or re-seed verdict, or a calibration that fails, is check_fixes' line
+       that says to reject the task (_why_a_fixed_task_is_left_out).
     3. Its task in 07-trials.json is not current: the report has no task for
        it, or check_trials has a finding at the task: smoke.
 

@@ -554,7 +554,21 @@ Once a task's fix has started, check-refs holds its record under
   read from the task's own state, so another task's fix or removal does not
   name a fix that is done. A repack does: it puts every calibration verdict
   out of date, so every case has a finding, and the line says to calibrate,
-  emit and smoke, as for every other task. It names the first step left:
+  emit and smoke, as for every other task.
+
+  A fixed task gets no second change. When `emit` would leave its case out for
+  good, for a `reject` or `re-seed` challenge verdict or a current calibration
+  verdict that does not pass, the line says to reject it, as `rb-orchestrate`'s
+  challenge path does, and comes before the steps below. WHY is `its verdict
+  is reject`, `its verdict is re-seed` or `its calibration does not pass`, and
+  N is the round `rb-score` scores. Once `rb-score` has rejected the task, it
+  is not active, and the line is gone:
+
+  ```
+  the fix of SID passed, but WHY; a fixed task gets no second change: reject it: dispatch rb-score with the rejection quoted from its verdict, then run rubrica propose-seal --run RUN and rubrica score-seal --run RUN --round N, then rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
+  ```
+
+  Otherwise it names the first step left:
   - while the task has no challenge verdict (`fix-check` removes it):
 
     ```
@@ -576,9 +590,8 @@ Once a task's fix has started, check-refs holds its record under
     the fix of SID passed; finish it: run rubrica smoke --run RUN
     ```
 
-  A case `emit` leaves out on purpose, for a `reject` or `re-seed` verdict or
-  a calibration that does not pass, gets no line: the task is to be rejected
-  on that path. A finding on the whole dataset or report leads instead, and
+  A missing folder `emit` would not write now for another reason gets no line
+  here. A finding on the whole dataset or report leads instead, and
   the fix gets no line: no `06-dataset/`; an `index.json` that cannot be used,
   or a `built_from` that is not the shape `emit` writes, while the case has no
   finding of its own; a `07-trials.json` that is not a trials report; or one

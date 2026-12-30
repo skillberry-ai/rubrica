@@ -767,6 +767,17 @@ def test_a_finished_fix_is_not_named_when_another_task_goes_stale(scored, cli):
     assert check_fixes(scored) == []
 
 
+def _rejected(run: RunPaths, why: str) -> Finding:
+    """-> the fix record's line for scn-plan's passed fix, when emit leaves it out for good."""
+    return _on_fix(
+        run,
+        f"the fix of {PLAN} passed, but {why}; a fixed task gets no second change: reject it: "
+        "dispatch rb-score with the rejection quoted from its verdict, then run rubrica "
+        f"propose-seal --run {run.root} and rubrica score-seal --run {run.root} --round N, "
+        f"then rubrica emit --run {run.root} --format aeh and rubrica smoke --run {run.root}",
+    )
+
+
 def test_a_passed_fix_whose_case_emit_left_out_says_to_emit_once_emit_would_write_it(scored, cli):
     """emit ran while the fixed task's verdict was a reject, so it left the case out of
     06-dataset/. With its accept verdict back, emit would write the case
@@ -778,29 +789,52 @@ def test_a_passed_fix_whose_case_emit_left_out_says_to_emit_once_emit_would_writ
     assert cli("emit", "--run", scored.root, "--format", "aeh").exit_code == 0
     case = scored.dataset_case(PLAN)
     assert not case.is_dir()
-    assert check_fixes(scored) == []
+    assert check_fixes(scored) == [_rejected(scored, "its verdict is reject")]
     write_json(scored.verdict(PLAN), accept)
     assert refs.check_dataset(scored) == []
     assert check_fixes(scored) == [_unfinished(scored, 2)]
 
 
-def test_a_fixed_task_the_re_challenge_rejects_gets_no_fix_line(scored, cli):
-    """A reject verdict: emit leaves the case out on purpose, and the task is to be
-    rejected on the challenge's path. Running calibrate, emit and smoke again would not
-    clear a line, so the fix gets none. check-refs then has no finding of its own for
-    the task: the challenge path's rejection is the console's."""
+@pytest.mark.parametrize("verdict", ["reject", "re-seed"])
+def test_a_fixed_task_the_re_challenge_does_not_accept_is_to_be_rejected(scored, cli, verdict):
+    """A fixed task gets no second change, so a re-challenge that does not accept it
+    rejects it (rb-orchestrate's challenge path): the line comes before the steps that
+    finish a fix, and once rb-score has rejected the task it is gone."""
     _finish_the_fix(scored, cli)
-    write_json(scored.verdict(PLAN), toy_artifact_verdict(PLAN, verdict="reject"))
-    for argv in (
-        ("calibrate", "--run", scored.root),
-        ("emit", "--run", scored.root, "--format", "aeh"),
-        ("smoke", "--run", scored.root),
-    ):
-        result = cli(*argv)
-        assert result.exit_code == 0, result
-    assert not scored.dataset_case(PLAN).is_dir()
+    write_json(scored.verdict(PLAN), toy_artifact_verdict(PLAN, verdict=verdict))
+    rejected = _rejected(scored, f"its verdict is {verdict}")
+    assert check_fixes(scored) == [rejected]
+    if verdict == "reject":
+        # The re-reviewer's probe: running calibrate, emit and smoke again leaves the case
+        # out, and the line is the one finding.
+        for argv in (
+            ("calibrate", "--run", scored.root),
+            ("emit", "--run", scored.root, "--format", "aeh"),
+            ("smoke", "--run", scored.root),
+        ):
+            result = cli(*argv)
+            assert result.exit_code == 0, result
+        assert not scored.dataset_case(PLAN).is_dir()
+        assert check_all(scored) == [rejected]
+        assert gate_4_findings(scored) == [rejected]
+    _set_status(scored, PLAN, "rejected")
     assert check_fixes(scored) == []
-    assert check_all(scored) == []
+
+
+def test_a_fixed_task_whose_calibration_does_not_pass_is_to_be_rejected(scored, cli):
+    """A current calibration verdict that fails: a fixed task gets no calibration repair."""
+    _finish_the_fix(scored, cli)
+    verdict = read_json(scored.calibration(PLAN))
+    verdict.update(ok=False, findings=[{"file": "task.json", "message": "a probe scores high"}])
+    write_json(scored.calibration(PLAN), verdict)
+    states = {
+        s.scenario_id: s.state
+        for s in refs.calibration_states(
+            scored, read_json(scored.world_model), read_json(scored.scenarios)
+        )
+    }
+    assert states[PLAN] == refs.CALIBRATION_FAIL
+    assert check_fixes(scored) == [_rejected(scored, "its calibration does not pass")]
 
 
 def test_a_passed_fix_gets_no_line_while_its_case_cannot_be_told_apart(scored, cli):
