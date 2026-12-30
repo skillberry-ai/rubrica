@@ -1075,6 +1075,93 @@ def test_a_trial_that_answered_an_older_input_is_stale(run, harness, tmp_path, c
     assert cli("check-refs", "--run", run.root) == Result(1, f"{stale}\n", "")
 
 
+# A pack whose render_input writes one more line into the brief.md of a brief with
+# more than one area: scn-plan's, and not scn-quiet's. It leaves each input.yaml as it was.
+AREAS = '    lines = [f"area: {area[\'name\']}" for area in collections["areas"]]\n'
+ONE_MORE_LINE = f'{AREAS}    if len(lines) > 1:\n        lines.append(f"areas: {{len(lines)}}")\n'
+
+
+def _case_files(run: RunPaths, sid: str) -> dict[str, bytes]:
+    """-> the bytes of each file of `sid`'s case under 06-dataset/cases/, by its path there."""
+    case = run.dataset_case(sid)
+    return {p.relative_to(case).as_posix(): p.read_bytes() for p in case.rglob("*") if p.is_file()}
+
+
+def test_a_trial_whose_case_file_changed_is_stale(run, harness, tmp_path, cli):
+    """The new pack's render_input writes one more line into scn-plan's brief.md, and
+    leaves its input.yaml and scn-quiet's case as they were. scn-plan's trial answered
+    the earlier brief: it has no score, so no cause, and its case must be run again.
+    check-refs gives the same reason on its trial.json."""
+    _a_dangling_item(run, harness, cli)
+    before = {sid: _case_files(run, sid) for sid in ARTIFACT_SIDS}
+    pack = _new_pack(tmp_path, ("render_input.py", AREAS, ONE_MORE_LINE))
+    reason = "it answered an earlier case (brief.md changed); run the case again and import it"
+    assert _rule_a_pack_defect_and_repack(run, cli, pack) == Result(
+        1, f"{_written(run)}{_null(run, 't1', PLAN, reason)}\n", ""
+    )
+    after = _case_files(run, PLAN)
+    assert [rel for rel in sorted(after) if after[rel] != before[PLAN].get(rel)] == ["brief.md"]
+    assert after["brief.md"] == b"area: north\narea: south\nareas: 2\n"
+    assert _case_files(run, QUIET) == before[QUIET]
+    report = read_json(run.trials_report)
+    assert _trial(report, "t1") == {
+        "trial_id": "t1",
+        "exit_code": 0,
+        "value": None,
+        "error": reason,
+        "causes": [],
+    }
+    assert _trial(report, "t1", QUIET)["value"] == 1.0
+    stale = Finding(run.trial("t1", PLAN), "refs", "", f"trial t1 of {PLAN} has no score: {reason}")
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{stale}\n", "")
+
+
+def test_an_assertions_change_leaves_the_trials_current(run, harness, cli):
+    """A change to the task's assertions, here a weight, rewrites only the case's
+    annotations.yaml. The agent never sees that file, and the import does not digest
+    it, so smoke scores the stored trials again with no new runs. With r-south's
+    weight at 0.5, t2, which has no south build, scores 0.8."""
+    _three_trials(run, harness)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    index = read_json(run.dataset_index)["files"]
+    task = read_json(run.artifact_task(PLAN))
+    [south] = [assertion for assertion in task["required"] if assertion["id"] == "r-south"]
+    south["weight"] = 0.5
+    write_json(run.artifact_task(PLAN), task)
+    for argv in (("calibrate", "--run", run.root), ("emit", "--run", run.root, "--format", "aeh")):
+        result = cli(*argv)
+        assert result.exit_code == 0, result
+    now = read_json(run.dataset_index)["files"]
+    assert [rel for rel in sorted(now) if now[rel] != index.get(rel)] == [
+        f"cases/{PLAN}/annotations.yaml"
+    ]
+    assert cli("smoke", "--run", run.root) == Result(0, _written(run), "")
+    report = read_json(run.trials_report)
+    assert [trial["value"] for trial in _task(report)["trials"]] == [1.0, 0.8, 0.0]
+    assert [trial["value"] for trial in _task(report, QUIET)["trials"]] == [1.0]
+
+
+def test_a_trial_without_case_digests_is_held_to_input_yaml_only(run, harness, tmp_path, cli):
+    """A trial imported before the import recorded case_sha256 has only its input.yaml
+    to answer to, so the brief.md change leaves it scored. The repack does not touch the
+    dangling rule, so it keeps its cause."""
+    _a_dangling_item(run, harness, cli)
+    path = run.trial("t1", PLAN)
+    record = read_json(path)
+    del record["case_sha256"]
+    write_json(path, record)
+    pack = _new_pack(tmp_path, ("render_input.py", AREAS, ONE_MORE_LINE))
+    assert _rule_a_pack_defect_and_repack(run, cli, pack) == Result(0, _written(run), "")
+    assert (run.dataset_case(PLAN) / "brief.md").read_bytes().endswith(b"areas: 2\n")
+    assert _trial(read_json(run.trials_report), "t1") == {
+        "trial_id": "t1",
+        "exit_code": 0,
+        "value": 0.9,
+        "error": None,
+        "causes": [DANGLING],
+    }
+
+
 # -- runs with packages in 06-suite/ ---------------------------------------------------
 def _mixed(run: RunPaths, tmp_path: Path) -> RunPaths:
     """The toy trials run with the tool toy run's one Harbor package in 06-suite/."""

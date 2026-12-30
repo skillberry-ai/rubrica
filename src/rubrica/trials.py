@@ -21,10 +21,11 @@ smoke_dataset, in order:
 score_trials takes each case of 06-dataset/ in order, and its stored trials by
 id. A trial gets no score, and its reason, when its trial.json is not a trial
 record (schema/trial-0.1.json) of its own folder; when the import found it
-unscorable; when it answered an earlier input.yaml than the case's now; or when
-a stored file is not the one the import copied (read_stored). The others of the
-case go to the shipped judge in one child process (judge_child.run_judge), each
-with the record the harness gives a judge: `{"files": {path: text}, "annotations":
+unscorable; when it answered an earlier input.yaml than the case's now, or an
+earlier file of the case but annotations.yaml; or when a stored file is not the
+one the import copied (read_stored). The others of the case go to the shipped
+judge in one child process (judge_child.run_judge), each with the record the
+harness gives a judge: `{"files": {path: text}, "annotations":
 <the case's annotations.yaml>}`. A file is read as UTF-8 with universal
 newlines, as the harness reads it on a UTF-8 locale, and a file that is not
 UTF-8 is the harness's marker for a binary file, which the judge scores 0. An
@@ -51,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import sys
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -175,7 +177,12 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
 
     `record` is the trial's trial.json, a valid trial record. The trial no
     longer matches when its input_sha256 is not the sha256 of the case's
-    input.yaml now: it answered an earlier input, and must be run again. Or
+    input.yaml now: it answered an earlier input, and must be run again. Or,
+    for a record with case_sha256, when a file of the case but annotations.yaml
+    is not the one the import digested (harness_runs.case_digests): it answered
+    an earlier case, and must be run again. The first such file in sorted order
+    is named: it changed, is new, or is gone. A record without case_sha256,
+    imported before the import recorded it, is held to its input.yaml only. Or
     when a stored file is not there as a regular file with the sha256 the
     record lists: it must be imported again. The one check, for smoke and for
     check-refs. No file is read through a link. Each reason says "it" for the
@@ -187,6 +194,13 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
             {},
             f"it answered an earlier {INPUT}; run the case again and import it",
         )
+    if "case_sha256" in record:
+        changed = _case_change(record["case_sha256"], harness_runs.case_digests(run, sid))
+        if changed is not None:
+            return Stored(
+                {},
+                f"it answered an earlier case ({changed}); run the case again and import it",
+            )
     folder = run.trial_files(trial_id, sid)
     files: dict[str, bytes] = {}
     for entry in record["files"]:
@@ -195,6 +209,24 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
             return Stored({}, "its stored files changed since import; import it again")
         files[entry["path"]] = data
     return Stored(files, None)
+
+
+def _case_change(then: dict[str, str], now: dict[str, str]) -> str | None:
+    """-> how the first file that differs, in sorted order, differs from `then` to `now`, or None.
+
+    Both map each file of a case to its sha256, by its path in the case folder.
+    A path that is not printable is shown as JSON, so the reason stays one line.
+    """
+    for rel in sorted(then.keys() | now.keys()):
+        if then.get(rel) == now.get(rel):
+            continue
+        shown = rel if rel.isprintable() else json.dumps(rel)
+        if rel not in then:
+            return f"{shown} is new"
+        if rel not in now:
+            return f"{shown} is gone"
+        return f"{shown} changed"
+    return None
 
 
 def trial_record(run: RunPaths, trial_id: str, sid: str) -> tuple[dict | None, str | None]:

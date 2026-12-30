@@ -4,7 +4,7 @@ refs.check_trials holds smoke's report to what is on disk, so that gate 4
 rules on a sound report: its run, the dataset and judge it scored with, a task
 for each case, the stored trials of each, each task's numbers, each trial's
 causes, and the failure list rendered from it. refs.check_stored_trials names
-each stored trial that no longer matches its case's input or its own stored
+each stored trial that no longer matches its case's files or its own stored
 files (trials.read_stored, the check smoke scores with), until a report gives
 it no score.
 
@@ -311,6 +311,50 @@ def test_a_trial_of_an_earlier_input_is_out_of_date(scored):
     assert check_stored_trials(scored) == [
         _out_of_date(scored, tid, PLAN, reason) for tid in ("t1", "t2", "t3")
     ]
+
+
+def _answered(record: dict, change: str) -> None:
+    """Make `record`'s case_sha256 the files of an earlier case, as `change` says."""
+    digests = record["case_sha256"]
+    if change in ("changed", "first"):
+        digests["brief.md"] = "0" * 64
+    if change == "new":
+        del digests["notes/area-guide.txt"]
+    if change in ("gone", "first"):
+        digests["a-note.md"] = "0" * 64
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ("changed", "brief.md changed"),
+        ("new", "notes/area-guide.txt is new"),
+        ("gone", "a-note.md is gone"),
+        # Of two files that differ, the first in sorted order is named.
+        ("first", "a-note.md is gone"),
+    ],
+)
+def test_a_trial_of_an_earlier_case_is_out_of_date(scored, change, said):
+    """The trial answered a case whose files are not the case's now, as after a re-emit:
+    one changed, one was added to the case, or one was taken from it."""
+    path = scored.trial("t1", PLAN)
+    record = read_json(path)
+    _answered(record, change)
+    write_json(path, record)
+    reason = f"it answered an earlier case ({said}); run the case again and import it"
+    assert check_stored_trials(scored) == [_out_of_date(scored, "t1", PLAN, reason)]
+
+
+def test_an_earlier_input_yaml_is_named_before_the_other_case_files(scored):
+    """The input.yaml check comes first, and keeps its text."""
+    path = scored.trial("t1", PLAN)
+    record = read_json(path)
+    _answered(record, "changed")
+    write_json(path, record)
+    case_input = scored.dataset_case(PLAN) / "input.yaml"
+    case_input.write_bytes(case_input.read_bytes() + b"# a new brief\n")
+    reason = "it answered an earlier input.yaml; run the case again and import it"
+    assert check_stored_trials(scored)[0] == _out_of_date(scored, "t1", PLAN, reason)
 
 
 def test_a_trial_whose_stored_files_changed_is_out_of_date(scored):

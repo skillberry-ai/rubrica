@@ -8855,14 +8855,15 @@ def check_stored_trials(run: RunPaths) -> list[Finding]:
     """Each stored trial of a case of 06-dataset/ that no longer matches, on its trial.json.
 
     A trial no longer matches when it answered an earlier input.yaml than its
-    case's now, or when a stored file is not the one the import copied
-    (trials.read_stored, the check smoke scores with). Apart from check_trials,
-    so that `rubrica rule` can hold the report to rules 1-9 while a stale trial
-    waits to be run or imported again. A trial.json that is not a trial record
-    (trials.trial_record) is not checked: `validate --stage smoke` names it,
-    and smoke scores it as a trial with no score. Stored trials of a case that
-    is no longer in 06-dataset/, a task removed since, are not checked either:
-    the report leaves them out.
+    case's now, or an earlier file of its case but annotations.yaml, or when a
+    stored file is not the one the import copied (trials.read_stored, the check
+    smoke scores with). Apart from check_trials, so that `rubrica rule` can
+    hold the report to rules 1-9 while a stale trial waits to be run or
+    imported again. A trial.json that is not a trial record (trials.trial_record)
+    is not checked: `validate --stage smoke` names it, and smoke scores it as a
+    trial with no score. Stored trials of a case that is no longer in
+    06-dataset/, a task removed since, are not checked either: the report
+    leaves them out.
 
     A trial is named only while 07-trials.json is absent or not a trials report
     (check_trials names it), or lists the trial with a value. Once smoke scores

@@ -410,8 +410,10 @@ rules.
 
 Each stored trial of a case of `06-dataset/` that no longer matches is a
 finding on its `trial.json`, `trial TRIAL of SID is out of date: REASON`: it
-answered an earlier `input.yaml`, so run the case again and import it, or its
-stored files changed since the import, so import it again. That holds while
+answered an earlier `input.yaml`, or an earlier file of its case (`it answered
+an earlier case (PATH changed); run the case again and import it`), so run the
+case again and import it; or its stored files changed since the import, so
+import it again. That holds while
 `07-trials.json` still gives the trial a score, or is missing or not a trials
 report. Once smoke scores again, the report gives such a trial no score, for
 the same reason, and the gate-4 rule below names it instead, once. A
@@ -1941,10 +1943,10 @@ It needs no `--agents`, even on a run with packages in `06-suite/` (see
 [`rubrica smoke`](#rubrica-smoke)). Until the re-score, `check-refs` says at
 the ruling that `07-trials.json` scored an earlier target pack. After it, a
 ruling on a cause that the new pack no longer finds is history, and a cause it
-still finds must be ruled again. A trial whose case's `input.yaml` the new
-pack changed, as a change to `render_input.py` can, answered an earlier input:
-smoke gives it no score, and its case must be run with the harness again and
-imported.
+still finds must be ruled again. A trial whose case's `input.yaml`, or another
+file of its case but `annotations.yaml`, the new pack changed, as a change to
+`render_input.py` can, answered an earlier case: smoke gives it no score, and
+its case must be run with the harness again and imported.
 
 ```bash
 rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
@@ -2502,7 +2504,8 @@ A trial id imported again is replaced whole, with a note on stderr: a case
 the new run folder does not import is gone with it. Without `--runs`, smoke
 scores every stored trial again: after a new pack and a new emit, the trials
 get the new judge's scores without new runs, except a trial whose case's
-`input.yaml` changed, which must be run again.
+`input.yaml`, or another file of its case but `annotations.yaml`, changed,
+which must be run again.
 
 For each case, smoke gives the case's stored trials to the judge in one child
 process, run as the replay's is, each with the files the harness gives a judge
@@ -2524,14 +2527,30 @@ about the trials (exit 1) are:
 
 - the import's, on `07-trials/<trial_id>/<scenario_id>`: a case folder with no
   `input.yaml`, which the harness did not run, and one whose `input.yaml` is not
-  the dataset case's. Each says to run the case again and import it.
+  the dataset case's. Each says to run the case again and import it. The
+  harness can stop a case before the agent runs, when a hook fails, say, and
+  the target pack's files can be the cause. A new run then fails the same way
+  until the pack is fixed, so the first also names the pack fix:
+
+  ```
+  trial TRIAL of SID has no input.yaml: the harness did not run the case (ERROR); if the target pack's files cause it, fix the pack with rubrica repack and rubrica emit --format aeh first; then run the case again and import it
+  ```
+
+  ERROR is the error the harness recorded for the case, and ` (ERROR)` is left
+  out when it recorded none.
 - `trial TRIAL of SID has no score: REASON`, on the trial's `trial.json`, with
   no pointer, for each stored trial that has no score. The reason says why: its
   `trial.json` is not a trial record; the import found the trial unscorable
   (the harness recorded an error for the case, for one); it answered an earlier
-  `input.yaml`, so run the case again and import it; its stored files changed
-  since the import, so import it again; the shipped judge raised for it; or the
-  judge process failed for its case.
+  `input.yaml`, so run the case again and import it; it answered an earlier
+  case, `it answered an earlier case (PATH changed); run the case again and
+  import it`, with `PATH is new` or `PATH is gone` for a file added to the case
+  or taken from it since the import; its stored files changed since the import,
+  so import it again; the shipped judge raised for it; or the judge process
+  failed for its case. A trial is held to every file of its case but
+  `annotations.yaml`, which the agent never sees: a change to the task's
+  assertions rewrites that file alone, so the stored trials are scored again
+  with no new runs.
 - One finding on the case's folder under `06-dataset/cases/` when the judge
   process does not finish in time, exits with a code other than 0, or writes no
   result smoke can read. No trial of the case it was given has a score then.

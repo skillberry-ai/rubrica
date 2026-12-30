@@ -3473,6 +3473,25 @@ Parked because the judge scores files only, as in the harness, so a score needs
 nothing else, and the harness's transcript is in a format of its own. Importing
 and showing it is work of its own. Reasoned, not measured.
 
+### A run made before a dataset change and imported after it
+
+A stored trial is held to every file of its case but `annotations.yaml`
+(`case_sha256` in [`trial`](../reference/artifacts.md#trial)). But the harness
+keeps only `input.yaml` from the case in its run folder, so an import can hold
+the run only to that file. The other files are digested as they are in
+`06-dataset/` at import. A run made on one dataset, and imported after a new
+emit that changed `brief.md` but not `input.yaml`, is recorded as an answer to
+the new `brief.md`, and smoke scores it.
+
+This matters because the agent of such a run read the old files, and its score
+is then counted against a case it did not see. Nothing at gate 4 shows it.
+
+Parked because the run folder holds nothing else of the case: no copy and no
+digest of the files the agent was given. Importing each run before the next
+emit avoids it, and so does running the case again after an emit that changed
+it. Re-open it if the harness records the files of the case it ran. Reasoned,
+not measured.
+
 ### Nothing checks that an artifact instance's references differ in structure, or that its `rationale.md` exists
 
 `rb-instantiate` tells a member to make the two references two different

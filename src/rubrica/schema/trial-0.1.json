@@ -46,6 +46,12 @@
       "description": "The sha256 of the harness case folder's input.yaml, which the import found equal to the dataset case's.",
       "$ref": "calibration-0.1.json#/$defs/sha256"
     },
+    "case_sha256": {
+      "description": "The sha256 of each file of the dataset case but annotations.yaml, as 06-dataset/index.json records them at import, by the file's path in the case folder. These are the files the harness gives the agent: annotations.yaml holds the task and the seed for the judge, which the agent never sees. The harness keeps only input.yaml of the case, so the other files are digested as they are at import. Optional: a trial imported before the import recorded it has none, and is held to its input.yaml only.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/path" },
+      "additionalProperties": { "$ref": "calibration-0.1.json#/$defs/sha256" }
+    },
     "files": {
       "description": "Each file stored under files/, in the order the harness puts them in the judge's record: each declared output's files, then those under _modified/.",
       "type": "array",
@@ -57,6 +63,11 @@
     }
   },
   "$defs": {
+    "path": {
+      "description": "A relative POSIX path that stays inside the folder it is joined to: no leading '/', and no '.' or '..' segment. A backslash is an ordinary character of a file name, as on macOS and Linux.",
+      "type": "string",
+      "pattern": "\\A(?!/)(?!(?:[\\s\\S]*/)?\\.\\.?(?:/|\\Z))[\\s\\S]+\\Z"
+    },
     "file": {
       "type": "object",
       "required": ["path", "sha256"],

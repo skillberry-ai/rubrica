@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from rubrica import cli as rubrica_cli
 from rubrica import harness_runs
 from rubrica.artifacts import read_json, sha256_of
 from rubrica.errors import UsageError
@@ -71,6 +72,14 @@ def _trial(run: RunPaths, tid: str = "t1", sid: str = PLAN) -> dict:
 
 def _paths(run: RunPaths, tid: str = "t1", sid: str = PLAN) -> list[str]:
     return [entry["path"] for entry in _trial(run, tid, sid)["files"]]
+
+
+def _case_sha256(run: RunPaths, sid: str = PLAN) -> dict[str, str]:
+    """-> the sha256 of each file of the toy case `sid` but its annotations.yaml, by its path."""
+    case = run.dataset_case(sid)
+    return {
+        rel: sha256_of(case / rel) for rel in ("brief.md", "input.yaml", "notes/area-guide.txt")
+    }
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -294,6 +303,7 @@ def test_import_copies_the_files_the_judge_is_given(run, harness):
         "cost_usd": 0.01,
         "token_usage": {"input": 10, "output": 5},
         "input_sha256": sha256_of(run.dataset_case(PLAN) / "input.yaml"),
+        "case_sha256": _case_sha256(run),
         "files": [
             {"path": rel, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
             for rel, text in files.items()
@@ -302,6 +312,31 @@ def test_import_copies_the_files_the_judge_is_given(run, harness):
     }
     # In record order: the order the harness's score.py puts them in the judge's record.
     assert _paths(run) == ["out/i1.txt", "out/i2.txt", "out/summary.txt"]
+
+
+def test_an_import_records_every_case_file_but_annotations(run, harness):
+    """The harness gives the agent each file of the case but annotations.yaml, which
+    holds the task and the seed for the judge. The digests are index.json's."""
+    _import(run, _write(run, harness, cases={PLAN: _reference_a(run), QUIET: {}}))
+    assert (run.dataset_case(PLAN) / "annotations.yaml").is_file()
+    for sid in (PLAN, QUIET):
+        assert _trial(run, sid=sid)["case_sha256"] == _case_sha256(run, sid), sid
+        assert harness_runs.case_digests(run, sid) == _case_sha256(run, sid), sid
+    index = read_json(run.dataset_index)["files"]
+    assert _case_sha256(run) == {
+        rel: index[f"cases/{PLAN}/{rel}"]
+        for rel in ("brief.md", "input.yaml", "notes/area-guide.txt")
+    }
+
+
+@pytest.mark.parametrize("index", ["{not json", '{"files": {"../x": "0"}}', "missing"])
+def test_the_case_digests_of_an_index_that_cannot_be_used_are_none(run, index):
+    """check_dataset names such an index, and smoke then imports nothing."""
+    if index == "missing":
+        run.dataset_index.unlink()
+    else:
+        run.dataset_index.write_text(index, encoding="utf-8")
+    assert harness_runs.case_digests(run, PLAN) == {}
 
 
 def test_every_case_of_a_run_folder_is_one_trial(run, harness):
@@ -421,9 +456,14 @@ def test_a_case_folder_that_is_a_link_is_skipped_with_the_note(run, harness, tmp
         ),
         ({"exit_code": 1, "error": "Traceback:\n  boom"}, " (Traceback: boom)"),
         ({"exit_code": 1}, ""),
+        # A lone surrogate, as json.loads gives a `\ud800` escape, is shown escaped.
+        ({"exit_code": 1, "error": "bad \ud800 byte"}, " (bad \\ud800 byte)"),
     ],
 )
-def test_a_case_with_no_input_is_a_finding(run, harness, extra, why):
+def test_a_hook_stopped_trial_names_the_pack_fix(run, harness, extra, why):
+    """A case folder with no input.yaml: the harness stopped the case before the agent
+    ran, when a hook failed, say. When the target pack's files cause it, a new run
+    fails the same way until the pack is fixed, so the finding says that first."""
     folder = _write(run, harness, inputs={PLAN: None}, per_case_extra={PLAN: extra})
     plan, notes = _import(run, folder)
     assert plan.findings == [
@@ -432,7 +472,8 @@ def test_a_case_with_no_input_is_a_finding(run, harness, extra, why):
             "smoke",
             "",
             f"trial t1 of {PLAN} has no input.yaml: the harness did not run the case{why}; "
-            "run the case again and import it",
+            "if the target pack's files cause it, fix the pack with rubrica repack and "
+            "rubrica emit --format aeh first; then run the case again and import it",
         )
     ]
     assert (plan.trials, notes) == ([], [])
@@ -570,6 +611,48 @@ def test_a_harness_error_makes_the_trial_unscorable(run, harness, extra, reason)
         extra.get("error_class"),
         extra.get("error"),
     )
+
+
+@pytest.mark.parametrize(
+    ("options", "field", "reason"),
+    [
+        (
+            {"per_case_extra": {PLAN: {"exit_code": 1, "error": "bad \ud800 byte"}}},
+            ("error", "bad \\ud800 byte"),
+            "the harness recorded an error for this case: bad \\ud800 byte",
+        ),
+        (
+            {"per_case_extra": {PLAN: {"error_class": "infra\udfff"}}},
+            ("error_class", "infra\\udfff"),
+            "the harness recorded an error for this case (error_class infra\\udfff)",
+        ),
+        (
+            {"unlistable": {PLAN: ["out/\ud800.txt"]}},
+            None,
+            "collection.json lists paths the harness could not collect: out/\\ud800.txt",
+        ),
+    ],
+    ids=["error", "error_class", "unlistable"],
+)
+def test_a_lone_surrogate_in_the_harness_error_is_written_escaped(
+    run, harness, capsys, options, field, reason
+):
+    """json.loads gives a `\\ud800` escape in the harness's JSON as a lone surrogate,
+    which UTF-8 cannot encode, so trial.json could not hold it. The import writes it as
+    the six characters `\\ud800`. The trial is unscorable, so smoke exits 1 with its
+    null-trial line, and not 2: the import itself refuses nothing."""
+    folder = _write(run, harness, **options)
+    capsys.readouterr()
+    code = rubrica_cli.main(["smoke", "--run", str(run.root), "--runs", str(folder)])
+    out, err = capsys.readouterr()
+    assert (code, err) == (1, ""), (code, out, err)
+    null = Finding(run.trial("t1", PLAN), "smoke", "", f"trial t1 of {PLAN} has no score: {reason}")
+    assert out.splitlines()[-1] == str(null)
+    record = _trial(run)
+    assert record["unscorable"] == reason
+    if field is not None:
+        assert record[field[0]] == field[1]
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
 
 
 def test_the_first_reason_that_applies_is_the_one_recorded(run, harness):

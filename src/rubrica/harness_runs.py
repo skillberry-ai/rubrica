@@ -33,11 +33,11 @@ smoke imports run folders in three steps, and only the last writes anything:
    then, in name order: skipped, when it is not a case of 06-dataset/,
    run_result.json does not list it, or it is a link (one note per run folder
    names them); a finding, when it has no input.yaml (the harness did not run
-   the case) or one that is not byte for byte the dataset case's (the agent
-   answered another input); or a planned trial. A duration_s, cost_usd or
-   token_usage that holds a number that is not finite (NaN, an infinity, an
-   int too large for a float) is null in its trial.json, which is standard
-   JSON.
+   the case, which the target pack's files can cause) or one that is not byte
+   for byte the dataset case's (the agent answered another input); or a
+   planned trial. A duration_s, cost_usd or token_usage that holds a number
+   that is not finite (NaN, an infinity, an int too large for a float) is null
+   in its trial.json, which is standard JSON.
 3. write_import copies each planned trial into 07-trials/<tid>/<sid>/: the
    files under files/, at their paths in the harness case folder, and then
    trial.json (schema/trial-0.1.json). Each trial id's folder is built aside
@@ -45,6 +45,15 @@ smoke imports run folders in three steps, and only the last writes anything:
    A trial id imported before is replaced whole, with a note: by the run
    folder of that name that plan_import read, even when no case of it is a
    trial, so the old trial is not scored beside the new folder's findings.
+
+trial.json records the case the trial answered: the sha256 of its input.yaml,
+and case_digests, the sha256 of each file of the case but annotations.yaml, as
+06-dataset/index.json lists them at import. The harness keeps only input.yaml
+of the case, so the other files can only be digested as they are then.
+trials.read_stored holds the trial to both. The harness's text that trial.json
+copies (error, error_class and the _unlistable paths) passes through _text,
+so a lone surrogate, which json.loads gives for a `\\ud800` escape, is written
+escaped and cannot stop the write.
 
 A planned trial's files are the ones the harness's score.py gives a judge: for
 each declared output path that collection.json lists for the case, in its
@@ -91,8 +100,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from rubrica import refs
 from rubrica.artifacts import NOT_JSON_ERRORS, temp_affixes, write_json
-from rubrica.emit_aeh import INPUT
+from rubrica.emit_aeh import ANNOTATIONS, INPUT
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths, is_safe_segment, safe_segment, segment_key
@@ -220,10 +230,32 @@ def plan_import(run: RunPaths, paths: Sequence[Path]) -> ImportPlan:
     """
     plan = ImportPlan()
     sids = set(run.scenario_ids_with_cases())
-    inputs: dict[str, bytes | None] = {}
+    cases: dict[str, tuple[bytes | None, dict[str, str]]] = {}
     for folder in find_run_folders(paths):
-        _plan_folder(run, folder, sids, inputs, plan)
+        _plan_folder(run, folder, sids, cases, plan)
     return plan
+
+
+def case_digests(run: RunPaths, sid: str) -> dict[str, str]:
+    """-> {rel: sha256} for each file of the case `sid` but annotations.yaml, as index.json has it.
+
+    `rel` is the file's path in the case folder, `cases/<sid>/<rel>` in
+    06-dataset/index.json, and the sha256 is the one the index records. These
+    are the files the harness gives the agent: annotations.yaml holds the task
+    and the seed for the judge, which the agent never sees, and a change to the
+    task's assertions rewrites that file alone. {} when the index cannot be
+    used (refs._dataset_index), which check_dataset names. The one reading, for
+    the import and for trials.read_stored.
+    """
+    index, _ = refs._dataset_index(run)
+    if index is None:
+        return {}
+    prefix = f"cases/{sid}/"
+    return {
+        rel.removeprefix(prefix): digest
+        for rel, digest in sorted(index["files"].items())
+        if rel.startswith(prefix) and rel != f"{prefix}{ANNOTATIONS}"
+    }
 
 
 def write_import(run: RunPaths, plan: ImportPlan) -> list[str]:
@@ -256,13 +288,13 @@ def _plan_folder(
     run: RunPaths,
     folder: Path,
     sids: set[str],
-    inputs: dict[str, bytes | None],
+    cases: dict[str, tuple[bytes | None, dict[str, str]]],
     plan: ImportPlan,
 ) -> None:
     """Add the trials, findings and note of one run folder to `plan`.
 
-    `inputs` holds each dataset case's input.yaml once it is read, for the next
-    run folder.
+    `cases` holds each dataset case's input.yaml and case_digests once they are
+    read, for the next run folder.
     """
     trial_id = folder.name
     plan.trial_ids.append(trial_id)
@@ -287,13 +319,16 @@ def _plan_folder(
             said = f" ({_one_line(error)})" if error else ""
             message = (
                 f"trial {trial_id} of {sid} has no {INPUT}: the harness did not run the "
-                f"case{said}; run the case again and import it"
+                f"case{said}; if the target pack's files cause it, fix the pack with rubrica "
+                "repack and rubrica emit --format aeh first; then run the case again and "
+                "import it"
             )
             plan.findings.append(Finding(where, LAYER, "", message))
             continue
-        if sid not in inputs:
-            inputs[sid] = read_regular(run.dataset_case(sid) / INPUT)
-        if data != inputs[sid]:
+        if sid not in cases:
+            cases[sid] = (read_regular(run.dataset_case(sid) / INPUT), case_digests(run, sid))
+        dataset_input, digests = cases[sid]
+        if data != dataset_input:
             message = (
                 f"trial {trial_id} of {sid} answered a different {INPUT} than "
                 f"06-dataset/cases/{sid}/{INPUT}; run the case again and import it"
@@ -308,6 +343,7 @@ def _plan_folder(
             "source": str(folder.resolve()),
             **entry,
             "input_sha256": _sha256(data),
+            "case_sha256": dict(digests),
             "files": [{"path": f.path, "sha256": _sha256(f.data)} for f in files],
             "unscorable": unscorable,
         }
@@ -409,6 +445,16 @@ def _drop_unstorable(files: dict[str, bytes]) -> str | None:
     return why
 
 
+def _text(value: str) -> str:
+    """-> `value`, the harness's text, with each lone surrogate in it escaped, as `\\udfff`.
+
+    json.loads gives a `\\ud800` escape in the harness's JSON as a lone
+    surrogate, which UTF-8 cannot encode, so trial.json could not hold it and
+    its write would raise. Every other character is kept.
+    """
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _is_utf_8(text: str) -> bool:
     """-> whether `text` encodes as UTF-8: it holds no lone surrogate."""
     try:
@@ -480,7 +526,7 @@ def _case_entry(path: Path, sid: str, value: Any) -> dict[str, Any]:
             )
         if key in _NUMERIC_FIELDS and _not_finite(found):
             found = None
-        entry[key] = found
+        entry[key] = _text(found) if isinstance(found, str) else found
     return entry
 
 
@@ -514,7 +560,7 @@ def _collected(path: Path, sid: str, value: Any) -> tuple[dict[str, int], list[s
             raise _unusable(path, f"its count of {key} for {sid} is not a whole number")
         elif key != MODIFIED:
             counts[key] = count
-    return counts, value.get(UNLISTABLE, [])
+    return counts, [_text(lost) for lost in value.get(UNLISTABLE, [])]
 
 
 def _read_record(path: Path) -> dict[str, Any]:

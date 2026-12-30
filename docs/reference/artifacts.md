@@ -2287,7 +2287,7 @@ When the file exists, `check-refs` reports:
   folders (the code is in `harness_runs.py`)
 - **Read by:** `smoke`, which scores each stored trial into
   [`trials`](#trials); `check-refs`, which names a stored trial that no longer
-  matches its case's `input.yaml` or its own stored files
+  matches its case's files or its own stored files
 - **Path:** `07-trials/<trial_id>/<scenario_id>/trial.json`
 
 The record of one trial: one case of `06-dataset/` as one harness run folder
@@ -2338,7 +2338,10 @@ A case folder in a run folder that is not imported:
 - a case with no `input.yaml` (the harness did not run it), and a case whose
   `input.yaml` is not byte for byte the dataset case's, are findings on
   `07-trials/<trial_id>/<scenario_id>`, which say to run the case again and
-  import it.
+  import it. The harness can stop a case before the agent runs, when a hook
+  fails, say, and the target pack's files can be the cause. So the first also
+  says to fix the pack with `rubrica repack` and `rubrica emit --format aeh`
+  first if they are.
 
 Each trial id's folder is built under a temporary name in `07-trials/` and
 then moved into place, so a copy that fails leaves the trial imported before as
@@ -2350,19 +2353,32 @@ Fields: `trial_id` and `scenario_id`; `source`, the absolute path of the run
 folder when it was imported; `exit_code`, the case's in `run_result.json`
 (`-1` for a timeout); `error`, `error_class`, `duration_s`, `cost_usd` and
 `token_usage`, the case's in `run_result.json`, each null when the harness
-wrote none; `input_sha256`, the SHA-256 of the case's `input.yaml`; `files`,
-`[{path, sha256}]`, each stored file in the order the judge's record has it;
-and `unscorable`. `duration_s`, `cost_usd` and `token_usage` are null too when
-the harness wrote a number that is not finite in one: a `NaN`, an infinity, or
-an int too large for a float, at any depth of `token_usage`. The harness's
-`json.dump` writes `NaN` and `Infinity`, and `trial.json` is standard JSON,
-which has neither. A `path` is relative and stays inside `files/`: no leading
-`/`, no `.` or `..` part, no control character (U+0000 to U+001F, U+007F), and
-no part longer than 255 characters. The schema counts a part in characters,
-and a disk counts a name in its own units, 255 bytes on Linux and 255 UTF-16
-units on macOS. So a shorter part can still be too long for the disk: it names
-a file that cannot be read, and smoke and `check-refs` report the trial's
-stored files as changed (exit 1).
+wrote none; `input_sha256`, the SHA-256 of the case's `input.yaml`;
+`case_sha256`, `{path: sha256}` for each file of the case but
+`annotations.yaml`, by its path in the case folder, as `06-dataset/index.json`
+records it at import; `files`, `[{path, sha256}]`, each stored file in the
+order the judge's record has it; and `unscorable`. `duration_s`, `cost_usd`
+and `token_usage` are null too when the harness wrote a number that is not
+finite in one: a `NaN`, an infinity, or an int too large for a float, at any
+depth of `token_usage`. The harness's `json.dump` writes `NaN` and
+`Infinity`, and `trial.json` is standard JSON, which has neither. A lone
+surrogate in the harness's `error`, `error_class` or uncollected paths
+(`json.loads` reads a `\ud800` escape as one, and UTF-8 cannot hold it) is
+written as the six characters `\ud800`. A stored file's `path` is relative and
+stays inside `files/`: no leading `/`, no `.` or `..` part, no control
+character (U+0000 to U+001F, U+007F), and no part longer than 255 characters.
+The schema counts a part in characters, and a disk counts a name in its own
+units, 255 bytes on Linux and 255 UTF-16 units on macOS. So a shorter part can
+still be too long for the disk: it names a file that cannot be read, and smoke
+and `check-refs` report the trial's stored files as changed (exit 1).
+
+`case_sha256` holds the trial to every file the harness gives the agent, so a
+pack change that renders another `brief.md`, say, makes the trial out of date.
+`annotations.yaml` is left out: it holds the task and the seed for the judge,
+which the agent never sees, and a change to the task's assertions rewrites
+that file alone. So after such a change, smoke scores the task's stored trials
+again with no new runs. The field is optional: a trial imported before the
+import recorded it has none, and is held to its `input.yaml` only.
 
 `unscorable` is null, or why the judge would not run on the trial, as the
 import found it. The first reason that applies:
@@ -2396,18 +2412,25 @@ once a trial is stored, since a run has trials only once an operator has run
 agents on its dataset. `validate --stage smoke` holds each stored `trial.json`
 to its schema. `check-refs` names each stored trial of a case of `06-dataset/`
 that no longer matches, on its `trial.json`: `trial TRIAL of SID is out of
-date: REASON`, where REASON is `it answered an earlier input.yaml; run the case
-again and import it` or `its stored files changed since import; import it
-again`. A stored `path` the disk cannot open, one longer than the longest path
-it opens or with a part longer than the longest name it holds, is a file that
-is not there. It is the check smoke scores with, so
-once smoke runs again the report gives such a trial no score, for the same
-reason. From then on the trial is named once, as a trial with no score (gate
-4's rules, under [`rulings`](#rulings)), and no longer as out of date: that
-finding holds only while `07-trials.json` is missing, is not a trials report,
-or still gives the trial a score. A `trial.json` that is not a trial record is
-not checked there, and neither are the trials of a case no longer in
-`06-dataset/`.
+date: REASON`. REASON is one of:
+
+- `it answered an earlier input.yaml; run the case again and import it`;
+- `it answered an earlier case (PATH changed); run the case again and import
+  it`, for a file of the case that `case_sha256` lists with another SHA-256.
+  `PATH is new` names a file the case has now and did not have at import, and
+  `PATH is gone` one it had then and no longer has. Of several, the first in
+  sorted order is named. The `input.yaml` reason comes first;
+- `its stored files changed since import; import it again`. A stored `path`
+  the disk cannot open, one longer than the longest path it opens or with a
+  part longer than the longest name it holds, is a file that is not there.
+
+It is the check smoke scores with, so once smoke runs again the report
+gives such a trial no score, for the same reason. From then on the trial is
+named once, as a trial with no score (gate 4's rules, under
+[`rulings`](#rulings)), and no longer as out of date: that finding holds only
+while `07-trials.json` is missing, is not a trials report, or still gives the
+trial a score. A `trial.json` that is not a trial record is not checked there,
+and neither are the trials of a case no longer in `06-dataset/`.
 
 ## `trials`
 
@@ -2446,7 +2469,9 @@ when it has a score, and otherwise why it has none; and `causes`, the id of each
 cause of its score. A trial has no score when its `trial.json` is not a trial
 record of its own folder; when the import found it `unscorable`; when its
 `input_sha256` is not the SHA-256 of the case's `input.yaml` now, so it
-answered an earlier input and the case must be run again; when a stored file is
+answered an earlier input and the case must be run again; when a file of the
+case that its `case_sha256` lists changed, is new or is gone, so it answered an
+earlier case and the case must be run again; when a stored file is
 gone, is a link, or no longer has the SHA-256 `files` lists, so it must be
 imported again; when the judge raised for it; and when the judge process failed
 for its case. Each is a smoke finding on its `trial.json`.

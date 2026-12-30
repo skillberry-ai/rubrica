@@ -449,6 +449,25 @@ def test_a_stored_path_must_stay_inside_files(tmp_path, path, valid):
     assert (_findings(tmp_path, "trial", payload) == []) is valid
 
 
+@pytest.mark.parametrize(
+    ("digests", "valid"),
+    [
+        ({"input.yaml": "0" * 64, "notes/area-guide.txt": "1" * 64}, True),
+        ({}, True),
+        ({"../x": "0" * 64}, False),
+        ({"/etc/passwd": "0" * 64}, False),
+        ({"notes/./x": "0" * 64}, False),
+        ({"input.yaml": "not-a-digest"}, False),
+    ],
+)
+def test_case_digests_name_files_inside_the_case(tmp_path, digests, valid):
+    """case_sha256 is optional: a trial imported before it was recorded has none
+    (minimal_trial). Its keys are paths in the case folder, as a stored path is."""
+    findings = _findings(tmp_path, "trial", minimal_trial(case_sha256=digests))
+    assert (findings == []) is valid
+    assert all(finding.pointer.startswith("/case_sha256") for finding in findings)
+
+
 def test_each_field_the_harness_may_not_write_can_be_null(tmp_path):
     payload = minimal_trial(
         error=None, error_class=None, duration_s=None, cost_usd=None, token_usage=None
