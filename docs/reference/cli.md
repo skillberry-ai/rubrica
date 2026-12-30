@@ -551,16 +551,20 @@ Once a task's fix has started, check-refs holds its record under
 - after a passed fix of a task still active, until the fixed task is scored
   again, one finding at `07-fixes/SID/fix.json#/check`. Gate 4's other rules
   find nothing in that window, so without it gate 4 would read clear. It is
-  read from the task's own state, so another task's fix or removal, or a
-  repack, does not name a fix that is done, and it names the first step left:
+  read from the task's own state, so another task's fix or removal does not
+  name a fix that is done. A repack does: it puts every calibration verdict
+  out of date, so every case has a finding, and the line says to calibrate,
+  emit and smoke, as for every other task. It names the first step left:
   - while the task has no challenge verdict (`fix-check` removes it):
 
     ```
     the fix of SID passed; finish it: dispatch rb-challenge for SID, then run rubrica calibrate --run RUN, rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
     ```
 
-  - while its case is not current: `06-dataset/` has no folder for it, or
-    holds one with a finding of its own (the lines on `06-dataset/` above):
+  - while its case is not current: its folder in `06-dataset/` has a finding
+    of its own (the lines on `06-dataset/` above), or there is no folder
+    while `emit` would write one now (an accept challenge verdict and a
+    current, passing calibration verdict):
 
     ```
     the fix of SID passed; finish it: run rubrica calibrate --run RUN, rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
@@ -572,11 +576,14 @@ Once a task's fix has started, check-refs holds its record under
     the fix of SID passed; finish it: run rubrica smoke --run RUN
     ```
 
-  A finding on the whole dataset or report leads instead, and the fix gets no
-  line: no `06-dataset/`, an `index.json` that cannot be used, a `built_from`
-  that is not the shape `emit` writes, a `07-trials.json` that is not a
-  trials report, or one that scored an older `06-dataset/`, which is what
-  `emit` leaves until `smoke` runs.
+  A case `emit` leaves out on purpose, for a `reject` or `re-seed` verdict or
+  a calibration that does not pass, gets no line: the task is to be rejected
+  on that path. A finding on the whole dataset or report leads instead, and
+  the fix gets no line: no `06-dataset/`; an `index.json` that cannot be used,
+  or a `built_from` that is not the shape `emit` writes, while the case has no
+  finding of its own; a `07-trials.json` that is not a trials report; or one
+  that scored an older `06-dataset/`, which is what `emit` leaves until
+  `smoke` runs.
 
 A leftover temporary folder, `07-fixes/.SID.tmp`, is no finding: `rubrica
 fix-start` clears it. A `fix.json` that does not parse is named first, with the

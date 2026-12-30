@@ -7965,15 +7965,14 @@ def check_dataset(run: RunPaths) -> list[Finding]:
     """
     if not run.dataset_dir.is_dir():
         return []
-    # emit_aeh and emit_harbor import this module, so importing them at module
-    # scope would be a load-time cycle, as for smoke in check_report.
+    # emit_aeh imports this module, so importing it at module scope would be a
+    # load-time cycle, as for smoke in check_report.
     from rubrica.emit_aeh import (
         ANNOTATIONS,
         JUDGE_PACK_FILES,
         JUDGE_TEMPLATE_FILES,
         judge_template,
     )
-    from rubrica.emit_harbor import accepted_verdict
 
     repair = reemit(run)
 
@@ -7986,20 +7985,11 @@ def check_dataset(run: RunPaths) -> list[Finding]:
     out += judge_files
     out += _judge_template_findings(run, stale, listed, JUDGE_TEMPLATE_FILES, judge_template)
     unwritten: set[str] = set()
-    world, scenarios = _load(run.world_model), _load(run.scenarios)
-    if isinstance(world, dict) and isinstance(scenarios, dict):
-        active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
-        states = {s.scenario_id: s.state for s in calibration_states(run, world, scenarios)}
+    inputs = _emit_case_inputs(run)
+    if inputs is not None:
         for sid in run.scenario_ids_with_cases():
-            if sid not in active:
-                reason = "it is not an active artifact scenario with an instance folder"
-            elif accepted_verdict(run, sid)[0] is None:
-                # A verdict that is not an object is none to accepted_verdict,
-                # and check_verdicts names its shape.
-                reason = "it has no accept challenge verdict"
-            elif states.get(sid) != CALIBRATION_PASS:
-                reason = "it has no current, passing calibration verdict"
-            else:
+            reason = _why_emit_skips_case(run, sid, *inputs)
+            if reason is None:
                 continue
             unwritten.add(sid)
             out.append(
@@ -8010,6 +8000,47 @@ def check_dataset(run: RunPaths) -> list[Finding]:
         named = {finding.artifact.name for finding in judge_files}
         out += _built_from_findings(run, stale, index, named, unwritten)
     return out
+
+
+def _emit_case_inputs(run: RunPaths) -> tuple[set[str], dict[str, str]] | None:
+    """-> (active, states) for _why_emit_skips_case, or None when they cannot be known.
+
+    `active` are the active artifact scenarios with an instance folder
+    (active_artifact_instances), and `states` each one's calibration state
+    (calibration_states). Without a world model and a scenario list that are
+    objects, which cases emit writes is not known.
+    """
+    world, scenarios = _load(run.world_model), _load(run.scenarios)
+    if not (isinstance(world, dict) and isinstance(scenarios, dict)):
+        return None
+    active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
+    states = {s.scenario_id: s.state for s in calibration_states(run, world, scenarios)}
+    return active, states
+
+
+def _why_emit_skips_case(
+    run: RunPaths, sid: str, active: set[str], states: dict[str, str]
+) -> str | None:
+    """-> why emit would not write `sid`'s case now, or None when it would.
+
+    check_dataset's rule 6, and the one test of it: emit writes the case of an
+    active artifact scenario with an instance folder (`active`), an accept
+    challenge verdict (emit_harbor.accepted_verdict), and a current, passing
+    calibration verdict (`states`, _emit_case_inputs).
+    """
+    # emit_harbor imports this module, so importing it at module scope would be a
+    # load-time cycle, as for emit_aeh in check_dataset.
+    from rubrica.emit_harbor import accepted_verdict
+
+    if sid not in active:
+        return "it is not an active artifact scenario with an instance folder"
+    if accepted_verdict(run, sid)[0] is None:
+        # A verdict that is not an object is none to accepted_verdict, and
+        # check_verdicts names its shape.
+        return "it has no accept challenge verdict"
+    if states.get(sid) != CALIBRATION_PASS:
+        return "it has no current, passing calibration verdict"
+    return None
 
 
 def _dataset_file_findings(
@@ -9343,23 +9374,27 @@ def check_fixes(run: RunPaths) -> list[Finding]:
 def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None:
     """-> the steps left to finish `sid`'s passed fix, from the first, or None.
 
-    Read from the task's own state, so another task's fix, removal or a
-    repack does not name a fix that is done:
+    Read from the task's own state, so another task's fix or removal does not
+    name a fix that is done. A repack does: it puts every calibration verdict
+    out of date, so check_dataset names every case, and the line says to
+    calibrate, emit and smoke, as for every other task.
 
     1. No challenge verdict (fix-check removes it): challenge, calibrate,
        emit and smoke.
-    2. Its case is not current: 06-dataset/ has no folder for it, or
-       check_dataset has a finding on the folder or a file in it: calibrate,
-       emit and smoke.
+    2. Its case is not current: check_dataset has a finding on the case folder
+       or a file in it, or 06-dataset/ has no folder for it while emit would
+       write one now (_why_emit_skips_case): calibrate, emit and smoke. A case
+       emit leaves out on purpose, for a reject or re-seed verdict or a
+       calibration that does not pass, gets no line: the task is rejected on
+       that path (B9, B9a), whose findings lead.
     3. Its task in 07-trials.json is not current: the report has no task for
        it, or check_trials has a finding at the task: smoke.
 
     None when none holds, and also when the task's case or task cannot be told
-    apart from the rest. With no 06-dataset/, or an index.json that cannot be
-    used or a built_from that is not the shape emit writes, check_dataset does
-    not compare the case's files with the index (_cases_known): a case with no
-    finding of its own may still not be current, and the finding on the whole
-    dataset leads. A 07-trials.json that is not a trials report is check_trials'
+    apart from the rest. With no 06-dataset/, or when check_dataset does not
+    hold each case to the index in full (_cases_known), a case with no finding
+    of its own may still not be current, and the finding on the whole dataset
+    leads. A 07-trials.json that is not a trials report is check_trials'
     one finding, and leads too. So does a report that scored an older
     06-dataset: after emit, that is check_trials' one finding, on the whole
     report, and a gate-4 one. `seen` keeps what is read once for the run:
@@ -9378,7 +9413,14 @@ def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None
         seen["dataset"] = check_dataset(run)
         seen["cases_known"] = _cases_known(run)
     case = run.dataset_case(sid)
-    if not case.is_dir() or any(
+    if not case.is_dir():
+        if "emit" not in seen:
+            seen["emit"] = _emit_case_inputs(run)
+        inputs = seen["emit"]
+        if inputs is None or _why_emit_skips_case(run, sid, *inputs) is not None:
+            return None
+        return f"run {rest}"
+    if any(
         finding.artifact == case or case in finding.artifact.parents for finding in seen["dataset"]
     ):
         return f"run {rest}"
@@ -9404,12 +9446,15 @@ def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None
 
 
 def _cases_known(run: RunPaths) -> bool:
-    """-> whether check_dataset compares the files of each case of 06-dataset/ with the index.
+    """-> whether check_dataset holds each case of 06-dataset/ to index.json in full.
 
-    It does when index.json can be used (_dataset_index) and records a
-    built_from of the shape emit writes (_built_from_findings). Otherwise the
-    finding is on the whole dataset, and only check_dataset's rules 6 and 7
-    read each case.
+    In full is its files (rules 2 and 3) and the calibration verdict built_from
+    records for it (rule 8). That needs an index.json that can be used
+    (_dataset_index), which rules 2 and 3 read, and a built_from of the shape
+    emit writes (_built_from_findings), which rule 8 reads. With an index that
+    cannot be used, neither runs; with a built_from of another shape, rule 8
+    does not. The finding is then on the whole dataset. Rules 6 and 7 read
+    each case either way.
     """
     index, _ = _dataset_index(run)
     built_from = index.get("built_from") if index is not None else None

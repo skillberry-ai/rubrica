@@ -767,6 +767,42 @@ def test_a_finished_fix_is_not_named_when_another_task_goes_stale(scored, cli):
     assert check_fixes(scored) == []
 
 
+def test_a_passed_fix_whose_case_emit_left_out_says_to_emit_once_emit_would_write_it(scored, cli):
+    """emit ran while the fixed task's verdict was a reject, so it left the case out of
+    06-dataset/. With its accept verdict back, emit would write the case
+    (refs._why_emit_skips_case), and no finding names the missing folder: the fix
+    record does."""
+    _finish_the_fix(scored, cli)
+    accept = toy_artifact_verdict(PLAN)
+    write_json(scored.verdict(PLAN), toy_artifact_verdict(PLAN, verdict="reject"))
+    assert cli("emit", "--run", scored.root, "--format", "aeh").exit_code == 0
+    case = scored.dataset_case(PLAN)
+    assert not case.is_dir()
+    assert check_fixes(scored) == []
+    write_json(scored.verdict(PLAN), accept)
+    assert refs.check_dataset(scored) == []
+    assert check_fixes(scored) == [_unfinished(scored, 2)]
+
+
+def test_a_fixed_task_the_re_challenge_rejects_gets_no_fix_line(scored, cli):
+    """A reject verdict: emit leaves the case out on purpose, and the task is to be
+    rejected on the challenge's path. Running calibrate, emit and smoke again would not
+    clear a line, so the fix gets none. check-refs then has no finding of its own for
+    the task: the challenge path's rejection is the console's."""
+    _finish_the_fix(scored, cli)
+    write_json(scored.verdict(PLAN), toy_artifact_verdict(PLAN, verdict="reject"))
+    for argv in (
+        ("calibrate", "--run", scored.root),
+        ("emit", "--run", scored.root, "--format", "aeh"),
+        ("smoke", "--run", scored.root),
+    ):
+        result = cli(*argv)
+        assert result.exit_code == 0, result
+    assert not scored.dataset_case(PLAN).is_dir()
+    assert check_fixes(scored) == []
+    assert check_all(scored) == []
+
+
 def test_a_passed_fix_gets_no_line_while_its_case_cannot_be_told_apart(scored, cli):
     """A file of the fixed task's case changed by hand: its case is not current. With an
     index.json that cannot be used, check_dataset no longer compares the case's files,
