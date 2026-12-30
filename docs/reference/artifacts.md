@@ -2348,11 +2348,15 @@ Fields: `trial_id` and `scenario_id`; `source`, the absolute path of the run
 folder when it was imported; `exit_code`, the case's in `run_result.json`
 (`-1` for a timeout); `error`, `error_class`, `duration_s`, `cost_usd` and
 `token_usage`, the case's in `run_result.json`, each null when the harness
-wrote none; `input_sha256`, the SHA-256 of the case's `input.yaml`; `files`,
-`[{path, sha256}]`, each stored file in the order the judge's record has it;
-and `unscorable`. A `path` is relative and stays inside `files/`: no leading
-`/`, no `.` or `..` part, no control character (U+0000 to U+001F, U+007F), and
-no part longer than 255 characters, the longest name macOS and Linux hold.
+wrote none (`duration_s`, `cost_usd` and `token_usage` are null too when one
+holds a number that is not finite, a `NaN`, an infinity or an int too large for
+a float, anywhere in `token_usage`: the harness's `json.dump` writes `NaN` and
+`Infinity`, and `trial.json` is standard JSON); `input_sha256`, the SHA-256 of
+the case's `input.yaml`; `files`, `[{path, sha256}]`, each stored file in the
+order the judge's record has it; and `unscorable`. A `path` is relative and
+stays inside `files/`: no leading `/`, no `.` or `..` part, no control
+character (U+0000 to U+001F, U+007F), and no part longer than 255 characters,
+the longest name macOS and Linux hold.
 
 `unscorable` is null, or why the judge would not run on the trial, as the
 import found it. The first reason that applies:

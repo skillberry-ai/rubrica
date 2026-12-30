@@ -777,3 +777,49 @@ def test_a_field_the_harness_wrote_none_of_is_null(run, harness):
     fields = ("error", "error_class", "duration_s", "cost_usd", "token_usage")
     assert {key: record[key] for key in fields} == dict.fromkeys(fields)
     assert validate_artifact(run.trial("t1", PLAN), "trial") == []
+
+
+def _standard_json(path: Path) -> dict:
+    """-> the JSON at `path`, read as standard JSON: a NaN or an infinity raises."""
+
+    def refuse(constant: str) -> None:
+        raise ValueError(f"{path.name} is not standard JSON: it holds {constant}")
+
+    return json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
+
+
+NOT_FINITE = [float("nan"), float("inf"), float("-inf")]
+NOT_FINITE_IDS = ["nan", "infinity", "minus-infinity"]
+
+
+@pytest.mark.parametrize("number", NOT_FINITE, ids=NOT_FINITE_IDS)
+@pytest.mark.parametrize("where", ["top", "nested"])
+def test_a_token_usage_that_holds_a_number_that_is_not_finite_is_null(run, harness, number, where):
+    """The harness writes run_result.json with json.dump, which writes NaN and Infinity,
+    and standard JSON has neither. trial.json is standard JSON: such a token_usage is
+    null, and the import goes on."""
+    usage = {"input": number, "output": 5}
+    if where == "nested":
+        usage = {"input": 10, "cache": {"read": [1, number]}}
+    folder = _write(run, harness, per_case_extra={PLAN: {"token_usage": usage}})
+    with pytest.raises(ValueError, match="not standard JSON"):
+        _standard_json(folder / "run_result.json")
+    plan, _ = _import(run, folder)
+    assert [t.scenario_id for t in plan.trials] == [PLAN]
+    record = _standard_json(run.trial("t1", PLAN))
+    assert record["token_usage"] is None
+    assert (record["duration_s"], record["cost_usd"]) == (1.0, 0.01)
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
+
+
+@pytest.mark.parametrize("number", [*NOT_FINITE, 10**400], ids=[*NOT_FINITE_IDS, "int-past-float"])
+@pytest.mark.parametrize("key", ["duration_s", "cost_usd"])
+def test_a_duration_or_cost_that_is_not_finite_is_null(run, harness, key, number):
+    """The other numeric fields get token_usage's treatment: a NaN, an infinity, or an int
+    too large for a float, is null in trial.json, and the import goes on."""
+    folder = _write(run, harness, per_case_extra={PLAN: {key: number}})
+    _import(run, folder)
+    record = _standard_json(run.trial("t1", PLAN))
+    assert record[key] is None
+    assert record["token_usage"] == {"input": 10, "output": 5}
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []

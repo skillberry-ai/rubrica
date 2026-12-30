@@ -33,7 +33,9 @@ smoke imports run folders in three steps, and only the last writes anything:
    is a link (one note per run folder names them); a finding, when it has no
    input.yaml (the harness did not run the case) or one that is not byte for
    byte the dataset case's (the agent answered another input); or a planned
-   trial.
+   trial. A duration_s, cost_usd or token_usage that holds a number that is
+   not finite (NaN, an infinity, an int too large for a float) is null in its
+   trial.json, which is standard JSON.
 3. write_import copies each planned trial into 07-trials/<tid>/<sid>/: the
    files under files/, at their paths in the harness case folder, and then
    trial.json (schema/trial-0.1.json). Each trial id's folder is built aside
@@ -77,7 +79,6 @@ import contextlib
 import errno
 import hashlib
 import json
-import math
 import os
 import re
 import secrets
@@ -93,6 +94,7 @@ from rubrica.emit_aeh import INPUT
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths, is_safe_segment, safe_segment, segment_key
+from rubrica.refs import finite_number
 
 SCHEMA_VERSION = "0.1"
 # The layer of every finding of the import: smoke imports the trials.
@@ -115,7 +117,7 @@ def _is_text(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _is_object(value: Any) -> bool:
@@ -131,6 +133,9 @@ _CASE_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "cost_usd": (_is_number, "a number"),
     "token_usage": (_is_object, "an object"),
 }
+# The fields of _CASE_FIELDS that hold numbers. One that holds a number that is
+# not finite (_not_finite) is null in trial.json too.
+_NUMERIC_FIELDS = ("duration_s", "cost_usd", "token_usage")
 
 
 @dataclass(frozen=True)
@@ -471,8 +476,27 @@ def _case_entry(path: Path, sid: str, value: Any) -> dict[str, Any]:
             raise _unusable(
                 path, f"the {key} of its per_case entry for {sid} is not {what} or null"
             )
+        if key in _NUMERIC_FIELDS and _not_finite(found):
+            found = None
         entry[key] = found
     return entry
+
+
+def _not_finite(value: Any) -> bool:
+    """Whether `value`, or a value inside it, is a number that is not finite (refs.finite_number).
+
+    The harness writes run_result.json with json.dump, which writes NaN and
+    Infinity, and Python's json reads them. Standard JSON has neither, and
+    trial.json is standard JSON, so a field that holds one is not copied as it
+    is: it is null, as when the harness wrote none. An int too large for a
+    float is not finite either. Fixed here, at the import, and not in
+    artifacts.canonical_bytes, which every writer uses.
+    """
+    if isinstance(value, dict):
+        return any(_not_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_not_finite(item) for item in value)
+    return _is_number(value) and not finite_number(value)
 
 
 def _collected(path: Path, sid: str, value: Any) -> tuple[dict[str, int], list[str]]:
