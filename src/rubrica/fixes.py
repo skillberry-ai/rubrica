@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shutil
 from collections.abc import Iterable
 from datetime import datetime
@@ -433,10 +434,15 @@ def check(
       task.json back first, so the next check finds the instance as the fix
       left it, or a task that is the copy, which fails rule 5: a failed fix
       is never passed on half a restore.
-    - A pass writes the record, then removes the task's challenge verdict,
-      05-verdicts/<sid>.json, whose copy stays under before/. Its answers are
-      for the task before the fix, so emit cannot carry the task until
-      challenge judges it again.
+    - A pass removes the task's challenge verdict, 05-verdicts/<sid>.json,
+      first, then writes the record. The verdict's copy stays under before/.
+      Its answers are for the task before the fix, so emit cannot carry the
+      task until challenge judges it again. A check that halts in between
+      leaves an open fix with no verdict, which check-refs names as open, and
+      the next check passes it again, since the instance is as it was (no
+      verdict is under it), and writes the record. The other order would
+      leave a passed record beside the old verdict, which nothing removes,
+      since a fix is checked once.
 
     to_check's refusals are UsageErrors here too, with nothing written, and so
     is a failed fix to put back: it is checked already. A file that cannot be
@@ -462,10 +468,9 @@ def check(
     }
     if problems:
         restore(run, sid)
-        write_json(run.fix(sid), record)
     else:
-        write_json(run.fix(sid), record)
         run.verdict(sid).unlink(missing_ok=True)
+    write_json(run.fix(sid), record)
     return record["check"]
 
 
@@ -534,9 +539,10 @@ def in_instance(run: RunPaths, sid: str, path: Path) -> bool:
 def instance_findings(run: RunPaths, sid: str, findings: Iterable[Finding]) -> list[str]:
     """-> each of `findings` on a file under `sid`'s instance folder, as a line, for check.
 
-    In their order, each once, and with the path from the run root, so the
-    record does not say where the run sits:
-    `[refs] 04-instances/<sid>/task.json#/required/1: MESSAGE`. A finding on
+    In their order, each once, and with each path in the run named from the
+    run root, in the message too (_from_the_run), so the record does not say
+    where the run sits: `[refs] 04-instances/<sid>/task.json#/required/1:
+    MESSAGE`. A finding on
     the folder itself is not on a file of it, and a waived finding is no
     problem, as it sets no exit code.
     """
@@ -547,5 +553,19 @@ def instance_findings(run: RunPaths, sid: str, findings: Iterable[Finding]) -> l
         where = Path(finding.artifact).relative_to(run.root).as_posix()
         if finding.pointer:
             where = f"{where}#{finding.pointer}"
-        lines.append(f"[{finding.layer}] {where}: {finding.message}")
+        lines.append(f"[{finding.layer}] {where}: {_from_the_run(run, finding.message)}")
     return list(dict.fromkeys(lines))
+
+
+def _from_the_run(run: RunPaths, message: str) -> str:
+    """-> `message` with each path in the run named from the run root, and the root as `.`.
+
+    A check-refs or validate message on an instance file names the file it
+    read by its full path (`malformed JSON in /.../04-instances/<sid>/task.json:
+    ...`, `missing artifact: ...`). Only the run root is stripped: these
+    messages name no path outside the run, and a JSON pointer such as
+    `/areas/1/name` looks like one, so no other text is touched.
+    """
+    root = re.escape(str(run.root))
+    message = re.sub(rf"{root}/", "", message)
+    return re.sub(rf"{root}(?![\w.-])", ".", message)

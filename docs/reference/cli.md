@@ -2404,9 +2404,10 @@ finds, in this order:
    cause, which a re-score had lost, names an assertion the fix may change or
    remove, but need not.
 6. Each finding that `validate --stage instantiate` or `check-refs` gives on a
-   file under `04-instances/SID/` is a problem, as its line with the path from
-   the run root, such as `[refs] 04-instances/SID/task.json: required[1]:
-   unknown assertion kind 'nope'; ...`.
+   file under `04-instances/SID/` is a problem, as its line, such as `[refs]
+   04-instances/SID/task.json: required[1]: unknown assertion kind 'nope';
+   ...`. Each path in the run is named from the run root, in the message too,
+   so `fix.json` does not say where the run sits.
 
 A `task.json` that is gone or is not JSON is one problem after rule 1,
 `task.json is not JSON: WHY`, and rules 2 to 5 are not read. Equal means equal
@@ -2420,12 +2421,17 @@ checked. Both outcomes exit 0: each is a result that `fix.json` records, and
 fix gets none.
 
 - A pass prints `passed: SID changed IDS removed IDS`, each IDS comma
-  separated, or `none`. It writes the record, then removes the task's challenge
-  verdict, `05-verdicts/SID.json`. Its copy stays in `before/`. The old verdict
-  answers the task as it was, and after a removal it answers an assertion the
-  task no longer has. So `emit` does not carry the task until `rb-challenge`
-  judges it again, and `check-refs` names the steps: dispatch `rb-challenge`
-  for the task, then run `calibrate`, `emit --format aeh` and `smoke`.
+  separated, or `none`. It removes the task's challenge verdict,
+  `05-verdicts/SID.json`, then writes the record. The verdict's copy stays in
+  `before/`. The old verdict answers the task as it was, and after a removal
+  it answers an assertion the task no longer has. So `emit` does not carry the
+  task until `rb-challenge` judges it again, and `check-refs` names the steps:
+  dispatch `rb-challenge` for the task, then run `calibrate`, `emit --format
+  aeh` and `smoke`. The verdict goes first so that a check that halts between
+  the two leaves an open fix with no verdict, which `check-refs` names as
+  open. The next `fix-check` passes it again, since the instance is as it was,
+  and writes the record. The other order would leave a passed fix beside its
+  old verdict, and a fix is checked once.
 - A failure prints `failed: SID: PROBLEM`, with the first problem. It puts the
   copy back first, then writes the record. Each file under `before/` goes back
   to its place byte for byte, the challenge verdict too, and each own file the

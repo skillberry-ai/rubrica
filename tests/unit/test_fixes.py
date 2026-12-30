@@ -822,10 +822,22 @@ def _failed_line(run: RunPaths, problem: str) -> Finding:
     )
 
 
-def _after_a_pass(run: RunPaths) -> str:
+def _open_line(run: RunPaths) -> Finding:
+    """-> check-refs' rule 6b line for scn-plan's open fix, at its record."""
+    return Finding(
+        run.fix(PLAN),
+        "refs",
+        "/check",
+        f"the fix of {PLAN} is open; dispatch rb-instantiate for {PLAN} with RUBRICA_FIX=1 if "
+        f"it has not run, then run rubrica fix-check --run {run.root} --scenario {PLAN}",
+    )
+
+
+def _after_a_pass(run: RunPaths, record: Finding | None = None) -> str:
     """-> check-refs' stdout after scn-plan's fix passed: the task has no verdict, so its
     calibration and its case are out of date, and the record names the first step left.
-    No rule-6 line: the passed fix spent the task_defect."""
+    No rule-6 line: the passed fix spent the task_defect. `record` is the record's line
+    in place of that one."""
     root = run.root
     emit_again = f"re-run `rubrica emit --run {root} --format aeh`, which writes 06-dataset/ again"
     lines = [
@@ -852,7 +864,8 @@ def _after_a_pass(run: RunPaths) -> str:
             f"the task in annotations.yaml is not 04-instances/{PLAN}/task.json as it is now; "
             f"{emit_again}",
         ),
-        Finding(
+        record
+        or Finding(
             run.fix(PLAN),
             "refs",
             "/check",
@@ -865,8 +878,8 @@ def _after_a_pass(run: RunPaths) -> str:
 
 
 def test_fix_check_passes_a_fix_that_removes_the_named_assertion(run, cli):
-    """The pass is recorded first, then the challenge verdict is removed: its answer for
-    r-south names an assertion the task no longer has. Its copy stays in before/."""
+    """The challenge verdict is removed, then the pass is recorded: the verdict's answer
+    for r-south names an assertion the task no longer has. Its copy stays in before/."""
     _fixing(cli, run)
     verdict = run.verdict(PLAN).read_bytes()
     fix_task(run, PLAN, _drop_south)
@@ -1204,6 +1217,69 @@ def test_a_check_that_halts_in_the_restore_fails_again(run, cli, monkeypatch):
     assert fixes.state(fixes.load(run, PLAN)) == fixes.OPEN
     assert _check(cli, run) == _failed(SEED_CHANGED)
     assert _check_of(run)["problems"] == [SEED_CHANGED, UNCHANGED_SOUTH]
+    _is_the_copy(run)
+
+
+def test_a_pass_that_halts_before_its_record_is_checked_again(run, cli, monkeypatch):
+    """The verdict is removed before the record says passed. A check that halts between
+    the two leaves an open fix with no verdict: check-refs names the open fix (rule 6b),
+    and the next check passes it again, since the instance is as it was, and writes the
+    record. The other order would leave a passed fix with its old verdict, and a fix is
+    checked once."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    halted: list[Path] = []
+    write = fixes.write_json
+
+    def halt(path, payload):
+        if Path(path) == run.fix(PLAN) and not halted:
+            halted.append(Path(path))
+            raise OSError("the disk is full")
+        return write(path, payload)
+
+    monkeypatch.setattr(fixes, "write_json", halt)
+    assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
+    monkeypatch.undo()
+    assert halted == [run.fix(PLAN)]
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.OPEN
+    assert not run.verdict(PLAN).exists()
+    halted_refs = Result(1, _after_a_pass(run, _open_line(run)), "")
+    assert cli("check-refs", "--run", run.root) == halted_refs
+    assert _check(cli, run) == _passed(changed=["r-south"])
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.PASSED
+    assert not run.verdict(PLAN).exists()
+    assert cli("check-refs", "--run", run.root) == Result(1, _after_a_pass(run), "")
+
+
+def _malformed_task(run: RunPaths) -> list[str]:
+    run.artifact_task(PLAN).write_text("{", encoding="utf-8")
+    why = "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    task = f"04-instances/{PLAN}/task.json"
+    return [f"task.json is not JSON: {why}", f"[refs] {task}: malformed JSON in {task}: {why}"]
+
+
+def _no_task(run: RunPaths) -> list[str]:
+    run.artifact_task(PLAN).unlink()
+    instance = f"04-instances/{PLAN}"
+    # validate's line, then check-refs': the order fix-check gathers them in.
+    return [
+        "task.json is not JSON: it is gone",
+        f"[schema] {instance}/expected.json: missing artifact: {instance}/expected.json",
+        f"[refs] {instance}/task.json: scenario {PLAN} is artifact-bound, but its instance has "
+        "no task.json; an artifact instance holds seed.json, task.json, reference_a.json and "
+        "reference_b.json",
+    ]
+
+
+@pytest.mark.parametrize("spoil", [_malformed_task, _no_task], ids=["not-json", "gone"])
+def test_a_problem_line_names_no_absolute_path(run, cli, spoil):
+    """A line fix-check copies from validate or check-refs names each path from the run
+    root, in its message too, so the record does not say where the run sits."""
+    _fixing(cli, run)
+    problems = spoil(run)
+    assert _check(cli, run) == _failed(problems[0])
+    assert _check_of(run)["problems"] == problems
+    assert str(run.root) not in run.fix(PLAN).read_text(encoding="utf-8")
     _is_the_copy(run)
 
 

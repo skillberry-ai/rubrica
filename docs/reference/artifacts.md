@@ -2646,7 +2646,8 @@ a repair prompt to.
   (`refs.check_fixes`) and reads it for gate 4's rules; `rubrica rule`, which
   reads what a task's rulings ask for through it, and refuses a ruling on a
   task whose fix is open or failed; `rubrica fix-start`, which refuses a task
-  that has a folder here
+  that has a folder here; `rubrica fix-check`, which checks an open fix against
+  its copy under `before/`, and puts the copy back after a failed one
 - **Path:** `07-fixes/<scenario_id>/` (`RunPaths.fix_dir`), at the run root
   beside `07-rulings.json`: `fix.json` (`RunPaths.fix`) and `before/`
   (`RunPaths.fix_before`)
