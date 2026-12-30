@@ -70,13 +70,26 @@ def test_it_names_every_hole_reason_so_it_can_tell_closable_from_not():
     skill that does not know the vocabulary cannot make that distinction and
     will propose against a gap. Nor is a task_defect hole: its cell's only task
     was ruled a task defect at gate 4 and removed.
+
+    Held to Method step 5, which owns the rule, and to its sentences that say a
+    reason is not closable. A whole-body check was measured green with the
+    task_defect clause deleted: the step's list of the five values still names
+    it, and naming a value is not saying it cannot be closed.
     """
     schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["coverage"])
     enum = schema["$defs"]["hole"]["properties"]["reason"]["enum"]
     assert "task_defect" in enum
-    body = load(SKILL).body
-    missing = [reason for reason in enum if reason not in body]
-    assert not missing, f"the skill never mentions hole reason(s) {missing}"
+    step = method_step(5)
+    missing = [reason for reason in enum if f"`{reason}`" not in step]
+    assert not missing, f"Method step 5 never names hole reason(s) {missing}"
+    refusing = [sentence for sentence in _sentences(step) if "not closable" in sentence]
+    unrefused = [
+        reason
+        for reason in enum
+        if reason != "not_yet_attempted"
+        and not any(f"`{reason}`" in sentence for sentence in refusing)
+    ]
+    assert not unrefused, f"Method step 5 never says hole reason(s) {unrefused} are not closable"
 
 
 def test_it_states_that_it_writes_only_the_proposed_status():
