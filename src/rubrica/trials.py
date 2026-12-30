@@ -190,7 +190,7 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
     folder = run.trial_files(trial_id, sid)
     files: dict[str, bytes] = {}
     for entry in record["files"]:
-        data = harness_runs.read_regular(folder / entry["path"])
+        data = harness_runs.read_trial_file(folder / entry["path"])
         if data is None or _sha256(data) != entry["sha256"]:
             return Stored({}, "its stored files changed since import; import it again")
         files[entry["path"]] = data

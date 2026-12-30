@@ -2315,8 +2315,10 @@ case once at most, and each repeat of a case is a run folder of its own, so a
 trial's id is its run folder's name. Exit 2, before anything is written: a path
 with no run folder; a run folder name that is not a safe path segment; two run
 folders whose names are one trial id (names that differ only in case are one
-folder on a case-insensitive disk); and a `run_result.json` or
-`collection.json` that is missing, is not JSON, or has the wrong shape.
+folder on a case-insensitive disk); a `run_result.json` or
+`collection.json` that is missing, is not JSON, or has the wrong shape; and a
+file of the run folder that smoke cannot read, one whose path is longer than
+the disk opens included, which the line names.
 
 The files are the ones the harness gives a function judge as its `files`
 record, copied byte for byte. For each declared output path that

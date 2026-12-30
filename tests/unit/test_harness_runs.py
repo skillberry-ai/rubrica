@@ -9,6 +9,7 @@ makes is inside tmp_path too.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -671,25 +672,35 @@ def test_a_file_name_with_a_control_character_makes_the_trial_unscorable(run, ha
 
 
 # -- reading one file ------------------------------------------------------------
-def test_read_regular_reads_a_path_with_a_nul_as_no_file(tmp_path):
-    """os.open raises ValueError for a path with a NUL: no file has that name."""
-    assert harness_runs.read_regular(tmp_path / "out\u0000x") is None
+def test_read_trial_file_reads_a_path_with_a_nul_as_no_file(tmp_path):
+    """os.open raises ValueError for a path with a NUL: no stored file has that name."""
+    assert harness_runs.read_trial_file(tmp_path / "out\u0000x") is None
 
 
-def test_read_regular_reads_a_name_too_long_for_the_disk_as_no_file(tmp_path):
+def test_read_trial_file_reads_a_name_too_long_for_the_disk_as_no_file(tmp_path):
     """os.open raises ENAMETOOLONG for a name part over 255 bytes: no file has that name."""
-    assert harness_runs.read_regular(tmp_path / ("a" * 300)) is None
+    assert harness_runs.read_trial_file(tmp_path / ("a" * 300)) is None
+
+
+def test_read_regular_raises_a_name_too_long_for_the_disk(tmp_path):
+    """The reader of a harness file does not read a path the disk refuses as no file: a
+    file the walk listed is there, and the import cannot read it, so it raises."""
+    with pytest.raises(OSError) as raised:
+        harness_runs.read_regular(tmp_path / ("a" * 300))
+    assert raised.value.errno == errno.ENAMETOOLONG
 
 
 @pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
-def test_read_regular_still_raises_an_unreadable_file(tmp_path):
-    """Only a path no file can have is no file: a file it cannot read is the run's, and raises."""
+@pytest.mark.parametrize("reader", ["read_regular", "read_trial_file"])
+def test_both_readers_still_raise_an_unreadable_file(tmp_path, reader):
+    """Only a path no stored file can have is no file: a file it cannot read is the
+    run's, and raises."""
     path = tmp_path / "x"
     path.write_bytes(b"x")
     path.chmod(0)
     try:
         with pytest.raises(PermissionError):
-            harness_runs.read_regular(path)
+            getattr(harness_runs, reader)(path)
     finally:
         path.chmod(0o644)
 

@@ -13,9 +13,13 @@ that is not the one emit wrote makes it score nothing (the whole-dataset rule).
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
+import os
 import shutil
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -647,6 +651,49 @@ def test_a_stored_path_the_disk_refuses_as_too_long_is_a_changed_file(run, harne
     smoked = cli("smoke", "--run", run.root)
     assert smoked.exit_code == 1, smoked
     assert str(_null(run, "t1", PLAN, reason)) in smoked.stdout.splitlines()
+
+
+@contextlib.contextmanager
+def _a_file_past_the_longest_path(folder: Path) -> Iterator[Path]:
+    """Make a file under `folder` whose path is longer than the longest path the disk opens.
+
+    -> its path, and remove it after. Each folder of the chain is shorter than that
+    limit (PC_PATH_MAX, 1024 bytes on macOS and 4096 on Linux), so mkdir makes it, and
+    os.scandir lists the file. The file is made through its folder's descriptor, as no
+    path to it can be opened; its name is 255 bytes at most.
+    """
+    limit = os.pathconf(folder, "PC_PATH_MAX")
+    while limit - len(os.fsencode(folder)) > 255:
+        folder = folder / ("d" * 200)
+        folder.mkdir()
+    name = "f" * (limit - len(os.fsencode(folder)))
+    where = os.open(folder, os.O_RDONLY)
+    try:
+        handle = os.open(name, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=where)
+        os.write(handle, b"written by the agent\n")
+        os.close(handle)
+        yield folder / name
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=where)
+        os.close(where)
+
+
+def test_a_harness_file_past_the_longest_path_stops_the_import_with_exit_2(run, harness, cli):
+    """A file under _modified/ that the disk lists and cannot open is a harness file
+    Rubrica cannot read: smoke --runs stops on it, exit 2, with one line that names it,
+    and writes nothing. It is not skipped: under _modified/ no count would tell that a
+    file of the agent's was left out."""
+    folder = _write(run, harness, "t1", {PLAN: _reference_a(run)}, modified={PLAN: 1})
+    modified = folder / "cases" / PLAN / "_modified"
+    modified.mkdir()
+    with _a_file_past_the_longest_path(modified) as deep:
+        assert len(os.fsencode(deep)) > os.pathconf(modified, "PC_PATH_MAX")
+        result = cli("smoke", "--run", run.root, "--runs", harness)
+    too_long = OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), str(deep))
+    assert result == Result(2, "", f"error: {too_long}\n"), result
+    assert not run.trials_dir.exists()
+    assert not run.trials_report.exists()
 
 
 def test_a_judge_that_raises_for_one_trial_makes_only_it_null(run, harness):

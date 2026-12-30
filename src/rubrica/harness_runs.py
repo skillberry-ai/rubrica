@@ -28,7 +28,8 @@ smoke imports run folders in three steps, and only the last writes anything:
    (compared as paths.segment_key compares ids) are a UsageError, exit 2.
 2. plan_import reads every run folder and changes nothing. A run_result.json
    or collection.json that is missing, is not JSON or has the wrong shape is a
-   UsageError, exit 2. Each case folder is then, in name order: skipped, when
+   UsageError, exit 2, and a file it cannot read, one whose path is longer
+   than the disk opens included, is an OSError, exit 2. Each case folder is then, in name order: skipped, when
    it is not a case of 06-dataset/, run_result.json does not list it, or it
    is a link (one note per run folder names them); a finding, when it has no
    input.yaml (the harness did not run the case) or one that is not byte for
@@ -540,22 +541,21 @@ def _unusable(path: Path, why: str) -> UsageError:
 def read_regular(path: Path) -> bytes | None:
     """-> the bytes of the regular file at `path`, or None: no file, a link, a FIFO, a folder.
 
-    The one reader of a harness file and of a stored trial's file (trials.py).
-    The approach of pack._read_regular: open with O_NONBLOCK, then fstat what
-    was opened, so a FIFO never blocks the open or the read. O_NOFOLLOW makes a
-    link at `path` fail the open, so no link is followed. A folder on the path
-    that is a file (ENOTDIR) is no file too, and so is a path no file can have:
-    one with a NUL (ValueError) or one longer than the disk holds
-    (ENAMETOOLONG), which a trial.json can name. Any other error, an unreadable
-    file above all, is raised.
+    The one reader of a harness file, and under read_trial_file of a stored
+    trial's file (trials.py). The approach of pack._read_regular: open with
+    O_NONBLOCK, then fstat what was opened, so a FIFO never blocks the open or
+    the read. O_NOFOLLOW makes a link at `path` fail the open, so no link is
+    followed. A folder on the path that is a file (ENOTDIR) is no file too.
+    Any other error, an unreadable file above all, is raised. That includes a
+    path longer than the disk opens (ENAMETOOLONG): a harness file the walk
+    listed is there, and one Rubrica cannot read stops the import, exit 2,
+    rather than being left out of the trial unseen.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
-    except ValueError:
-        return None
     except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR, errno.ENAMETOOLONG):
+        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
             return None
         raise
     try:
@@ -565,6 +565,28 @@ def read_regular(path: Path) -> bytes | None:
             return handle.read()
     finally:
         os.close(fd)
+
+
+def read_trial_file(path: Path) -> bytes | None:
+    """-> read_regular of a file a stored trial.json names, or None when it cannot be there.
+
+    A path with a NUL (ValueError), or one the disk refuses as too long
+    (ENAMETOOLONG), is a stored file that is not there, so smoke and check-refs
+    report the trial's stored files as changed: exit 1, never exit 2. A
+    trial.json edited since the import can name one: its schema counts a name
+    part in characters, and a disk counts a name in its own units, so a path
+    the schema accepts can still be one the disk refuses. A harness file is
+    read with read_regular instead, which raises: the walk listed it, so it is
+    there, and the import cannot read it. Any other error is raised here too.
+    """
+    try:
+        return read_regular(path)
+    except ValueError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return None
+        raise
 
 
 def _is_run_folder(path: Path) -> bool:

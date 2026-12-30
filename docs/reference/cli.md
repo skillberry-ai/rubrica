@@ -2553,8 +2553,10 @@ note: nothing was replayed, imported or scored, because 06-dataset is out of dat
 Exit 2, before anything is run or written: a PATH with no run folder; a run
 folder whose name is not a safe path segment; two run folders whose names are
 one trial id; a `run_result.json` or a `collection.json` that is missing, is
-not JSON, or has the wrong shape; and each refusal of the replay above. smoke
-checks them, and the roster, before it runs any package of `06-suite/`.
+not JSON, or has the wrong shape; a file of a run folder that smoke cannot read,
+one whose path is longer than the disk opens included, which the line names;
+and each refusal of the replay above. smoke checks them, and the roster, before
+it runs any package of `06-suite/`.
 
 ## Measuring what a run produced
 
