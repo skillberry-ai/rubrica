@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fix-0.1.json",
+  "title": "A task's one fix at gate 4",
+  "description": "07-fixes/<scenario_id>/fix.json, the record of the one fix a task ruled a task defect gets. `rubrica fix-start` writes it, with byte copies of the instance's files and its challenge verdict under before/, under a temporary folder name it renames last, so the folder is always a whole record. `rubrica fix-check` records the check. The folder spends the task's one fix: a task_defect ruled after a passed fix, or a failed check, removes the task.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "scenario_id",
+    "started_at",
+    "pack_sha256",
+    "answered",
+    "before",
+    "check"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "scenario_id": {
+      "description": "The task's scenario id, the name of its folder under 07-fixes/.",
+      "$ref": "scenarios-0.1.json#/$defs/id"
+    },
+    "started_at": { "$ref": "manifest-0.1.json#/properties/created_utc" },
+    "pack_sha256": {
+      "description": "The run's pack digest when the fix started, the digest 07-trials.json records.",
+      "$ref": "calibration-0.1.json#/$defs/sha256"
+    },
+    "answered": {
+      "description": "Each task_defect ruling of the task the fix answers, in 07-rulings.json's order.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/answer" }
+    },
+    "before": {
+      "description": "The sha256 of each file copied under before/, by its name: the instance's files that exist when the fix starts, and its challenge verdict as verdict.json.",
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "seed.json",
+          "task.json",
+          "reference_a.json",
+          "reference_b.json",
+          "rationale.md",
+          "verdict.json"
+        ]
+      },
+      "additionalProperties": { "$ref": "calibration-0.1.json#/$defs/sha256" },
+      "required": ["seed.json", "task.json", "reference_a.json", "reference_b.json", "verdict.json"]
+    },
+    "check": {
+      "description": "Null while the fix is open, then what `rubrica fix-check` found.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/check" }]
+    }
+  },
+  "$defs": {
+    "answer": {
+      "type": "object",
+      "required": ["index", "cause_id", "reason", "recorded_at", "cause"],
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "description": "The ruling's index in 07-rulings.json, which is never rewritten.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "cause_id": { "$ref": "trials-0.1.json#/$defs/assertion_cause/properties/id" },
+        "reason": { "$ref": "rulings-0.1.json#/$defs/ruling/properties/reason" },
+        "recorded_at": { "$ref": "manifest-0.1.json#/properties/created_utc" },
+        "cause": {
+          "description": "The cause's entry in 07-trials.json when the fix started.",
+          "$ref": "trials-0.1.json#/$defs/assertion_cause"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["ok", "checked_at", "problems", "changed", "removed", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": { "description": "True for a passed fix, false for a failed one.", "type": "boolean" },
+        "checked_at": { "$ref": "manifest-0.1.json#/properties/created_utc" },
+        "problems": {
+          "description": "Why the fix failed, first problem first. None for a passed fix.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "changed": {
+          "description": "The id of each named assertion the fix changed.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "removed": {
+          "description": "The id of each named assertion the fix removed.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "after": {
+          "description": "The sha256 of each of the instance's own files that existed when it was checked, by its name.",
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "seed.json",
+              "expected.json",
+              "task.json",
+              "reference_a.json",
+              "reference_b.json",
+              "rationale.md"
+            ]
+          },
+          "additionalProperties": { "$ref": "calibration-0.1.json#/$defs/sha256" }
+        }
+      },
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": { "properties": { "problems": { "maxItems": 0 } } },
+      "else": { "properties": { "problems": { "minItems": 1 } } }
+    }
+  }
+}

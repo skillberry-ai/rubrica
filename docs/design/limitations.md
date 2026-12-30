@@ -3054,7 +3054,11 @@ would be a task to remove, as a task with a `task_defect` ruled with
 `--remove` is. It exits 2, writes nothing, and names this entry. The tasks
 ruled task defects before stay ruled, and the last one stays in the run. A
 first `task_defect` without `--remove` asks for a fix of its task and removes
-nothing, so it is never refused for this.
+nothing, so it is never refused for this. A `task_defect` ruled after the
+task's fix passed asks for its removal, so it is refused as one with `--remove`
+is. When the fix of the last artifact task fails its check, the task is to be
+removed, and `check-refs` says at its fix record that this removal is not
+supported yet and names this entry.
 
 This matters because a run whose artifact tasks are all wrong cannot record
 their removal through `rule`, and its gate 4 waits on a cause that the person

@@ -32,6 +32,7 @@ from tests.builders import (
     minimal_dispositions_part,
     minimal_entities_part,
     minimal_expected,
+    minimal_fix,
     minimal_gaps_part,
     minimal_goals_part,
     minimal_gold,
@@ -155,6 +156,7 @@ MINIMAL_BUILDERS = {
     "trial": minimal_trial,
     "trials": minimal_trials,
     "rulings": minimal_rulings,
+    "fix": minimal_fix,
 }
 
 

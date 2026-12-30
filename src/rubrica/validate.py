@@ -141,6 +141,11 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # smoke's scores of the stored trials: 07-trials.json, which a run owes
     # only once a trial is stored (_owes_none).
     "trials": "trials-0.1.json",
+    # The record of a task's one fix at gate 4: 07-fixes/<scenario_id>/fix.json.
+    # Two commands write it, `rubrica fix-start` and `rubrica fix-check`, not a
+    # stage and not a person, so it is in no STAGE_ARTIFACTS row and not in
+    # HUMAN_RUN_KINDS. fixes.load holds it to this schema on every read.
+    "fix": "fix-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never

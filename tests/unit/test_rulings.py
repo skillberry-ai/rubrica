@@ -25,7 +25,8 @@ from rubrica.paths import RunPaths
 from rubrica.validate import validate_artifact
 from tests.builders import minimal_rulings
 from tests.harness_run import build_toy_trials_run
-from tests.toy_artifact import ARTIFACT_SIDS
+from tests.toy_artifact import ARTIFACT_SIDS, toy_artifact_verdict
+from tests.toy_fix import checked, fix_task, write_check, write_fix
 from tests.unit.test_repack import COMMENT, _new_pack
 from tests.unit.test_trials import _import, _item, _reference_a, _three_trials, _write
 
@@ -565,6 +566,163 @@ def test_record_refuses_a_ruling_that_is_not_one_of_the_three(run):
     before = _snapshot(run)
     with pytest.raises(UsageError, match="unknown ruling 'maybe'; expected one of agent_error, "):
         rulings.record(run, PLAN, SOUTH, "maybe", "the agent stopped early")
+    assert _snapshot(run) == before
+
+
+# -- a task's one fix -------------------------------------------------------------------
+SEED_CHANGED = "seed.json changed; a fix keeps the seed byte for byte"
+AFTER_THE_FIX = (PLAN, SOUTH, "agent_error", "south is the agent's after the fix")
+
+
+def _start_fix(run: RunPaths, cli, check: dict | None = None) -> list[dict]:
+    """Rule `incomplete` an agent error (entry 0) and r-south a task defect (entry 1), and
+    write the fix record that answers entry 1, as fix-start would. -> the entries."""
+    _ok(_rule(cli, run, PLAN, "incomplete", "agent_error", "the agent timed out"))
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "the brief never names south"))
+    entries = rulings.load(run)
+    write_fix(run, PLAN, answered=[(1, entries[1])], check=check)
+    return entries
+
+
+def _weigh_south(task: dict) -> None:
+    """The measured weight fix: r-south's weight is 0.5."""
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+
+
+def test_standing_drops_the_entries_a_passed_fix_answered(run, cli):
+    """The ruling a passed fix answered is spent, though it is still in force. A ruling
+    made after the fix stands, and a task_defect made after it is a second time: it asks
+    for the task's removal."""
+    entries = _start_fix(run, cli, checked(run, PLAN, changed=["r-south"]))
+    incomplete = (PLAN, "incomplete")
+    assert rulings.in_force(entries) == {incomplete: entries[0], (PLAN, SOUTH): entries[1]}
+    assert rulings.standing(run, entries) == {incomplete: entries[0]}
+    assert rulings.task_defects(run) == []
+    assert rulings.task_defect_ids(run) == []
+    _ok(_rule(cli, run, *AFTER_THE_FIX))
+    entries = rulings.load(run)
+    assert rulings.standing(run, entries) == {incomplete: entries[0], (PLAN, SOUTH): entries[2]}
+    _ok(_rule(cli, run, PLAN, SOUTH, "task_defect", "south is still not in the brief"))
+    entries = rulings.load(run)
+    assert rulings.task_defects(run) == [
+        rulings.TaskDefect(PLAN, rulings.REMOVE, ((3, entries[3]),))
+    ]
+    assert rulings.task_defect_ids(run) == [PLAN]
+
+
+def test_a_passed_fix_spends_only_the_entries_its_answers_are(run, cli):
+    """An answer that is not the ruling it names (a hand edit, which check-refs names)
+    spends nothing."""
+    entries = _start_fix(run, cli, checked(run, PLAN, changed=["r-south"]))
+    record = read_json(run.fix(PLAN))
+    record["answered"][0]["recorded_at"] = "2026-01-01T00:00:00Z"
+    write_json(run.fix(PLAN), record)
+    assert rulings.standing(run, entries) == rulings.in_force(entries)
+
+
+@pytest.mark.parametrize("state", ["open", "failed"])
+def test_standing_keeps_the_entries_of_an_open_or_failed_fix(run, cli, state):
+    """An open fix asks for its check, and a failed one for the task's removal."""
+    check = None if state == "open" else checked(run, PLAN, problems=[SEED_CHANGED])
+    entries = _start_fix(run, cli, check)
+    assert rulings.standing(run, entries) == rulings.in_force(entries)
+    action = rulings.CHECK if state == "open" else rulings.REMOVE
+    assert rulings.task_defects(run) == [rulings.TaskDefect(PLAN, action, ((1, entries[1]),))]
+    assert rulings.task_defect_ids(run) == ([] if state == "open" else [PLAN])
+
+
+@pytest.mark.parametrize("touched", [False, True], ids=["untouched", "touched"])
+def test_rule_refuses_while_a_fix_is_open(run, cli, touched):
+    """A halted fix, resumed: whether or not the fix has changed the instance yet, it is
+    checked before anything of its task is ruled. A changed instance makes the dataset
+    out of date too, and the open fix is the refusal named."""
+    _start_fix(run, cli)
+    if touched:
+        fix_task(run, PLAN, _weigh_south)
+    message = (
+        f"the fix of {PLAN} is open (07-fixes/{PLAN}/fix.json has no check); run rubrica "
+        f"fix-check --run {run.root} --scenario {PLAN} first"
+    )
+    _refused(cli, run, AFTER_THE_FIX, message)
+    _refused(cli, run, (PLAN, "incomplete", "pack_defect", "the parser drops it"), message)
+
+
+def test_rule_refuses_after_a_failed_fix(run, cli):
+    _start_fix(run, cli, checked(run, PLAN, problems=[SEED_CHANGED]))
+    _refused(
+        cli,
+        run,
+        AFTER_THE_FIX,
+        f"the fix of {PLAN} failed its check; {PLAN} is to be removed: finish the "
+        f"task-defects step, or dispatch rb-score with RUBRICA_REJECT={PLAN}",
+    )
+
+
+def test_rule_refuses_after_a_passed_fix_until_emit_and_smoke_ran(run, cli):
+    """The measured weight fix passed, and fix-check removed the task's verdict. The
+    dataset is then not what emit would write (refs.check_dataset), and once challenge
+    and calibrate have run and emit has written it again, 07-trials.json scored an older
+    06-dataset. rule refuses in both, as for any report out of date. After smoke, t2
+    scores 0.8, and r-south is still a cause, to rule again."""
+    _start_fix(run, cli)
+    fix_task(run, PLAN, _weigh_south)
+    write_check(run, PLAN, checked(run, PLAN, changed=["r-south"]))
+    run.verdict(PLAN).unlink()
+    out_of_date = (
+        f"07-trials.json is missing or out of date; run rubrica smoke --run {run.root} first"
+    )
+    _refused(cli, run, AFTER_THE_FIX, out_of_date)
+    write_json(run.verdict(PLAN), toy_artifact_verdict(PLAN))
+    calibrated = cli("calibrate", "--run", run.root)
+    assert calibrated.exit_code == 0, calibrated
+    assert "wrong_r-south 0.666667 -> 0.8" in calibrated.stdout + calibrated.stderr, calibrated
+    _ok(cli("emit", "--run", run.root, "--format", "aeh"))
+    _refused(cli, run, AFTER_THE_FIX, out_of_date)
+    _ok(cli("smoke", "--run", run.root))
+    task = next(t for t in read_json(run.trials_report)["tasks"] if t["scenario_id"] == PLAN)
+    assert [trial["value"] for trial in task["trials"]] == [1.0, 0.8, 0.0]
+    assert task["mean"] == 0.6
+    assert [cause["id"] for cause in task["causes"]] == ["incomplete", SOUTH]
+    result = _rule(cli, run, *AFTER_THE_FIX)
+    assert result == Result(0, f"recorded: {PLAN} {SOUTH} agent_error\n", ""), result
+
+
+def test_a_task_defect_after_a_passed_fix_on_the_last_task_is_refused(run, harness, cli):
+    """scn-quiet is to be removed without a fix. A task_defect on scn-plan after its
+    passed fix is a second time, so it asks for scn-plan's removal too, and that would
+    leave the run no artifact task."""
+    _quiet_cause(run, harness, cli)
+    _start_fix(run, cli, checked(run, PLAN, changed=["r-south"]))
+    _ok(
+        _rule(cli, run, QUIET, QUIET_NOTE, "task_defect", "a quiet brief needs no note", "--remove")
+    )
+    _refused(
+        cli,
+        run,
+        (PLAN, SOUTH, "task_defect", "south is still not in the brief"),
+        _every_task_message(PLAN, SOUTH),
+    )
+
+
+def test_task_defects_raises_on_an_unreadable_fix_record(run, cli):
+    """The record is code's, but what the rulings ask for cannot be told without it: a
+    UsageError naming it, as for a rulings file that is not one. rule is exit 2 on it,
+    writing nothing."""
+    _start_fix(run, cli)
+    run.fix(PLAN).write_text("{", encoding="utf-8")
+    prefix = f"{run.fix_dir(PLAN)} is not a fix record: malformed JSON in {run.fix(PLAN)}: "
+    for read in (
+        rulings.task_defects,
+        rulings.task_defect_ids,
+        lambda run: rulings.standing(run, rulings.load(run)),
+    ):
+        with pytest.raises(UsageError) as raised:
+            read(run)
+        assert str(raised.value).startswith(prefix), raised.value
+    before = _snapshot(run)
+    result = _rule(cli, run, *AFTER_THE_FIX)
+    assert (result.exit_code, result.stdout) == (2, ""), result
+    assert result.stderr.startswith(f"error: {prefix}"), result
     assert _snapshot(run) == before
 
 

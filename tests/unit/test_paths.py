@@ -196,6 +196,18 @@ def test_run_paths_name_the_trials(tmp_path):
             call("t1", "../scn-plan")
 
 
+def test_run_paths_name_the_fixes(tmp_path):
+    """A task's one fix at gate 4: its record and the copy of the instance before it."""
+    run = RunPaths(tmp_path)
+    assert run.fixes_dir == tmp_path / "07-fixes"
+    assert run.fix_dir("scn-plan") == tmp_path / "07-fixes" / "scn-plan"
+    assert run.fix("scn-plan") == run.fix_dir("scn-plan") / "fix.json"
+    assert run.fix_before("scn-plan") == run.fix_dir("scn-plan") / "before"
+    for call in (run.fix_dir, run.fix, run.fix_before):
+        with pytest.raises(UnsafeSegment):
+            call("../scn-plan")
+
+
 def test_stored_trials_lists_each_trial_with_a_record_sorted(tmp_path):
     """A trial is stored once its trial.json is: a folder without one, an import's
     staging folder and an unsafe name are not trials."""

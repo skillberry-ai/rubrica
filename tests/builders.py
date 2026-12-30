@@ -1079,3 +1079,47 @@ def minimal_rulings(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_fix(**over: Any) -> dict[str, Any]:
+    # A 07-fixes/<sid>/fix.json as fix-start writes it, while the fix is open:
+    # the one task_defect it answers, with the cause as 07-trials.json had it,
+    # and the sha256 of each copy under before/. A toy instance has no
+    # rationale.md, so neither has this copy.
+    digest = "0" * 64
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "scenario_id": "scn-plan",
+        "started_at": "2026-12-30T09:00:00Z",
+        "pack_sha256": digest,
+        "answered": [
+            {
+                "index": 0,
+                "cause_id": "assertion:r-south",
+                "reason": "the task asks for a record the seed does not hold",
+                "recorded_at": "2026-12-28T09:00:00Z",
+                "cause": {
+                    "id": "assertion:r-south",
+                    "kind": "assertion",
+                    "key": "r-south",
+                    "polarity": "required",
+                    "weight": 1,
+                    "rationale": "the south item is in the plan",
+                    "trials": [{"trial_id": "t2", "detail": "no south item", "selected": {}}],
+                },
+            }
+        ],
+        "before": {
+            name: digest
+            for name in (
+                "seed.json",
+                "task.json",
+                "reference_a.json",
+                "reference_b.json",
+                "verdict.json",
+            )
+        },
+        "check": None,
+    }
+    payload.update(over)
+    return payload

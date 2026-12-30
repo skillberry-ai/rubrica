@@ -13,7 +13,10 @@ is human-authored like the configs, and each lives inside a run like the stage
 outputs. `adoptions` sits right after `triage`, which folds it in, and `rulings`
 right after `trials`, whose causes it rules on. `waivers` sits last, before
 `superseded/` and the configs. `superseded/` is neither: the dispatcher writes
-it and nothing in the pipeline reads it.
+it and nothing in the pipeline reads it. `07-fixes/`, which holds the `fix`
+kind, is neither either: two commands write it, `rubrica fix-start` and
+`rubrica fix-check`. It sits right after `rulings`, whose task defects it
+answers.
 
 The artifact verifier's inputs sit outside both groups. A file reads them,
 `src/rubrica/suite/verify_artifacts.py`, which checks each document's
@@ -1979,14 +1982,18 @@ with `failed_calibration` must be an artifact scenario whose verdict has
 `ok: false`. Otherwise it is a finding on `02-scenarios.json`, at
 `/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
 the evidence the rejection cites. A scenario rejected with `task_defect` must
-be an artifact scenario that [`07-rulings.json`](#rulings) makes a task to
-remove (`rulings.task_defect_ids`). Otherwise it is a
+be an artifact scenario with a `task_defect` ruling that stands in
+[`07-rulings.json`](#rulings): one in force that no passed fix of the task
+answered. Otherwise it is a
 finding at the same pointer: "scenario SID is rejected as task_defect, but
 07-rulings.json has no task_defect ruling in force for it; that reason records
-a gate-4 ruling", or, for a scenario that is not artifact-bound, "... but it is
-not an artifact scenario; ...". `07-rulings.json` is read for this rule only
-when a scenario is rejected with `task_defect`, and one that is not a rulings
-document is exit 2 then.
+a gate-4 ruling", or "... in force for it since its fix; ..." when the task's
+fix passed, or, for a scenario that is not artifact-bound, "... but it is
+not an artifact scenario; ...". A task whose fix record under
+[`07-fixes/`](artifacts.md#07-fixes) is not one gets no finding here: that
+record is named. `07-rulings.json` and `07-fixes/` are read for this rule only
+when a scenario is rejected with `task_defect`, and a rulings file that is not a
+rulings document is exit 2 then.
 
 A verdict that does not parse is a finding on it, and every other check still
 runs: `check_readable`, which stops every other check, does not read
@@ -2571,14 +2578,23 @@ fix. No other ruling may have it.
 
 The file is append-only through `rubrica rule`, and nothing in it is rewritten:
 a cause ruled again gets a new entry, and the last entry for a (scenario,
-cause) is the one in force (`rulings.in_force`). What the `task_defect`
-rulings in force on a task's assertion causes ask for is read from this file
-alone (`rulings.task_defects`), not from `07-trials.json`: a removal when one
-of them has `remove`, and one fix otherwise. The tasks to remove
-(`rulings.task_defect_ids`) are read the same way: once a task ruled a task
-defect is removed, its causes leave the report, and the ruling is still what
-the removal rests on. A `task_defect` on another cause, which only a hand edit
-can write, asks for nothing.
+cause) is the one in force (`rulings.in_force`). A fix that passed its check
+spends the rulings it answered ([`07-fixes/`](artifacts.md#07-fixes)): the
+rulings that stand are the ones in force less those (`rulings.standing`). What the
+`task_defect` rulings that stand on a task's assertion causes ask for is read
+from this file and the task's fix record alone (`rulings.task_defects`), not
+from `07-trials.json`:
+
+- one fix, when the task has no fix record and none of them has `remove`;
+- the fix's check, while its fix is open;
+- the task's removal, when one of them has `remove`, when its fix failed its
+  check, and when its fix passed: then each was ruled after the fix, a second
+  time.
+
+The tasks to remove (`rulings.task_defect_ids`) are read the same way: once a
+task ruled a task defect is removed, its causes leave the report, and the
+ruling is still what the removal rests on. A `task_defect` on another cause,
+which only a hand edit can write, asks for nothing.
 
 A task is removed through `rb-score`: dispatched with `RUBRICA_REJECT=<sid>`,
 it gets the task_defect notice, which quotes the task's `task_defect` rulings
@@ -2598,13 +2614,15 @@ to it and to this file (`refs.check_rulings`; [`rubrica
 check-refs`](cli.md#rubrica-check-refs) gives each text): an active artifact
 task with no stored trial; a report scored with another pack than the run's
 now, on its `pack_sha256`; a trial with no score, with smoke's line; a cause of
-the report with no ruling in force, while the report is of the run's pack now,
-since `rubrica rule` refuses a ruling on a report of an earlier pack; and, at a
-ruling in force, a `task_defect` on a cause that is not an assertion cause, a
-`pack_defect` whose cause the report still lists, and a `task_defect` on an
-assertion cause of a task that is still active, whether or not the report still
-lists the cause. Any other ruling on a cause the report no longer lists is
-history, and is not named.
+the report with no ruling that stands, while the report is of the run's pack
+now, since `rubrica rule` refuses a ruling on a report of an earlier pack (one
+whose ruling a passed fix spent says so); and, at a ruling that stands, a
+`task_defect` on a cause that is not an assertion cause, a `pack_defect` whose
+cause the report still lists, and a `task_defect` on an assertion cause of a
+task that is still active, whether or not the report still lists the cause.
+The last is named at the task's fix record while its fix is open or after it
+failed. Any other ruling on a cause the report no longer lists is history, and
+is not named.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in
 neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as
@@ -2613,6 +2631,82 @@ neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as
 that does not parse, or is not a rulings document by its schema, is a **usage
 error (exit 2), not a finding**: a person wrote it, so there is no stage to hand
 a repair prompt to.
+
+## `07-fixes/`
+
+- **Schema:** `src/rubrica/schema/fix-0.1.json`, the kind `fix`, for
+  `fix.json`. The copies under `before/` are the instance's files and its
+  challenge verdict, whose own schemas they keep
+- **Written by:** two commands, not a stage: `rubrica fix-start` writes the
+  folder, and `rubrica fix-check` records the check in `fix.json` (the code is
+  in `fixes.py`)
+- **Read by:** `check-refs`, which holds each record to what it says
+  (`refs.check_fixes`) and reads it for gate 4's rules; `rubrica rule`, which
+  reads what a task's rulings ask for through it, and refuses a ruling on a
+  task whose fix is open or failed
+- **Path:** `07-fixes/<scenario_id>/` (`RunPaths.fix_dir`), at the run root
+  beside `07-rulings.json`: `fix.json` (`RunPaths.fix`) and `before/`
+  (`RunPaths.fix_before`)
+
+A task ruled a task defect at gate 4 gets one fix before it is removed. The
+fix lives here, one folder per task, and the folder itself spends that one
+fix. `rubrica fix-start` writes the folder under the temporary name
+`07-fixes/.<scenario_id>.tmp` and renames it last, so `07-fixes/<scenario_id>/`
+is always a whole record. A leftover temporary folder is no record:
+`fix-start` clears it, and `check-refs` does not read it.
+
+`before/` holds a byte copy of each of the instance's `seed.json`,
+`task.json`, `reference_a.json`, `reference_b.json` and `rationale.md` that
+exists when the fix starts, and of its challenge verdict,
+`05-verdicts/<scenario_id>.json`, as `verdict.json`.
+
+Fields of `fix.json`:
+
+- `scenario_id`, the folder's name; `started_at`, the UTC stamp; and
+  `pack_sha256`, the run's pack digest when the fix started;
+- `answered`, each `task_defect` ruling of the task the fix answers: its
+  `index` in `07-rulings.json`, its `cause_id`, `reason` and `recorded_at`, and
+  `cause`, the cause's entry in `07-trials.json` when the fix started;
+- `before`, the sha256 of each file under `before/`, by its name;
+- `check`, null while the fix is open. `rubrica fix-check` then records `ok`,
+  `checked_at`, `problems` (none for a pass, at least one for a failure),
+  `changed` and `removed` (the ids of the named assertions the fix changed and
+  removed), and `after`, the sha256 of each of the instance's own files when it
+  was checked.
+
+A fix is open while `check` is null, passed when `check.ok` is true, and failed
+otherwise. A passed fix spends the rulings it answered (`rulings.standing`): if
+a later score still finds a cause one of them named, that cause needs a new
+ruling, and a `task_defect` then removes the task. A failed fix leaves its
+rulings standing, and the task is removed.
+
+`check-refs` names, on `fix.json` unless it says otherwise ([`rubrica
+check-refs`](cli.md#rubrica-check-refs) gives each text):
+
+- a folder whose `fix.json` is missing, does not parse, or is not a fix record
+  by its schema: one finding, and gate 4's rules say nothing of the task;
+- a record whose `scenario_id` is not its folder's name;
+- an answer that is not the `07-rulings.json` entry it names: the
+  `task_defect` on its cause, of its scenario, with its stamp and reason;
+- a copy under `before/` whose sha256 is not the one `before` gives, or that
+  is gone;
+- after a passed fix, each own file of the instance that is not what the check
+  recorded, at the file: a task gets one fix;
+- after a failed fix, each own file that is not the copy, and each one the
+  copy lacks, at the file. `rubrica fix-check` puts the copy back.
+
+An instance's own files are the ones `rb-instantiate` writes: `seed.json`,
+`expected.json`, `task.json`, `reference_a.json`, `reference_b.json` and
+`rationale.md`. An open fix's instance is held to nothing, since the fix may be
+under way. A folder or file here that cannot be read is exit 2.
+
+**It is in `validate.ARTIFACT_SCHEMAS`, and in none of
+`validate.STAGE_ARTIFACTS`, `validate.CONFIG_KINDS` and
+`validate.HUMAN_RUN_KINDS`:** no stage and no person writes it, so no
+`validate --stage X` hunts for it, and `fixes.load` holds `fix.json` to its
+schema on every read. What a task's rulings ask for cannot be told from a
+record that is not one, so `rubrica rule` is exit 2 on it, while `check-refs`
+names it as a finding.
 
 ## `waivers`
 

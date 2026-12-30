@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rubrica import pack, phase
+from rubrica import fixes, pack, phase
 from rubrica.artifacts import (
     ArtifactError,
     dict_members,
@@ -217,6 +217,10 @@ def _readable_targets(run: RunPaths) -> list[Path]:
             task / "tests" / "expected.json",
         ]
     targets.append(run.report)
+    # The record of each task's one fix at gate 4, which check_fixes and gate 4's
+    # rules read. Not its before/ copies: check_fixes holds each to the sha256
+    # the record gives, which names a copy that does not parse as well.
+    targets += [run.fix(sid) for sid in fixes.fixed_ids(run)]
     return targets
 
 
@@ -7760,23 +7764,32 @@ def _task_defect_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Fin
     """-> a finding on 02-scenarios.json per task_defect rejection with no ruling for it.
 
     A scenario with status `rejected` and rejected_reason `task_defect` must be
-    an artifact scenario that rulings.task_defect_ids names: its task_defects
-    in force (rulings.names_a_task_defect) ask for its removal
-    (rulings.task_defects). That set is read from 07-rulings.json alone, as gate
-    4's rule 6 reads it (check_rulings), since a removed task's causes leave
-    07-trials.json. The pointer, the skipped ids and an unknown binding kind
-    are as in _failed_calibration_findings.
+    an artifact scenario with a task_defect on an assertion cause
+    (rulings.names_a_task_defect) among its rulings that stand
+    (rulings.standing): one in force that no passed fix answered. Read from
+    07-rulings.json and 07-fixes/ alone, as gate 4's rule 6 reads them
+    (check_rulings), since a removed task's causes leave 07-trials.json. So a
+    removal made after a failed fix, after a task_defect ruled after a passed
+    fix, or with `--remove` has its ruling, and so has one made before a first
+    task_defect asked for a fix, with no `remove` and no fix record. A
+    rejection after a passed fix with no task_defect ruled since has none. A
+    task whose fix record is not one is check_fixes' to name. The pointer, the
+    skipped ids and an unknown binding kind are as in
+    _failed_calibration_findings.
 
-    07-rulings.json is read only when a scenario is rejected as `task_defect`,
-    so a run with no such rejection is not held to that file here. One that is
-    not a rulings document is a UsageError (rulings.load), exit 2.
+    07-rulings.json and 07-fixes/ are read only when a scenario is rejected as
+    `task_defect`, so a run with no such rejection is not held to them here. A
+    rulings file that is not a rulings document is a UsageError
+    (rulings.load), exit 2.
     """
     # rulings imports this module, so importing it at module scope would be a
     # load-time cycle, as in check_rulings.
     from rubrica import rulings
 
     members = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
-    ruled: list[str] | None = None
+    ruled: set[str] | None = None
+    records: dict[str, dict] = {}
+    unreadable: dict[str, str] = {}
     out: list[Finding] = []
     for i, scenario in enumerate(members if isinstance(members, list) else []):
         if not (
@@ -7793,10 +7806,14 @@ def _task_defect_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Fin
             problem = "it is not an artifact scenario"
         else:
             if ruled is None:
-                ruled = rulings.task_defect_ids(run)
-            if sid in ruled:
+                records, unreadable = fixes.records(run)
+                stand = rulings.standing(run, rulings.load(run), records=records)
+                ruled = {s for (s, _), e in stand.items() if rulings.names_a_task_defect(e)}
+            if sid in ruled or sid in unreadable:
                 continue
-            problem = "07-rulings.json has no task_defect ruling in force for it"
+            spent = sid in records and fixes.state(records[sid]) == fixes.PASSED
+            since = " since its fix" if spent else ""
+            problem = f"07-rulings.json has no task_defect ruling in force for it{since}"
         out.append(
             Finding(
                 run.scenarios,
@@ -8938,10 +8955,11 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        not trials.pack_digest), or on a run whose manifest records no pack: one
        finding on its pack_sha256 that says to score again first
        (rulings.scored_an_earlier_pack), before the lines of rule 2. Otherwise,
-       each cause the report lists with no ruling in force (rulings.in_force),
-       at the cause. `rubrica rule` refuses a ruling on a report of an earlier
-       pack, so its causes are not named then: "rule it" would be advice that
-       rule refuses.
+       each cause the report lists with no ruling that stands
+       (rulings.standing), at the cause. One whose ruling in force a passed fix
+       answered says so, and gives the reason the fix answered. `rubrica rule`
+       refuses a ruling on a report of an earlier pack, so its causes are not
+       named then: "rule it" would be advice that rule refuses.
     4. A task_defect in force on a cause that is not an assertion cause, at the
        ruling. `rubrica rule` refuses one, so the file was edited by hand; the
        ruling is named, not a fix or a removal (rule 6).
@@ -8950,20 +8968,29 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        run's now, or a run whose manifest records no pack, says to score
        again first. Then a ruling made on the pack the report scored says to
        fix the pack, and one made on an earlier pack says to rule again.
-    6. A task_defect on an assertion cause (rulings.names_a_task_defect) in
-       force on a scenario that is still active, at the ruling, by what the
-       task's task_defects ask for (rulings.task_defects):
-       6a. FIX: fix the task once, with rubrica fix-start, an rb-instantiate
-           dispatch with RUBRICA_FIX=1 and rubrica fix-check;
-       6d. REMOVE: remove the task. A ruling made with `--remove` says the
-           task is removed without a fix.
+    6. A task_defect on an assertion cause (rulings.names_a_task_defect) that
+       stands on a scenario that is still active, by what the task's
+       task_defects ask for (rulings.task_defects, _task_defect_finding):
+       6a. FIX, at the ruling: fix the task once, with rubrica fix-start, an
+           rb-instantiate dispatch with RUBRICA_FIX=1 and rubrica fix-check;
+       6b. CHECK, at the fix record, once for the task: the fix is open, so
+           check it with rubrica fix-check;
+       6c. REMOVE after a failed check, at the fix record, once for the task:
+           remove the task, or, when that would remove the run's last artifact
+           task (rulings.removal_empties_the_run), say that no command can;
+       6d. REMOVE otherwise, at the ruling: remove the task. A ruling made with
+           `--remove` says the task is removed without a fix, and one made
+           after a passed fix says it was ruled after its fix.
+       A task whose fix record is not one (fixes.FixUnreadable) gets no rule-6
+       line: check_fixes names the record.
 
     Rules 4 and 5 read only the rulings in force on a cause the report lists. A
     ruling on a cause it no longer lists, a pack fixed since, is history. Rule
-    6 reads every ruling in force, listed or not: the fix or the removal rests
-    on the ruling, not on the report (rulings.task_defects, the same rulings),
-    so a re-score that no longer finds the cause does not pass gate 4 while the
-    task is still active.
+    6 reads every ruling that stands, listed or not: the fix or the removal
+    rests on the ruling, not on the report (rulings.task_defects, the same
+    rulings), so a re-score that no longer finds the cause does not pass gate
+    4 while the task is still active. A ruling a passed fix spent asks for
+    nothing, and its cause, once the report no longer lists it, is history.
 
     Nothing when 07-trials.json is absent, does not parse or is not a trials
     report: until real runs are imported there is nothing to rule on, and
@@ -8980,6 +9007,8 @@ def check_rulings(run: RunPaths) -> list[Finding]:
         return []
     entries = rulings.load(run)
     force = rulings.in_force(entries)
+    records, unreadable = fixes.records(run)
+    stand = rulings.standing(run, entries, records=records)
     out = untried_tasks(run)
     pack_now = _current_pack_digest(run)
     earlier = report["pack_sha256"] != pack_now
@@ -8997,19 +9026,29 @@ def check_rulings(run: RunPaths) -> list[Finding]:
                     )
                 )
         for j, cause in enumerate(task["causes"]):
-            kinds[(sid, cause["id"])] = cause["kind"]
-            if not earlier and (sid, cause["id"]) not in force:
-                out.append(
-                    Finding(
-                        run.trials_report,
-                        "refs",
-                        f"/tasks/{i}/causes/{j}",
-                        f"the cause {cause['id']} of {sid} has no ruling; rule it with rubrica "
-                        f"rule --run {run.root} --scenario {sid} --cause {cause['id']} --ruling "
-                        f"{'|'.join(rulings.RULINGS)} --reason TEXT",
-                    )
+            pair = (sid, cause["id"])
+            kinds[pair] = cause["kind"]
+            if earlier or pair in stand:
+                continue
+            spent = force.get(pair)
+            since = (
+                ""
+                if spent is None
+                else f" since its fix (the fix answered task_defect: {spent['reason']})"
+            )
+            out.append(
+                Finding(
+                    run.trials_report,
+                    "refs",
+                    f"/tasks/{i}/causes/{j}",
+                    f"the cause {cause['id']} of {sid} has no ruling{since}; rule it with "
+                    f"rubrica rule --run {run.root} --scenario {sid} --cause {cause['id']} "
+                    f"--ruling {'|'.join(rulings.RULINGS)} --reason TEXT",
                 )
-    return out + _ruling_findings(run, report, entries, force, kinds, pack_now)
+            )
+    return out + _ruling_findings(
+        run, report, entries, stand, kinds, pack_now, records, set(unreadable)
+    )
 
 
 def untried_tasks(run: RunPaths) -> list[Finding]:
@@ -9051,26 +9090,33 @@ def _ruling_findings(
     run: RunPaths,
     report: dict,
     entries: list[dict],
-    force: dict[tuple[str, str], dict],
+    stand: dict[tuple[str, str], dict],
     kinds: dict[tuple[str, str], str],
     pack_now: str | None,
+    records: dict[str, dict],
+    unreadable: set[str],
 ) -> list[Finding]:
-    """-> check_rulings' rules 4 to 6, at each ruling in force.
+    """-> check_rulings' rules 4 to 6, at each ruling that stands.
 
-    `entries` is rulings.load's, `force` is rulings.in_force of them, and
+    `entries` is rulings.load's, `stand` is rulings.standing of them, and
     `kinds` is {(scenario id, cause id): the cause's kind} for each cause of
     the report. Rules 4 and 5 read a ruling only when its cause is in `kinds`.
     `pack_now` is the run's pack digest now, or None when the manifest gives
-    none (_current_pack_digest).
+    none (_current_pack_digest). `records` are the fix records that are ones,
+    and `unreadable` the scenario ids of those that are not (fixes.records):
+    such a task gets no rule-6 line.
     """
     from rubrica import rulings, trials
 
     ruled = [
         (i, entry)
         for i, entry in enumerate(entries)
-        if force[(entry["scenario_id"], entry["cause_id"])] is entry
+        if stand.get((entry["scenario_id"], entry["cause_id"])) is entry
     ]
-    asks = {defect.scenario_id: defect.action for defect in rulings.task_defects(run, entries)}
+    asks = {
+        defect.scenario_id: defect.action
+        for defect in rulings.task_defects(run, entries, records=records)
+    }
     active = {
         sid
         for scenario in _scenario_members(_load(run.scenarios))
@@ -9084,7 +9130,13 @@ def _ruling_findings(
         if listed and ruling == rulings.TASK_DEFECT and kinds[(sid, cause)] != trials.ASSERTION:
             message = rulings.not_an_assertion_cause(cause)
         elif rulings.names_a_task_defect(entry) and sid in active:
-            message = _task_defect_message(run, sid, cause, entry, asks[sid])
+            if sid in unreadable:
+                continue
+            finding = _task_defect_finding(run, i, entry, asks[sid], entries, records)
+            # 6b and 6c are one line for the task, at its record.
+            if finding not in out:
+                out.append(finding)
+            continue
         elif not listed:
             continue
         elif ruling == rulings.PACK_DEFECT and report["pack_sha256"] != pack_now:
@@ -9107,26 +9159,76 @@ def _ruling_findings(
     return out
 
 
-def _task_defect_message(run: RunPaths, sid: str, cause: str, entry: dict, action: str) -> str:
-    """-> check_rulings' rule 6 text for `entry`, a task_defect on `sid`'s `cause`.
+def _task_defect_finding(
+    run: RunPaths,
+    i: int,
+    entry: dict,
+    action: str,
+    entries: list[dict],
+    records: dict[str, dict],
+) -> Finding:
+    """-> check_rulings' rule 6 line for `entry`, entry `i` of `entries`, a task_defect that stands.
 
-    `action` is what the task's task_defects ask for (rulings.task_defects):
-    a fix (6a), or a removal (6d). A removal ruled with `--remove` says so.
+    `action` is what the task's task_defects ask for (rulings.task_defects),
+    and `records` are the run's fix records by scenario id. Each action is
+    named on its own, so no other action gets the removal text:
+
+    - FIX (6a), at the ruling: fix the task once.
+    - CHECK (6b), at the record: the fix is open; check it.
+    - REMOVE after a failed check (6c), at the record: remove the task, or say
+      that no command can when it is the run's last artifact task
+      (rulings.removal_empties_the_run, over `entries`).
+    - REMOVE otherwise (6d), at the ruling: remove the task. A ruling made with
+      `--remove` says it is removed without a fix, and one made after a passed
+      fix says so.
+
+    Any other action is a bug, and raises ValueError.
     """
     from rubrica import rulings
 
+    sid, cause = entry["scenario_id"], entry["cause_id"]
+    record = records.get(sid)
+    state = None if record is None else fixes.state(record)
+    remove_it = (
+        f"remove it: dispatch rb-score with RUBRICA_REJECT={sid}, then propose-seal and "
+        "score-seal, then rubrica emit --format aeh and rubrica smoke"
+    )
     if action == rulings.FIX:
-        return (
+        return Finding(
+            run.rulings,
+            "refs",
+            f"/rulings/{i}",
             f"{sid} is ruled a task defect ({cause}); fix it once: run rubrica fix-start --run "
             f"{run.root} --scenario {sid}, dispatch rb-instantiate for {sid} with RUBRICA_FIX=1, "
-            f"then run rubrica fix-check --run {run.root} --scenario {sid}"
+            f"then run rubrica fix-check --run {run.root} --scenario {sid}",
         )
-    why = " to remove without a fix" if entry.get("remove") else ""
-    return (
-        f"{sid} is ruled a task defect ({cause}){why}; remove it: dispatch rb-score with "
-        f"RUBRICA_REJECT={sid}, then propose-seal and score-seal, then rubrica emit "
-        "--format aeh and rubrica smoke"
-    )
+    if action == rulings.CHECK:
+        return Finding(
+            run.fix(sid),
+            "refs",
+            "/check",
+            f"the fix of {sid} is open; dispatch rb-instantiate for {sid} with RUBRICA_FIX=1 if "
+            f"it has not run, then run rubrica fix-check --run {run.root} --scenario {sid}",
+        )
+    if action == rulings.REMOVE and record is not None and state == fixes.FAILED:
+        if rulings.removal_empties_the_run(run, entries, records=records):
+            remove_it = (
+                'removing the last artifact task is not supported yet; see "The last '
+                'artifact task cannot be removed" in docs/design/limitations.md'
+            )
+        first = record["check"]["problems"][0]
+        message = f"the fix of {sid} failed its check ({first}); {remove_it}"
+        return Finding(run.fix(sid), "refs", "/check", message)
+    if action == rulings.REMOVE:
+        if state == fixes.PASSED:
+            why = " after its fix"
+        elif entry.get("remove"):
+            why = " to remove without a fix"
+        else:
+            why = ""
+        message = f"{sid} is ruled a task defect ({cause}){why}; {remove_it}"
+        return Finding(run.rulings, "refs", f"/rulings/{i}", message)
+    raise ValueError(f"unknown task_defect action {action!r} for {sid}")
 
 
 def _current_pack_digest(run: RunPaths) -> str | None:
@@ -9139,16 +9241,103 @@ def _current_pack_digest(run: RunPaths) -> str | None:
         return None
 
 
+def check_fixes(run: RunPaths) -> list[Finding]:
+    """Each fix record under 07-fixes/ against what it says, and its task's instance after it.
+
+    `rubrica fix-start` writes 07-fixes/<sid>/ (fixes.py) under a temporary name
+    and renames it last, and `rubrica fix-check` records the check. Each
+    finding is on the record's fix.json, but the last two:
+
+    1. A folder whose fix.json is missing, does not parse, or is not a fix
+       record by the schema (fixes.FixUnreadable): one finding, and nothing
+       else of it. Gate 4's rule 6 says nothing of its task (check_rulings).
+    2. A record whose scenario_id is not its folder's name.
+    3. Each answer that is not the 07-rulings.json entry it names
+       (rulings.answers_its_ruling): the task_defect on its cause, of its
+       scenario, with its stamp and reason.
+    4. Each copy under before/ whose sha256 is not the one the record gives,
+       or that is gone.
+    5. After a passed fix, each own file of the instance (fixes.OWN_FILES)
+       that is not what the check recorded, at the file: a task gets one fix.
+    6. After a failed fix, each own file that is not the copy before the fix,
+       and each one the copy lacks, at the file: fix-check puts the copy back.
+
+    An open fix's instance is not held to anything: the fix may be under way.
+    fix-start's temporary folder is no record (fixes.fixed_ids). Nothing when
+    07-fixes/ is absent. 07-rulings.json is read only when a record is, and
+    one that is not a rulings document is a UsageError (rulings.load), exit 2.
+    A folder or file of a record that cannot be read is exit 2 too.
+    """
+    # rulings imports this module, so importing it at module scope would be a
+    # load-time cycle, as in check_rulings.
+    from rubrica import rulings
+
+    records, unreadable = fixes.records(run)
+    entries = rulings.load(run) if records else []
+    out: list[Finding] = []
+    for sid in sorted(records.keys() | unreadable.keys()):
+        path = run.fix(sid)
+        if sid in unreadable:
+            message = f"07-fixes/{sid} is not a fix record: {unreadable[sid]}"
+            out.append(Finding(path, "refs", "", message))
+            continue
+        record = records[sid]
+        if record["scenario_id"] != sid:
+            message = f"it names {record['scenario_id']}, not {sid}"
+            out.append(Finding(path, "refs", "/scenario_id", message))
+        for k, answer in enumerate(record["answered"]):
+            if not rulings.answers_its_ruling(entries, sid, answer):
+                message = (
+                    f"answer {k} is 07-rulings.json entry {answer['index']}, which is not the "
+                    f"task_defect on {answer['cause_id']} recorded at {answer['recorded_at']}"
+                )
+                out.append(Finding(path, "refs", f"/answered/{k}", message))
+        for name, digest in record["before"].items():
+            now = current_sha256(run.fix_before(sid) / name, "a fix's copy")
+            if now != digest:
+                why = "it is gone" if now is None else "its sha256 changed"
+                message = f"before/{name} is not the copy fix-start made ({why})"
+                out.append(Finding(path, "refs", _json_pointer(["before", name]), message))
+        out += _fixed_instance_findings(run, sid, record)
+    return out
+
+
+def _fixed_instance_findings(run: RunPaths, sid: str, record: dict) -> list[Finding]:
+    """-> check_fixes' rules 5 and 6: `sid`'s instance after a passed or a failed fix."""
+    state = fixes.state(record)
+    if state == fixes.PASSED:
+        held = record["check"]["after"]
+        tail = "changed since its fix was checked; a task gets one fix"
+    elif state == fixes.FAILED:
+        held = {name: record["before"].get(name) for name in fixes.BEFORE_FILES}
+        tail = (
+            f"is not the copy before the fix; run rubrica fix-check --run {run.root} "
+            f"--scenario {sid} to put it back"
+        )
+    else:
+        return []
+    out: list[Finding] = []
+    for name in fixes.OWN_FILES:
+        path = run.instance_dir(sid) / name
+        if current_sha256(path, "an instance file") != held.get(name):
+            out.append(Finding(path, "refs", "", f"04-instances/{sid}/{name} {tail}"))
+    return out
+
+
 def gate_4_findings(run: RunPaths) -> list[Finding]:
     """-> the findings gate 4 is held to, in order, each once.
 
     The replay's probes that are not ok (replay_differences), the trials report
-    (check_trials), the stored trials (check_stored_trials) and gate 4's own
-    rules (check_rulings). check_all gives each of them too. A finding equal to
-    one before it is dropped.
+    (check_trials), the stored trials (check_stored_trials), gate 4's own
+    rules (check_rulings) and the fix records (check_fixes). check_all gives
+    each of them too. A finding equal to one before it is dropped.
     """
     found = (
-        replay_differences(run) + check_trials(run) + check_stored_trials(run) + check_rulings(run)
+        replay_differences(run)
+        + check_trials(run)
+        + check_stored_trials(run)
+        + check_rulings(run)
+        + check_fixes(run)
     )
     return list(dict.fromkeys(found))
 
@@ -9234,7 +9423,9 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_replay(run))
     findings.extend(check_trials(run))
     findings.extend(check_stored_trials(run))
-    # The other checker that reads 07-rulings.json: one that is not a rulings
-    # document is exit 2, for waivers.json's reason above.
+    # The other checkers that read 07-rulings.json: one that is not a rulings
+    # document is exit 2, for waivers.json's reason above. check_fixes reads it
+    # only once 07-fixes/ holds a record.
     findings.extend(check_rulings(run))
+    findings.extend(check_fixes(run))
     return findings

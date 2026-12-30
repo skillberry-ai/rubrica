@@ -212,12 +212,13 @@ def _artifact_kinds() -> set[str]:
 
 
 # The stage-produced kinds, plus validate.HUMAN_RUN_KINDS (`waivers`, `rulings`),
-# and `adoptions`, `artifact-task` and `reference` by name. The union is needed
-# because these are the kinds in validate.ARTIFACT_SCHEMAS that are in neither
-# STAGE_ARTIFACTS nor CONFIG_KINDS: the human run kinds and `adoptions` because no
-# stage produces them and they live inside a run, and `artifact-task` and
+# and `adoptions`, `artifact-task`, `reference` and `fix` by name. The union is
+# needed because these are the kinds in validate.ARTIFACT_SCHEMAS that are in
+# neither STAGE_ARTIFACTS nor CONFIG_KINDS: the human run kinds and `adoptions`
+# because no stage produces them and they live inside a run, `artifact-task` and
 # `reference` because the instantiate stage does not declare them yet, though
-# check-refs reads them. `calibration` left this list
+# check-refs reads them, and `fix` because two commands write it, not a stage
+# (`rubrica fix-start` and `rubrica fix-check`). `calibration` left this list
 # when the calibrate stage joined STAGE_ARTIFACTS. Deriving the
 # parameters from STAGE_ARTIFACTS alone never sees them -- the `waivers` entry
 # shipped unguarded, and `adoptions` had none at all. Widening to ARTIFACT_SCHEMAS
@@ -225,7 +226,9 @@ def _artifact_kinds() -> set[str]:
 # under their schema filenames (`agents-0.1.json`, `gold-0.1.json`) rather than as
 # a kind.
 _DOCUMENTED_KINDS = sorted(
-    _artifact_kinds() | validate.HUMAN_RUN_KINDS | {"adoptions", "artifact-task", "reference"}
+    _artifact_kinds()
+    | validate.HUMAN_RUN_KINDS
+    | {"adoptions", "artifact-task", "reference", "fix"}
 )
 
 

@@ -664,6 +664,28 @@ class RunPaths:
         return self.root / "07-rulings.json"
 
     @property
+    def fixes_dir(self) -> Path:
+        """The one fix of each task ruled a task defect at gate 4, one folder per scenario.
+
+        In the 07 band, beside 07-rulings.json: a fix answers the task_defect
+        rulings of its task. `rubrica fix-start` writes a folder, and `rubrica
+        fix-check` records its check in it (fixes.py).
+        """
+        return self.root / "07-fixes"
+
+    def fix_dir(self, scenario_id: str) -> Path:
+        """One task's fix: its record and the copy of the instance before it."""
+        return self.fixes_dir / safe_segment(scenario_id)
+
+    def fix(self, scenario_id: str) -> Path:
+        """The fix's record (schema/fix-0.1.json)."""
+        return self.fix_dir(scenario_id) / "fix.json"
+
+    def fix_before(self, scenario_id: str) -> Path:
+        """Byte copies of the instance's files and its challenge verdict before the fix."""
+        return self.fix_dir(scenario_id) / "before"
+
+    @property
     def decisions(self) -> Path:
         return self.root / "decisions.md"
 

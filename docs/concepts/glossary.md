@@ -230,6 +230,18 @@ it is found in and what that trial shows. The same report always gives the
 same file, and `check-refs` reports one that does not match, so it is never
 edited by hand.
 
+## fix (gate 4)
+
+The one change a task ruled a **task defect** gets before it is removed, kept
+in `07-fixes/<scenario-id>/` (`src/rubrica/fixes.py`). `rubrica fix-start`
+records the rulings in force it answers and a byte copy of the instance and
+its verdict, `rb-instantiate` changes the task, and `rubrica fix-check` checks
+the new task. The fix is open until it is checked. Once it passes, the
+rulings it answered no longer stand, and a cause the next score still finds is
+ruled again. Once it fails, the copy is put back and the task is removed. A
+task gets one fix, so `check-refs` names an instance file that changes after
+it.
+
 ## gap
 
 Something no input artifact says anything about, recorded by
@@ -496,12 +508,15 @@ round.
 
 A person's ruling on one **cause** of a task's trial scores, at gate 4, which
 `rubrica rule` records in `07-rulings.json` (`src/rubrica/rulings.py`):
-`agent_error`, the agent was wrong; `task_defect`, the task is wrong, and it
-is removed; or `pack_defect`, the target pack is wrong. Only an assertion cause
-can be a task defect. `rb-score` removes the task: it rejects the scenario with
-the reason `task_defect`, and each row only that scenario covered becomes a
-`task_defect` **hole**, which no later round closes. A cause can be ruled
-again, and its last ruling is the one in force. Elsewhere in these documents
+`agent_error`, the agent was wrong; `task_defect`, the task is wrong; or
+`pack_defect`, the target pack is wrong. Only an assertion cause can be a task
+defect. A task ruled a task defect gets one **fix**, or is removed with `rule
+--remove`. It is removed too when its fix fails, or when a task defect is
+ruled after its fix passed. `rb-score` removes the task: it rejects the
+scenario with the reason `task_defect`, and each row only that scenario covered
+becomes a `task_defect` **hole**, which no later round closes. A cause can be
+ruled again, and its last ruling is the one in force. A ruling stands while it
+is in force and no passed fix answered it. Elsewhere in these documents
 the word keeps its plain sense, as for a **disposition** (`rb-triage-rule`'s
 ruling on a candidate) or a **verdict** (`rb-challenge`'s ruling on a
 scenario).

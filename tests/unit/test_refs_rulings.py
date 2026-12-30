@@ -32,6 +32,7 @@ from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_rulings, gate_4_findings, replay_differences
 from tests.harness_run import build_toy_trials_run
 from tests.toy_artifact import ARTIFACT_SIDS
+from tests.toy_fix import checked, write_fix
 from tests.unit.test_repack import COMMENT, _new_pack
 from tests.unit.test_trials import _reference_a, _three_trials, _write
 
@@ -553,6 +554,141 @@ def test_a_task_defect_whose_task_is_removed_is_history_after_a_re_score_lost_th
     assert gate_4_findings(scored) == []
 
 
+# -- rule 6 after a fix starts ---------------------------------------------------------------
+REMOVE_IT = (
+    f"remove it: dispatch rb-score with RUBRICA_REJECT={PLAN}, then propose-seal and "
+    "score-seal, then rubrica emit --format aeh and rubrica smoke"
+)
+FAILED = "seed.json changed; a fix keeps the seed byte for byte"
+
+
+def _fix_south(run: RunPaths, check: dict | None = None) -> None:
+    """Rule `incomplete` an agent error (entry 0) and r-south a task defect (entry 1),
+    then write the fix record that answers entry 1, as fix-start would."""
+    _rule(run, INCOMPLETE)
+    _rule(run, SOUTH, "task_defect")
+    write_fix(run, PLAN, answered=[(1, rulings.load(run)[1])], check=check)
+
+
+def _on_fix(run: RunPaths, message: str) -> Finding:
+    return Finding(run.fix(PLAN), "refs", "/check", message)
+
+
+def test_rule_6b_names_an_open_fix(scored):
+    """One line for the task, at its record, however many task_defects are in force on
+    it (here a second one, written by hand, on a cause the report does not list). The
+    removal text is never given while the fix is open."""
+    _write_rulings(
+        scored,
+        _entry(PLAN, INCOMPLETE, "agent_error"),
+        _entry(PLAN, SOUTH, "task_defect"),
+        _entry(PLAN, "assertion:r-north", "task_defect"),
+    )
+    write_fix(scored, PLAN, answered=[(1, rulings.load(scored)[1])])
+    open_fix = _on_fix(
+        scored,
+        f"the fix of {PLAN} is open; dispatch rb-instantiate for {PLAN} with RUBRICA_FIX=1 "
+        f"if it has not run, then run rubrica fix-check --run {scored.root} --scenario {PLAN}",
+    )
+    assert [d.action for d in rulings.task_defects(scored)] == [rulings.CHECK]
+    assert check_rulings(scored) == [open_fix]
+    assert gate_4_findings(scored) == [open_fix]
+    _set_status(scored, PLAN, "rejected")
+    assert check_rulings(scored) == []
+
+
+def test_rule_6c_names_a_failed_fix(scored):
+    _fix_south(scored, checked(scored, PLAN, problems=[FAILED, "another problem"]))
+    failed = _on_fix(scored, f"the fix of {PLAN} failed its check ({FAILED}); {REMOVE_IT}")
+    assert rulings.task_defect_ids(scored) == [PLAN]
+    assert check_rulings(scored) == [failed]
+    assert gate_4_findings(scored) == [failed]
+    _set_status(scored, PLAN, "rejected")
+    assert check_rulings(scored) == []
+
+
+def test_rule_6c_on_the_last_task_says_removal_is_not_supported(scored):
+    """With scn-quiet rejected, scn-plan is the run's last artifact task, and no command
+    can finish its removal yet."""
+    _fix_south(scored, checked(scored, PLAN, problems=[FAILED]))
+    _set_status(scored, QUIET, "rejected")
+    assert rulings.removal_empties_the_run(scored, rulings.load(scored))
+    assert check_rulings(scored) == [
+        _on_fix(
+            scored,
+            f"the fix of {PLAN} failed its check ({FAILED}); removing the last artifact task "
+            'is not supported yet; see "The last artifact task cannot be removed" in '
+            "docs/design/limitations.md",
+        )
+    ]
+
+
+def test_rule_6d_names_a_task_defect_after_a_fix(scored):
+    """A passed fix answered entry 1. A task_defect ruled after it is a second time: the
+    task is removed, and the line is at the new ruling."""
+    _fix_south(scored, checked(scored, PLAN, changed=["r-south"]))
+    assert check_rulings(scored) == [_no_ruling_since_its_fix(scored)]
+    _rule(scored, SOUTH, "task_defect")
+    after = _on_ruling(
+        scored, 2, f"{PLAN} is ruled a task defect ({SOUTH}) after its fix; {REMOVE_IT}"
+    )
+    assert rulings.task_defect_ids(scored) == [PLAN]
+    assert check_rulings(scored) == [after]
+    assert gate_4_findings(scored) == [after]
+    _set_status(scored, PLAN, "rejected")
+    assert check_rulings(scored) == []
+
+
+def test_a_fix_record_that_is_not_one_gives_no_rule_6_line(scored):
+    """check_fixes names the record (tests/unit/test_refs_fixes.py), and rule 6 cannot
+    tell what the task's task_defects ask for, so it says nothing of them."""
+    _fix_south(scored)
+    scored.fix(PLAN).write_text("{}", encoding="utf-8")
+    assert check_rulings(scored) == []
+    [finding] = gate_4_findings(scored)
+    assert finding.message.startswith(f"07-fixes/{PLAN} is not a fix record: ")
+
+
+# -- rule 3 after a passed fix -----------------------------------------------------------------
+def _no_ruling_since_its_fix(run: RunPaths) -> Finding:
+    return _on_trials(
+        run,
+        "/tasks/0/causes/1",
+        f"the cause {SOUTH} of {PLAN} has no ruling since its fix (the fix answered "
+        f"task_defect: ruled task_defect by a test); rule it with rubrica rule --run "
+        f"{run.root} --scenario {PLAN} --cause {SOUTH} --ruling "
+        "agent_error|task_defect|pack_defect --reason TEXT",
+    )
+
+
+def test_rule_3_asks_again_for_a_cause_a_passed_fix_answered(scored):
+    """The passed fix spent the ruling it answered (rulings.standing). The report still
+    lists the cause, so it needs a ruling again. The agent_error on `incomplete` stands."""
+    _fix_south(scored, checked(scored, PLAN, changed=["r-south"]))
+    assert check_rulings(scored) == [_no_ruling_since_its_fix(scored)]
+    assert gate_4_findings(scored) == [_no_ruling_since_its_fix(scored)]
+    _rule(scored, SOUTH)
+    assert check_rulings(scored) == []
+
+
+@pytest.mark.parametrize("state", ["open", "failed"])
+def test_rule_3_reads_an_open_or_failed_fix_s_answers_as_standing(scored, state):
+    """Only a passed fix spends the rulings it answered: no cause is named as unruled."""
+    check = None if state == "open" else checked(scored, PLAN, problems=[FAILED])
+    _fix_south(scored, check)
+    [finding] = check_rulings(scored)
+    assert finding.artifact == scored.fix(PLAN)
+
+
+def test_a_cause_gone_after_a_fix_is_history(scored, tmp_path, cli):
+    """After the passed fix, t2 is run again and imported, and the re-score no longer
+    finds r-south: its spent ruling asks for nothing, and gate 4 is clean."""
+    _fix_south(scored, checked(scored, PLAN, changed=["r-south"]))
+    _south_gone(scored, tmp_path, cli)
+    assert check_rulings(scored) == []
+    assert gate_4_findings(scored) == []
+
+
 # -- a ruling on a cause the report does not list ---------------------------------------------
 @pytest.mark.parametrize(
     "entry",
@@ -612,17 +748,18 @@ def test_gate_4_findings_holds_the_replay_ok_rule(scored):
     assert gate_4_findings(scored) == [not_ok]
 
 
-def test_gate_4_findings_are_the_four_checks_in_order_with_no_repeats(tmp_path, monkeypatch):
+def test_gate_4_findings_are_the_five_checks_in_order_with_no_repeats(tmp_path, monkeypatch):
     run = RunPaths(tmp_path)
-    a, b, c, d = (Finding(tmp_path / name, "refs", "", name) for name in "abcd")
+    a, b, c, d, e = (Finding(tmp_path / name, "refs", "", name) for name in "abcde")
     for name, found in (
         ("replay_differences", [a, b]),
         ("check_trials", [b, c]),
         ("check_stored_trials", [a]),
         ("check_rulings", [d, c, d]),
+        ("check_fixes", [e, d]),
     ):
         monkeypatch.setattr(refs, name, lambda _run, found=found: list(found))
-    assert gate_4_findings(run) == [a, b, c, d]
+    assert gate_4_findings(run) == [a, b, c, d, e]
 
 
 def test_check_all_includes_the_gate_4_rules(scored, cli):

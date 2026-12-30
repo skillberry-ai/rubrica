@@ -424,8 +424,9 @@ file of the trials that cannot be read (`chmod 000`) is exit 2.
 
 Once `07-trials.json` exists and is a trials report, check-refs also holds the
 run to gate 4: each artifact task has a real run, and each cause the report
-lists has a ruling in force (see [`rubrica rule`](#rubrica-rule)). Until then
-none of these rules fire, since no real run is imported yet. The findings:
+lists has a ruling that stands (see [`rubrica rule`](#rubrica-rule)): one in
+force that no passed fix spent. Until then none of these rules fire, since no
+real run is imported yet. The findings:
 
 - each active artifact task with no stored trial, on `07-trials.json`: `the
   artifact task SID has no imported trial`, which says to run its case with
@@ -444,15 +445,24 @@ none of these rules fire, since no real run is imported yet. The findings:
   07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first
   ```
 
-- each cause with no ruling in force, at the cause in `07-trials.json`, unless
-  the report was scored with an earlier pack: `rubrica rule` refuses a ruling
-  on such a report, so its causes are named only once it is scored again:
+- each cause with no ruling that stands, at the cause in `07-trials.json`,
+  unless the report was scored with an earlier pack: `rubrica rule` refuses a
+  ruling on such a report, so its causes are named only once it is scored
+  again:
 
   ```
   the cause CAUSE of SID has no ruling; rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
   ```
 
-- in `07-rulings.json`, at the ruling in force:
+  A cause whose ruling in force a passed fix answered, and which a later score
+  still finds, has no ruling since that fix. Its line gives the reason the fix
+  answered:
+
+  ```
+  the cause CAUSE of SID has no ruling since its fix (the fix answered task_defect: REASON); rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
+  ```
+
+- in `07-rulings.json`, at the ruling that stands:
   - a `task_defect` on a cause that is not an assertion cause, which `rubrica
     rule` refuses, so the file was edited by hand;
   - a `pack_defect`, for as long as the report lists its cause. When
@@ -473,19 +483,73 @@ none of these rules fire, since no real run is imported yet. The findings:
       SID is ruled a task defect (CAUSE); fix it once: run rubrica fix-start --run RUN --scenario SID, dispatch rb-instantiate for SID with RUBRICA_FIX=1, then run rubrica fix-check --run RUN --scenario SID
       ```
 
-    - a removal, when a `task_defect` of the task was ruled with `--remove`:
-      remove it. Dispatch `rb-score` with `RUBRICA_REJECT=SID`, then
-      `propose-seal` and `score-seal`, then `rubrica emit --format aeh` and
-      `rubrica smoke`. The ruling made with `--remove` says
-      `SID is ruled a task defect (CAUSE) to remove without a fix; remove it: ...`.
+    - the fix's check, while the task's fix is open: one finding for the
+      task, at `07-fixes/SID/fix.json#/check`:
+
+      ```
+      the fix of SID is open; dispatch rb-instantiate for SID with RUBRICA_FIX=1 if it has not run, then run rubrica fix-check --run RUN --scenario SID
+      ```
+
+    - a removal after the fix failed its check: one finding for the task, at
+      `07-fixes/SID/fix.json#/check`, with the check's first problem:
+
+      ```
+      the fix of SID failed its check (PROBLEM); remove it: dispatch rb-score with RUBRICA_REJECT=SID, then propose-seal and score-seal, then rubrica emit --format aeh and rubrica smoke
+      ```
+
+      When that removal would leave the run no active artifact task, no
+      command can finish it yet, and the line ends `removing the last artifact
+      task is not supported yet; see "The last artifact task cannot be removed"
+      in docs/design/limitations.md` in place of `remove it: ...`;
+    - a removal, when a `task_defect` of the task was ruled with `--remove`, or
+      after the task's fix passed: remove it. Dispatch `rb-score` with
+      `RUBRICA_REJECT=SID`, then `propose-seal` and `score-seal`, then `rubrica
+      emit --format aeh` and `rubrica smoke`. The ruling made with `--remove`
+      says `SID is ruled a task defect (CAUSE) to remove without a fix; remove
+      it: ...`, and one made after a passed fix says `SID is ruled a task
+      defect (CAUSE) after its fix; remove it: ...`.
 
 Any other ruling on a cause the report no longer lists, a pack fixed since, is
 history, and is not named. A `task_defect` is named while its task is active:
 the fix or the removal rests on the ruling, not on the report, so a re-score
-that no longer finds the cause does not pass gate 4. A `task_defect` on a cause
-that is not an assertion cause asks for nothing. A `07-rulings.json` that does not parse,
-or is not a rulings document by its schema, is exit 2 here, as in `rubrica
-rule`: a person wrote it, so there is no stage to hand a repair to.
+that no longer finds the cause does not pass gate 4. A ruling a passed fix
+spent asks for nothing, and once the report no longer lists its cause it is
+history too. A `task_defect` on a cause that is not an assertion cause asks for
+nothing. A `07-rulings.json` that does not parse, or is not a rulings document
+by its schema, is exit 2 here, as in `rubrica rule`: a person wrote it, so
+there is no stage to hand a repair to.
+
+Once a task's fix has started, check-refs holds its record under
+[`07-fixes/`](artifacts.md#07-fixes) to what it says, on
+`07-fixes/SID/fix.json` unless it says otherwise:
+
+- a folder whose `fix.json` is missing, does not parse, or is not a fix record
+  by its schema: `07-fixes/SID is not a fix record: WHY`. Gate 4's rules then
+  say nothing of what the task's task defects ask for;
+- a record of another scenario: `it names OTHER, not SID`;
+- an answer that is not the ruling it names: `answer K is 07-rulings.json
+  entry I, which is not the task_defect on CAUSE recorded at STAMP`;
+- a copy that is not the one fix-start made: `before/NAME is not the copy
+  fix-start made (its sha256 changed)`, or `(it is gone)`;
+- after a passed fix, at each own file of the instance that is not what the
+  check recorded:
+
+  ```
+  04-instances/SID/NAME changed since its fix was checked; a task gets one fix
+  ```
+
+- after a failed fix, at each own file that is not the copy before the fix, and
+  each one the copy lacks:
+
+  ```
+  04-instances/SID/NAME is not the copy before the fix; run rubrica fix-check --run RUN --scenario SID to put it back
+  ```
+
+A leftover temporary folder, `07-fixes/.SID.tmp`, is no finding: `rubrica
+fix-start` clears it. A `fix.json` that does not parse is named first, with the
+other files that do not parse. A folder or file of `07-fixes/` that cannot be
+read (`chmod 000`) is exit 2, and so is a `07-rulings.json` that is not a
+rulings document once a record is read.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -2100,7 +2164,11 @@ reason without its outer white space, and one line to `decisions.md`:
 The second form is for a `task_defect` with `--remove`.
 
 A cause can be ruled again. Each ruling is a new entry, nothing is rewritten,
-and the last ruling for a (scenario, cause) is the one in force.
+and the last ruling for a (scenario, cause) is the one in force. A task's one
+fix is recorded under [`07-fixes/`](artifacts.md#07-fixes), with the rulings in
+force it answers. Once its check passes, those rulings no longer stand: a cause
+a later score still finds asks for a ruling again, and a `task_defect` ruled
+then asks for the task's removal, since the task has had its fix.
 
 It refuses each of these at exit 2, with nothing written, in this order:
 
@@ -2114,10 +2182,14 @@ It refuses each of these at exit 2, with nothing written, in this order:
 | A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
 | A `--scenario` that is not active in `02-scenarios.json`: a removal that stopped after score ruled it rejected, before `emit` and `smoke` ran again | `SID is not active in 02-scenarios.json (status STATUS); a ruling applies to an active task only` |
 | A `--scenario` that the latest score part (`03-score/round-N.json`, the highest N) rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
+| A `07-fixes/SID/` that is not a fix record: no `fix.json`, or one that does not parse or is not a fix record by its schema | `PATH is not a fix record: WHY` |
+| A `--scenario` whose fix is open: `fix.json` has no check yet | `the fix of SID is open (07-fixes/SID/fix.json has no check); run rubrica fix-check --run RUN --scenario SID first` |
+| A `--scenario` whose fix failed its check | `the fix of SID failed its check; SID is to be removed: finish the task-defects step, or dispatch rb-score with RUBRICA_REJECT=SID` |
+| A `06-dataset/` that `check-refs` finds out of date: after a passed fix, until the task is challenged, calibrated and emitted again | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
 | A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
 | A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
 | A `07-rulings.json` that does not parse, or is not a rulings document by its schema | `PATH is not a rulings document: WHY` |
-| A `task_defect` that would remove every artifact task: with it, every active artifact scenario of `02-scenarios.json` is to be removed, as a task with a `task_defect` ruled with `--remove` is. A first `task_defect` without `--remove` asks for a fix and removes nothing, so it is never refused here | `a task_defect ruling on SID CAUSE would remove every artifact task of the run, and removing every artifact task is not supported yet; see "The last artifact task cannot be removed" in docs/design/limitations.md for what to do by hand` |
+| A `task_defect` that would remove every artifact task: with it, every active artifact scenario of `02-scenarios.json` is to be removed, as a task with a `task_defect` ruled with `--remove` is, or with one ruled after its passed fix. A first `task_defect` without `--remove` asks for a fix and removes nothing, so it is never refused here. A `07-fixes/` folder of any task that is not a fix record is `PATH is not a fix record: WHY` here | `a task_defect ruling on SID CAUSE would remove every artifact task of the run, and removing every artifact task is not supported yet; see "The last artifact task cannot be removed" in docs/design/limitations.md for what to do by hand` |
 
 `07-trials.json` is out of date when it is not the report smoke would write
 now, by `check-refs`' rules for it ([`trials`](artifacts.md#trials)): a trial
@@ -2125,14 +2197,19 @@ imported since it was scored, a dataset emitted since, or a failure list
 edited by hand. Run `rubrica smoke --run RUN` to score the trials again, then
 rule. A `repack` that moves no score leaves both files as those rules want
 them, so the pack digest is checked on its own: after a repack, run
-`calibrate`, `emit --format aeh` and `smoke` again before ruling. A `--run`
+`calibrate`, `emit --format aeh` and `smoke` again before ruling. A passed
+fix changes the task, so `06-dataset/` is checked on its own as well: dispatch
+`rb-challenge` for the task, then run `calibrate`, `emit --format aeh` and
+`smoke` again before ruling on what the fixed task scored. A `--run`
 that is blank, is not a directory, or is not a run is exit 2 too, and so is a
 `--ruling` that is not one of the three.
 
 A removal that stopped between score and `propose-seal` (a halt, a cancel or a
 closed laptop) leaves the task active, while the score part already rules it
 rejected. The next `propose-seal` rejects it whatever ruling is in force then,
-so a ruling on it is refused until the seals have run. The last refusal keeps
+so a ruling on it is refused until the seals have run. An open fix is checked
+before its task is ruled on, and a task whose fix failed is to be removed, so a
+ruling on either changes nothing but what the next step rests on. The last refusal keeps
 a run from losing its last artifact task: with none left, `emit` writes no
 dataset, smoke has no case to score, and no command clears gate 4.
 

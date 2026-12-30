@@ -29,6 +29,7 @@ from rubrica.refs import gate_4_findings
 from tests.harness_run import build_toy_trials_run
 from tests.toy import SIDS, build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
+from tests.toy_fix import checked, write_fix
 from tests.unit.test_trials import _three_trials
 
 PLAN, QUIET = ARTIFACT_SIDS
@@ -131,8 +132,9 @@ NO_RULING_IN_FORCE = {
 
 @pytest.mark.parametrize("entries", list(NO_RULING_IN_FORCE.values()), ids=list(NO_RULING_IN_FORCE))
 def test_a_task_defect_rejection_with_no_ruling_is_a_finding(tmp_path, entries):
-    """No task defect to remove in force for it (rulings.task_defect_ids): a
-    task_defect on a cause that is not an assertion cause removes nothing."""
+    """No task_defect on an assertion cause of the task stands in 07-rulings.json
+    (rulings.standing, rulings.names_a_task_defect): a task_defect on a cause that is
+    not an assertion cause names no task defect."""
     run = build_toy_artifact_run(tmp_path / "runs")
     if entries:
         _write_rulings(run, *entries)
@@ -143,6 +145,61 @@ def test_a_task_defect_rejection_with_no_ruling_is_a_finding(tmp_path, entries):
     assert _findings(run) == [expected]
     # check-refs reaches it: the rule is one of check_calibration's.
     assert expected in refs.check_all(run)
+
+
+def test_a_removal_ruled_before_a_task_defect_asked_for_a_fix_reads_clean(tmp_path):
+    """A task_defect with no `remove` and no fix record, on a task rejected as
+    task_defect: a removal finished when every task_defect removed its task. Its ruling
+    stands, so the rejection has its evidence, though the ruling would ask for a fix on
+    an active task."""
+    run = build_toy_artifact_run(tmp_path / "runs")
+    _write_rulings(
+        run, _entry(PLAN, "incomplete", "agent_error"), _entry(PLAN, SOUTH, "task_defect")
+    )
+    _reject(run, PLAN)
+    assert rulings.task_defect_ids(run) == []
+    assert _findings(run) == []
+
+
+def _scored_and_ruled(tmp_path, cli) -> RunPaths:
+    """The toy trials run, scored, with `incomplete` an agent error (entry 0) and r-south
+    a task defect (entry 1)."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    rulings.record(run, PLAN, "incomplete", "agent_error", "the agent timed out")
+    rulings.record(run, PLAN, SOUTH, "task_defect", "the brief never names south")
+    return run
+
+
+def test_a_rejection_after_a_passed_fix_with_no_new_ruling_is_a_finding(tmp_path, cli):
+    """The passed fix spent the task_defect it answered (rulings.standing). Rejecting the
+    task as task_defect needs a task_defect ruled after the fix."""
+    run = _scored_and_ruled(tmp_path, cli)
+    entries = rulings.load(run)
+    write_fix(run, PLAN, answered=[(1, entries[1])], check=checked(run, PLAN, changed=["r-south"]))
+    i = _reject(run, PLAN)
+    assert _findings(run) == [
+        _rejected_as_task_defect(
+            run, i, PLAN, "07-rulings.json has no task_defect ruling in force for it since its fix"
+        )
+    ]
+    _write_rulings(run, *entries, _entry(PLAN, SOUTH, "task_defect"))
+    assert _findings(run) == []
+
+
+@pytest.mark.parametrize("state", ["open", "failed", "not-a-record"])
+def test_a_rejection_after_an_open_or_failed_fix_reads_clean(tmp_path, cli, state):
+    """Their task_defects stand. A record that is not one is check_fixes' to name."""
+    run = _scored_and_ruled(tmp_path, cli)
+    check = checked(run, PLAN, problems=["seed.json changed"]) if state == "failed" else None
+    write_fix(run, PLAN, answered=[(1, rulings.load(run)[1])], check=check)
+    if state == "not-a-record":
+        run.fix(PLAN).write_text("{}", encoding="utf-8")
+    _reject(run, PLAN)
+    assert _findings(run) == []
 
 
 def test_a_task_defect_rejection_of_a_tool_scenario_is_a_finding(tmp_path):
