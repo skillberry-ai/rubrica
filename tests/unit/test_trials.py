@@ -417,6 +417,29 @@ def test_an_unscorable_trial_is_null_and_a_finding(run, harness, cli):
     assert f"| t6 | 0 | not scored: {reason} |" in run.failures.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [("../x", "../x"), ("out\u0000x", "out\\x00x"), (".", "."), ("", '""')],
+    ids=["climbs-out", "nul", "dot", "empty"],
+)
+def test_a_key_that_is_not_a_path_inside_the_case_is_a_trial_with_no_score(
+    run, harness, cli, key, shown
+):
+    """A collection.json key with a NUL, ".", or "" exits as a `../` key does: 1, with
+    the trial named as having no score. Never an [internal] line."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)}, counts={PLAN: {key: 1}})
+    result = cli("smoke", "--run", run.root, "--runs", harness)
+    reason = f"the declared output {shown} leaves the case folder"
+    assert result == Result(
+        1,
+        f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n"
+        f"{_null(run, 't1', PLAN, reason)}\n",
+        "",
+    )
+    stored = [entry["path"] for entry in read_json(run.trial("t1", PLAN))["files"]]
+    assert stored == list(_reference_a(run))
+
+
 def test_an_exit_1_trial_with_a_harness_error_is_null(run, harness, cli):
     """C6 scores an exit-1 trial, and P3 makes one with a harness error null: P3 wins."""
     extra = {PLAN: {"exit_code": 1, "error": "the agent crashed"}}

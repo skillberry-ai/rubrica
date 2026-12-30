@@ -56,9 +56,10 @@ A planned trial is unscorable when the import already knows the judge would not
 run on it. trial.json records the first reason that applies: the harness
 recorded an error or an error class for the case; collection.json lists paths
 the harness could not collect; a declared output path leaves the case folder
-(it is absolute, has a `..` part, or resolves outside it), whose files are not
-copied; collection.json counts other than the number of files found under a
-declared output; a file name that is not UTF-8, which trial.json cannot hold;
+(it is absolute, has a `..` part or a NUL, or resolves outside it or to the
+case folder itself, as `.` and `""` do), whose files are not copied;
+collection.json counts other than the number of files found under a declared
+output; a file name that is not UTF-8, which trial.json cannot hold;
 or two file names that differ only in case, which a disk that ignores case
 stores as one file. A file of the last two reasons is not copied (of two names
 that differ only in case, the second), and plan_import finds both, so neither
@@ -77,6 +78,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -103,6 +105,8 @@ UNLISTABLE = "_unlistable"
 # The paths under _modified/ that score.py prunes, by a string prefix: so
 # `hooksX.md` is pruned too.
 PRUNED = (".work", "subagents", "hooks")
+# A control character, which _shown shows as \xNN.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _is_text(value: Any) -> bool:
@@ -320,16 +324,17 @@ def _files(
     leaves = mismatch = None
     for key, count in counts.items():
         declared, top = Path(key), case / key
+        # The key as a reason shows it: on one line, and "" for the empty key.
+        shown = _shown(key) or '""'
         # `..` is refused as written too: a path that resolves inside only
         # through a link would, as a stored path, climb out of files/.
-        outside = not top.resolve().is_relative_to(root)
-        if declared.is_absolute() or ".." in declared.parts or outside:
-            leaves = leaves or f"the declared output {key} leaves the case folder"
+        if declared.is_absolute() or ".." in declared.parts or not _inside(top, root):
+            leaves = leaves or f"the declared output {shown} leaves the case folder"
             continue
         kept = [(p.relative_to(case).as_posix(), data) for p, data in _regular_files(top)]
         if len(kept) != count and mismatch is None:
             mismatch = (
-                f"{COLLECTION} counts {count} file(s) under {key}, and the run folder holds "
+                f"{COLLECTION} counts {count} file(s) under {shown}, and the run folder holds "
                 f"{len(kept)}"
             )
         for rel, data in kept:
@@ -348,6 +353,20 @@ def _files(
     reasons = (_harness_error(entry), lost, leaves, mismatch, named)
     unscorable = next((reason for reason in reasons if reason), None)
     return tuple(PlannedFile(rel, data) for rel, data in files.items()), unscorable
+
+
+def _inside(top: Path, root: Path) -> bool:
+    """Whether `top` resolves to a path inside the case folder `root`, and not to `root` itself.
+
+    A key of "." or "" is the case folder itself, input.yaml and all, and so is
+    a key that is a link to it: none is a declared output inside it. A key with
+    a NUL is no path the disk can look up, and resolve raises ValueError for it.
+    """
+    try:
+        real = top.resolve()
+    except ValueError:
+        return False
+    return real != root and real.is_relative_to(root)
 
 
 def _drop_unstorable(files: dict[str, bytes]) -> str | None:
@@ -387,12 +406,18 @@ def _is_utf_8(text: str) -> bool:
 
 
 def _shown(rel: str) -> str:
-    """-> `rel` with each byte of it that is not UTF-8 shown as \\xNN."""
+    """-> `rel` with each byte of it that is not UTF-8, and each control character, as \\xNN.
+
+    A control character (U+0000 to U+001F, and U+007F) would put a NUL, a line
+    break or a terminal escape into a finding, which is one line of text.
+    """
     try:
         raw = rel.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:
-        return rel.encode("utf-8", "backslashreplace").decode("utf-8")
-    return raw.decode("utf-8", "backslashreplace")
+        text = rel.encode("utf-8", "backslashreplace").decode("utf-8")
+    else:
+        text = raw.decode("utf-8", "backslashreplace")
+    return _CONTROL.sub(lambda match: f"\\x{ord(match.group()):02x}", text)
 
 
 def _harness_error(entry: dict[str, Any]) -> str | None:

@@ -499,6 +499,31 @@ def test_a_key_outside_the_case_folder_is_unscorable(run, harness, tmp_path, key
 
 
 @pytest.mark.parametrize(
+    ("key", "shown"),
+    [("out\u0000x", "out\\x00x"), (".", "."), ("", '""'), ("self", "self")],
+    ids=["nul", "dot", "empty", "link-to-the-case"],
+)
+def test_a_key_that_is_not_a_path_inside_the_case_is_unscorable(run, harness, key, shown):
+    """A key with a NUL is no path the disk can look up, and ".", "" and a link to the
+    case folder are the case folder itself, input.yaml and all. Each is held as outside
+    the case, as a `../` key is: the trial is unscorable, and nothing under the key is
+    copied. The reason shows a NUL as \\x00 and the empty key as "", so it stays one
+    readable line."""
+    folder = _write(run, harness, counts={PLAN: {key: 1}})
+    case = folder / "cases" / PLAN
+    if key == "self":
+        (case / "self").symlink_to(case)
+    plan, _ = _import(run, folder)
+    assert _trial(run)["unscorable"] == f"the declared output {shown} leaves the case folder"
+    assert _paths(run) == list(_reference_a(run))
+    stored = run.trial_files("t1", PLAN)
+    assert sorted(p.relative_to(stored).as_posix() for p in stored.rglob("*") if p.is_file()) == (
+        sorted(_reference_a(run))
+    )
+    assert [t.scenario_id for t in plan.trials] == [PLAN]
+
+
+@pytest.mark.parametrize(
     ("extra", "reason"),
     [
         (

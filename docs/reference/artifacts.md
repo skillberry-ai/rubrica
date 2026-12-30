@@ -2359,7 +2359,9 @@ import found it. The first reason that applies:
   harness's own rollouts count as an infrastructure error and do not score;
 - `collection.json` lists paths the harness could not collect for the case;
 - a declared output path leaves the case folder: it is absolute, has a `..`
-  part, or resolves outside the folder. Its files are not copied;
+  part or a NUL, or resolves outside the folder or to the folder itself, as
+  `.`, `""` and a link to the case folder do. Its files are not copied, and
+  the reason shows a control character as `\xNN` and the empty path as `""`;
 - `collection.json` counts a number of files under a declared output other
   than the number of files found there;
 - a file name that is not UTF-8, which `trial.json`, a UTF-8 file, cannot
