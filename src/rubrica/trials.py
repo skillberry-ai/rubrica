@@ -182,11 +182,13 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
     is not the one the import digested (harness_runs.case_digests): it answered
     an earlier case, and must be run again. The first such file in sorted order
     is named: it changed, is new, or is gone. A record without case_sha256,
-    imported before the import recorded it, is held to its input.yaml only. Or
-    when a stored file is not there as a regular file with the sha256 the
-    record lists: it must be imported again. The one check, for smoke and for
-    check-refs. No file is read through a link. Each reason says "it" for the
-    trial, which null_trial_finding names.
+    imported before the import recorded it, is held to its input.yaml only.
+    The case files are not compared while 06-dataset/index.json cannot be used:
+    check_dataset names the index, whose fix is to emit again, and nothing
+    tells that the trial must be run again. Or when a stored file is not there
+    as a regular file with the sha256 the record lists: it must be imported
+    again. The one check, for smoke and for check-refs. No file is read through
+    a link. Each reason says "it" for the trial, which null_trial_finding names.
     """
     current = harness_runs.read_regular(run.dataset_case(sid) / INPUT)
     if current is None or _sha256(current) != record["input_sha256"]:
@@ -194,8 +196,9 @@ def read_stored(run: RunPaths, trial_id: str, sid: str, record: dict) -> Stored:
             {},
             f"it answered an earlier {INPUT}; run the case again and import it",
         )
-    if "case_sha256" in record:
-        changed = _case_change(record["case_sha256"], harness_runs.case_digests(run, sid))
+    now = harness_runs.case_digests(run, sid) if "case_sha256" in record else None
+    if now is not None:
+        changed = _case_change(record["case_sha256"], now)
         if changed is not None:
             return Stored(
                 {},

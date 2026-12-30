@@ -2419,7 +2419,10 @@ date: REASON`. REASON is one of:
   it`, for a file of the case that `case_sha256` lists with another SHA-256.
   `PATH is new` names a file the case has now and did not have at import, and
   `PATH is gone` one it had then and no longer has. Of several, the first in
-  sorted order is named. The `input.yaml` reason comes first;
+  sorted order is named. The `input.yaml` reason comes first. While
+  `06-dataset/index.json` cannot be used, the case's files are not compared:
+  `check-refs` names the index, and the fix is to emit again, not to run the
+  cases again;
 - `its stored files changed since import; import it again`. A stored `path`
   the disk cannot open, one longer than the longest path it opens or with a
   part longer than the longest name it holds, is a file that is not there.

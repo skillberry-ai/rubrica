@@ -29,7 +29,7 @@ from rubrica import rulings
 from rubrica.artifacts import read_json, write_json
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import check_all, check_stored_trials, check_trials
+from rubrica.refs import check_all, check_stored_trials, check_trials, gate_4_findings
 from rubrica.trials import render_failures
 from tests.harness_run import build_toy_trials_run
 from tests.toy_artifact import ARTIFACT_SIDS
@@ -355,6 +355,26 @@ def test_an_earlier_input_yaml_is_named_before_the_other_case_files(scored):
     case_input.write_bytes(case_input.read_bytes() + b"# a new brief\n")
     reason = "it answered an earlier input.yaml; run the case again and import it"
     assert check_stored_trials(scored)[0] == _out_of_date(scored, "t1", PLAN, reason)
+
+
+@pytest.mark.parametrize("index", ["{not json", "missing"])
+def test_an_index_that_cannot_be_used_makes_no_trial_out_of_date(scored, cli, index):
+    """check_dataset names the index, and its fix is to emit again. Nothing then tells
+    whether a trial answered an earlier case, so no trial is named, by check-refs or
+    at gate 4: a line that said to run each case again would give the wrong fix."""
+    if index == "missing":
+        scored.dataset_index.unlink()
+    else:
+        scored.dataset_index.write_text(index, encoding="utf-8")
+    trial_files = {str(scored.trial(tid, sid)) for tid, sid in scored.stored_trials()}
+    assert len(trial_files) == 4
+    assert check_stored_trials(scored) == []
+    assert [f for f in gate_4_findings(scored) if str(f.artifact) in trial_files] == []
+    result = cli("check-refs", "--run", scored.root)
+    assert result.exit_code == 1, result
+    lines = result.stdout.splitlines()
+    assert any(f"{scored.dataset_index}: " in line and "emit" in line for line in lines), lines
+    assert [line for line in lines if any(path in line for path in trial_files)] == []
 
 
 def test_a_trial_whose_stored_files_changed_is_out_of_date(scored):

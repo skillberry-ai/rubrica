@@ -50,10 +50,11 @@ trial.json records the case the trial answered: the sha256 of its input.yaml,
 and case_digests, the sha256 of each file of the case but annotations.yaml, as
 06-dataset/index.json lists them at import. The harness keeps only input.yaml
 of the case, so the other files can only be digested as they are then.
-trials.read_stored holds the trial to both. The harness's text that trial.json
-copies (error, error_class and the _unlistable paths) passes through _text,
-so a lone surrogate, which json.loads gives for a `\\ud800` escape, is written
-escaped and cannot stop the write.
+trials.read_stored holds the trial to both, and to the case files only while
+the index can be used. The harness's text that trial.json copies (error,
+error_class and the _unlistable paths) passes through _text, so a lone
+surrogate, which json.loads gives for a `\\ud800` escape, is written escaped
+and cannot stop the write.
 
 A planned trial's files are the ones the harness's score.py gives a judge: for
 each declared output path that collection.json lists for the case, in its
@@ -230,26 +231,30 @@ def plan_import(run: RunPaths, paths: Sequence[Path]) -> ImportPlan:
     """
     plan = ImportPlan()
     sids = set(run.scenario_ids_with_cases())
-    cases: dict[str, tuple[bytes | None, dict[str, str]]] = {}
+    cases: dict[str, tuple[bytes | None, dict[str, str] | None]] = {}
     for folder in find_run_folders(paths):
         _plan_folder(run, folder, sids, cases, plan)
     return plan
 
 
-def case_digests(run: RunPaths, sid: str) -> dict[str, str]:
+def case_digests(run: RunPaths, sid: str) -> dict[str, str] | None:
     """-> {rel: sha256} for each file of the case `sid` but annotations.yaml, as index.json has it.
 
     `rel` is the file's path in the case folder, `cases/<sid>/<rel>` in
     06-dataset/index.json, and the sha256 is the one the index records. These
     are the files the harness gives the agent: annotations.yaml holds the task
     and the seed for the judge, which the agent never sees, and a change to the
-    task's assertions rewrites that file alone. {} when the index cannot be
-    used (refs._dataset_index), which check_dataset names. The one reading, for
-    the import and for trials.read_stored.
+    task's assertions rewrites that file alone. The one reading, for the import
+    and for trials.read_stored.
+
+    None when the index cannot be used (refs._dataset_index), which tells it
+    apart from a case with no file listed. check_dataset names such an index,
+    and the fix is to emit again, so neither caller compares the case files
+    then: the import records no case_sha256, and read_stored skips the check.
     """
     index, _ = refs._dataset_index(run)
     if index is None:
-        return {}
+        return None
     prefix = f"cases/{sid}/"
     return {
         rel.removeprefix(prefix): digest
@@ -288,7 +293,7 @@ def _plan_folder(
     run: RunPaths,
     folder: Path,
     sids: set[str],
-    cases: dict[str, tuple[bytes | None, dict[str, str]]],
+    cases: dict[str, tuple[bytes | None, dict[str, str] | None]],
     plan: ImportPlan,
 ) -> None:
     """Add the trials, findings and note of one run folder to `plan`.
@@ -343,10 +348,14 @@ def _plan_folder(
             "source": str(folder.resolve()),
             **entry,
             "input_sha256": _sha256(data),
-            "case_sha256": dict(digests),
             "files": [{"path": f.path, "sha256": _sha256(f.data)} for f in files],
             "unscorable": unscorable,
         }
+        # No case_sha256 while index.json cannot be used, so the trial is held
+        # to its input.yaml only. smoke writes no such plan: check_dataset
+        # names the index first, and smoke then imports nothing.
+        if digests is not None:
+            record["case_sha256"] = dict(digests)
         plan.trials.append(PlannedTrial(trial_id, sid, files, record))
     if skipped:
         plan.notes.append(

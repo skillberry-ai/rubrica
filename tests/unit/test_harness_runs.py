@@ -329,14 +329,37 @@ def test_an_import_records_every_case_file_but_annotations(run, harness):
     }
 
 
-@pytest.mark.parametrize("index", ["{not json", '{"files": {"../x": "0"}}', "missing"])
-def test_the_case_digests_of_an_index_that_cannot_be_used_are_none(run, index):
-    """check_dataset names such an index, and smoke then imports nothing."""
+def _break_index(run: RunPaths, index: str) -> None:
+    """Make 06-dataset/index.json one that cannot be used: `index` is its text, or "missing"."""
     if index == "missing":
         run.dataset_index.unlink()
     else:
         run.dataset_index.write_text(index, encoding="utf-8")
-    assert harness_runs.case_digests(run, PLAN) == {}
+
+
+BROKEN_INDEXES = ["{not json", '{"files": {"../x": "0"}}', "missing"]
+
+
+@pytest.mark.parametrize("index", BROKEN_INDEXES)
+def test_the_case_digests_of_an_index_that_cannot_be_used_are_none(run, index):
+    """None, and not {}, which is a case the index lists no file of. check_dataset
+    names such an index, and its fix is to emit again."""
+    assert harness_runs.case_digests(run, "scn-ghost") == {}
+    _break_index(run, index)
+    assert harness_runs.case_digests(run, PLAN) is None
+
+
+@pytest.mark.parametrize("index", BROKEN_INDEXES)
+def test_an_import_while_the_index_cannot_be_used_records_no_case_digests(run, harness, index):
+    """So the trial is held to its input.yaml only, as a trial imported before the
+    import recorded case_sha256 is. smoke itself writes no such trial: check_dataset
+    names the index first, and smoke then imports nothing."""
+    _break_index(run, index)
+    _import(run, _write(run, harness))
+    record = _trial(run)
+    assert "case_sha256" not in record
+    assert record["input_sha256"] == sha256_of(run.dataset_case(PLAN) / "input.yaml")
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
 
 
 def test_every_case_of_a_run_folder_is_one_trial(run, harness):
