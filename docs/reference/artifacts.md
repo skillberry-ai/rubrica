@@ -2357,8 +2357,11 @@ a float, anywhere in `token_usage`: the harness's `json.dump` writes `NaN` and
 the case's `input.yaml`; `files`, `[{path, sha256}]`, each stored file in the
 order the judge's record has it; and `unscorable`. A `path` is relative and
 stays inside `files/`: no leading `/`, no `.` or `..` part, no control
-character (U+0000 to U+001F, U+007F), and no part longer than 255 characters,
-the longest name macOS and Linux hold.
+character (U+0000 to U+001F, U+007F), and no part longer than 255 characters.
+The schema counts a part in characters, and a disk counts a name in its own
+units, 255 bytes on Linux and 255 UTF-16 units on macOS. So a shorter part can
+still be too long for the disk: it names a file that cannot be read, and smoke
+and `check-refs` report the trial's stored files as changed (exit 1).
 
 `unscorable` is null, or why the judge would not run on the trial, as the
 import found it. The first reason that applies:
@@ -2395,7 +2398,8 @@ that no longer matches, on its `trial.json`: `trial TRIAL of SID is out of
 date: REASON`, where REASON is `it answered an earlier input.yaml; run the case
 again and import it` or `its stored files changed since import; import it
 again`. A stored `path` the disk cannot open, one longer than the longest path
-it holds, is a file that is not there. It is the check smoke scores with, so
+it opens or with a part longer than the longest name it holds, is a file that
+is not there. It is the check smoke scores with, so
 once smoke runs again the report gives such a trial no score, for the same
 reason. From then on the trial is named once, as a trial with no score (gate
 4's rules, under [`rulings`](#rulings)), and no longer as out of date: that

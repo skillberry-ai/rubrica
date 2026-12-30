@@ -43,6 +43,8 @@ from tests.unit.test_repack import COMMENT, _new_pack
 
 PLAN, QUIET = ARTIFACT_SIDS
 JUDGE = "rubrica_judge.py"
+# e acute, two bytes in UTF-8, and an emoji, four bytes and two UTF-16 units.
+TWO_BYTES, FOUR_BYTES = "\u00e9", "\U0001f600"
 R_SOUTH = "the brief lists south, so a build item belongs to south"
 
 
@@ -560,6 +562,9 @@ def _with_path(run: RunPaths, path: str) -> Path:
     [
         (f"out/{'a' * 255}", True),
         (f"{'a' * 255}/{'b' * 255}", True),
+        (f"out/{TWO_BYTES * 200}", True),
+        (f"out/{FOUR_BYTES * 128}", True),
+        (f"out/{TWO_BYTES * 256}", False),
         ("out/i1\u0000.txt", False),
         ("out/i1\u001f.txt", False),
         ("out/i1\u007f.txt", False),
@@ -574,6 +579,9 @@ def _with_path(run: RunPaths, path: str) -> Path:
     ids=[
         "name-part-of-255",
         "two-parts-of-255",
+        "200-two-byte-characters",
+        "128-four-byte-characters",
+        "256-two-byte-characters",
         "nul",
         "unit-separator",
         "delete",
@@ -586,10 +594,13 @@ def _with_path(run: RunPaths, path: str) -> Path:
         "trailing-dot-part",
     ],
 )
-def test_the_trial_schema_holds_a_file_path_to_what_a_disk_can_name(run, harness, path, valid):
+def test_the_trial_schema_refuses_a_control_character_and_a_part_over_255_characters(
+    run, harness, path, valid
+):
     """A file's path holds no control character (U+0000 to U+001F, U+007F) and no
-    part longer than 255 characters, the longest name macOS and Linux hold, beside
-    the rules it had: no leading '/', and no '.' or '..' part."""
+    part longer than 255 characters, beside the rules it had: no leading '/', and no
+    '.' or '..' part. A part is counted in characters, not in the bytes or the UTF-16
+    units a disk counts, so 200 two-byte characters pass, as 128 four-byte ones do."""
     _write(run, harness, "t1", {PLAN: _reference_a(run)})
     _import(run, harness)
     problems = validate_artifact(_with_path(run, path), "trial")
@@ -651,6 +662,35 @@ def test_a_stored_path_the_disk_refuses_as_too_long_is_a_changed_file(run, harne
     smoked = cli("smoke", "--run", run.root)
     assert smoked.exit_code == 1, smoked
     assert str(_null(run, "t1", PLAN, reason)) in smoked.stdout.splitlines()
+
+
+@pytest.mark.parametrize(
+    "part",
+    [TWO_BYTES * 200, FOUR_BYTES * 128],
+    ids=["200-two-byte-characters", "128-four-byte-characters"],
+)
+def test_a_name_part_the_schema_takes_and_the_disk_may_not_is_a_changed_file(
+    run, harness, cli, part
+):
+    """A disk counts a name in its own units: Linux 255 bytes, macOS 255 UTF-16 units.
+    200 two-byte characters are 400 bytes, too long for Linux, and macOS holds them as
+    a name; 128 four-byte characters are 512 bytes and 256 UTF-16 units, too long for
+    both. validate passes either, and no stored file is there: check-refs names the
+    trial as out of date, smoke gives it no score, and check-refs then names it, each
+    exit 1 on its trial.json. None says [internal] or exits 2."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    trial = _with_path(run, f"out/{part}")
+    assert cli("validate", "--run", run.root, "--stage", "smoke") == Result(0, "", "")
+    reason = "its stored files changed since import; import it again"
+    out_of_date = f"[refs] {trial}: trial t1 of {PLAN} is out of date: {reason}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, out_of_date, "")
+    smoked = cli("smoke", "--run", run.root)
+    assert (smoked.exit_code, smoked.stderr) == (1, ""), smoked
+    assert "[internal]" not in smoked.stdout
+    assert str(_null(run, "t1", PLAN, reason)) in smoked.stdout.splitlines()
+    named = trials.null_trial_finding(run, "t1", PLAN, reason, layer="refs")
+    assert cli("check-refs", "--run", run.root) == Result(1, f"{named}\n", "")
 
 
 @contextlib.contextmanager

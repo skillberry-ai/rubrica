@@ -678,7 +678,8 @@ def test_read_trial_file_reads_a_path_with_a_nul_as_no_file(tmp_path):
 
 
 def test_read_trial_file_reads_a_name_too_long_for_the_disk_as_no_file(tmp_path):
-    """os.open raises ENAMETOOLONG for a name part over 255 bytes: no file has that name."""
+    """300 characters, 300 bytes, is a name longer than Linux (255 bytes) or macOS (255
+    UTF-16 units) holds: os.open raises ENAMETOOLONG, and no stored file has that name."""
     assert harness_runs.read_trial_file(tmp_path / ("a" * 300)) is None
 
 
