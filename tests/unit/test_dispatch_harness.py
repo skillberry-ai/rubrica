@@ -1026,11 +1026,17 @@ FIX_HEADING = (
     "verbatim from {path}:"
 )
 FIX_UNLISTED = (
-    "07-trials.json did not list the cause {cause} when the fix started, so its `cause` "
+    "07-trials.json did not list the cause `{cause}` when the fix started, so its `cause` "
     "above is null and there is no evidence to quote for it. Its ruling still names that "
     "assertion, and its reason is above."
 )
 NO_OPEN_FIX = f"{PLAN} has no open fix; run rubrica fix-start first\n"
+CHECKED_ALREADY = (
+    "{sid}'s one fix was checked already ({state}); there is no open fix to dispatch\n"
+)
+# The rubrica commands a fix member must not run, each by both spellings the allow
+# list grants: bare, and by the venv's path.
+FIX_COMMANDS = ("fix-check", "fix-start", "rule")
 
 
 def _rubrica(*argv):
@@ -1192,19 +1198,63 @@ def test_a_fix_dispatch_cannot_write_the_seed(tmp_path):
     assert f"Write(/{seed})" not in plain["permissions"]["deny"]
 
 
+def _not_reads(rules):
+    return [rule for rule in rules if not rule.startswith("Read(")]
+
+
+def test_a_fix_dispatch_cannot_check_start_or_rule_its_own_fix(tmp_path):
+    """The member keeps `rubrica *` for validate and check-refs, and is denied three commands.
+
+    A `rubrica fix-check` part-way through would check the fix before the member
+    is done: a failure puts before/ back and spends the fix. `fix-start` and
+    `rule` are the driver's and the person's. Each is denied bare and by the
+    venv's path, the two spellings the allow list grants. Besides the Read
+    rules, which name the lab and the harness's config dirs, a fix adds exactly
+    these and the two seed rules to the deny list, and a plain instantiate
+    dispatch of the same task denies WebSearch alone, as it did before.
+    """
+    run = _open_fix_run(tmp_path)
+    seed = run.seed(PLAN)
+    bash = [
+        f"Bash({prefix} {command} *)"
+        for command in FIX_COMMANDS
+        for prefix in ("rubrica", f"{REPO}/.venv/bin/rubrica")
+    ]
+    fix, _, _ = _paths(_fix_dispatch(tmp_path, run, PLAN))
+    assert _not_reads(fix["permissions"]["deny"]) == [
+        "WebSearch",
+        f"Write(/{seed})",
+        f"Edit(/{seed})",
+        *bash,
+    ]
+    assert "Bash(rubrica *)" in fix["permissions"]["allow"]
+    assert f"Bash({REPO}/.venv/bin/rubrica *)" in fix["permissions"]["allow"]
+    plain, _, _ = _paths(_dispatch(tmp_path, "instantiate", str(run.root), PLAN, run=run.root))
+    assert _not_reads(plain["permissions"]["deny"]) == ["WebSearch"]
+
+
 @pytest.mark.parametrize("state", ["none", "passed", "failed"])
 def test_a_fix_with_no_open_fix_is_exit_2(tmp_path, state):
-    """No folder under 07-fixes/ for the task, or a fix checked already."""
+    """No folder under 07-fixes/ for the task, or a fix checked already.
+
+    fix-start refuses a task whose fix was checked, so only a task with no
+    record is told to run it. A checked fix's line names its state as
+    fixes.state gives it.
+    """
+    from rubrica import fixes
     from tests.toy_fix import checked, write_check
 
     if state == "none":
         run = _ruled_trials_run(tmp_path)
+        expected = NO_OPEN_FIX
     else:
         run = _open_fix_run(tmp_path)
         problems = ["CANARY problem"] if state == "failed" else []
         write_check(run, PLAN, checked(run, PLAN, problems=problems))
+        assert fixes.state(fixes.load(run, PLAN)) == state
+        expected = CHECKED_ALREADY.format(sid=PLAN, state=state)
     proc = _fix_dispatch(tmp_path, run, PLAN)
-    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", NO_OPEN_FIX)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", expected)
 
 
 def test_a_fix_with_an_unsafe_scenario_id_has_no_open_fix(tmp_path):
@@ -1236,12 +1286,20 @@ def _without_answered(path):
     ids=["not-json", "a-json-array", "no-answered", "no-fix-json"],
 )
 def test_a_fix_record_that_is_not_one_is_exit_2(tmp_path, rewrite, why):
-    """One stderr line, in the words fix-start and rule give it, and no traceback."""
+    """One stderr line, in the words fix-start and rule give it, and no traceback.
+
+    The words are rulings.not_a_fix_record's, with fixes.load's reason.
+    """
+    from rubrica import fixes, rulings
+
     run = _open_fix_run(tmp_path)
     rewrite(run.fix(PLAN))
     proc = _fix_dispatch(tmp_path, run, PLAN)
     assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
     [line] = proc.stderr.splitlines()
+    with pytest.raises(fixes.FixUnreadable) as caught:
+        fixes.load(run, PLAN)
+    assert line == rulings.not_a_fix_record(run, PLAN, caught.value.why)
     start = f"{run.fix_dir(PLAN)} is not a fix record: "
     assert line.startswith(start), line
     if why is not None:

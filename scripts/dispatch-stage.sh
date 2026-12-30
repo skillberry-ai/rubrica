@@ -595,7 +595,7 @@ fi
 # switch is for instantiate only, with the scenario id, and needs an open fix: a
 # record with no check yet.
 #
-# Three things differ from any other instantiate dispatch:
+# Four things differ from any other instantiate dispatch:
 #
 #   - The prompt carries the fix notice (FIX_BLOCK): fix.json's `answered`,
 #     quoted with jq. That is each task_defect ruling the fix answers, with its
@@ -609,6 +609,11 @@ fi
 #   - Nothing is moved aside (the block before the dispatch line). The member
 #     changes the instance where it is, and the copy that fix-check holds it to
 #     is already under before/.
+#   - The settings deny `rubrica fix-check`, `rubrica fix-start` and `rubrica
+#     rule`, by both spellings the allow list grants. The member could
+#     otherwise check its own fix part-way: a failing check puts before/ back
+#     and spends the fix, and a passing one closes it before the member is done.
+#     Starting a fix and ruling a cause are the driver's and the person's.
 #
 # Not with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE: a fix answers its rulings,
 # and a second notice beside them would ask for a second change. RUBRICA_REJECT
@@ -617,7 +622,9 @@ fi
 # The record is read by rubrica's own code (fixes.load and fixes.state), so this
 # script and fix-check agree on what an open fix is. A record that is missing,
 # does not parse or fails its schema is refused in the words fix-start and rule
-# use. jq then reads only a record that code has accepted, and a jq that still
+# use (rulings.not_a_fix_record). A record checked already, passed or failed,
+# has a refusal of its own: fix-start would refuse it too, so "run fix-start"
+# is the next step only when there is no record. jq then reads only a record that code has accepted, and a jq that still
 # cannot read it is refused too, so a notice is never sent without its quote.
 # The paths come from RunPaths, and an id that is not a safe path segment has no
 # fix folder, as fix-check reads it.
@@ -645,19 +652,23 @@ if [ "${RUBRICA_FIX:-0}" = "1" ]; then
   FIX_OUT=$("$REPO/.venv/bin/python" -c '
 import sys
 try:
-    from rubrica import fixes
+    from rubrica import fixes, rulings
     from rubrica.paths import RunPaths, is_safe_segment
     run, sid = RunPaths(sys.argv[1]), sys.argv[2]
     try:
         record = fixes.load(run, sid) if is_safe_segment(sid) else None
     except fixes.FixUnreadable as exc:
-        print(f"{run.fix_dir(sid)} is not a fix record: {exc.why}", file=sys.stderr)
+        print(rulings.not_a_fix_record(run, sid, exc.why), file=sys.stderr)
         sys.exit(2)
 except Exception as exc:
     print(f"cannot read the fix of {sys.argv[2]}: {exc}", file=sys.stderr)
     sys.exit(2)
-if record is None or fixes.state(record) != fixes.OPEN:
+if record is None:
     print(f"{sid} has no open fix; run rubrica fix-start first", file=sys.stderr)
+    sys.exit(2)
+state = fixes.state(record)
+if state != fixes.OPEN:
+    print(f"{sid}\x27s one fix was checked already ({state}); there is no open fix to dispatch", file=sys.stderr)
     sys.exit(2)
 print(run.fix(sid))
 print(run.seed(sid))
@@ -739,10 +750,16 @@ WRITE_PATHS=()
 }
 
 # In a fix the seed is denied by name too, not only left out of the write scope:
-# permissions.deny holds whatever the allow list grants.
-SEED_DENY='[]'
+# permissions.deny holds whatever the allow list grants. So are the three rubrica
+# commands a fix member must not run, by both spellings `allow` grants below (the
+# fix block above says why).
+FIX_DENY='[]'
 if [ -n "$FIX" ]; then
-  SEED_DENY=$(jq -n --arg seed "$FIX_SEED" '["Write(/" + $seed + ")", "Edit(/" + $seed + ")"]')
+  FIX_DENY=$(jq -n --arg seed "$FIX_SEED" --arg repo "$REPO" \
+    '["Write(/" + $seed + ")", "Edit(/" + $seed + ")"]
+     + [("fix-check", "fix-start", "rule") as $command
+        | "Bash(rubrica " + $command + " *)",
+          "Bash(" + $repo + "/.venv/bin/rubrica " + $command + " *)"]')
 fi
 
 # A "//abs" rule is "/" prepended to a path that already starts with "/".
@@ -753,9 +770,9 @@ jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
       printf '%s\n' "${WS_DENY[@]}" | jq -R .; } | jq -s .)" \
   --argjson writes "$(printf '%s\n' "${WRITE_PATHS[@]}" \
       | jq -R '"Write(/" + . + ")", "Edit(/" + . + ")"' | jq -s .)" \
-  --argjson seeddeny "$SEED_DENY" \
+  --argjson fixdeny "$FIX_DENY" \
   '{permissions: {
-      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"] + $seeddeny),
+      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"] + $fixdeny),
       allow: (["Read(/" + $skilldir + "/**)", "Read(/" + $run + "/**)",
                "Bash(rubrica *)", "Bash(" + $repo + "/.venv/bin/rubrica *)"] + $writes)
     }}' > "$SETTINGS_FILE"
@@ -1087,7 +1104,7 @@ $FIX_BLOCK"
     [ -n "$cause" ] || continue
     PROMPT="$PROMPT
 
-07-trials.json did not list the cause $cause when the fix started, so its \`cause\` above is null and there is no evidence to quote for it. Its ruling still names that assertion, and its reason is above."
+07-trials.json did not list the cause \`$cause\` when the fix started, so its \`cause\` above is null and there is no evidence to quote for it. Its ruling still names that assertion, and its reason is above."
   done <<<"$FIX_UNLISTED"
 fi
 

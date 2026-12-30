@@ -188,12 +188,16 @@ def fix_records(run: RunPaths) -> dict[str, dict]:
     found, unreadable = fixes.records(run)
     if unreadable:
         sid, why = next(iter(unreadable.items()))
-        raise UsageError(_not_a_fix_record(run, sid, why))
+        raise UsageError(not_a_fix_record(run, sid, why))
     return found
 
 
-def _not_a_fix_record(run: RunPaths, sid: str, why: str) -> str:
-    """-> the UsageError text for `sid`'s fix record, which is not one for `why`."""
+def not_a_fix_record(run: RunPaths, sid: str, why: str) -> str:
+    """-> the text for `sid`'s fix record, which is not one for `why`.
+
+    The one text, for rule's and fix-start's UsageError, and for the refusal of
+    a fix dispatch (scripts/dispatch-stage.sh with RUBRICA_FIX).
+    """
     return f"{run.fix_dir(sid)} is not a fix record: {why}"
 
 
@@ -545,7 +549,7 @@ def _refuse_during_a_fix(run: RunPaths, sid: str) -> None:
     try:
         record = fixes.load(run, sid)
     except fixes.FixUnreadable as exc:
-        raise UsageError(_not_a_fix_record(run, sid, exc.why)) from exc
+        raise UsageError(not_a_fix_record(run, sid, exc.why)) from exc
     if record is None:
         return
     state = fixes.state(record)

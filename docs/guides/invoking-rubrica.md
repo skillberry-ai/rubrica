@@ -527,18 +527,27 @@ the same, and one line after the quote says there is no evidence to quote for
 it. The notice carries none of the agent's files from the trials, so the fix
 answers the rulings, not the runs.
 
-Three more things differ from any other `instantiate` dispatch. Nothing is moved
+Four more things differ from any other `instantiate` dispatch. Nothing is moved
 aside (below): the member changes the instance where it is. The write scope
 leaves out `seed.json` and `expected.json` (`scripts/stage-write-scope.py
---fix`). And the settings deny `Write` and `Edit` on the instance's `seed.json`
-by name. `RUBRICA_FIX` is for `instantiate` only, with the scenario id, and not
-with `RUBRICA_RESEED` or `RUBRICA_FINDINGS_FILE`. Each of these is exit `2` with
-one stderr line, before anything is dispatched: another stage, no scenario id,
-either of those two set beside it, a task with no open fix ("<sid> has no open
-fix; run rubrica fix-start first"), and a `fix.json` that is not a fix record
-or that `jq` cannot read. Rubrica's own code reads the record first
-(`fixes.load` and `fixes.state`), so the script and `fix-check` agree on what an
-open fix is.
+--fix`). The settings deny `Write` and `Edit` on the instance's `seed.json` by
+name. And the member cannot run `rubrica fix-check`, `rubrica fix-start` or
+`rubrica rule`: the settings deny each of them, bare and by the venv's path,
+while the rest of `rubrica` stays granted for its own `validate` and
+`check-refs`. A check run part-way through the dispatch would check the fix
+before the member is done, and a failing one would put the copy back and spend
+the fix.
+
+`RUBRICA_FIX` is for `instantiate` only, with the scenario id, and not with
+`RUBRICA_RESEED` or `RUBRICA_FINDINGS_FILE`. Each of these is exit `2` with one
+stderr line, before anything is dispatched: another stage, no scenario id,
+either of those two set beside it, a task with no fix record ("<sid> has no
+open fix; run rubrica fix-start first"), a fix that was checked already
+("<sid>'s one fix was checked already (passed); there is no open fix to
+dispatch", or `failed`), and a `fix.json` that is not a fix record or that `jq`
+cannot read. Rubrica's own code reads the record first (`fixes.load` and
+`fixes.state`), so the script and `fix-check` agree on what an open fix is, and
+a record that is not one is named in the words `fix-start` and `rule` use.
 
 One thing a re-dispatch *loses* rather than gains: before it dispatches a
 `challenge` or `instantiate` member, the script moves that member's own earlier
