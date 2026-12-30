@@ -258,21 +258,21 @@ def _changed_since(run: RunPaths, name: str) -> Finding:
 
 
 def test_an_instance_changed_after_a_passed_fix_is_a_finding(ruled):
-    """The fixed task is not scored again here, so each list ends with the line that
-    says to finish the fix (test_a_passed_fix_whose_task_has_no_verdict_is_unfinished)."""
+    """The fixed task keeps its verdict here but is not emitted again, so each list ends
+    with the line that says to finish the fix from calibrate: its case is not current."""
     write_fix(ruled, PLAN, answered=_answered(ruled))
     fix_task(ruled, PLAN, _drop_south)
     record = read_json(ruled.fix(PLAN))
     record["check"] = checked(ruled, PLAN, removed=["r-south"])
     write_json(ruled.fix(PLAN), record)
-    assert check_fixes(ruled) == [_unfinished(ruled)]
+    assert check_fixes(ruled) == [_unfinished(ruled, challenged=True)]
     # A second change to the task, and a file the checked instance did not have.
     fix_task(ruled, PLAN, lambda task: task["required"][0].update(weight=0.5))
     ruled.rationale(PLAN).write_text("a second fix\n", encoding="utf-8")
     assert check_fixes(ruled) == [
         _changed_since(ruled, "task.json"),
         _changed_since(ruled, "rationale.md"),
-        _unfinished(ruled),
+        _unfinished(ruled, challenged=True),
     ]
     # A file the checked instance had, gone since.
     ruled.rationale(PLAN).unlink()
@@ -280,7 +280,7 @@ def test_an_instance_changed_after_a_passed_fix_is_a_finding(ruled):
     assert check_fixes(ruled) == [
         _changed_since(ruled, "task.json"),
         _changed_since(ruled, "reference_b.json"),
-        _unfinished(ruled),
+        _unfinished(ruled, challenged=True),
     ]
 
 
@@ -309,15 +309,15 @@ def test_an_instance_not_restored_after_a_failed_fix_is_a_finding(ruled):
     ]
 
 
-def _unfinished(run: RunPaths) -> Finding:
-    return Finding(
-        run.fix(PLAN),
-        "refs",
-        "/check",
-        f"the fix of {PLAN} passed; finish it: dispatch rb-challenge for {PLAN}, then run "
+def _unfinished(run: RunPaths, *, challenged: bool = False) -> Finding:
+    """-> the fix record's line for scn-plan's passed fix: from the challenge, or, once
+    the task has its verdict again, from calibrate (refs._unfinished_fix)."""
+    rest = (
         f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh and "
-        f"rubrica smoke --run {run.root}",
+        f"rubrica smoke --run {run.root}"
     )
+    steps = f"run {rest}" if challenged else f"dispatch rb-challenge for {PLAN}, then run {rest}"
+    return Finding(run.fix(PLAN), "refs", "/check", f"the fix of {PLAN} passed; finish it: {steps}")
 
 
 def test_a_passed_fix_whose_task_has_no_verdict_is_unfinished(ruled):

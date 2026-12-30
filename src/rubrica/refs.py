@@ -9266,7 +9266,7 @@ def check_fixes(run: RunPaths) -> list[Finding]:
 
     `rubrica fix-start` writes 07-fixes/<sid>/ (fixes.py) under a temporary name
     and renames it last, and `rubrica fix-check` records the check. Each
-    finding is on the record's fix.json, but the last two:
+    finding is on the record's fix.json, but those of rules 5 and 6:
 
     1. A folder whose fix.json is missing, does not parse, or is not a fix
        record by the schema (fixes.FixUnreadable): one finding, and nothing
@@ -9281,12 +9281,11 @@ def check_fixes(run: RunPaths) -> list[Finding]:
        that is not what the check recorded, at the file: a task gets one fix.
     6. After a failed fix, each own file that is not the copy before the fix,
        and each one the copy lacks, at the file: fix-check puts the copy back.
-    7. A passed fix of an active task that is not finished: the task has no
-       challenge verdict (fix-check removes it), or 07-trials.json does not
-       score the run as it is now (_trials_current). One finding, at the
-       record's check, with the steps that finish it. Gate 4's other rules
-       find nothing then (rule 3 waits for the re-score), so without it gate 4
-       would read clear. A task no longer active has nothing to finish.
+    7. A passed fix of an active task that is not finished, by the task's own
+       state (_unfinished_fix): one finding, at the record's check, that names
+       the first step left. Gate 4's other rules find nothing then (rule 3
+       waits for the re-score), so without it gate 4 would read clear. A task
+       no longer active has nothing to finish.
 
     An open fix's instance is not held to anything: the fix may be under way.
     fix-start's temporary folder is no record (fixes.fixed_ids). Nothing when
@@ -9300,9 +9299,9 @@ def check_fixes(run: RunPaths) -> list[Finding]:
 
     records, unreadable = fixes.records(run)
     entries = rulings.load(run) if records else []
-    # Read once, and only for a passed fix: _trials_current, and the active ids.
-    current: bool | None = None
+    # Read once, and only for a passed fix: the active ids, and what _unfinished_fix reads.
     active: set[str] | None = None
+    seen: dict[str, Any] = {}
     out: list[Finding] = []
     for sid in sorted(records.keys() | unreadable.keys()):
         path = run.fix(sid)
@@ -9334,18 +9333,91 @@ def check_fixes(run: RunPaths) -> list[Finding]:
             active = _active_ids(run)
         if sid not in active:
             continue
-        if run.verdict(sid).is_file():
-            if current is None:
-                current = _trials_current(run)
-            if current:
-                continue
-        message = (
-            f"the fix of {sid} passed; finish it: dispatch rb-challenge for {sid}, then run "
-            f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh "
-            f"and rubrica smoke --run {run.root}"
-        )
-        out.append(Finding(path, "refs", "/check", message))
+        steps = _unfinished_fix(run, sid, seen)
+        if steps is not None:
+            message = f"the fix of {sid} passed; finish it: {steps}"
+            out.append(Finding(path, "refs", "/check", message))
     return out
+
+
+def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None:
+    """-> the steps left to finish `sid`'s passed fix, from the first, or None.
+
+    Read from the task's own state, so another task's fix, removal or a
+    repack does not name a fix that is done:
+
+    1. No challenge verdict (fix-check removes it): challenge, calibrate,
+       emit and smoke.
+    2. Its case is not current: 06-dataset/ has no folder for it, or
+       check_dataset has a finding on the folder or a file in it: calibrate,
+       emit and smoke.
+    3. Its task in 07-trials.json is not current: the report has no task for
+       it, or check_trials has a finding at the task: smoke.
+
+    None when none holds, and also when the task's case or task cannot be told
+    apart from the rest. With no 06-dataset/, or an index.json that cannot be
+    used or a built_from that is not the shape emit writes, check_dataset does
+    not compare the case's files with the index (_cases_known): a case with no
+    finding of its own may still not be current, and the finding on the whole
+    dataset leads. A 07-trials.json that is not a trials report is check_trials'
+    one finding, and leads too. So does a report that scored an older
+    06-dataset: after emit, that is check_trials' one finding, on the whole
+    report, and a gate-4 one. `seen` keeps what is read once for the run:
+    check_dataset, _cases_known, check_trials and the report.
+    """
+    smoke = f"rubrica smoke --run {run.root}"
+    rest = (
+        f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh "
+        f"and {smoke}"
+    )
+    if not run.verdict(sid).is_file():
+        return f"dispatch rb-challenge for {sid}, then run {rest}"
+    if not run.dataset_dir.is_dir():
+        return None
+    if "dataset" not in seen:
+        seen["dataset"] = check_dataset(run)
+        seen["cases_known"] = _cases_known(run)
+    case = run.dataset_case(sid)
+    if not case.is_dir() or any(
+        finding.artifact == case or case in finding.artifact.parents for finding in seen["dataset"]
+    ):
+        return f"run {rest}"
+    if not seen["cases_known"]:
+        return None
+    if "report" not in seen:
+        seen["report"] = trials_report(run)
+        seen["trials"] = check_trials(run)
+    report = seen["report"]
+    if report is None:
+        return None
+    at = next(
+        (f"/tasks/{i}" for i, task in enumerate(report["tasks"]) if task["scenario_id"] == sid),
+        None,
+    )
+    if at is None or any(
+        finding.artifact == run.trials_report
+        and (finding.pointer == at or finding.pointer.startswith(f"{at}/"))
+        for finding in seen["trials"]
+    ):
+        return f"run {smoke}"
+    return None
+
+
+def _cases_known(run: RunPaths) -> bool:
+    """-> whether check_dataset compares the files of each case of 06-dataset/ with the index.
+
+    It does when index.json can be used (_dataset_index) and records a
+    built_from of the shape emit writes (_built_from_findings). Otherwise the
+    finding is on the whole dataset, and only check_dataset's rules 6 and 7
+    read each case.
+    """
+    index, _ = _dataset_index(run)
+    built_from = index.get("built_from") if index is not None else None
+    return (
+        isinstance(built_from, dict)
+        and _sha256_map(built_from.get("pack"))
+        and _sha256_map(built_from.get("calibration"))
+    )
 
 
 def _active_ids(run: RunPaths) -> set[str]:

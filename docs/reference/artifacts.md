@@ -2697,8 +2697,10 @@ check-refs`](cli.md#rubrica-check-refs) gives each text):
 - after a failed fix, each own file that is not the copy, and each one the
   copy lacks, at the file. `rubrica fix-check` puts the copy back;
 - after a passed fix of a task still active, one finding at its `check` until
-  the fixed task has a challenge verdict again and `07-trials.json` scores the
-  run as it is now: the steps that finish the fix.
+  the fixed task is scored again, read from the task's own state: the first
+  step left, from the challenge while it has no verdict, from `calibrate`
+  while its case in `06-dataset/` is not current, or `smoke` while its task in
+  `07-trials.json` is not.
 
 An instance's own files are the ones `rb-instantiate` writes: `seed.json`,
 `expected.json`, `task.json`, `reference_a.json`, `reference_b.json` and

@@ -29,7 +29,13 @@ from rubrica.artifacts import read_json, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import check_all, check_rulings, gate_4_findings, replay_differences
+from rubrica.refs import (
+    check_all,
+    check_fixes,
+    check_rulings,
+    gate_4_findings,
+    replay_differences,
+)
 from tests.harness_run import build_toy_trials_run
 from tests.toy_artifact import ARTIFACT_SIDS, toy_artifact_verdict
 from tests.toy_fix import checked, fix_task, write_check, write_fix
@@ -699,29 +705,85 @@ def test_rule_3_waits_for_the_re_score_after_a_passed_fix(scored, cli):
     assert check_rulings(scored) == []
 
 
-def _unfinished(run: RunPaths) -> Finding:
-    return _on_fix(
-        run,
-        f"the fix of {PLAN} passed; finish it: dispatch rb-challenge for {PLAN}, then run "
-        f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh and "
-        f"rubrica smoke --run {run.root}",
+def _unfinished(run: RunPaths, step: int) -> Finding:
+    """-> the fix record's line for scn-plan's passed fix, with the steps left from `step`:
+    1 the challenge, 2 calibrate and emit, 3 smoke."""
+    smoke = f"rubrica smoke --run {run.root}"
+    rest = (
+        f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh "
+        f"and {smoke}"
     )
+    steps = {1: f"dispatch rb-challenge for {PLAN}, then run {rest}", 2: f"run {rest}"}
+    return _on_fix(run, f"the fix of {PLAN} passed; finish it: {steps.get(step, f'run {smoke}')}")
 
 
-def test_a_passed_fix_holds_gate_4_until_its_task_is_scored_again(scored, cli):
+def _finish_the_fix(run: RunPaths, cli) -> None:
+    """The weight fix, challenged, calibrated, emitted and smoked: a finished fix."""
+    _weigh_south_and_pass(run)
+    _challenge_calibrate_and_emit(run, cli)
+    result = cli("smoke", "--run", run.root)
+    assert result.exit_code == 0, result
+    assert check_fixes(run) == []
+
+
+def test_a_passed_fix_names_the_first_step_left_until_its_task_is_scored_again(scored, cli):
     """Right after the passed fix, gate 4's own checks find nothing else, so the fix
-    record names the steps that finish it (refs.check_fixes). Once smoke has scored the
-    fixed task, the line is gone, and rule 3 asks for the cause the fix answered."""
+    record names the first step left (refs._unfinished_fix): the challenge while the task
+    has no verdict, then calibrate and emit while its case is not current. After emit,
+    check_trials' line on the whole report leads. Once smoke has scored the fixed task,
+    rule 3 asks for the cause the fix answered."""
     _weigh_south_and_pass(scored)
-    assert gate_4_findings(scored) == [_unfinished(scored)]
+    assert gate_4_findings(scored) == [_unfinished(scored, 1)]
     result = cli("check-refs", "--run", scored.root)
     assert result.exit_code == 1, result
-    assert f"{_unfinished(scored)}\n" in result.stdout
-    _challenge_calibrate_and_emit(scored, cli)
-    assert _unfinished(scored) in gate_4_findings(scored)
-    result = cli("smoke", "--run", scored.root)
-    assert result.exit_code == 0, result
+    assert f"{_unfinished(scored, 1)}\n" in result.stdout
+    write_json(scored.verdict(PLAN), toy_artifact_verdict(PLAN))
+    assert gate_4_findings(scored) == [_unfinished(scored, 2)]
+    assert cli("calibrate", "--run", scored.root).exit_code == 0
+    assert gate_4_findings(scored) == [_unfinished(scored, 2)]
+    assert cli("emit", "--run", scored.root, "--format", "aeh").exit_code == 0
+    assert check_fixes(scored) == []
+    [older] = gate_4_findings(scored)
+    assert (older.artifact, older.pointer) == (scored.trials_report, "/dataset_index_sha256")
+    assert cli("smoke", "--run", scored.root).exit_code == 0
     assert gate_4_findings(scored) == [_no_ruling_since_its_fix(scored)]
+
+
+def test_a_passed_fix_whose_task_is_not_scored_again_says_to_run_smoke(scored, cli):
+    """Its case is current, but 07-trials.json does not list one of its stored trials."""
+    _finish_the_fix(scored, cli)
+    report = read_json(scored.trials_report)
+    report["tasks"][0]["trials"].pop()
+    write_json(scored.trials_report, report)
+    assert check_fixes(scored) == [_unfinished(scored, 3)]
+
+
+def test_a_finished_fix_is_not_named_when_another_task_goes_stale(scored, cli):
+    """scn-quiet is rejected, and its case is still in 06-dataset/, so the run is not
+    current (refs._trials_current). That is scn-quiet's: scn-plan's fix is done."""
+    _finish_the_fix(scored, cli)
+    _set_status(scored, QUIET, "rejected")
+    assert not refs._trials_current(scored)
+    assert check_fixes(scored) == []
+
+
+def test_a_passed_fix_gets_no_line_while_its_case_cannot_be_told_apart(scored, cli):
+    """A file of the fixed task's case changed by hand: its case is not current. With an
+    index.json that cannot be used, check_dataset no longer compares the case's files,
+    and its one finding, on the whole dataset, leads: the fix gets no line."""
+    _finish_the_fix(scored, cli)
+    path = scored.dataset_case(PLAN) / "input.yaml"
+    path.write_bytes(path.read_bytes() + b"\n")
+    assert check_fixes(scored) == [_unfinished(scored, 2)]
+    scored.dataset_index.write_text("{", encoding="utf-8")
+    assert [finding.artifact for finding in refs.check_dataset(scored)] == [scored.dataset_index]
+    assert check_fixes(scored) == []
+
+
+def test_an_unknown_task_defect_action_is_a_bug(scored):
+    entry = _entry(PLAN, SOUTH, "task_defect")
+    with pytest.raises(ValueError, match="unknown task_defect action 'bogus' for scn-plan"):
+        refs._task_defect_finding(scored, 0, entry, "bogus", [entry], {})
 
 
 def test_rule_3_asks_again_for_a_cause_a_passed_fix_answered(scored, cli):
