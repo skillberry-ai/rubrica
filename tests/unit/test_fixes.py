@@ -447,17 +447,47 @@ def test_fix_start_refuses_a_task_ruled_with_remove(run, cli):
     _refused(cli, run, REMOVE_IT)
 
 
-def test_fix_start_refuses_a_task_defect_whose_cause_is_gone(run, cli):
-    """t2, the one trial that found r-south, is removed and the trials scored again: the
-    task_defect on r-south still stands (rulings.task_defects reads the rulings), but
-    07-trials.json has no cause for the fix to record."""
+def _south_gone(run: RunPaths, tmp_path: Path, cli) -> None:
+    """t2 runs again with reference_a's files and is imported: the re-score no longer
+    finds r-south."""
+    again = tmp_path / "again"
+    again.mkdir()
+    _write(run, again, "t2", {PLAN: _reference_a(run)})
+    _ok(cli("smoke", "--run", run.root, "--runs", again))
+    assert SOUTH not in [cause["id"] for cause in _task(run)["causes"]]
+
+
+def test_a_task_defect_whose_cause_is_gone_asks_for_no_fix(run, cli, tmp_path):
+    """A fix answers what the trials show. Once a re-score no longer finds r-south, the
+    first task_defect on it is history (rulings.task_defects): check-refs asks for
+    nothing, and fix-start finds no task_defect to fix."""
     _ruled(cli, run)
-    shutil.rmtree(run.trial_dir("t2", PLAN))
-    _ok(cli("smoke", "--run", run.root))
+    _south_gone(run, tmp_path, cli)
     assert [cause["id"] for cause in _task(run)["causes"]] == [INCOMPLETE]
+    assert cli("check-refs", "--run", run.root) == Result(0, "", "")
+    _refused(cli, run, f"{PLAN} has no task_defect ruling to fix")
+
+
+def test_fix_start_refuses_a_task_defect_whose_cause_is_gone_while_another_is_listed(
+    four, cli, tmp_path
+):
+    """r-south and r-areas are ruled task defects, and a re-score no longer finds
+    r-south. r-areas keeps the task's fix, with both rulings, but the record has no cause
+    entry to copy for r-south."""
+    _rule(cli, four, SOUTH, "task_defect", "the brief never names south")
+    _rule(cli, four, AREAS, "task_defect", "the brief does not say every item has an area")
+    _rule(cli, four, ELSEWHERE, "agent_error", "the agent built outside the brief")
+    _south_gone(four, tmp_path, cli)
+    assert [cause["id"] for cause in _task(four)["causes"]] == [
+        INCOMPLETE,
+        VOCABULARY,
+        AREAS,
+        ELSEWHERE,
+    ]
+    assert [defect.action for defect in rulings.task_defects(four)] == [rulings.FIX]
     _refused(
         cli,
-        run,
+        four,
         f"{PLAN}'s cause {SOUTH} is ruled a task defect, but 07-trials.json no longer lists "
         "it; a fix answers a cause the trials show",
     )

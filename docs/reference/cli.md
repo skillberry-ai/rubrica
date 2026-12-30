@@ -486,6 +486,10 @@ real run is imported yet. The findings:
       SID is ruled a task defect (CAUSE); fix it once: run rubrica fix-start --run RUN --scenario SID, dispatch rb-instantiate for SID with RUBRICA_FIX=1, then run rubrica fix-check --run RUN --scenario SID
       ```
 
+      A fix answers what the trials show, so a task with no fix yet whose
+      `task_defect`s all name causes the report no longer lists asks for
+      nothing: those causes are history, and there is no line.
+
     - the fix's check, while the task's fix is open: one finding for the
       task, at `07-fixes/SID/fix.json#/check`:
 
@@ -514,8 +518,9 @@ real run is imported yet. The findings:
 
 Any other ruling on a cause the report no longer lists, a pack fixed since, is
 history, and is not named. A `task_defect` is named while its task is active:
-the fix or the removal rests on the ruling, not on the report, so a re-score
-that no longer finds the cause does not pass gate 4. A ruling a passed fix
+the removal, or a fix under way or done, rests on the ruling, not on the
+report, so a re-score that no longer finds the cause does not pass gate 4. A
+fix not yet started is the exception above. A ruling a passed fix
 spent asks for nothing, and once the report no longer lists its cause it is
 history too. A `task_defect` on a cause that is not an assertion cause asks for
 nothing. A `07-rulings.json` that does not parse, or is not a rulings document
@@ -2331,9 +2336,9 @@ to.
 | A `--scenario` that the latest score part rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
 | A `--scenario` with a folder under `07-fixes/`, whether its fix is open, checked, or not a fix record | `SID has had its one fix (07-fixes/SID/); a task defect after it removes the task` |
 | A `06-dataset/` that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
-| A task with no `task_defect` that stands | `SID has no task_defect ruling to fix` |
+| A task with no `task_defect` that stands, or whose `task_defect`s all name causes `07-trials.json` no longer lists | `SID has no task_defect ruling to fix` |
 | A task whose `task_defect` was ruled with `--remove` | `SID is ruled a task defect to remove (--remove); it gets no fix` |
-| A `task_defect` on a cause that `07-trials.json` no longer lists, so the record has no cause entry to copy | `SID's cause CAUSE is ruled a task defect, but 07-trials.json no longer lists it; a fix answers a cause the trials show` |
+| A `task_defect` on a cause that `07-trials.json` no longer lists, while another `task_defect` of the task names one it lists, so the record has no cause entry to copy | `SID's cause CAUSE is ruled a task defect, but 07-trials.json no longer lists it; a fix answers a cause the trials show` |
 | An assertion cause of the task with no ruling: the first one, in the order of `07-trials.json` | `SID's cause CAUSE has no ruling; rule every assertion cause of SID before its fix, since a task_defect ruled after the fix removes the task` |
 | A `pack_defect` on a cause of the task, ruled on the pack the trials were scored with | `SID CAUSE is ruled a pack defect; fix the pack first, with rubrica repack` |
 | An instance whose challenge verdict is not `accept`, or whose calibration verdict is not current and passing | `SID's instance is not accepted with a passing calibration (challenge verdict VERDICT, calibration STATE); a fix starts from the task smoke scored` |

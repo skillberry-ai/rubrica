@@ -247,7 +247,7 @@ def task_defects(
     None. `records` are the fix records by scenario id: fix_records(run)'s when
     None. The standing task_defects of a task are its rulings that stand
     (standing) on its assertion causes (names_a_task_defect), and a task with
-    any has a TaskDefect. It asks for:
+    any has a TaskDefect, but for the one case below. It asks for:
 
     - FIX when the task has no fix record and none of those entries was made
       with `--remove`; REMOVE when one was (`remove: true`);
@@ -255,12 +255,19 @@ def task_defects(
     - REMOVE when its fix failed its check, and when its fix passed: then
       each of them was ruled after the fix, a second time.
 
-    Read from the rulings and the records alone, not from 07-trials.json: once
-    a task ruled a task defect is removed, its causes leave the report, and the
-    ruling is still what the removal rests on. A re-score that no longer finds
-    the cause does not undo the ruling either. A rulings file that is not a
-    rulings document (load) and a fix record that is not one (fix_records) are
-    each a UsageError.
+    A fix answers what the trials show, so a task that would ask for FIX, and
+    none of whose entries names a cause the current 07-trials.json lists
+    (refs.trials_report), has no TaskDefect: those causes are history. One
+    listed cause is enough for FIX, with every entry. While the report is
+    absent or is not a trials report, no cause is taken as gone.
+
+    CHECK and REMOVE are read from the rulings and the records alone: once a
+    task ruled a task defect is removed, its causes leave the report, and the
+    ruling is still what the removal rests on, and a re-score that no longer
+    finds the cause does not undo a fix under way or done. A rulings file that
+    is not a rulings document (load) and a fix record that is not one
+    (fix_records) are each a UsageError, and a report that cannot be read an
+    OSError.
     """
     ruled = load(run) if entries is None else entries
     found = fix_records(run) if records is None else records
@@ -270,10 +277,33 @@ def task_defects(
         sid = entry["scenario_id"]
         if stand.get((sid, entry["cause_id"])) is entry and names_a_task_defect(entry):
             by_task.setdefault(sid, []).append((i, entry))
-    return [
-        TaskDefect(sid, _asks_for(found.get(sid), pairs), tuple(pairs))
-        for sid, pairs in sorted(by_task.items())
-    ]
+    listed = _listed_causes(run) if by_task else None
+    out: list[TaskDefect] = []
+    for sid, pairs in sorted(by_task.items()):
+        action = _asks_for(found.get(sid), pairs)
+        if (
+            action == FIX
+            and listed is not None
+            and not any((sid, entry["cause_id"]) in listed for _, entry in pairs)
+        ):
+            continue
+        out.append(TaskDefect(sid, action, tuple(pairs)))
+    return out
+
+
+def _listed_causes(run: RunPaths) -> set[tuple[str, str]] | None:
+    """-> each (scenario id, cause id) the current 07-trials.json lists, or None.
+
+    None while the report is absent, does not parse or is not a trials report
+    (refs.trials_report, as check-refs' rule 3 reads it): then no cause is
+    known to be gone. A report that cannot be read is an OSError.
+    """
+    report = refs.trials_report(run)
+    if report is None:
+        return None
+    return {
+        (task["scenario_id"], cause["id"]) for task in report["tasks"] for cause in task["causes"]
+    }
 
 
 def _asks_for(record: dict | None, pairs: list[tuple[int, dict]]) -> str:
@@ -375,7 +405,8 @@ def fix_refusal(run: RunPaths, sid: str) -> str | None:
     6. the task has no standing task_defect (task_defects);
     7. one was ruled with `--remove`: the task is to be removed without a fix;
     8. a cause a standing task_defect names is not in 07-trials.json any more,
-       so the record has no cause entry to copy;
+       while another one is, so the record has no cause entry to copy. When
+       none is listed, task_defects asks for no fix, and 6 is the refusal;
     9. an assertion cause of the task, in the report's order, has no ruling
        that stands: a task_defect ruled on it after the fix would remove the
        task. `incomplete` and a validity cause never wait: neither can be a

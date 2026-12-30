@@ -9022,11 +9022,14 @@ def check_rulings(run: RunPaths) -> list[Finding]:
 
     Rules 4 and 5 read only the rulings in force on a cause the report lists. A
     ruling on a cause it no longer lists, a pack fixed since, is history. Rule
-    6 reads every ruling that stands, listed or not: the fix or the removal
-    rests on the ruling, not on the report (rulings.task_defects, the same
-    rulings), so a re-score that no longer finds the cause does not pass gate
-    4 while the task is still active. A ruling a passed fix spent asks for
-    nothing, and its cause, once the report no longer lists it, is history.
+    6 reads every ruling that stands, listed or not: the removal and a fix
+    under way or done rest on the ruling, not on the report
+    (rulings.task_defects, the same rulings), so a re-score that no longer
+    finds the cause does not pass gate 4 while the task is still active. A fix
+    answers what the trials show, so a task with no fix record and no
+    task_defect on a cause the report lists asks for nothing: 6a names no
+    such task. A ruling a passed fix spent asks for nothing, and its cause,
+    once the report no longer lists it, is history.
 
     Nothing when 07-trials.json is absent, does not parse or is not a trials
     report: until real runs are imported there is nothing to rule on, and
@@ -9181,7 +9184,9 @@ def _ruling_findings(
         if listed and ruling == rulings.TASK_DEFECT and kinds[(sid, cause)] != trials.ASSERTION:
             message = rulings.not_an_assertion_cause(cause)
         elif rulings.names_a_task_defect(entry) and sid in active:
-            if sid in unreadable:
+            # A task with no ask has a task_defect on a cause that is gone and no
+            # fix: history (rulings.task_defects).
+            if sid in unreadable or sid not in asks:
                 continue
             finding = _task_defect_finding(run, i, entry, asks[sid], entries, records)
             # 6b and 6c are one line for the task, at its record.

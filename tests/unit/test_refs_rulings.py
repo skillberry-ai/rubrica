@@ -545,6 +545,7 @@ def test_a_task_defect_is_named_while_its_task_is_active_after_a_re_score_lost_t
     gate 4 does not pass while the task is still active."""
     _task_defect_on_south(scored)
     _south_gone(scored, tmp_path, cli)
+    assert [defect.action for defect in rulings.task_defects(scored)] == [rulings.REMOVE]
     assert rulings.task_defect_ids(scored) == [PLAN]
     assert check_rulings(scored) == [_remove_it(scored, 1)]
     assert gate_4_findings(scored) == [_remove_it(scored, 1)]
@@ -558,6 +559,56 @@ def test_a_task_defect_whose_task_is_removed_is_history_after_a_re_score_lost_th
     _set_status(scored, PLAN, "rejected")
     assert check_rulings(scored) == []
     assert gate_4_findings(scored) == []
+
+
+def _fix_it(run: RunPaths, i: int, cause: str) -> Finding:
+    """-> rule 6a's line for entry `i`, a first task_defect on scn-plan's `cause`."""
+    return _on_ruling(
+        run,
+        i,
+        f"{PLAN} is ruled a task defect ({cause}); fix it once: run rubrica fix-start --run "
+        f"{run.root} --scenario {PLAN}, dispatch rb-instantiate for {PLAN} with "
+        f"RUBRICA_FIX=1, then run rubrica fix-check --run {run.root} --scenario {PLAN}",
+    )
+
+
+def test_a_first_task_defect_whose_cause_is_gone_asks_for_no_fix(scored, tmp_path, cli):
+    """A fix answers what the trials show. Once a re-score no longer finds r-south, a
+    first task_defect on it, with no fix record, is history: the task asks for nothing,
+    and 6a names nothing."""
+    _rule(scored, INCOMPLETE)
+    _rule(scored, SOUTH, "task_defect")
+    assert check_rulings(scored) == [_fix_it(scored, 1, SOUTH)]
+    _south_gone(scored, tmp_path, cli)
+    assert rulings.task_defects(scored) == []
+    assert rulings.task_defect_ids(scored) == []
+    assert check_rulings(scored) == []
+    assert gate_4_findings(scored) == []
+
+
+def test_one_listed_cause_keeps_the_fix_of_a_task_whose_other_cause_is_gone(scored):
+    """r-north is a cause the report does not list, and r-south one it does: the task
+    still asks for its fix, with both entries, and 6a names each."""
+    north = "assertion:r-north"
+    _write_rulings(
+        scored,
+        _entry(PLAN, INCOMPLETE, "agent_error"),
+        _entry(PLAN, north, "task_defect"),
+        _entry(PLAN, SOUTH, "task_defect"),
+    )
+    entries = rulings.load(scored)
+    assert rulings.task_defects(scored) == [
+        rulings.TaskDefect(PLAN, rulings.FIX, ((1, entries[1]), (2, entries[2])))
+    ]
+    assert check_rulings(scored) == [_fix_it(scored, 1, north), _fix_it(scored, 2, SOUTH)]
+
+
+def test_a_task_defect_on_a_cause_no_report_lists_yet_asks_for_a_fix(scored):
+    """While 07-trials.json is not a trials report, no cause is taken as gone, as before
+    the report was read: the task asks for its fix. check_trials names the report."""
+    _write_rulings(scored, _entry(PLAN, "assertion:r-north", "task_defect"))
+    scored.trials_report.write_text("{", encoding="utf-8")
+    assert [defect.action for defect in rulings.task_defects(scored)] == [rulings.FIX]
 
 
 # -- rule 6 after a fix starts ---------------------------------------------------------------
@@ -601,6 +652,20 @@ def test_rule_6b_names_an_open_fix(scored):
     assert gate_4_findings(scored) == [open_fix]
     _set_status(scored, PLAN, "rejected")
     assert check_rulings(scored) == []
+
+
+def test_an_open_fix_whose_cause_is_gone_still_asks_for_its_check(scored, tmp_path, cli):
+    """A fix under way rests on its record, not on the report: a re-score that no longer
+    finds r-south leaves 6b as it was."""
+    _fix_south(scored)
+    _south_gone(scored, tmp_path, cli)
+    assert [d.action for d in rulings.task_defects(scored)] == [rulings.CHECK]
+    open_fix = _on_fix(
+        scored,
+        f"the fix of {PLAN} is open; dispatch rb-instantiate for {PLAN} with RUBRICA_FIX=1 "
+        f"if it has not run, then run rubrica fix-check --run {scored.root} --scenario {PLAN}",
+    )
+    assert check_rulings(scored) == [open_fix]
 
 
 def test_rule_6c_names_a_failed_fix(scored):

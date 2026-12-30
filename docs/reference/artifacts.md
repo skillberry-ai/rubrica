@@ -2620,9 +2620,11 @@ whose ruling a passed fix spent says so); and, at a ruling that stands, a
 `task_defect` on a cause that is not an assertion cause, a `pack_defect` whose
 cause the report still lists, and a `task_defect` on an assertion cause of a
 task that is still active, whether or not the report still lists the cause.
-The last is named at the task's fix record while its fix is open or after it
-failed. Any other ruling on a cause the report no longer lists is history, and
-is not named.
+A task that would get its fix, and none of whose `task_defect`s names a cause
+the report still lists, is the exception: those causes are history. The last
+is named at the task's fix record while its fix is open or after it failed. Any
+other ruling on a cause the report no longer lists is history, and is not
+named.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in
 neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as
