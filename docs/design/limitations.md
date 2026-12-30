@@ -4747,6 +4747,29 @@ Parked because a fix needs a way to hand a ruling to `rb-instantiate` and
 rejection notice reaches `rb-score` only. Until there is one, the ruling
 removes the task and does nothing more. Reasoned, not measured.
 
+### A fix is held to its shape, not its intent
+
+`rubrica fix-check` holds a task's one fix to its shape: the seed byte for
+byte, only the assertions its rulings name changed or removed, nothing added,
+and no finding of `validate` or `check-refs` on the instance. So it proves
+which assertions changed. It does not prove that a change answers the reason
+of the ruling, or that the task is right now. A fix that changes only the
+weight or the rationale text of a named assertion passes as readily as one
+that rewrites what the ruling found wrong. A named assertion whose cause a
+re-score had lost before the fix started may stay as it was.
+
+This matters because a pass is not a judgment of the task. A reader of
+`fix.json` sees that the check passed and which assertions changed, and
+nothing in the record says the new task is the one the ruling asked for.
+
+Accepted because the task is judged after the check, by the steps that judge
+every task. `fix-check` removes the challenge verdict, so `rb-challenge`
+judges the fixed task again, `calibrate` holds its references and probes to
+the mechanical gate, and smoke scores the stored runs against it. A fixed task
+gets no second change: a `reject` or `re-seed` verdict, or a calibration that
+fails, rejects it, and a second `task_defect`, ruled on what the fixed task
+scored, removes it. Reasoned, not measured.
+
 ### Nothing ties a `task_defect` hole to the task it removed except `rb-score`'s text
 
 When `rb-score` rules a task-defect scenario rejected, each row that only that

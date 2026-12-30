@@ -1558,6 +1558,7 @@ def _not_a_run_argv(command, r, tmp_path):
             "r",
         ],
         "fix-start": ["--scenario", "s"],
+        "fix-check": ["--scenario", "s"],
     }
     if command == "diff-runs":
         return ["diff-runs", "--a", r, "--b", r]
@@ -1594,6 +1595,7 @@ _NOT_A_RUN_COMMANDS = [
     "repack",
     "rule",
     "fix-start",
+    "fix-check",
 ]
 
 

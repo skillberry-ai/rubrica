@@ -1461,9 +1461,9 @@ calibration verdicts out of date, or a ruling. Gate 4 is held to the rulings in
 force, so once `rule` records one, `check-refs` names a `pack_defect` while the
 trials report still lists its cause, and a `task_defect` while its task is
 still active (see [`rubrica check-refs`](#rubrica-check-refs)). `fix-start`
-follows `rule` here, though it is not a person's: the console and
-`rb-orchestrate` run it to start the one fix a `task_defect` asks for, and it
-appends nothing to `decisions.md`.
+and `fix-check` follow `rule` here, though neither is a person's: the console
+and `rb-orchestrate` run them to start and to check the one fix a
+`task_defect` asks for, and neither appends to `decisions.md`.
 
 ### `rubrica gate-brief`
 
@@ -2367,6 +2367,99 @@ blank, is not a directory, or is not a run.
 ```bash
 rubrica fix-start --run runs/run-20260806-123005 --scenario scn-plan
 # started: scn-plan answers assertion:r-south
+```
+
+### `rubrica fix-check`
+
+Checks the one fix of a task against the copy that `rubrica fix-start` made,
+once the `rb-instantiate` dispatch with `RUBRICA_FIX=1` has changed the task.
+It is a code command, as `fix-start` is, and `check-refs` names it while the
+fix is open (see [`rubrica check-refs`](#rubrica-check-refs)).
+
+Required: `--run RUN` and `--scenario SID`.
+
+A fix keeps the seed byte for byte, changes or removes only the assertions its
+rulings name, and adds nothing. The references and `rationale.md` may change.
+The named assertions are those of the causes the fix answers,
+`assertion:<id>`. It holds the instance in `04-instances/SID/` to the copy
+under `07-fixes/SID/before/` by these rules, and records every problem it
+finds, in this order:
+
+1. `seed.json` has the copy's bytes. A seed that parses to the same JSON with
+   other bytes fails: `seed.json changed; a fix keeps the seed byte for byte`.
+2. Each key of `task.json` other than `required` and `forbidden` is the
+   copy's, and none is added or removed: `task.json's KEY changed; a fix
+   changes only the named assertions`.
+3. No assertion is added to either list: `task.json adds assertion ID; a fix
+   adds nothing`. An id the copy's list does not have, a second assertion with
+   the same id, and an id moved from one list to the other each count as
+   added. An entry with no id is named by its list and place, such as
+   `required[3]`.
+4. Each assertion the rulings do not name is in its list, equal to the copy's,
+   and the ones of each list keep the copy's order: `assertion ID changed, but
+   no answered ruling names it`.
+5. Each named assertion changed or was removed: `assertion ID is named by the
+   fix's rulings but did not change`. This holds only for an answer whose
+   cause `07-trials.json` listed when the fix started. An answer with a null
+   cause, which a re-score had lost, names an assertion the fix may change or
+   remove, but need not.
+6. Each finding that `validate --stage instantiate` or `check-refs` gives on a
+   file under `04-instances/SID/` is a problem, as its line with the path from
+   the run root, such as `[refs] 04-instances/SID/task.json: required[1]:
+   unknown assertion kind 'nope'; ...`.
+
+A `task.json` that is gone or is not JSON is one problem after rule 1,
+`task.json is not JSON: WHY`, and rules 2 to 5 are not read. Equal means equal
+JSON: an object's keys may be in any order, and `1` is not `1.0`.
+
+It records the check in `fix.json` (see [`07-fixes/`](artifacts.md#07-fixes)):
+whether it passed, its stamp, every problem, the named assertions the fix
+changed and removed, and the sha256 of each own file of the instance as it was
+checked. Both outcomes exit 0: each is a result that `fix.json` records, and
+`check-refs` then names the next step. An exit 1 would ask for a repair, and a
+fix gets none.
+
+- A pass prints `passed: SID changed IDS removed IDS`, each IDS comma
+  separated, or `none`. It writes the record, then removes the task's challenge
+  verdict, `05-verdicts/SID.json`. Its copy stays in `before/`. The old verdict
+  answers the task as it was, and after a removal it answers an assertion the
+  task no longer has. So `emit` does not carry the task until `rb-challenge`
+  judges it again, and `check-refs` names the steps: dispatch `rb-challenge`
+  for the task, then run `calibrate`, `emit --format aeh` and `smoke`.
+- A failure prints `failed: SID: PROBLEM`, with the first problem. It puts the
+  copy back first, then writes the record. Each file under `before/` goes back
+  to its place byte for byte, the challenge verdict too, and each own file the
+  copy lacks is removed, such as an `expected.json` or a `rationale.md` the fix
+  wrote. `task.json` goes back first: a check that halts during the restore
+  leaves an open fix whose task is the copy, and that fails again. The task is
+  then to be removed, and `check-refs` says so at the record.
+
+A fix is checked once. On a failed fix whose instance or verdict is not the
+copy, as after a later edit, it puts the copy back again, prints `restored:
+SID`, exits 0 and leaves the record as it was.
+
+It refuses each of these at exit 2, with one line on stderr and nothing
+written:
+
+| Input | Message |
+|---|---|
+| A `--scenario` with no folder under `07-fixes/` | `SID has no open fix; run rubrica fix-start first` |
+| A `07-fixes/SID/` whose `fix.json` is missing, does not parse, or is not a fix record by its schema | `PATH is not a fix record: WHY` |
+| A copy under `before/` that is gone, or whose sha256 is not the one `fix.json` gives | `07-fixes/SID/before/NAME is not the copy fix-start made (it is gone); the fix cannot be checked against it`, or `(its sha256 changed)` |
+| A fix that passed, or that failed with the copy in place | `the fix of SID was checked at STAMP (STATE); it is checked once`, where STATE is `passed` or `failed` |
+| Another file of the run that `check-refs` cannot read: it checks nothing more until it can, so the instance could not be held to rule 6 | `the fix of SID cannot be checked while check-refs names a file it cannot read: FINDING` |
+
+A file it reads that cannot be read (`chmod 000`) is exit 2 too, and so is a
+`07-rulings.json` that is not a rulings document. So is a `--run` that is
+blank, is not a directory, or is not a run.
+
+The check proves which assertions changed, not that the change is right; see
+"A fix is held to its shape, not its intent" in
+[`docs/design/limitations.md`](../design/limitations.md).
+
+```bash
+rubrica fix-check --run runs/run-20260806-123005 --scenario scn-plan
+# passed: scn-plan changed r-south removed none
 ```
 
 ## Emitting and smoke-testing

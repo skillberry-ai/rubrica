@@ -165,6 +165,11 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
         "fix-start",
         "start the one fix of a task ruled a task defect at gate 4, with a copy of its instance",
     ),
+    (
+        "fix-check",
+        "check a task's one fix against the copy fix-start made: the seed as it was, only the "
+        "named assertions changed",
+    ),
     ("claim-utilisation", "per-artifact share of claims the world model cites"),
     ("gate-brief", "compose the existing reports into the human surface at one gate"),
     ("run-summary", "render one run as a single self-contained HTML page"),
@@ -559,6 +564,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fix_start = parsers["fix-start"]
     p_fix_start.add_argument("--run", required=True)
     p_fix_start.add_argument("--scenario", required=True, metavar="SID")
+
+    p_fix_check = parsers["fix-check"]
+    p_fix_check.add_argument("--run", required=True)
+    p_fix_check.add_argument("--scenario", required=True, metavar="SID")
 
     p_utilisation = parsers["claim-utilisation"]
     p_utilisation.add_argument("--run", required=True)
@@ -1898,6 +1907,46 @@ def main(argv: list[str] | None = None) -> int:
             fixes.start(run, args.scenario, list(defect.rulings))
             causes = ", ".join(entry["cause_id"] for _, entry in defect.rulings)
             print(f"started: {args.scenario} answers {causes}")
+            return CLEAN
+
+        # A code command, as fix-start is. A pass and a failure both exit 0: each
+        # is an outcome fix.json records, and check-refs names the next step. An
+        # exit 1 would ask for a repair, and a fix gets none. Every refusal is a
+        # UsageError, exit 2 through the shared except below, with nothing
+        # written. check-refs' findings are gathered here, since fixes imports no
+        # refs: validate's and check-refs' findings on the instance's files are
+        # problems of the fix.
+        if args.command == "fix-check":
+            run = _real_run(args.run)
+            sid = args.scenario
+            record = fixes.to_check(run, sid)
+            if fixes.state(record) == fixes.FAILED:
+                fixes.restore(run, sid)
+                print(f"restored: {sid}")
+                return CLEAN
+            # check_all checks nothing more while a file does not parse, so the
+            # instance could not be held to check-refs' rules. One of the
+            # instance's own files is a problem of the fix, not a refusal.
+            elsewhere = [
+                finding
+                for finding in refs.check_readable(run)
+                if not fixes.in_instance(run, sid, finding.artifact)
+            ]
+            if elsewhere:
+                raise UsageError(
+                    f"the fix of {sid} cannot be checked while check-refs names a file it "
+                    f"cannot read: {elsewhere[0]}"
+                )
+            found = validate_stage(run, "instantiate") + refs.check_all(run)
+            check = fixes.check(
+                run, sid, instance_findings=fixes.instance_findings(run, sid, found)
+            )
+            if check["ok"]:
+                changed = ", ".join(check["changed"]) or "none"
+                removed = ", ".join(check["removed"]) or "none"
+                print(f"passed: {sid} changed {changed} removed {removed}")
+            else:
+                print(f"failed: {sid}: {check['problems'][0]}")
             return CLEAN
     except (OSError, UsageError, ArtifactError, UnknownStage) as exc:
         # A run directory that cannot be read, an artifact that is absent or is

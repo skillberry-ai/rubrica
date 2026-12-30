@@ -1,4 +1,4 @@
-"""`rubrica fix-start`: the start of a task's one fix at gate 4 (fixes.start, rulings.fix_refusal).
+"""`rubrica fix-start` and `rubrica fix-check`: a task's one fix at gate 4 (fixes.py).
 
 A first task_defect on a task's assertion cause asks for one fix of the task.
 `rubrica fix-start --run RUN --scenario SID` starts it. It writes
@@ -6,6 +6,13 @@ A first task_defect on a task's assertion cause asks for one fix of the task.
 before/, and fix.json, which records each standing task_defect of the task as
 answered. It refuses, at exit 2 with one stderr line and nothing written, a
 task whose fix cannot start now (rulings.fix_refusal).
+
+`rubrica fix-check --run RUN --scenario SID` then holds the fix to its shape
+(fixes.check_problems): the seed byte for byte, only the named assertions
+changed or removed, nothing added, and no finding of validate or check-refs on
+the instance. It records the check in fix.json and exits 0 for a pass and for
+a failure. A failure puts the copy back; a pass removes the challenge verdict.
+fix_task stands in for the rb-instantiate dispatch that makes the fix.
 
 The tests run on the toy trials run (tests/harness_run.py) with test_trials'
 three trials imported and scored: scn-plan has the causes `incomplete` (t3
@@ -18,9 +25,12 @@ east build item, and adds `validity:vocabulary`, `assertion:r-areas` and
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import shutil
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -159,6 +169,27 @@ def _refused(cli, run: RunPaths, message: str, sid: str = PLAN) -> None:
 def _weigh_south(task: dict) -> None:
     """The measured weight fix: r-south's weight is 0.5."""
     next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+
+
+def _weigh_areas(task: dict) -> None:
+    """r-areas' weight is 0.5."""
+    next(a for a in task["required"] if a["id"] == "r-areas")["weight"] = 0.5
+
+
+def _check(cli, run: RunPaths, sid: str = PLAN) -> Result:
+    return cli("fix-check", "--run", run.root, "--scenario", sid)
+
+
+def _ids(ids) -> str:
+    return ", ".join(ids) or "none"
+
+
+def _passed(*, changed=(), removed=(), sid: str = PLAN) -> Result:
+    return Result(0, f"passed: {sid} changed {_ids(changed)} removed {_ids(removed)}\n", "")
+
+
+def _failed(problem: str, sid: str = PLAN) -> Result:
+    return Result(0, f"failed: {sid}: {problem}\n", "")
 
 
 def _had_its_fix(sid: str = PLAN) -> str:
@@ -521,16 +552,18 @@ def test_the_fix_answers_a_task_defect_whose_cause_is_gone_while_another_is_list
 
 
 def test_a_passed_fix_spends_the_answer_whose_cause_was_gone(four, cli, tmp_path):
-    """The fix changes r-south, which a null-cause answer names, and passes. Once the task
-    is challenged, calibrated, emitted and scored again, neither answered ruling stands:
-    the r-south one is not read as a task_defect after the fix, and the task is not to be
-    removed. r-areas is still found, and asks for a ruling since its fix."""
+    """The fix changes r-south, which a null-cause answer names, and r-areas, and
+    fix-check passes it. Once the task is challenged, calibrated, emitted and scored
+    again, neither answered ruling stands: the r-south one is not read as a task_defect
+    after the fix, and the task is not to be removed. r-areas is still found, and asks
+    for a ruling since its fix: that is check-refs' one line."""
     entries = _ruled_with_south_gone(four, tmp_path, cli)
     _ok(_start(cli, four))
     fix_task(four, PLAN, _weigh_south)
-    write_check(four, PLAN, checked(four, PLAN, changed=["r-south"]))
-    # fix-check removes the verdict of a passed fix, and rb-challenge judges the task again.
-    four.verdict(PLAN).unlink()
+    fix_task(four, PLAN, _weigh_areas)
+    assert _check(cli, four) == _passed(changed=["r-south", "r-areas"])
+    # fix-check removed the verdict of the passed fix; rb-challenge judges the task again.
+    assert not four.verdict(PLAN).exists()
     write_json(four.verdict(PLAN), toy_artifact_verdict(PLAN))
     for argv in (
         ("calibrate", "--run", four.root),
@@ -550,10 +583,18 @@ def test_a_passed_fix_spends_the_answer_whose_cause_was_gone(four, cli, tmp_path
     assert stand[(PLAN, ELSEWHERE)] == entries[2]
     assert rulings.task_defects(four) == []
     assert rulings.task_defect_ids(four) == []
-    checked_refs = cli("check-refs", "--run", four.root)
-    assert checked_refs.exit_code == 1, checked_refs
-    assert f"the cause {AREAS} of {PLAN} has no ruling since its fix" in checked_refs.stdout
-    assert "remove it" not in checked_refs.stdout
+    tasks = read_json(four.trials_report)["tasks"]
+    i = next(k for k, task in enumerate(tasks) if task["scenario_id"] == PLAN)
+    j = [cause["id"] for cause in tasks[i]["causes"]].index(AREAS)
+    since = Finding(
+        four.trials_report,
+        "refs",
+        f"/tasks/{i}/causes/{j}",
+        f"the cause {AREAS} of {PLAN} has no ruling since its fix (the fix answered "
+        f"task_defect: {entries[1]['reason']}); rule it with rubrica rule --run {four.root} "
+        f"--scenario {PLAN} --cause {AREAS} --ruling {'|'.join(rulings.RULINGS)} --reason TEXT",
+    )
+    assert cli("check-refs", "--run", four.root) == Result(1, f"{since}\n", "")
 
 
 def test_fix_start_refuses_while_an_assertion_cause_has_no_ruling(four, cli):
@@ -728,3 +769,607 @@ def test_fix_start_unreadable_inputs_are_exit_2(run, cli, target):
     assert result.stderr.startswith("error: "), result
     assert len(result.stderr.splitlines()) == 1, result
     assert not run.fix_dir(PLAN).exists()
+
+
+# -- the check ---------------------------------------------------------------------------
+UNCHANGED_SOUTH = "assertion r-south is named by the fix's rulings but did not change"
+
+
+def _fixing(cli, run: RunPaths) -> None:
+    """Rule scn-plan (_ruled) and start its fix, which answers r-south's task_defect."""
+    _ruled(cli, run)
+    assert _start(cli, run) == _started(PLAN, SOUTH)
+
+
+def _drop_south(task: dict) -> None:
+    task["required"] = [a for a in task["required"] if a["id"] != "r-south"]
+
+
+def _own(run: RunPaths) -> dict[str, str]:
+    """-> the sha256 of each own file (fixes.OWN_FILES) of scn-plan's instance that exists."""
+    return {
+        name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for name in fixes.OWN_FILES
+        if (path := run.instance_dir(PLAN) / name).is_file()
+    }
+
+
+def _check_of(run: RunPaths) -> dict:
+    """-> the check fix-check recorded in scn-plan's record, less its UTC stamp."""
+    assert validate_artifact(run.fix(PLAN), "fix") == []
+    check = dict(read_json(run.fix(PLAN))["check"])
+    assert STAMP.fullmatch(check.pop("checked_at")), check
+    return check
+
+
+def _is_the_copy(run: RunPaths) -> None:
+    """scn-plan's instance and its verdict are the copy under before/, byte for byte."""
+    copy = _files(run.fix_before(PLAN))
+    verdict = copy.pop(fixes.VERDICT)
+    assert _files(run.instance_dir(PLAN)) == copy
+    assert run.verdict(PLAN).read_bytes() == verdict
+
+
+def _failed_line(run: RunPaths, problem: str) -> Finding:
+    """-> check-refs' rule 6c line for scn-plan's failed fix, at its record."""
+    return Finding(
+        run.fix(PLAN),
+        "refs",
+        "/check",
+        f"the fix of {PLAN} failed its check ({problem}); remove it: dispatch rb-score with "
+        f"RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica emit --format "
+        "aeh and rubrica smoke",
+    )
+
+
+def _after_a_pass(run: RunPaths) -> str:
+    """-> check-refs' stdout after scn-plan's fix passed: the task has no verdict, so its
+    calibration and its case are out of date, and the record names the first step left.
+    No rule-6 line: the passed fix spent the task_defect."""
+    root = run.root
+    emit_again = f"re-run `rubrica emit --run {root} --format aeh`, which writes 06-dataset/ again"
+    lines = [
+        Finding(run.instance_dir(PLAN), "refs", "", f"instance {PLAN} has no verdict"),
+        Finding(
+            run.calibration(PLAN),
+            "refs",
+            "",
+            f"the calibration verdict is out of date: 04-instances/{PLAN}/task.json has "
+            "changed, or gone, since it was written; re-run `rubrica calibrate --run`, which "
+            "writes the verdict again",
+        ),
+        Finding(
+            run.dataset_case(PLAN),
+            "refs",
+            "",
+            f"emit would not write the case {PLAN} now: it has no accept challenge verdict; "
+            f"{emit_again}",
+        ),
+        Finding(
+            run.dataset_case(PLAN) / "annotations.yaml",
+            "refs",
+            "/rubrica/task",
+            f"the task in annotations.yaml is not 04-instances/{PLAN}/task.json as it is now; "
+            f"{emit_again}",
+        ),
+        Finding(
+            run.fix(PLAN),
+            "refs",
+            "/check",
+            f"the fix of {PLAN} passed; finish it: dispatch rb-challenge for {PLAN}, then run "
+            f"rubrica calibrate --run {root}, rubrica emit --run {root} --format aeh and "
+            f"rubrica smoke --run {root}",
+        ),
+    ]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def test_fix_check_passes_a_fix_that_removes_the_named_assertion(run, cli):
+    """The pass is recorded first, then the challenge verdict is removed: its answer for
+    r-south names an assertion the task no longer has. Its copy stays in before/."""
+    _fixing(cli, run)
+    verdict = run.verdict(PLAN).read_bytes()
+    fix_task(run, PLAN, _drop_south)
+    assert _check(cli, run) == _passed(removed=["r-south"])
+    assert _check_of(run) == {
+        "ok": True,
+        "problems": [],
+        "changed": [],
+        "removed": ["r-south"],
+        "after": _own(run),
+    }
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.PASSED
+    assert not run.verdict(PLAN).exists()
+    assert (run.fix_before(PLAN) / fixes.VERDICT).read_bytes() == verdict
+    assert "r-south" not in [a["id"] for a in read_json(run.artifact_task(PLAN))["required"]]
+    assert rulings.task_defects(run) == []
+    assert cli("check-refs", "--run", run.root) == Result(1, _after_a_pass(run), "")
+
+
+def test_fix_check_passes_a_weight_change(run, cli):
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    assert _check(cli, run) == _passed(changed=["r-south"])
+    assert _check_of(run) == {
+        "ok": True,
+        "problems": [],
+        "changed": ["r-south"],
+        "removed": [],
+        "after": _own(run),
+    }
+    assert not run.verdict(PLAN).exists()
+    assert cli("check-refs", "--run", run.root) == Result(1, _after_a_pass(run), "")
+
+
+def test_fix_check_lets_the_references_and_rationale_change(run, cli):
+    """The references and rationale.md are free to change, and a rationale the copy
+    lacks may be written. `after` records each own file as it was checked."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    graph = read_json(run.reference_b(PLAN))
+    graph["records"][0]["fields"]["name"] = "survey the north site first"
+    write_json(run.reference_b(PLAN), graph)
+    run.rationale(PLAN).write_text("South weighs half: the brief names it once.\n", "utf-8")
+    assert _check(cli, run) == _passed(changed=["r-south"])
+    check = _check_of(run)
+    assert check["ok"] is True
+    assert check["after"] == _own(run)
+    assert sorted(check["after"]) == sorted([*INSTANCE_FILES, "rationale.md"])
+    assert run.rationale(PLAN).is_file()
+
+
+def _compact(path: Path) -> None:
+    """Rewrite the JSON at `path` with the same value and other bytes."""
+    value = json.loads(path.read_bytes())
+    path.write_text(json.dumps(value, separators=(",", ":")), encoding="utf-8")
+    assert json.loads(path.read_bytes()) == value
+
+
+def test_fix_check_fails_a_seed_with_equal_json_but_other_bytes(run, cli):
+    """Rule 1 is bytes, not meaning. The failure puts the copy back before it is
+    recorded, and check-refs then asks for the task's removal (rule 6c)."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    _compact(run.seed(PLAN))
+    after = _own(run)
+    assert _check(cli, run) == _failed(SEED_CHANGED)
+    assert _check_of(run) == {
+        "ok": False,
+        "problems": [SEED_CHANGED],
+        "changed": ["r-south"],
+        "removed": [],
+        "after": after,
+    }
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.FAILED
+    _is_the_copy(run)
+    assert [defect.action for defect in rulings.task_defects(run)] == [rulings.REMOVE]
+    expected = f"{_failed_line(run, SEED_CHANGED)}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
+
+
+def test_fix_check_fails_an_untouched_instance(run, cli):
+    """A fix that changes nothing does not answer its ruling (rule 5)."""
+    _fixing(cli, run)
+    assert _check(cli, run) == _failed(UNCHANGED_SOUTH)
+    assert _check_of(run) == {
+        "ok": False,
+        "problems": [UNCHANGED_SOUTH],
+        "changed": [],
+        "removed": [],
+        "after": _own(run),
+    }
+    _is_the_copy(run)
+    expected = f"{_failed_line(run, UNCHANGED_SOUTH)}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
+
+
+def test_fix_check_fails_an_added_assertion(run, cli):
+    def add(task: dict) -> None:
+        _weigh_south(task)
+        task["required"].append({**task["required"][0], "id": "r-north-again"})
+
+    _fixing(cli, run)
+    fix_task(run, PLAN, add)
+    added = "task.json adds assertion r-north-again; a fix adds nothing"
+    assert _check(cli, run) == _failed(added)
+    assert _check_of(run)["problems"] == [added]
+    _is_the_copy(run)
+
+
+def test_fix_check_fails_an_assertion_moved_to_forbidden(run, cli):
+    """An id moved from one list to the other counts as added (rule 3), even a named one."""
+
+    def move(task: dict) -> None:
+        south = next(a for a in task["required"] if a["id"] == "r-south")
+        task["required"].remove(south)
+        task["forbidden"].append(south)
+
+    _fixing(cli, run)
+    fix_task(run, PLAN, move)
+    added = "task.json adds assertion r-south; a fix adds nothing"
+    assert _check(cli, run) == _failed(added)
+    check = _check_of(run)
+    assert check["problems"][0] == added
+    assert check["removed"] == ["r-south"]
+    _is_the_copy(run)
+
+
+def _weigh_north(task: dict) -> None:
+    task["required"][0]["weight"] = 0.5
+
+
+def _drop_north(task: dict) -> None:
+    del task["required"][0]
+
+
+def _reword_elsewhere(task: dict) -> None:
+    task["forbidden"][0]["rationale"] = "a build item outside the brief is not asked for"
+
+
+@pytest.mark.parametrize(
+    ("edit", "aid"),
+    [(_weigh_north, "r-north"), (_drop_north, "r-north"), (_reword_elsewhere, "f-elsewhere")],
+    ids=["a-weight", "a-removal", "a-forbidden-rationale"],
+)
+def test_fix_check_fails_a_change_to_an_unnamed_assertion(run, cli, edit, aid):
+    """Only the named assertions may change or be removed (rule 4)."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    fix_task(run, PLAN, edit)
+    unnamed = f"assertion {aid} changed, but no answered ruling names it"
+    assert _check(cli, run) == _failed(unnamed)
+    assert _check_of(run)["problems"] == [unnamed]
+    _is_the_copy(run)
+
+
+def test_fix_check_fails_a_reordered_list(run, cli):
+    """The unnamed assertions keep their order: r-north and r-areas swapped is a change
+    to each of them."""
+
+    def swap(task: dict) -> None:
+        _weigh_south(task)
+        required = task["required"]
+        required[0], required[2] = required[2], required[0]
+
+    _fixing(cli, run)
+    fix_task(run, PLAN, swap)
+    first = "assertion r-north changed, but no answered ruling names it"
+    assert _check(cli, run) == _failed(first)
+    assert _check_of(run)["problems"] == [
+        first,
+        "assertion r-areas changed, but no answered ruling names it",
+    ]
+    _is_the_copy(run)
+
+
+def _new_contract(task: dict) -> None:
+    task["contract"] = "rubrica-artifact/v2"
+
+
+def _wider_vocabulary(task: dict) -> None:
+    task["vocabulary"]["item"]["area"].append("east")
+
+
+def _a_new_key(task: dict) -> None:
+    task["notes"] = "south weighs half"
+
+
+@pytest.mark.parametrize(
+    ("edit", "key"),
+    [(_new_contract, "contract"), (_wider_vocabulary, "vocabulary"), (_a_new_key, "notes")],
+    ids=["contract", "vocabulary", "an-added-key"],
+)
+def test_fix_check_fails_a_changed_contract_or_vocabulary(run, cli, edit, key):
+    """task.json's keys other than required and forbidden stay as they were (rule 2)."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    fix_task(run, PLAN, edit)
+    changed = f"task.json's {key} changed; a fix changes only the named assertions"
+    assert _check(cli, run) == _failed(changed)
+    assert _check_of(run)["problems"][0] == changed
+    _is_the_copy(run)
+
+
+def _unknown_kind(run: RunPaths) -> str:
+    def edit(task: dict) -> None:
+        next(a for a in task["required"] if a["id"] == "r-south")["kind"] = "nope"
+
+    fix_task(run, PLAN, edit)
+    return (
+        f"[refs] 04-instances/{PLAN}/task.json: required[1]: unknown assertion kind 'nope'; "
+        "the vocabulary is closed (count, every, reach, differ, distinct_values, all_of)"
+    )
+
+
+def _not_json(run: RunPaths) -> str:
+    run.artifact_task(PLAN).write_text("{", encoding="utf-8")
+    return (
+        "task.json is not JSON: Expecting property name enclosed in double quotes: line 1 "
+        "column 2 (char 1)"
+    )
+
+
+def _task_gone(run: RunPaths) -> str:
+    run.artifact_task(PLAN).unlink()
+    return "task.json is not JSON: it is gone"
+
+
+@pytest.mark.parametrize(
+    "spoil", [_unknown_kind, _not_json, _task_gone], ids=["refs-finding", "not-json", "gone"]
+)
+def test_fix_check_fails_a_task_that_does_not_validate(run, cli, spoil):
+    """A finding of validate or check-refs on the instance is a problem (rule 6), named by
+    its path in the run. A task.json that is not JSON is the first problem."""
+    _fixing(cli, run)
+    problem = spoil(run)
+    assert _check(cli, run) == _failed(problem)
+    assert _check_of(run)["problems"][0] == problem
+    _is_the_copy(run)
+
+
+def test_a_failed_fix_removes_an_own_file_the_copy_lacks(run, cli):
+    """An artifact instance holds no expected.json, so the fix fails; the copy has no
+    rationale.md or expected.json, so the restore removes both."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    run.rationale(PLAN).write_text("South weighs half.\n", encoding="utf-8")
+    write_json(run.expected(PLAN), {})
+    stray = (
+        f"[refs] 04-instances/{PLAN}/expected.json: scenario {PLAN} is artifact-bound, so its "
+        "instance holds task.json, reference_a.json and reference_b.json beside its seed, not "
+        "expected.json"
+    )
+    assert _check(cli, run) == _failed(stray)
+    check = _check_of(run)
+    assert check["problems"] == [stray]
+    assert sorted(check["after"]) == sorted([*INSTANCE_FILES, "rationale.md", "expected.json"])
+    assert not run.rationale(PLAN).exists()
+    assert not run.expected(PLAN).exists()
+    _is_the_copy(run)
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed"])
+def test_fix_check_refuses_a_second_check(run, cli, outcome):
+    """A fix is checked once. A failed fix whose instance is the copy has nothing to put
+    back, so it is refused too."""
+    _fixing(cli, run)
+    if outcome == "passed":
+        fix_task(run, PLAN, _weigh_south)
+    _ok(_check(cli, run))
+    stamp = read_json(run.fix(PLAN))["check"]["checked_at"]
+    before = _tree(run)
+    message = f"the fix of {PLAN} was checked at {stamp} ({outcome}); it is checked once"
+    assert _check(cli, run) == Result(2, "", f"error: {message}\n")
+    assert _tree(run) == before
+
+
+def _leftover(run: RunPaths) -> None:
+    (run.fixes_dir / f".{PLAN}.tmp" / "before").mkdir(parents=True)
+
+
+@pytest.mark.parametrize(
+    ("sid", "change"),
+    [(PLAN, None), (PLAN, _leftover), (QUIET, None), ("../escape", None)],
+    ids=["not-started", "a-leftover-temporary-folder", "another-task", "not-a-safe-id"],
+)
+def test_fix_check_refuses_with_no_open_fix(run, cli, sid, change):
+    _ruled(cli, run)
+    if change is not None:
+        change(run)
+    before = _tree(run)
+    message = f"{sid} has no open fix; run rubrica fix-start first"
+    assert _check(cli, run, sid) == Result(2, "", f"error: {message}\n")
+    assert _tree(run) == before
+
+
+def test_fix_check_restores_a_failed_fix_again(run, cli):
+    """An instance changed after its fix failed is put back, and the record stays as it
+    was: check-refs names each file until then, and only rule 6c after."""
+    _fixing(cli, run)
+    _ok(_check(cli, run))
+    record = run.fix(PLAN).read_bytes()
+    fix_task(run, PLAN, _weigh_south)
+    run.rationale(PLAN).write_text("a second try\n", encoding="utf-8")
+    run.verdict(PLAN).unlink()
+    names = cli("check-refs", "--run", run.root).stdout
+    for name in ("task.json", "rationale.md"):
+        assert f"04-instances/{PLAN}/{name} is not the copy before the fix" in names
+    assert _check(cli, run) == Result(0, f"restored: {PLAN}\n", "")
+    _is_the_copy(run)
+    assert run.fix(PLAN).read_bytes() == record
+    expected = f"{_failed_line(run, UNCHANGED_SOUTH)}\n"
+    assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
+
+
+def test_a_check_that_halts_in_the_restore_fails_again(run, cli, monkeypatch):
+    """The fix's task is good and its seed is not. The restore puts task.json back first,
+    so a check that halts after it leaves an open fix whose task is the copy: the next
+    check fails it again (rule 5) and does not pass the fix's task on the seed's copy."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    _compact(run.seed(PLAN))
+    copied: list[str] = []
+    copyfile = shutil.copyfile
+
+    def halt(source, target):
+        if copied:
+            raise OSError("the disk is full")
+        copied.append(Path(target).name)
+        return copyfile(source, target)
+
+    monkeypatch.setattr(shutil, "copyfile", halt)
+    assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
+    monkeypatch.undo()
+    assert copied == ["task.json"]
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.OPEN
+    assert _check(cli, run) == _failed(SEED_CHANGED)
+    assert _check_of(run)["problems"] == [SEED_CHANGED, UNCHANGED_SOUTH]
+    _is_the_copy(run)
+
+
+def _record_not_json(run: RunPaths) -> str:
+    run.fix(PLAN).write_text("{", encoding="utf-8")
+    return (
+        f"{run.fix_dir(PLAN)} is not a fix record: malformed JSON in {run.fix(PLAN)}: "
+        "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    )
+
+
+def _copy_changed(run: RunPaths) -> str:
+    copy = run.fix_before(PLAN) / "seed.json"
+    copy.write_bytes(copy.read_bytes() + b"\n")
+    return (
+        f"07-fixes/{PLAN}/before/seed.json is not the copy fix-start made (its sha256 "
+        "changed); the fix cannot be checked against it"
+    )
+
+
+def _copy_gone(run: RunPaths) -> str:
+    (run.fix_before(PLAN) / "task.json").unlink()
+    return (
+        f"07-fixes/{PLAN}/before/task.json is not the copy fix-start made (it is gone); the "
+        "fix cannot be checked against it"
+    )
+
+
+def _another_file_not_json(run: RunPaths) -> str:
+    """check-refs reads nothing else while a file of the run does not parse, so it could
+    not hold the instance to its rules."""
+    run.verdict(QUIET).write_text("{", encoding="utf-8")
+    unreadable = Finding(
+        run.verdict(QUIET),
+        "refs",
+        "",
+        f"malformed JSON in {run.verdict(QUIET)}: Expecting property name enclosed in double "
+        "quotes: line 1 column 2 (char 1)",
+    )
+    return (
+        f"the fix of {PLAN} cannot be checked while check-refs names a file it cannot read: "
+        f"{unreadable}"
+    )
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [_record_not_json, _copy_changed, _copy_gone, _another_file_not_json],
+    ids=["record-not-json", "copy-changed", "copy-gone", "another-file-not-json"],
+)
+def test_fix_check_refuses_an_input_it_cannot_trust(run, cli, spoil):
+    """Exit 2, one stderr line, and nothing written."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    message = spoil(run)
+    before = _tree(run)
+    assert _check(cli, run) == Result(2, "", f"error: {message}\n")
+    assert _tree(run) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+@pytest.mark.parametrize(
+    "target",
+    [
+        f"07-fixes/{PLAN}/fix.json",
+        f"07-fixes/{PLAN}/before/seed.json",
+        f"04-instances/{PLAN}/task.json",
+        f"05-verdicts/{PLAN}.json",
+        "07-rulings.json",
+    ],
+)
+def test_fix_check_unreadable_inputs_are_exit_2(run, cli, target):
+    """A file fix-check reads that cannot be read (chmod 000) is exit 2 with one stderr
+    line, and the fix stays open, with nothing written."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    path = run.root / target
+    mode = stat.S_IMODE(path.stat().st_mode)
+    before = _tree(run)
+    path.chmod(0)
+    try:
+        result = _check(cli, run)
+    finally:
+        path.chmod(mode)
+    assert (result.exit_code, result.stdout) == (2, ""), result
+    assert result.stderr.startswith("error: "), result
+    assert len(result.stderr.splitlines()) == 1, result
+    assert _tree(run) == before
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.OPEN
+
+
+def _seed_other_bytes(run: RunPaths) -> None:
+    _compact(run.seed(PLAN))
+
+
+def _task_edited_back(run: RunPaths) -> None:
+    task = run.artifact_task(PLAN).read_bytes()
+    fix_task(run, PLAN, _weigh_south)
+    run.artifact_task(PLAN).write_bytes(task)
+
+
+def _task_a_link(run: RunPaths) -> None:
+    """The same bytes, through a link: not the instance's own file."""
+    run.artifact_task(PLAN).unlink()
+    run.artifact_task(PLAN).symlink_to(run.fix_before(PLAN) / "task.json")
+
+
+def _write_rationale(run: RunPaths) -> None:
+    run.rationale(PLAN).write_text("why\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("change", "untouched"),
+    [
+        (None, True),
+        (lambda run: fix_task(run, PLAN, _weigh_south), False),
+        (_task_edited_back, True),
+        (_seed_other_bytes, False),
+        (lambda run: run.reference_b(PLAN).unlink(), False),
+        (_write_rationale, False),
+        (lambda run: write_json(run.expected(PLAN), {}), False),
+        (_task_a_link, False),
+        (lambda run: run.verdict(PLAN).unlink(), True),
+    ],
+    ids=[
+        "as-started",
+        "task-edited",
+        "task-edited-back",
+        "seed-other-bytes",
+        "a-reference-gone",
+        "a-rationale-the-copy-lacks",
+        "an-expected-json",
+        "task-a-link",
+        "the-verdict-gone",
+    ],
+)
+def test_untouched_is_true_until_an_own_file_changes(
+    run, cli, change: Callable[[RunPaths], None] | None, untouched
+):
+    """Each own file is the copy's bytes, and none exists that the copy lacks. The
+    challenge verdict is not an own file."""
+    _fixing(cli, run)
+    if change is not None:
+        change(run)
+    assert fixes.untouched(run, PLAN) is untouched
+
+
+@pytest.mark.parametrize(
+    ("edits", "expected"),
+    [
+        ((_weigh_areas,), _passed(changed=["r-areas"])),
+        ((_weigh_south, _weigh_areas), _passed(changed=["r-south", "r-areas"])),
+        (
+            (_weigh_south,),
+            _failed("assertion r-areas is named by the fix's rulings but did not change"),
+        ),
+    ],
+    ids=["r-south-as-it-was", "r-south-changed", "r-areas-as-it-was"],
+)
+def test_a_null_cause_answer_need_not_change_its_assertion(four, cli, tmp_path, edits, expected):
+    """Rule 5 holds only an answer whose cause is a 07-trials.json entry. r-south's answer
+    has a null cause, since the re-score lost it: the fix may leave r-south as it was, or
+    change it (rule 4 lets it). r-areas, still listed, must change."""
+    _ruled_with_south_gone(four, tmp_path, cli)
+    assert _start(cli, four) == _started(PLAN, SOUTH, AREAS)
+    for edit in edits:
+        fix_task(four, PLAN, edit)
+    assert _check(cli, four) == expected
+    assert validate_artifact(four.fix(PLAN), "fix") == []

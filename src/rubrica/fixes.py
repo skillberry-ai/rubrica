@@ -13,24 +13,30 @@ A first task_defect on a task's assertion cause asks for one fix of the task
 07-fixes/.<sid>.tmp and renames it last, so 07-fixes/<sid>/ is always a whole
 record, and the folder itself spends the task's one fix. It starts only when
 rulings.fix_refusal finds nothing to refuse. `rubrica fix-check` records the
-check. Neither is a stage: the record is code's, and check-refs holds it to
-what it says (refs.check_fixes). Neither writes a decisions.md line: the
-record is the fix's history.
+check (check): it holds the fix to its shape (check_problems), and a failure
+puts the copy back (restore). Neither is a stage: the record is code's, and
+check-refs holds it to what it says (refs.check_fixes). Neither writes a
+decisions.md line: the record is the fix's history.
 
 A fix is open while its check is null, passed when the check is ok, and failed
 otherwise (state). This module writes and reads the record; it imports nothing
-from rulings or refs, which read it.
+from rulings or refs, which read it. So fix-check gathers check-refs' findings
+on the instance itself, and hands them to check as text (instance_findings).
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import shutil
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.errors import UsageError
+from rubrica.findings import Finding
 from rubrica.manifest import utc_stamp
 from rubrica.paths import RunPaths, is_safe_segment, list_dir
 
@@ -55,6 +61,10 @@ OPEN, PASSED, FAILED = "open", "passed", "failed"
 SCHEMA_VERSION = "0.1"
 # The start of every assertion cause id (trials.cause_id), which a fix answers.
 _ASSERTION_PREFIX = "assertion:"
+# task.json's two lists of assertions, in the order the check reads them.
+_LISTS = ("required", "forbidden")
+# check_problems' rule 1.
+SEED_CHANGED = "seed.json changed; a fix keeps the seed byte for byte"
 
 
 class FixUnreadable(Exception):
@@ -231,3 +241,311 @@ def named_ids(record: dict) -> list[str]:
     task defect.
     """
     return [answer["cause_id"].removeprefix(_ASSERTION_PREFIX) for answer in record["answered"]]
+
+
+def to_check(run: RunPaths, sid: str) -> dict:
+    """-> `sid`'s fix record, when `rubrica fix-check` has something to do with it.
+
+    That is an open fix, to check (check), or a failed one whose instance or
+    verdict is not the copy, to put back again (restore). Each other case is
+    a UsageError (exit 2), with nothing written:
+
+    - a scenario id that is not a safe path segment, or no folder under
+      07-fixes/ for it: it has no open fix;
+    - a record that is not one (load's FixUnreadable), in the words rule and
+      fix-start give it;
+    - a copy under before/ whose sha256 is not the one the record gives, or
+      that is gone: the instance would be held to a copy fix-start did not
+      make, or put back from one;
+    - a fix checked already: passed, or failed with the copy in place. A fix
+      is checked once.
+
+    A file that cannot be read is an OSError (exit 2).
+    """
+    try:
+        record = load(run, sid) if is_safe_segment(sid) else None
+    except FixUnreadable as exc:
+        raise UsageError(f"{run.fix_dir(sid)} is not a fix record: {exc.why}") from exc
+    if record is None:
+        raise UsageError(f"{sid} has no open fix; run rubrica fix-start first")
+    for name, digest in record["before"].items():
+        copy = run.fix_before(sid) / name
+        if not copy.is_file():
+            why = "it is gone"
+        elif sha256_of(copy) != digest:
+            why = "its sha256 changed"
+        else:
+            continue
+        raise UsageError(
+            f"07-fixes/{sid}/before/{name} is not the copy fix-start made ({why}); the fix "
+            "cannot be checked against it"
+        )
+    found = state(record)
+    if found == OPEN or (found == FAILED and not _is_the_copy(run, sid)):
+        return record
+    raise UsageError(_checked_once(sid, record))
+
+
+def _checked_once(sid: str, record: dict) -> str:
+    """-> fix-check's refusal of `sid`'s fix, which `record` holds checked."""
+    stamp = record["check"]["checked_at"]
+    return f"the fix of {sid} was checked at {stamp} ({state(record)}); it is checked once"
+
+
+def check_problems(run: RunPaths, sid: str, record: dict) -> tuple[list[str], list[str], list[str]]:
+    """-> (the problems, the named assertions changed, those removed) of `sid`'s fix in `record`.
+
+    The instance as it is now against its copy under before/, by these rules,
+    each problem in this order:
+
+    1. seed.json is the copy's bytes (SEED_CHANGED). JSON that parses the same
+       with other bytes fails.
+    2. Each key of task.json other than `required` and `forbidden` is the
+       copy's: none is changed, added or removed.
+    3. No assertion is added to either list: an id the copy's list does not
+       have, a second one of an id, an id moved from one list to the other,
+       and an entry with no id, named by its list and place (`required[3]`).
+    4. Each assertion the fix does not name (named_ids) is in its list, equal
+       to the copy's, and the ones it does not name keep the copy's order in
+       each list.
+    5. Each named assertion whose answer's cause is a 07-trials.json entry
+       changed or was removed. One whose answer has a null cause may stay as
+       it was: the re-score had lost that cause, so it may change but need
+       not.
+
+    A task.json that is gone or does not parse is one problem after rule 1,
+    and rules 2 to 5 are not read. Equal is equal JSON: an object's keys in any
+    order, a list's items in theirs, and 1 told from 1.0. The changed and
+    removed ids are in the record's order; a named assertion moved to the
+    other list is removed, and added. Rule 6, the findings of validate and
+    check-refs on the instance, is check's. The copy is the task accepted with
+    a passing calibration, so it is read as it is. A file that cannot be read
+    is an OSError.
+    """
+    problems: list[str] = []
+    before = run.fix_before(sid)
+    if not _same_file(run.seed(sid), before / "seed.json"):
+        problems.append(SEED_CHANGED)
+    task, why = _read_task(run.artifact_task(sid))
+    if why is not None:
+        problems.append(f"task.json is not JSON: {why}")
+        return problems, [], []
+    copy = read_json(before / "task.json")
+    new = task if isinstance(task, dict) else {}
+    for key in sorted((copy.keys() | new.keys()) - set(_LISTS)):
+        if key not in copy or key not in new or not _equal(copy[key], new[key]):
+            problems.append(f"task.json's {key} changed; a fix changes only the named assertions")
+    # Each assertion of the copy, by id: its list and itself.
+    was = {item["id"]: (name, item) for name in _LISTS for item in _items(copy, name)}
+    # Each assertion of the task that is in its copy's list, the first of its id.
+    kept: dict[str, Any] = {}
+    order: dict[str, list[str]] = {name: [] for name in _LISTS}
+    for name in _LISTS:
+        items = new.get(name)
+        for k, item in enumerate(items if isinstance(items, list) else []):
+            aid = item.get("id") if isinstance(item, dict) else None
+            if not isinstance(aid, str):
+                problems.append(f"task.json adds assertion {name}[{k}]; a fix adds nothing")
+            elif aid in kept or aid not in was or was[aid][0] != name:
+                problems.append(f"task.json adds assertion {aid}; a fix adds nothing")
+            else:
+                kept[aid] = item
+                order[name].append(aid)
+    named = list(dict.fromkeys(named_ids(record)))
+    for name in _LISTS:
+        unnamed = [item["id"] for item in _items(copy, name) if item["id"] not in named]
+        stayed = [aid for aid in unnamed if aid in kept]
+        now = [aid for aid in order[name] if aid in stayed]
+        moved = {was_at for was_at, now_at in zip(stayed, now, strict=True) if was_at != now_at}
+        for aid in unnamed:
+            if aid not in kept or aid in moved or not _equal(was[aid][1], kept[aid]):
+                problems.append(f"assertion {aid} changed, but no answered ruling names it")
+    causes = {
+        answer["cause_id"].removeprefix(_ASSERTION_PREFIX): answer["cause"]
+        for answer in record["answered"]
+    }
+    changed: list[str] = []
+    removed: list[str] = []
+    for aid in named:
+        if aid not in was:
+            continue
+        if aid not in kept:
+            removed.append(aid)
+        elif not _equal(was[aid][1], kept[aid]):
+            changed.append(aid)
+        elif causes[aid] is not None:
+            problems.append(f"assertion {aid} is named by the fix's rulings but did not change")
+    return problems, changed, removed
+
+
+def _read_task(path: Path) -> tuple[Any, str | None]:
+    """-> (the JSON at `path`, None), or (None, why it is not JSON) for check_problems.
+
+    Read as read_json reads an artifact, but `why` names no path, since the
+    record keeps it. A file that cannot be read is an OSError.
+    """
+    if not path.exists() and not path.is_symlink():
+        return None, "it is gone"
+    if not path.is_file():
+        return None, "it is not a file"
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "it is not UTF-8 text"
+    try:
+        return json.loads(text), None
+    except json.JSONDecodeError as exc:
+        return None, str(exc)
+    except RecursionError:
+        return None, "it is nested too deep to read"
+
+
+def _items(task: dict, name: str) -> list[dict]:
+    """-> the assertions of `task`'s list `name` that are objects with a string id."""
+    items = task.get(name)
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)]
+
+
+def _equal(a: Any, b: Any) -> bool:
+    """-> whether `a` and `b` are the same JSON: keys in any order, and 1 told from 1.0 and true."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def check(
+    run: RunPaths,
+    sid: str,
+    *,
+    instance_findings: list[str],
+    now: datetime | None = None,
+) -> dict:
+    """Check `sid`'s open fix and record the check in its fix.json. -> the check.
+
+    The problems are check_problems', then `instance_findings`: the findings
+    of validate and check-refs on the files of the instance, as lines
+    (instance_findings), which fix-check gathers, so this module imports no
+    refs. `after` is the sha256 of each own file that exists, as it was
+    checked, before any restore.
+
+    - A failure puts the copy back first (restore), then writes the record.
+      A check that halts in between leaves the fix open. restore puts
+      task.json back first, so the next check finds the instance as the fix
+      left it, or a task that is the copy, which fails rule 5: a failed fix
+      is never passed on half a restore.
+    - A pass writes the record, then removes the task's challenge verdict,
+      05-verdicts/<sid>.json, whose copy stays under before/. Its answers are
+      for the task before the fix, so emit cannot carry the task until
+      challenge judges it again.
+
+    to_check's refusals are UsageErrors here too, with nothing written, and so
+    is a failed fix to put back: it is checked already. A file that cannot be
+    read or written is an OSError.
+    """
+    record = to_check(run, sid)
+    if state(record) != OPEN:
+        raise UsageError(_checked_once(sid, record))
+    problems, changed, removed = check_problems(run, sid, record)
+    problems += instance_findings
+    after = {
+        name: sha256_of(path)
+        for name in OWN_FILES
+        if (path := run.instance_dir(sid) / name).is_file()
+    }
+    record["check"] = {
+        "ok": not problems,
+        "checked_at": utc_stamp(now),
+        "problems": problems,
+        "changed": changed,
+        "removed": removed,
+        "after": after,
+    }
+    if problems:
+        restore(run, sid)
+        write_json(run.fix(sid), record)
+    else:
+        write_json(run.fix(sid), record)
+        run.verdict(sid).unlink(missing_ok=True)
+    return record["check"]
+
+
+def restore(run: RunPaths, sid: str) -> None:
+    """Put `sid`'s copy back: the instance and its challenge verdict as the fix found them.
+
+    Each file under before/ goes back to its place byte for byte, and each own
+    file the copy lacks is removed, so the instance is the copy again
+    (untouched) and the removal finds the task accepted with a passing
+    calibration. task.json goes back first, for check's halt. A link or a
+    folder at a file's place is removed, not written through. A file that
+    cannot be read or written is an OSError.
+    """
+    before = run.fix_before(sid)
+    for name, place in _places(run, sid):
+        copy = before / name
+        if place.is_symlink() or place.is_dir():
+            _clear(place)
+        if copy.is_file():
+            shutil.copyfile(copy, place)
+        else:
+            _clear(place)
+
+
+def _places(run: RunPaths, sid: str) -> list[tuple[str, Path]]:
+    """-> (name under before/, its place) for each own file, task.json first, then the verdict."""
+    names = ("task.json", *(name for name in OWN_FILES if name != "task.json"))
+    return [
+        *((name, run.instance_dir(sid) / name) for name in names),
+        (VERDICT, run.verdict(sid)),
+    ]
+
+
+def untouched(run: RunPaths, sid: str) -> bool:
+    """-> whether `sid`'s instance is still the copy under before/.
+
+    True when each own file (OWN_FILES) the copy holds is a file of the same
+    bytes, and no own file exists that the copy lacks. A link is not an own
+    file of the same bytes. The challenge verdict is not an own file, so it is
+    not read. A resumed open fix that is untouched has not run, and is
+    dispatched again; one that is not is checked as it stands. A file that
+    cannot be read is an OSError.
+    """
+    before = run.fix_before(sid)
+    return all(_same_file(run.instance_dir(sid) / name, before / name) for name in OWN_FILES)
+
+
+def _is_the_copy(run: RunPaths, sid: str) -> bool:
+    """-> whether `sid`'s instance and its challenge verdict are the copy: what restore leaves."""
+    verdict = _same_file(run.verdict(sid), run.fix_before(sid) / VERDICT)
+    return verdict and untouched(run, sid)
+
+
+def _same_file(path: Path, copy: Path) -> bool:
+    """-> whether `path` is a file (not a link) of `copy`'s bytes, or is absent as `copy` is."""
+    if not (copy.exists() or copy.is_symlink()):
+        return not (path.exists() or path.is_symlink())
+    return path.is_file() and not path.is_symlink() and path.read_bytes() == copy.read_bytes()
+
+
+def in_instance(run: RunPaths, sid: str, path: Path) -> bool:
+    """-> whether `path` is under 04-instances/<sid>/: a file of the instance, not the folder."""
+    return run.instance_dir(sid) in Path(path).parents
+
+
+def instance_findings(run: RunPaths, sid: str, findings: Iterable[Finding]) -> list[str]:
+    """-> each of `findings` on a file under `sid`'s instance folder, as a line, for check.
+
+    In their order, each once, and with the path from the run root, so the
+    record does not say where the run sits:
+    `[refs] 04-instances/<sid>/task.json#/required/1: MESSAGE`. A finding on
+    the folder itself is not on a file of it, and a waived finding is no
+    problem, as it sets no exit code.
+    """
+    lines: list[str] = []
+    for finding in findings:
+        if finding.waived or not in_instance(run, sid, finding.artifact):
+            continue
+        where = Path(finding.artifact).relative_to(run.root).as_posix()
+        if finding.pointer:
+            where = f"{where}#{finding.pointer}"
+        lines.append(f"[{finding.layer}] {where}: {finding.message}")
+    return list(dict.fromkeys(lines))
