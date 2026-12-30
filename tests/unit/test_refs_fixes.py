@@ -258,18 +258,21 @@ def _changed_since(run: RunPaths, name: str) -> Finding:
 
 
 def test_an_instance_changed_after_a_passed_fix_is_a_finding(ruled):
+    """The fixed task is not scored again here, so each list ends with the line that
+    says to finish the fix (test_a_passed_fix_whose_task_has_no_verdict_is_unfinished)."""
     write_fix(ruled, PLAN, answered=_answered(ruled))
     fix_task(ruled, PLAN, _drop_south)
     record = read_json(ruled.fix(PLAN))
     record["check"] = checked(ruled, PLAN, removed=["r-south"])
     write_json(ruled.fix(PLAN), record)
-    assert check_fixes(ruled) == []
+    assert check_fixes(ruled) == [_unfinished(ruled)]
     # A second change to the task, and a file the checked instance did not have.
     fix_task(ruled, PLAN, lambda task: task["required"][0].update(weight=0.5))
     ruled.rationale(PLAN).write_text("a second fix\n", encoding="utf-8")
     assert check_fixes(ruled) == [
         _changed_since(ruled, "task.json"),
         _changed_since(ruled, "rationale.md"),
+        _unfinished(ruled),
     ]
     # A file the checked instance had, gone since.
     ruled.rationale(PLAN).unlink()
@@ -277,6 +280,7 @@ def test_an_instance_changed_after_a_passed_fix_is_a_finding(ruled):
     assert check_fixes(ruled) == [
         _changed_since(ruled, "task.json"),
         _changed_since(ruled, "reference_b.json"),
+        _unfinished(ruled),
     ]
 
 
@@ -303,6 +307,33 @@ def test_an_instance_not_restored_after_a_failed_fix_is_a_finding(ruled):
         _not_put_back(ruled, "reference_a.json"),
         _not_put_back(ruled, "rationale.md"),
     ]
+
+
+def _unfinished(run: RunPaths) -> Finding:
+    return Finding(
+        run.fix(PLAN),
+        "refs",
+        "/check",
+        f"the fix of {PLAN} passed; finish it: dispatch rb-challenge for {PLAN}, then run "
+        f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh and "
+        f"rubrica smoke --run {run.root}",
+    )
+
+
+def test_a_passed_fix_whose_task_has_no_verdict_is_unfinished(ruled):
+    """fix-check removes the task's challenge verdict when the fix passes. Until the task
+    is challenged and scored again, gate 4 is not clear. A task no longer active has
+    nothing to finish: its removal is under way."""
+    write_fix(ruled, PLAN, answered=_answered(ruled), check=checked(ruled, PLAN))
+    assert check_fixes(ruled) == []
+    ruled.verdict(PLAN).unlink()
+    assert check_fixes(ruled) == [_unfinished(ruled)]
+    assert gate_4_findings(ruled) == [_unfinished(ruled)]
+    doc = read_json(ruled.scenarios)
+    row = next(row for row in doc["scenarios"] if row["id"] == PLAN)
+    row.update(status="rejected", rejected_reason="task_defect")
+    write_json(ruled.scenarios, doc)
+    assert check_fixes(ruled) == []
 
 
 def test_an_instance_that_changes_during_an_open_fix_is_no_finding(ruled):

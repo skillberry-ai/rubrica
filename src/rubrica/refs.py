@@ -8959,8 +8959,8 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        (rulings.standing), at the cause. A cause whose ruling in force a passed
        fix answered is named only once the report is current again
        (_trials_current): until the fixed task is challenged, calibrated,
-       emitted and smoked, the report scores the task as it was, and the
-       verdict, dataset and trials checks name the next step. Its line says the
+       emitted and smoked, the report scores the task as it was, and the fix
+       record's line names the steps (check_fixes). Its line says the
        fix answered the ruling, and gives the reason. `rubrica rule` refuses a
        ruling on a report of an earlier pack, or on one that is not current, so
        its causes are not named then: "rule it" would be advice that rule
@@ -9142,12 +9142,7 @@ def _ruling_findings(
         defect.scenario_id: defect.action
         for defect in rulings.task_defects(run, entries, records=records)
     }
-    active = {
-        sid
-        for scenario in _scenario_members(_load(run.scenarios))
-        if (sid := _str_or_none(scenario.get("id"))) is not None
-        and scenario.get("status") == "active"
-    }
+    active = _active_ids(run)
     out: list[Finding] = []
     for i, entry in ruled:
         sid, cause, ruling = entry["scenario_id"], entry["cause_id"], entry["ruling"]
@@ -9286,6 +9281,12 @@ def check_fixes(run: RunPaths) -> list[Finding]:
        that is not what the check recorded, at the file: a task gets one fix.
     6. After a failed fix, each own file that is not the copy before the fix,
        and each one the copy lacks, at the file: fix-check puts the copy back.
+    7. A passed fix of an active task that is not finished: the task has no
+       challenge verdict (fix-check removes it), or 07-trials.json does not
+       score the run as it is now (_trials_current). One finding, at the
+       record's check, with the steps that finish it. Gate 4's other rules
+       find nothing then (rule 3 waits for the re-score), so without it gate 4
+       would read clear. A task no longer active has nothing to finish.
 
     An open fix's instance is not held to anything: the fix may be under way.
     fix-start's temporary folder is no record (fixes.fixed_ids). Nothing when
@@ -9299,6 +9300,9 @@ def check_fixes(run: RunPaths) -> list[Finding]:
 
     records, unreadable = fixes.records(run)
     entries = rulings.load(run) if records else []
+    # Read once, and only for a passed fix: _trials_current, and the active ids.
+    current: bool | None = None
+    active: set[str] | None = None
     out: list[Finding] = []
     for sid in sorted(records.keys() | unreadable.keys()):
         path = run.fix(sid)
@@ -9324,7 +9328,34 @@ def check_fixes(run: RunPaths) -> list[Finding]:
                 message = f"before/{name} is not the copy fix-start made ({why})"
                 out.append(Finding(path, "refs", _json_pointer(["before", name]), message))
         out += _fixed_instance_findings(run, sid, record)
+        if fixes.state(record) != fixes.PASSED:
+            continue
+        if active is None:
+            active = _active_ids(run)
+        if sid not in active:
+            continue
+        if run.verdict(sid).is_file():
+            if current is None:
+                current = _trials_current(run)
+            if current:
+                continue
+        message = (
+            f"the fix of {sid} passed; finish it: dispatch rb-challenge for {sid}, then run "
+            f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh "
+            f"and rubrica smoke --run {run.root}"
+        )
+        out.append(Finding(path, "refs", "/check", message))
     return out
+
+
+def _active_ids(run: RunPaths) -> set[str]:
+    """-> the ids of the scenarios 02-scenarios.json has active, as _ruling_findings reads them."""
+    return {
+        sid
+        for scenario in _scenario_members(_load(run.scenarios))
+        if (sid := _str_or_none(scenario.get("id"))) is not None
+        and scenario.get("status") == "active"
+    }
 
 
 def _fixed_instance_findings(run: RunPaths, sid: str, record: dict) -> list[Finding]:

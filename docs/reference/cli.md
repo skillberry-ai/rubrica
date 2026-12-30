@@ -458,9 +458,8 @@ real run is imported yet. The findings:
   fix. It is named only once `07-trials.json` scores the fixed task: until
   `rb-challenge`, `calibrate`, `emit --format aeh` and `smoke` have run again,
   the report scores the task as it was, `rubrica rule` refuses a ruling, and
-  the lines on the verdict, `06-dataset/` and `07-trials.json` name the next
-  step. Then, if the new score still finds the cause, its line gives the reason
-  the fix answered:
+  the fix record's line (below) names the steps. Then, if the new score still
+  finds the cause, its line gives the reason the fix answered:
 
   ```
   the cause CAUSE of SID has no ruling since its fix (the fix answered task_defect: REASON); rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
@@ -547,6 +546,17 @@ Once a task's fix has started, check-refs holds its record under
 
   ```
   04-instances/SID/NAME is not the copy before the fix; run rubrica fix-check --run RUN --scenario SID to put it back
+  ```
+
+- after a passed fix of a task still active, until the fixed task is scored
+  again: while the task has no challenge verdict (`fix-check` removes it), or
+  `07-trials.json` is not current (by the rules `rubrica rule` refuses an out
+  of date report by), one finding at `07-fixes/SID/fix.json#/check`. Gate 4's
+  other rules find nothing in that window, so without it gate 4 would read
+  clear:
+
+  ```
+  the fix of SID passed; finish it: dispatch rb-challenge for SID, then run rubrica calibrate --run RUN, rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
   ```
 
 A leftover temporary folder, `07-fixes/.SID.tmp`, is no finding: `rubrica

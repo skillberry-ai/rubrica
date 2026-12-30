@@ -688,7 +688,7 @@ def _challenge_calibrate_and_emit(run: RunPaths, cli) -> None:
 def test_rule_3_waits_for_the_re_score_after_a_passed_fix(scored, cli):
     """Until the fixed task is scored again, the report scores the task as it was
     (refs._trials_current), and `rubrica rule` refuses a ruling on it. So the cause the
-    fix answered gets no line: the verdict, dataset and trials checks name the steps."""
+    fix answered gets no line: the fix record names the steps."""
     _weigh_south_and_pass(scored)
     assert refs.check_dataset(scored) != []
     assert check_rulings(scored) == []
@@ -697,6 +697,31 @@ def test_rule_3_waits_for_the_re_score_after_a_passed_fix(scored, cli):
     assert refs.check_dataset(scored) == []
     assert refs.check_trials(scored) != []
     assert check_rulings(scored) == []
+
+
+def _unfinished(run: RunPaths) -> Finding:
+    return _on_fix(
+        run,
+        f"the fix of {PLAN} passed; finish it: dispatch rb-challenge for {PLAN}, then run "
+        f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh and "
+        f"rubrica smoke --run {run.root}",
+    )
+
+
+def test_a_passed_fix_holds_gate_4_until_its_task_is_scored_again(scored, cli):
+    """Right after the passed fix, gate 4's own checks find nothing else, so the fix
+    record names the steps that finish it (refs.check_fixes). Once smoke has scored the
+    fixed task, the line is gone, and rule 3 asks for the cause the fix answered."""
+    _weigh_south_and_pass(scored)
+    assert gate_4_findings(scored) == [_unfinished(scored)]
+    result = cli("check-refs", "--run", scored.root)
+    assert result.exit_code == 1, result
+    assert f"{_unfinished(scored)}\n" in result.stdout
+    _challenge_calibrate_and_emit(scored, cli)
+    assert _unfinished(scored) in gate_4_findings(scored)
+    result = cli("smoke", "--run", scored.root)
+    assert result.exit_code == 0, result
+    assert gate_4_findings(scored) == [_no_ruling_since_its_fix(scored)]
 
 
 def test_rule_3_asks_again_for_a_cause_a_passed_fix_answered(scored, cli):
