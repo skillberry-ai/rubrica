@@ -1453,7 +1453,10 @@ the scenarios or rounds the run already holds, a new pack that makes the
 calibration verdicts out of date, or a ruling. Gate 4 is held to the rulings in
 force, so once `rule` records one, `check-refs` names a `pack_defect` while the
 trials report still lists its cause, and a `task_defect` while its task is
-still active (see [`rubrica check-refs`](#rubrica-check-refs)).
+still active (see [`rubrica check-refs`](#rubrica-check-refs)). `fix-start`
+follows `rule` here, though it is not a person's: the console and
+`rb-orchestrate` run it to start the one fix a `task_defect` asks for, and it
+appends nothing to `decisions.md`.
 
 ### `rubrica gate-brief`
 
@@ -2278,6 +2281,82 @@ rubrica rule --run runs/run-20260806-123005 --scenario scn-plan \
   --cause assertion:r-south --ruling agent_error \
   --reason "the agent stopped after the north item"
 # recorded: scn-plan assertion:r-south agent_error
+```
+
+### `rubrica fix-start`
+
+Starts the one fix of a task ruled a task defect at gate 4. A first
+`task_defect` on an assertion cause asks for one fix of the task, and
+`check-refs` says to run this command (see [`rubrica
+check-refs`](#rubrica-check-refs)). It is a code command, not a person's: the
+console and `rb-orchestrate` run it once a person has ruled, before the
+`rb-instantiate` dispatch that makes the fix.
+
+Required: `--run RUN` and `--scenario SID`. It prints `started: SID answers
+CAUSES`, where CAUSES are the cause ids of the rulings the fix answers, comma
+separated.
+
+It writes [`07-fixes/SID/`](artifacts.md#07-fixes):
+
+- `before/`, a byte copy of each of the instance's `seed.json`, `task.json`,
+  `reference_a.json`, `reference_b.json` and `rationale.md` that exists, and of
+  its challenge verdict, `05-verdicts/SID.json`, as `verdict.json`;
+- `fix.json`, the record. It answers each `task_defect` of the task that
+  stands, in the order of `07-rulings.json`, with the cause's entry in
+  `07-trials.json`. Its `check` is null: the fix is open.
+
+The folder is written as `07-fixes/.SID.tmp` and renamed last, so
+`07-fixes/SID/` is always a whole record. A leftover temporary folder, from a
+start that halted, is cleared first. The folder spends the task's one fix: a
+failed check, or a `task_defect` ruled after the fix passed, removes the task.
+It writes no `decisions.md` line, since the record is in `07-fixes/`.
+
+One fix answers every `task_defect` of its task. So every assertion cause of
+the task needs a ruling before the fix starts: a `task_defect` ruled after the
+fix would be a second one, and would remove the task. An `incomplete` or
+`validity:<rule>` cause never holds the fix back, since neither can be a task
+defect.
+
+It refuses each of these at exit 2, with one line on stderr and nothing
+written, in this order. It never exits 1: there is no stage to send a repair
+to.
+
+| Input | Message |
+|---|---|
+| No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
+| A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
+| A `--scenario` that is not active in `02-scenarios.json` | `SID is not active in 02-scenarios.json (status STATUS); a fix applies to an active task only` |
+| A `--scenario` whose capabilities are not all artifact-bound | `SID is not artifact-bound; a fix applies to an artifact task only` |
+| A `--scenario` that the latest score part rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
+| A `--scenario` with a folder under `07-fixes/`, whether its fix is open, checked, or not a fix record | `SID has had its one fix (07-fixes/SID/); a task defect after it removes the task` |
+| A `06-dataset/` that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A task with no `task_defect` that stands | `SID has no task_defect ruling to fix` |
+| A task whose `task_defect` was ruled with `--remove` | `SID is ruled a task defect to remove (--remove); it gets no fix` |
+| A `task_defect` on a cause that `07-trials.json` no longer lists, so the record has no cause entry to copy | `SID's cause CAUSE is ruled a task defect, but 07-trials.json no longer lists it; a fix answers a cause the trials show` |
+| An assertion cause of the task with no ruling: the first one, in the order of `07-trials.json` | `SID's cause CAUSE has no ruling; rule every assertion cause of SID before its fix, since a task_defect ruled after the fix removes the task` |
+| A `pack_defect` on a cause of the task, ruled on the pack the trials were scored with | `SID CAUSE is ruled a pack defect; fix the pack first, with rubrica repack` |
+| An instance whose challenge verdict is not `accept`, or whose calibration verdict is not current and passing | `SID's instance is not accepted with a passing calibration (challenge verdict VERDICT, calibration STATE); a fix starts from the task smoke scored` |
+
+The out-of-date, earlier-pack and removal texts are `rule`'s. The check of
+`06-dataset/` comes after the fix folder, as in `rule`: a fix under way that
+has changed the instance, or a passed fix before the task is scored again,
+leaves the dataset out of date, and the fix is the refusal named. A pack
+defect ruled on an earlier pack does not hold the fix back: the pack has
+changed since. While `06-dataset/` is current, each case is accepted with a
+passing calibration, so the last refusal is a guard: the copy must be the
+task smoke scored. VERDICT is `none` when there is no challenge verdict, and
+STATE is one of `fail`, `out_of_date`, `missing` and `malformed`.
+
+A `07-rulings.json` that does not parse or is not a rulings document is
+`PATH is not a rulings document: WHY`, a folder of `07-fixes/` of another task
+that is not a fix record is `PATH is not a fix record: WHY`, and a file or
+folder it reads that cannot be read is exit 2 too. So is a `--run` that is
+blank, is not a directory, or is not a run.
+
+```bash
+rubrica fix-start --run runs/run-20260806-123005 --scenario scn-plan
+# started: scn-plan answers assertion:r-south
 ```
 
 ## Emitting and smoke-testing

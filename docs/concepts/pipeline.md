@@ -155,8 +155,12 @@ written in one dispatch.
   informational.
 - **Gate 4, after smoke** — on a run whose `06-dataset/` has a case, once the
   real runs of its cases are imported: a person rules on each cause of a
-  failed trial with `rubrica rule`. A task ruled a task defect is removed, and
-  a pack defect stops gate 4 until the pack is fixed.
+  failed trial with `rubrica rule`. A task ruled a task defect gets one fix:
+  `rubrica fix-start` records it with a copy of the instance, an
+  `rb-instantiate` dispatch makes it, and `rubrica fix-check` checks it. A task
+  whose fix fails its check, one ruled a task defect again after its fix, and
+  one ruled a task defect with `--remove` are removed. A pack defect stops gate
+  4 until the pack is fixed.
 
 **Gate 0 is different in kind from every gate after it.** Each later gate
 reviews a judgment made from evidence already in the run, so a human

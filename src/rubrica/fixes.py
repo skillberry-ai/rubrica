@@ -9,21 +9,29 @@ A first task_defect on a task's assertion cause asks for one fix of the task
 - `before/`, a byte copy of each of the instance's BEFORE_FILES that exists
   and of its challenge verdict, as VERDICT.
 
-`rubrica fix-start` writes the folder under the temporary name
+`rubrica fix-start` writes the folder (start) under the temporary name
 07-fixes/.<sid>.tmp and renames it last, so 07-fixes/<sid>/ is always a whole
-record, and the folder itself spends the task's one fix. `rubrica fix-check`
-records the check. Neither is a stage: the record is code's, and check-refs
-holds it to what it says (refs.check_fixes).
+record, and the folder itself spends the task's one fix. It starts only when
+rulings.fix_refusal finds nothing to refuse. `rubrica fix-check` records the
+check. Neither is a stage: the record is code's, and check-refs holds it to
+what it says (refs.check_fixes). Neither writes a decisions.md line: the
+record is the fix's history.
 
 A fix is open while its check is null, passed when the check is ok, and failed
-otherwise (state). This module reads the record; it imports nothing from
-rulings or refs, which read it.
+otherwise (state). This module writes and reads the record; it imports nothing
+from rulings or refs, which read it.
 """
 
 from __future__ import annotations
 
-from rubrica.artifacts import read_json
+import contextlib
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+from rubrica.artifacts import read_json, sha256_of, write_json
 from rubrica.errors import UsageError
+from rubrica.manifest import utc_stamp
 from rubrica.paths import RunPaths, is_safe_segment, list_dir
 
 # The instance files a fix copies under before/ when it starts, each that exists.
@@ -44,6 +52,7 @@ OWN_FILES = (
 )
 # A fix's three states (state).
 OPEN, PASSED, FAILED = "open", "passed", "failed"
+SCHEMA_VERSION = "0.1"
 # The start of every assertion cause id (trials.cause_id), which a fix answers.
 _ASSERTION_PREFIX = "assertion:"
 
@@ -113,6 +122,95 @@ def records(run: RunPaths) -> tuple[dict[str, dict], dict[str, str]]:
         if record is not None:
             found[sid] = record
     return found, unreadable
+
+
+def start(
+    run: RunPaths,
+    sid: str,
+    answered: list[tuple[int, dict]],
+    *,
+    now: datetime | None = None,
+) -> Path:
+    """Write `sid`'s fix record and its copy, which starts the task's one fix. -> the record's path.
+
+    `answered` holds (the entry's index in 07-rulings.json, the entry) for each
+    standing task_defect ruling of the task, in the file's order, as
+    rulings.TaskDefect.rulings does. Each answer's `cause` is copied from the
+    task's causes in 07-trials.json. The caller has found nothing to refuse
+    (rulings.fix_refusal): the task has no folder under 07-fixes/, and
+    07-trials.json lists each answered cause.
+
+    A leftover 07-fixes/.<sid>.tmp, from a start that halted, is cleared
+    first. Under that name it writes before/, a byte copy of each of the
+    instance's BEFORE_FILES that exists and of its challenge verdict as
+    VERDICT, and then fix.json, with the sha256 of each copy and a null check.
+    It renames the folder to 07-fixes/<sid>/ last. A file that cannot be read
+    or written is an OSError (exit 2), and the temporary folder is cleared
+    again, so 07-fixes/ is as it was.
+    """
+    # trials imports refs, which imports this module, as for load.
+    from rubrica.trials import pack_digest
+
+    report = read_json(run.trials_report)
+    causes = {
+        cause["id"]: cause
+        for task in report["tasks"]
+        if task["scenario_id"] == sid
+        for cause in task["causes"]
+    }
+    folder = run.fix_dir(sid)
+    temporary = folder.with_name(f".{folder.name}.tmp")
+    _clear(temporary)
+    try:
+        before = temporary / "before"
+        before.mkdir(parents=True)
+        digests: dict[str, str] = {}
+        for name, source in _copied(run, sid):
+            if source.is_file():
+                shutil.copyfile(source, before / name)
+                digests[name] = sha256_of(before / name)
+        record = {
+            "schema_version": SCHEMA_VERSION,
+            "scenario_id": sid,
+            "started_at": utc_stamp(now),
+            "pack_sha256": pack_digest(run),
+            "answered": [
+                {
+                    "index": index,
+                    "cause_id": entry["cause_id"],
+                    "reason": entry["reason"],
+                    "recorded_at": entry["recorded_at"],
+                    "cause": causes[entry["cause_id"]],
+                }
+                for index, entry in answered
+            ],
+            "before": digests,
+            "check": None,
+        }
+        write_json(temporary / "fix.json", record)
+        temporary.rename(folder)
+    except BaseException:
+        # Best effort: the error raised is the one to report.
+        with contextlib.suppress(OSError):
+            _clear(temporary)
+        raise
+    return run.fix(sid)
+
+
+def _copied(run: RunPaths, sid: str) -> list[tuple[str, Path]]:
+    """-> (name under before/, the file it copies) for each file a fix copies, present or not."""
+    return [
+        *((name, run.instance_dir(sid) / name) for name in BEFORE_FILES),
+        (VERDICT, run.verdict(sid)),
+    ]
+
+
+def _clear(path: Path) -> None:
+    """Remove `path` if it is there: a folder with what it holds, a file or a link."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif path.is_symlink() or path.exists():
+        path.unlink()
 
 
 def state(record: dict) -> str:

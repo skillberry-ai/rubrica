@@ -1557,6 +1557,7 @@ def _not_a_run_argv(command, r, tmp_path):
             "--reason",
             "r",
         ],
+        "fix-start": ["--scenario", "s"],
     }
     if command == "diff-runs":
         return ["diff-runs", "--a", r, "--b", r]
@@ -1592,6 +1593,7 @@ _NOT_A_RUN_COMMANDS = [
     "set-limit",
     "repack",
     "rule",
+    "fix-start",
 ]
 
 

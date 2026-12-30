@@ -64,6 +64,7 @@ from pathlib import Path
 
 from rubrica import (
     brief,
+    fixes,
     harness_runs,
     interfaces,
     reconcile,
@@ -160,6 +161,10 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("decide", "append one orchestrator decision to the run's decisions.md"),
     ("waive", "record a human's waiver of one finding whose remedy lives elsewhere"),
     ("rule", "record a human's ruling on one cause of a failed trial, for gate 4"),
+    (
+        "fix-start",
+        "start the one fix of a task ruled a task defect at gate 4, with a copy of its instance",
+    ),
     ("claim-utilisation", "per-artifact share of claims the world model cites"),
     ("gate-brief", "compose the existing reports into the human surface at one gate"),
     ("run-summary", "render one run as a single self-contained HTML page"),
@@ -550,6 +555,10 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --ruling task_defect only: remove the task without a fix",
     )
+
+    p_fix_start = parsers["fix-start"]
+    p_fix_start.add_argument("--run", required=True)
+    p_fix_start.add_argument("--scenario", required=True, metavar="SID")
 
     p_utilisation = parsers["claim-utilisation"]
     p_utilisation.add_argument("--run", required=True)
@@ -1873,6 +1882,22 @@ def main(argv: list[str] | None = None) -> int:
                     run, args.scenario, args.cause, args.ruling, args.reason, remove=args.remove
                 )
             )
+            return CLEAN
+
+        # A code command, not a stage and not a person's: the console and
+        # rb-orchestrate run it. Every refusal is a UsageError, exit 2 through the
+        # shared except below, and comes before anything is written. No exit 1:
+        # there is no stage to send a repair to. No decisions.md line either:
+        # 07-fixes/<sid>/ is the record.
+        if args.command == "fix-start":
+            run = _real_run(args.run)
+            refusal = rulings.fix_refusal(run, args.scenario)
+            if refusal is not None:
+                raise UsageError(refusal)
+            (defect,) = (d for d in rulings.task_defects(run) if d.scenario_id == args.scenario)
+            fixes.start(run, args.scenario, list(defect.rulings))
+            causes = ", ".join(entry["cause_id"] for _, entry in defect.rulings)
+            print(f"started: {args.scenario} answers {causes}")
             return CLEAN
     except (OSError, UsageError, ArtifactError, UnknownStage) as exc:
         # A run directory that cannot be read, an artifact that is absent or is

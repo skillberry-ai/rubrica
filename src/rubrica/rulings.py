@@ -23,7 +23,9 @@ ruled again gets a new entry: the last entry for a (scenario, cause) is the one
 in force (in_force). A passed fix spends the rulings it answered: the rulings
 that stand are the ones in force less those (standing). Each ruling also gets
 one line in decisions.md. check-refs holds gate 4 to the rulings that stand
-(refs.check_rulings).
+(refs.check_rulings). `rubrica fix-start` starts a task's one fix only when
+fix_refusal finds nothing to refuse; it is code's, and writes no decisions.md
+line.
 
 Only a person writes this file, as for waivers.json, so a file that is not a
 rulings document is a usage error (exit 2) wherever it is read (load), not a
@@ -115,6 +117,19 @@ def scored_an_earlier_pack(run: RunPaths) -> str:
     return (
         "07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke "
         f"--run {run.root} again first"
+    )
+
+
+def removal_started(sid: str, part: str) -> str:
+    """-> what to do while `part`, the latest score part, rules `sid` rejected.
+
+    The one text, for rule's refusal and fix-start's, while the removal has
+    started (_rejected_by_latest_score): the next propose-seal rejects the task
+    whatever is ruled or fixed then.
+    """
+    return (
+        f"the removal of {sid} has started ({part} rules it rejected); finish it with the "
+        "task-defects step, or propose-seal and score-seal, before ruling again"
     )
 
 
@@ -339,6 +354,126 @@ def removal_empties_the_run(
     return bool(active) and active <= removed
 
 
+def fix_refusal(run: RunPaths, sid: str) -> str | None:
+    """-> why `rubrica fix-start` refuses to start `sid`'s one fix now, or None when it may start.
+
+    The first refusal, in this order:
+
+    1. 07-trials.json is missing or out of date (refs.check_trials), or was
+       scored with a pack other than the run's now: rule's texts (out_of_date,
+       scored_an_earlier_pack);
+    2. `sid` is not a case in 07-trials.json, is not active in
+       02-scenarios.json, or is not artifact-bound
+       (refs.active_artifact_scenarios);
+    3. the latest score part rules it rejected (_rejected_by_latest_score),
+       as rule words it (removal_started);
+    4. it has a folder under 07-fixes/, whatever its record holds: the folder
+       spends the task's one fix;
+    5. 06-dataset/ is not what emit would write now (refs.check_dataset):
+       rule's out-of-date text again. It comes after the fix, as in record, so
+       a fix under way that has changed the instance is named as the fix;
+    6. the task has no standing task_defect (task_defects);
+    7. one was ruled with `--remove`: the task is to be removed without a fix;
+    8. a cause a standing task_defect names is not in 07-trials.json any more,
+       so the record has no cause entry to copy;
+    9. an assertion cause of the task, in the report's order, has no ruling
+       that stands: a task_defect ruled on it after the fix would remove the
+       task. `incomplete` and a validity cause never wait: neither can be a
+       task defect;
+    10. a cause of the task has a standing pack_defect ruled on the pack the
+        trials were scored with: the pack is fixed first;
+    11. the instance is not accepted with a passing calibration: the copy must
+        be the task smoke scored. While 06-dataset/ is current (5), each case
+        is accepted with a passing calibration (refs.check_dataset's rule 6),
+        so this guards the copy behind that refusal.
+
+    A file that does not parse where a person wrote it (load) or a fix record
+    that is not one (fix_records) is a UsageError, and a file that cannot be
+    read an OSError: exit 2 either way.
+    """
+    if not run.trials_report.is_file() or refs.check_trials(run):
+        return out_of_date(run)
+    report = read_json(run.trials_report)
+    digest = pack_digest(run)
+    if report["pack_sha256"] != digest:
+        return scored_an_earlier_pack(run)
+    task = next((task for task in report["tasks"] if task["scenario_id"] == sid), None)
+    if task is None:
+        return f"{sid} is not a case in 07-trials.json"
+    status = _scenario_status(run, sid)
+    if status != "active":
+        return (
+            f"{sid} is not active in 02-scenarios.json (status {status}); a fix applies to an "
+            "active task only"
+        )
+    world, scenarios = read_json_or_none(run.world_model), read_json_or_none(run.scenarios)
+    if sid not in {s for s, _ in refs.active_artifact_scenarios(world, scenarios)}:
+        return f"{sid} is not artifact-bound; a fix applies to an artifact task only"
+    started = _rejected_by_latest_score(run, sid)
+    if started is not None:
+        return removal_started(sid, started)
+    if run.fix_dir(sid).is_dir():
+        return (
+            f"{sid} has had its one fix (07-fixes/{sid}/); a task defect after it removes the task"
+        )
+    if refs.check_dataset(run):
+        return out_of_date(run)
+    entries = load(run)
+    records = fix_records(run)
+    defect = next(
+        (d for d in task_defects(run, entries, records=records) if d.scenario_id == sid), None
+    )
+    if defect is None:
+        return f"{sid} has no task_defect ruling to fix"
+    if defect.action == REMOVE:
+        return f"{sid} is ruled a task defect to remove (--remove); it gets no fix"
+    listed = {cause["id"] for cause in task["causes"]}
+    gone = next((e["cause_id"] for _, e in defect.rulings if e["cause_id"] not in listed), None)
+    if gone is not None:
+        return (
+            f"{sid}'s cause {gone} is ruled a task defect, but 07-trials.json no longer lists "
+            "it; a fix answers a cause the trials show"
+        )
+    stand = standing(run, entries, records=records)
+    for cause in task["causes"]:
+        if cause["kind"] == ASSERTION and (sid, cause["id"]) not in stand:
+            return (
+                f"{sid}'s cause {cause['id']} has no ruling; rule every assertion cause of {sid} "
+                "before its fix, since a task_defect ruled after the fix removes the task"
+            )
+    for cause in task["causes"]:
+        entry = stand.get((sid, cause["id"]))
+        if entry is not None and entry["ruling"] == PACK_DEFECT and entry["pack_sha256"] == digest:
+            return (
+                f"{sid} {cause['id']} is ruled a pack defect; fix the pack first, with rubrica "
+                "repack"
+            )
+    state = _instance_state(run, sid, world, scenarios)
+    if state is not None:
+        return (
+            f"{sid}'s instance is not accepted with a passing calibration ({state}); a fix "
+            "starts from the task smoke scored"
+        )
+    return None
+
+
+def _instance_state(run: RunPaths, sid: str, world: object, scenarios: object) -> str | None:
+    """-> `sid`'s challenge verdict and calibration state, unless they are accept and pass.
+
+    For fix_refusal's last refusal. The challenge verdict is the `verdict` of
+    05-verdicts/<sid>.json, or none when there is no such object; the
+    calibration state is refs.calibration_states', or missing.
+    """
+    verdict = read_json_or_none(run.verdict(sid))
+    said = verdict.get("verdict") if isinstance(verdict, dict) else None
+    said = said if isinstance(said, str) else "none"
+    states = {s.scenario_id: s.state for s in refs.calibration_states(run, world, scenarios)}
+    calibration = states.get(sid, refs.CALIBRATION_MISSING)
+    if said == "accept" and calibration == refs.CALIBRATION_PASS:
+        return None
+    return f"challenge verdict {said}, calibration {calibration}"
+
+
 def _refuse_during_a_fix(run: RunPaths, sid: str) -> None:
     """Raise a UsageError while `sid`'s fix is open, or once it failed its check.
 
@@ -434,10 +569,7 @@ def record(
     # the next propose-seal rejects the task whatever ruling is then in force.
     started = _rejected_by_latest_score(run, sid)
     if started is not None:
-        raise UsageError(
-            f"the removal of {sid} has started ({started} rules it rejected); finish it with "
-            "the task-defects step, or propose-seal and score-seal, before ruling again"
-        )
+        raise UsageError(removal_started(sid, started))
     _refuse_during_a_fix(run, sid)
     # check_trials compares the report with 06-dataset, not 06-dataset with the
     # run: after a passed fix, the dataset holds the task as it was until it is
