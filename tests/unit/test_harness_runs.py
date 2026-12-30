@@ -341,6 +341,23 @@ def test_symlinks_and_fifos_are_skipped(run, harness, tmp_path):
     assert _trial(run)["unscorable"] is None
 
 
+def test_a_modified_that_is_a_link_to_another_folder_copies_nothing(run, harness, tmp_path):
+    """_modified/ as a link to a folder outside the case is not read: what it points at
+    is not the case's. Python 3.13's rglob follows a link it is called on, so without
+    the guard each file there would be copied, as _modified/<rel>."""
+    files = _reference_a(run)
+    folder = _write(run, harness, modified={PLAN: 2})
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "sub").mkdir(parents=True)
+    (elsewhere / "secret.txt").write_text("not the agent's\n", encoding="utf-8")
+    (elsewhere / "sub" / "deep.txt").write_text("not the agent's either\n", encoding="utf-8")
+    (folder / "cases" / PLAN / "_modified").symlink_to(elsewhere)
+    _import(run, folder)
+    assert _paths(run) == list(files)
+    assert not (run.trial_files("t1", PLAN) / "_modified").exists()
+    assert _trial(run)["unscorable"] is None
+
+
 def test_a_single_file_output_is_nested_as_the_harness_nests_it(run, harness):
     folder = _write(
         run, harness, cases={PLAN: {"report.md/report.md": "# Plan\n"}}, outputs=("report.md",)
