@@ -12,8 +12,10 @@ import pytest
 
 from rubrica.suite.verify import (
     CONTRACT,
+    _char,
     _delimited,
     _inside_longer_number,
+    _sign_at,
     call_matches,
     main,
     parse_transcript,
@@ -338,11 +340,75 @@ VALUE_EQUALS_RULE = [
     ("1,300", "300", False),
     ("1,300", "1", False),
     ("-40", "40", False),
+    # T-264: a zero-padded value of three digits or fewer in a comma list. A
+    # chain opening with "001" or "007" cannot be one thousands number, but the
+    # T-261 rule looked only at the run before each "," and failed all four True
+    # rows below. "1,007" still opens validly, so it stays one number.
+    ("ids 001,002,003", "001", True),
+    ("ids 001,002,003", "002", True),
+    ("ids 001,002,003", "003", True),
+    ("codes 007,123", "007", True),
+    ("codes 1,007", "007", False),
+    # T-265: a number listed after a zero-padded id. _NUMBER_TOKEN joined
+    # "007,123" into one token that _PROSE_NUMBER rejects, so 123 was never
+    # compared; _has_number now cuts at the "," _thousands_comma rejects. The
+    # two False rows hold "1,007" and "1,300" together as single numbers.
+    ("codes 007,123", "123", True),
+    ("ids 0042,123", "123", True),
+    ("ids 001,100", "100", True),
+    ("codes 1,007", "7", False),
+    ("12,1,300", "300", False),
+    # T-266: a list opened by a lone "0". _thousands_comma let "0,250" join as
+    # one number that _PROSE_NUMBER never reads, so all four rows below failed;
+    # the middle and last items also check the forward-carried verdict.
+    ("Scores: 0,250,500", "250", True),
+    ("Scores: 0,250,500", "0", True),
+    ("Scores: 0,250,500", "500", True),
+    ("ids 0,123", "123", True),
+    ("Scores: 0,250,500", "250,500", False),
     # "0" alone and a "0." decimal are still numbers.
     ("the balance is 0", "0", True),
     ("the balance is 0.00", "0", True),
     ("a rate of 0.50", "0.5", True),
     ("a rate of 0.5", "0", False),
+    # T-267: a "," after a decimal part is never a thousands separator, so these
+    # are lists. _thousands_comma took the decimal digits as the opening group,
+    # joined "51.5,100.2" into one token _PROSE_NUMBER rejects, and matched none.
+    ("location 51.5,100.2", "51.5", True),
+    ("location 51.5,100.2", "100.2", True),
+    ("scores 9.99,120", "120", True),
+    ("scores 9.99,120,300", "300", True),
+    ("scores 9.99,120", "99,120", False),
+    # A decimal after the thousands groups is still one number.
+    ("a total of 1,300.00", "1300", True),
+    # T-269: a decimal with no leading zero is 0.x, never x. _NUMBER_TOKEN
+    # started only at a digit, so ".5" read as 5 and ".5,100" joined into 5,100;
+    # every False row below was True and both ",100" rows were False.
+    ("avg .5", "5", False),
+    ("avg .5", "0.5", True),
+    ("avg .5", ".5", True),
+    ("rate -.5", "5", False),
+    ("rate -.5", "-0.5", True),
+    ("a .5% fee", "5", False),
+    ("took .25 seconds", "25", False),
+    ("ratio .5,100", "5100", False),
+    ("ratio .5,100", "100", True),
+    ("avg .25,100", "100", True),
+    ("v1.2.3", "2", False),
+    # A "." after a letter is not a decimal point, as before; a sentence-final
+    # "." still ends the number.
+    ("file.5", "5", True),
+    ("it costs 5.", "5", True),
+    # T-271: a "." after another "." is a range or an ellipsis, never a
+    # decimal point. T-269 read the last dot as one, so the True rows were
+    # False and both False rows were True.
+    ("pages 1..10", "10", True),
+    ("rows 5...10", "10", True),
+    ("total...5 items", "5", True),
+    ("total...5 items", "0.5", False),
+    ("5...10", "0.1", False),
+    ("3..5", "5", True),
+    ("3..5", "0.5", False),
 ]
 
 NEAR_MISSES = [(answer, value) for answer, value, expected in VALUE_EQUALS_RULE if not expected]
@@ -463,3 +529,21 @@ def test_answer_excludes_with_an_empty_value_is_not_satisfied():
     kind fails rather than scores."""
     score, _ = score_assertions("anything", [], [_assertion("answer_excludes", value="")])
     assert score == 0.0
+
+
+def test_char_reads_inside_and_is_empty_off_either_end():
+    """_char never wraps a negative index: off the start is "", not the last char."""
+    text = "abc"
+    assert _char(text, -1) == ""
+    assert _char(text, 0) == "a"
+    assert _char(text, len(text) - 1) == "c"
+    assert _char(text, len(text)) == ""
+
+
+def test_sign_at_is_a_sign_only_with_no_letter_or_digit_before_it():
+    assert _sign_at("-40", 0)  # a "-" at index 0 has nothing before it
+    assert _sign_at("is -40", 3)
+    assert not _sign_at("job-42", 3)  # an id, not a sign
+    assert not _sign_at("10-40", 2)  # a range, not a sign
+    assert not _sign_at("40", -1)  # off the edge is "", which is no sign
+    assert not _sign_at("40", 0)

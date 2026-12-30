@@ -251,7 +251,29 @@ def _contains(answer, value):
 # number-token rule in _delimited; an id or a name keeps the plain alphanumeric
 # boundary it always had. ASCII only, as _NUMBER_TOKEN is: "\d" would call "٣"
 # number-shaped and then find no token it could ever equal.
-_NUMBER_SHAPED = re.compile(r"[+-]?[0-9]+(?:[.,][0-9]+)*")
+#
+# A leading "." is allowed (T-269), so a value written ".5" is read as 0.5 by
+# _PROSE_NUMBER and matched by value, the way an answer's ".5" now is.
+_NUMBER_SHAPED = re.compile(r"[+-]?\.?[0-9]+(?:[.,][0-9]+)*")
+
+
+def _char(text, i):
+    """text[i], or "" off either end -- never a wrapped negative index.
+
+    One spelling of the edge check every neighbour lookup below needs, so an
+    off-by-one in a bound cannot hide in one hand-written copy of it.
+    """
+    return text[i] if 0 <= i < len(text) else ""
+
+
+def _sign_at(text, i):
+    """Whether a "-" or "+" at text[i] is a sign: no letter or digit before it.
+
+    "-40" is signed; "job-42" and "10-40" are not. The tuple, not the string
+    "-+", is deliberate: "" is "in" every string, so off the edge would read
+    as a sign.
+    """
+    return _char(text, i) in ("-", "+") and not _char(text, i - 1).isalnum()
 
 
 def _inside_longer_number(haystack, index, end, needle):
@@ -261,21 +283,23 @@ def _inside_longer_number(haystack, index, end, needle):
     ("3,4,5", "1.2.3") or is zero-padded ("0042"), which has no value to compare
     a token against. A "." counts as part of the number only with a digit on its
     far side, which keeps a sentence-ending "the count is 3." delimited. A ","
-    counts only when it is a real thousands separator (_thousands_comma), the
-    rule _NUMBER_TOKEN uses: T-260 sent zero-padded values down this path, and
-    counting any "," with a digit beyond it made "02134" fail in "02134,02135".
+    counts only when it is a real thousands separator (_thousands_comma): T-260
+    sent zero-padded values down this path, and counting any "," with a digit
+    beyond it made "02134" fail in "02134,02135". _NUMBER_TOKEN alone joins any
+    "," before three digits, which is looser; _has_number cuts its matches at
+    every "," _thousands_comma rejects, so both paths now share this one rule.
     A leading "-" or "+" is a sign -- "-40" is not 40 -- unless a letter or
     digit sits before it, as in the id "job-42" or the range "10-40".
     """
-    before = haystack[index - 1] if index > 0 else ""
-    before2 = haystack[index - 2] if index > 1 else ""
-    after = haystack[end] if end < len(haystack) else ""
-    after2 = haystack[end + 1] if end + 1 < len(haystack) else ""
+    before = _char(haystack, index - 1)
+    before2 = _char(haystack, index - 2)
+    after = _char(haystack, end)
+    after2 = _char(haystack, end + 1)
     if before == "." and before2.isdigit():
         return True
     if before == "," and _thousands_comma(haystack, index - 1):
         return True
-    if before in "-+" and before and needle[0].isdigit() and not before2.isalnum():
+    if _sign_at(haystack, index - 1) and needle[0].isdigit():
         return True
     if after == "," and _thousands_comma(haystack, end):
         return True
@@ -295,13 +319,51 @@ def _thousands_comma(haystack, comma):
     """Whether the "," at haystack[comma] joins two groups of one number.
 
     It does when exactly three digits follow it (then a non-digit or the end)
-    and one to three digits precede it, so "1,300" is one number while "3,4,5"
-    and "0042,0043" are lists. A preceding run longer than three cannot open a
-    thousands number, which is what keeps a zero-padded id in a list findable.
+    and the chain of ","-joined groups it belongs to opens with a valid leading
+    group: one to three digits, not starting with "0". So "1,300" and "1,007"
+    are one number while "3,4,5", "0042,0043", "001,002,003" and "0,250,500"
+    are lists. A lone "0" opener never joins either (T-266): _PROSE_NUMBER
+    reads no "0,250" as a number, so letting it join here made a correct
+    answer listing "0,250,500" match none of its three numbers -- and the
+    owner ruled "0,123" a list, never one number. The opening group is found by stepping back over
+    three-digit groups each preceded by a ","; looking only at the run right
+    before this comma made "002" in "001,002,003" read as a thousands group
+    (T-264), so a correct answer listing zero-padded ids failed to match one.
+
+    An opening group that is itself a decimal part -- a "." with an ASCII digit
+    before it -- never joins either (T-267). A number is its sign, digits,
+    thousands groups and then one decimal part, in that order, so a "," after
+    the decimal part cannot be a thousands separator: "51.5,100.2" and
+    "9.99,120" are lists. Joining them made one token _PROSE_NUMBER rejected,
+    so a correct answer matched none of the numbers it listed.
+
+    The same holds for a decimal with no leading zero (T-269): the "5" in
+    ".5,100" is a decimal part whose "." has no letter or digit before it, so
+    the "," after it is a list separator. Joining made "ratio .5,100" read as
+    5,100 and never credit the 100 it lists. A "." with a letter before it
+    ("v.5,100") is not a decimal point and keeps the earlier reading.
     """
-    return 1 <= _digit_run(haystack, comma - 1, -1) <= 3 and (
-        _digit_run(haystack, comma + 1, 1) == 3
-    )
+    if _digit_run(haystack, comma + 1, 1) != 3:
+        return False
+    # Step back to the group that opens the chain this comma belongs to.
+    end = comma
+    width = _digit_run(haystack, end - 1, -1)
+    while width == 3 and end - 4 >= 0 and haystack[end - 4] == ",":
+        prior = _digit_run(haystack, end - 5, -1)
+        if prior == 0:
+            break
+        end, width = end - 4, prior
+    if not 1 <= width <= 3:
+        return False
+    opener = end - width
+    # The opener is a decimal part: "5" in "51.5,100", "99" in "9.99,120", and
+    # "5" in ".5,100", whose "." opens the number (T-269). An explicit check
+    # for the start of the text, since "" is "in" every string.
+    if opener >= 1 and haystack[opener - 1] == ".":
+        prior = _char(haystack, opener - 2)
+        if (prior != "" and prior in "0123456789") or _dot_opens_decimal(haystack, opener - 1):
+            return False
+    return haystack[opener] != "0"
 
 
 # One number as prose writes it: ASCII digits, "," thousands groups and "."
@@ -311,15 +373,40 @@ def _thousands_comma(haystack, comma):
 # fails _PROSE_NUMBER and credits nothing, rather than splitting into "1.2" and
 # "3" and handing "3" a point it never earned. The scan is leftmost-longest, so
 # no token ever starts inside another: "1,300" and "13" offer no "300" or "3".
-_NUMBER_TOKEN = re.compile(r"[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
+#
+# A token may also open with a "." straight before a digit (T-269): ".5" is
+# 0.5, the way a person writes it, and starting only at a digit read "the rate
+# is .5" as 5 and credited a wrong answer. Whether that "." really opens the
+# number is decided in _has_number, not here: a letter before it ("file.5",
+# "v.2"), or another "." ("1..10", T-271), makes it not a decimal point, and
+# the token then starts at the digit as it always did. str.isalnum covers
+# every script there, which a regex lookbehind on \w would not quite match.
+_NUMBER_TOKEN = re.compile(r"\.?[0-9]+(?:,[0-9]{3}(?![0-9])|\.[0-9]+)*")
+
+
+def _dot_opens_decimal(haystack, dot):
+    """Whether the "." at haystack[dot] opens a decimal such as ".5" (T-269).
+
+    It does only when nothing but the start of the text, a space or punctuation
+    other than "." sits before it. A letter or digit before it ("file.5", "v.2")
+    makes it not a decimal point. Another "." before it is a range or an
+    ellipsis ("1..10", "total...5"), not a decimal point either (T-271): reading
+    it as one made "1..10" fail to satisfy 10 and "5...10" satisfy 0.1.
+    _has_number and _thousands_comma both ask here, so they read a dot alike.
+    """
+    prior = _char(haystack, dot - 1)
+    return not prior.isalnum() and prior != "."
+
 
 # A number _number_value can read: an optional sign, an integer part, thousands
 # groups, and at most one decimal part. The integer part follows _JSON_NUMBER's
 # rule -- "0" alone, or starting 1-9 -- so a zero-padded id, zip code or PIN
 # ("0042", "02134", "0000") is never a number: T-259 read "0042" as 42 and so
 # credited "Your order 42 shipped" for 0042, which a tool argument never does
-# (values_equal("007", 7) is False). "0.5" and "0" stay numbers.
-_PROSE_NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*(?:,[0-9]{3})*)(?:\.[0-9]+)?")
+# (values_equal("007", 7) is False). "0.5" and "0" stay numbers, and so does
+# ".5" with its optional sign (T-269): Decimal reads ".5" as 0.5 and "-.5" as
+# -0.5, so it compares equal to 0.5 and never to 5.
+_PROSE_NUMBER = re.compile(r"[+-]?(?:(?:0|[1-9][0-9]*(?:,[0-9]{3})*)(?:\.[0-9]+)?|\.[0-9]+)")
 
 
 def _number_value(text):
@@ -346,12 +433,12 @@ def _touches(haystack, start, stop):
     with a non-ASCII digit, not a 3 followed by punctuation. str.isalnum is
     Unicode-aware, which is what covers every script's digits here.
     """
-    before = haystack[start - 1] if start > 0 else ""
-    after = haystack[stop] if stop < len(haystack) else ""
+    before = _char(haystack, start - 1)
+    after = _char(haystack, stop)
     if before.isalnum() or after.isalnum():
         return True
-    before2 = haystack[start - 2] if start > 1 else ""
-    after2 = haystack[stop + 1] if stop + 1 < len(haystack) else ""
+    before2 = _char(haystack, start - 2)
+    after2 = _char(haystack, stop + 1)
     # An ASCII digit beyond a "," is a list item ("3,4,5", "12,1,300"); the
     # regex already took any "." with an ASCII digit after it.
     if before in ".," and before2.isdigit() and not ("0" <= before2 <= "9" and before == ","):
@@ -368,20 +455,60 @@ def _has_number(haystack, want):
     is not 40 -- unless a letter or digit sits before it, as in the id "job-42"
     or the range "10-40". One left-to-right scan, so a long answer costs one
     pass however many numbers it holds.
+
+    A _NUMBER_TOKEN match is cut at every "," _thousands_comma rejects, and
+    each piece is compared on its own. The regex joins any "," before exactly
+    three digits, so on its own it read "007,123" as one token, which
+    _PROSE_NUMBER then rejected for its leading "0" -- and a correct answer
+    listing 123 after a zero-padded id failed (T-265). "1,300" and "1,007" pass
+    _thousands_comma and stay one number.
+
+    Each comma's verdict is carried forward rather than asked afresh: a ","
+    that follows exactly three digits and another "," inside the same match
+    shares its chain's opening group with that earlier ",", so it gets the
+    same answer. Asking _thousands_comma every time walked the whole chain
+    back from each "," and made a 3,000-id list take seconds (T-265 review);
+    carried forward, each digit is looked at a fixed number of times.
     """
     for match in _NUMBER_TOKEN.finditer(haystack):
-        start, stop = match.start(), match.end()
-        if (
-            start > 0
-            and haystack[start - 1] in "-+"
-            and not (start > 1 and haystack[start - 2].isalnum())
-        ):
-            start -= 1
-        if _touches(haystack, start, stop):
-            continue
-        if _number_value(haystack[start:stop]) == want:
+        first = match.start()
+        # A "." after a letter, a digit or another "." is not a decimal point
+        # that opens a number ("file.5", "v.2", the range "1..10", the ellipsis
+        # "total...5"), so the token starts at the digit, as it did before
+        # T-269; _touches then judges it exactly as it always has.
+        if haystack[first] == "." and not _dot_opens_decimal(haystack, first):
+            first += 1
+        cut = first
+        joins = False  # the verdict for the previous "," in this match
+        for comma in range(first, match.end()):
+            if haystack[comma] != ",":
+                continue
+            if (
+                comma - 4 >= first
+                and haystack[comma - 4] == ","
+                and _digit_run(haystack, comma - 1, -1) == 3
+            ):
+                # Same chain as the "," four places back, so the same opener.
+                pass
+            else:
+                # Not inside a ","-chain, so _thousands_comma does not walk.
+                joins = _thousands_comma(haystack, comma)
+            if not joins:
+                if _piece_has(haystack, cut, comma, want):
+                    return True
+                cut = comma + 1
+        if _piece_has(haystack, cut, match.end(), want):
             return True
     return False
+
+
+def _piece_has(haystack, start, stop, want):
+    """Whether the number haystack[start:stop], with any sign before it, is `want`."""
+    if _sign_at(haystack, start - 1):
+        start -= 1
+    if _touches(haystack, start, stop):
+        return False
+    return _number_value(haystack[start:stop]) == want
 
 
 def _delimited(answer, value):
@@ -413,9 +540,9 @@ def _delimited(answer, value):
         index = haystack.find(needle, start)
         if index < 0:
             return False
-        before = haystack[index - 1] if index > 0 else ""
+        before = _char(haystack, index - 1)
         after_index = index + len(needle)
-        after = haystack[after_index] if after_index < len(haystack) else ""
+        after = _char(haystack, after_index)
         if not before.isalnum() and not after.isalnum():
             if not numeric:
                 return True
