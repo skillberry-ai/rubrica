@@ -454,9 +454,13 @@ real run is imported yet. The findings:
   the cause CAUSE of SID has no ruling; rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
   ```
 
-  A cause whose ruling in force a passed fix answered, and which a later score
-  still finds, has no ruling since that fix. Its line gives the reason the fix
-  answered:
+  A cause whose ruling in force a passed fix answered has no ruling since that
+  fix. It is named only once `07-trials.json` scores the fixed task: until
+  `rb-challenge`, `calibrate`, `emit --format aeh` and `smoke` have run again,
+  the report scores the task as it was, `rubrica rule` refuses a ruling, and
+  the lines on the verdict, `06-dataset/` and `07-trials.json` name the next
+  step. Then, if the new score still finds the cause, its line gives the reason
+  the fix answered:
 
   ```
   the cause CAUSE of SID has no ruling since its fix (the fix answered task_defect: REASON); rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT

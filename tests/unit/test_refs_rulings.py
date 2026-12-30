@@ -31,8 +31,8 @@ from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_rulings, gate_4_findings, replay_differences
 from tests.harness_run import build_toy_trials_run
-from tests.toy_artifact import ARTIFACT_SIDS
-from tests.toy_fix import checked, write_fix
+from tests.toy_artifact import ARTIFACT_SIDS, toy_artifact_verdict
+from tests.toy_fix import checked, fix_task, write_check, write_fix
 from tests.unit.test_repack import COMMENT, _new_pack
 from tests.unit.test_trials import _reference_a, _three_trials, _write
 
@@ -661,10 +661,54 @@ def _no_ruling_since_its_fix(run: RunPaths) -> Finding:
     )
 
 
-def test_rule_3_asks_again_for_a_cause_a_passed_fix_answered(scored):
-    """The passed fix spent the ruling it answered (rulings.standing). The report still
-    lists the cause, so it needs a ruling again. The agent_error on `incomplete` stands."""
-    _fix_south(scored, checked(scored, PLAN, changed=["r-south"]))
+def _weigh_south(task: dict) -> None:
+    """The measured weight fix: r-south's weight is 0.5. t2 then scores 0.8, and r-south
+    is still a cause."""
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+
+
+def _weigh_south_and_pass(run: RunPaths) -> None:
+    """Fix r-south's weight in the task, as rb-instantiate would, and record a passed
+    check, as fix-check would: it removes the task's challenge verdict."""
+    _fix_south(run)
+    fix_task(run, PLAN, _weigh_south)
+    write_check(run, PLAN, checked(run, PLAN, changed=["r-south"]))
+    run.verdict(PLAN).unlink()
+
+
+def _challenge_calibrate_and_emit(run: RunPaths, cli) -> None:
+    """A challenge verdict for the fixed task, as rb-challenge would write it, then
+    calibrate and emit."""
+    write_json(run.verdict(PLAN), toy_artifact_verdict(PLAN))
+    for argv in (("calibrate", "--run", run.root), ("emit", "--run", run.root, "--format", "aeh")):
+        result = cli(*argv)
+        assert result.exit_code == 0, result
+
+
+def test_rule_3_waits_for_the_re_score_after_a_passed_fix(scored, cli):
+    """Until the fixed task is scored again, the report scores the task as it was
+    (refs._trials_current), and `rubrica rule` refuses a ruling on it. So the cause the
+    fix answered gets no line: the verdict, dataset and trials checks name the steps."""
+    _weigh_south_and_pass(scored)
+    assert refs.check_dataset(scored) != []
+    assert check_rulings(scored) == []
+    assert _no_ruling_since_its_fix(scored) not in check_all(scored)
+    _challenge_calibrate_and_emit(scored, cli)
+    assert refs.check_dataset(scored) == []
+    assert refs.check_trials(scored) != []
+    assert check_rulings(scored) == []
+
+
+def test_rule_3_asks_again_for_a_cause_a_passed_fix_answered(scored, cli):
+    """The passed fix spent the ruling it answered (rulings.standing). Once the fixed
+    task is scored again, the report still lists the cause, so it needs a ruling again.
+    The agent_error on `incomplete` stands."""
+    _weigh_south_and_pass(scored)
+    _challenge_calibrate_and_emit(scored, cli)
+    result = cli("smoke", "--run", scored.root)
+    assert result.exit_code == 0, result
+    causes = [cause["id"] for cause in read_json(scored.trials_report)["tasks"][0]["causes"]]
+    assert causes == [INCOMPLETE, SOUTH]
     assert check_rulings(scored) == [_no_ruling_since_its_fix(scored)]
     assert gate_4_findings(scored) == [_no_ruling_since_its_fix(scored)]
     _rule(scored, SOUTH)

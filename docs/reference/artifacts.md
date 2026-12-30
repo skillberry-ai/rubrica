@@ -2676,9 +2676,11 @@ Fields of `fix.json`:
 
 A fix is open while `check` is null, passed when `check.ok` is true, and failed
 otherwise. A passed fix spends the rulings it answered (`rulings.standing`): if
-a later score still finds a cause one of them named, that cause needs a new
-ruling, and a `task_defect` then removes the task. A failed fix leaves its
-rulings standing, and the task is removed.
+the score of the fixed task still finds a cause one of them named, that cause
+needs a new ruling, and a `task_defect` then removes the task. `check-refs`
+names the cause only once `07-trials.json` scores the fixed task, after
+`rb-challenge`, `calibrate`, `emit` and `smoke` have run again. A failed fix
+leaves its rulings standing, and the task is removed.
 
 `check-refs` names, on `fix.json` unless it says otherwise ([`rubrica
 check-refs`](cli.md#rubrica-check-refs) gives each text):

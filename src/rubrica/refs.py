@@ -8956,10 +8956,15 @@ def check_rulings(run: RunPaths) -> list[Finding]:
        finding on its pack_sha256 that says to score again first
        (rulings.scored_an_earlier_pack), before the lines of rule 2. Otherwise,
        each cause the report lists with no ruling that stands
-       (rulings.standing), at the cause. One whose ruling in force a passed fix
-       answered says so, and gives the reason the fix answered. `rubrica rule`
-       refuses a ruling on a report of an earlier pack, so its causes are not
-       named then: "rule it" would be advice that rule refuses.
+       (rulings.standing), at the cause. A cause whose ruling in force a passed
+       fix answered is named only once the report is current again
+       (_trials_current): until the fixed task is challenged, calibrated,
+       emitted and smoked, the report scores the task as it was, and the
+       verdict, dataset and trials checks name the next step. Its line says the
+       fix answered the ruling, and gives the reason. `rubrica rule` refuses a
+       ruling on a report of an earlier pack, or on one that is not current, so
+       its causes are not named then: "rule it" would be advice that rule
+       refuses.
     4. A task_defect in force on a cause that is not an assertion cause, at the
        ruling. `rubrica rule` refuses one, so the file was edited by hand; the
        ruling is named, not a fix or a removal (rule 6).
@@ -9012,6 +9017,8 @@ def check_rulings(run: RunPaths) -> list[Finding]:
     out = untried_tasks(run)
     pack_now = _current_pack_digest(run)
     earlier = report["pack_sha256"] != pack_now
+    # _trials_current, read once, and only for a cause whose ruling a passed fix spent.
+    current: bool | None = None
     if earlier:
         message = rulings.scored_an_earlier_pack(run)
         out.append(Finding(run.trials_report, "refs", "/pack_sha256", message))
@@ -9031,6 +9038,11 @@ def check_rulings(run: RunPaths) -> list[Finding]:
             if earlier or pair in stand:
                 continue
             spent = force.get(pair)
+            if spent is not None:
+                if current is None:
+                    current = _trials_current(run)
+                if not current:
+                    continue
             since = (
                 ""
                 if spent is None
@@ -9049,6 +9061,19 @@ def check_rulings(run: RunPaths) -> list[Finding]:
     return out + _ruling_findings(
         run, report, entries, stand, kinds, pack_now, records, set(unreadable)
     )
+
+
+def _trials_current(run: RunPaths) -> bool:
+    """-> whether 07-trials.json scores the run as it is now.
+
+    The report is what smoke would write from 06-dataset/ and the stored trials
+    (check_trials), and 06-dataset/ is what emit would write from the run
+    (check_dataset): the test rulings.record makes before it records a ruling
+    (its out-of-date refusals). After a passed fix, 06-dataset/ holds the task
+    as it was until it is challenged, calibrated and emitted again, and the
+    report scores that dataset until smoke has run again.
+    """
+    return not check_trials(run) and not check_dataset(run)
 
 
 def untried_tasks(run: RunPaths) -> list[Finding]:
