@@ -29,14 +29,15 @@ smoke imports run folders in three steps, and only the last writes anything:
 2. plan_import reads every run folder and changes nothing. A run_result.json
    or collection.json that is missing, is not JSON or has the wrong shape is a
    UsageError, exit 2, and a file it cannot read, one whose path is longer
-   than the disk opens included, is an OSError, exit 2. Each case folder is then, in name order: skipped, when
-   it is not a case of 06-dataset/, run_result.json does not list it, or it
-   is a link (one note per run folder names them); a finding, when it has no
-   input.yaml (the harness did not run the case) or one that is not byte for
-   byte the dataset case's (the agent answered another input); or a planned
-   trial. A duration_s, cost_usd or token_usage that holds a number that is
-   not finite (NaN, an infinity, an int too large for a float) is null in its
-   trial.json, which is standard JSON.
+   than the disk opens included, is an OSError, exit 2. Each case folder is
+   then, in name order: skipped, when it is not a case of 06-dataset/,
+   run_result.json does not list it, or it is a link (one note per run folder
+   names them); a finding, when it has no input.yaml (the harness did not run
+   the case) or one that is not byte for byte the dataset case's (the agent
+   answered another input); or a planned trial. A duration_s, cost_usd or
+   token_usage that holds a number that is not finite (NaN, an infinity, an
+   int too large for a float) is null in its trial.json, which is standard
+   JSON.
 3. write_import copies each planned trial into 07-trials/<tid>/<sid>/: the
    files under files/, at their paths in the harness case folder, and then
    trial.json (schema/trial-0.1.json). Each trial id's folder is built aside
