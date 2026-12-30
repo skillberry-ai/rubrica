@@ -41,6 +41,8 @@ Measured in every direction before committing:
   through `challenge` rather than using a bare directory.
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -996,6 +998,348 @@ def test_a_rulings_file_that_cannot_be_opened_is_exit_2(tmp_path):
     assert line.startswith(f"cannot tell whether {PLAN} is ruled a task defect: "), line
     assert str(path) in line
     assert "Traceback" not in proc.stderr
+
+
+# --- the fix notice ---------------------------------------------------------------
+#
+# A first task_defect on a task's assertion cause asks for one fix of the task.
+# `rubrica fix-start` writes 07-fixes/<sid>/: fix.json, and a copy of the instance
+# under before/. RUBRICA_FIX=1 then dispatches rb-instantiate for that one task. The
+# notice quotes fix.json's `answered` with jq: each task_defect ruling the fix
+# answers, with its cause's 07-trials.json entry when the fix started. A cause that
+# report did not list then has a null `cause`, and the notice says so. Nothing is
+# moved aside, because the member changes the instance where it is, and the
+# settings deny Write and Edit on its seed.json. RUBRICA_FIX is for instantiate
+# only, with a slice, and not with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE. Each
+# refusal is exit 2 with one stderr line.
+#
+# These tests build the toy trials run with test_trials' three trials scored: scn-plan's
+# causes are `incomplete` and `assertion:r-south`. They rule the first an agent error
+# (entry 0) and the second a task defect (entry 1), and start the fix with `rubrica
+# fix-start`, so fix.json is the one fix-start writes.
+
+FIX_HEADING = (
+    "This is the one fix of {sid}'s task, after gate 4. Keep seed.json byte for byte and do "
+    "not write it. Change or remove only the assertions these rulings name, with their "
+    "weights. Add nothing. The references and rationale.md may change. The rulings it "
+    "answers, and each cause's evidence from 07-trials.json when the fix started, quoted "
+    "verbatim from {path}:"
+)
+FIX_UNLISTED = (
+    "07-trials.json did not list the cause {cause} when the fix started, so its `cause` "
+    "above is null and there is no evidence to quote for it. Its ruling still names that "
+    "assertion, and its reason is above."
+)
+NO_OPEN_FIX = f"{PLAN} has no open fix; run rubrica fix-start first\n"
+
+
+def _rubrica(*argv):
+    """Run `rubrica` in-process with `argv`; it must exit 0."""
+    from rubrica import cli as rubrica_cli
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = rubrica_cli.main([str(arg) for arg in argv])
+    assert code == 0, f"rubrica {argv[0]} exited {code}: {out.getvalue()}{err.getvalue()}"
+
+
+def _ruled_trials_run(tmp_path):
+    """-> the toy trials run, its three trials scored, and scn-plan's two causes ruled."""
+    from tests.harness_run import build_toy_trials_run
+    from tests.unit.test_trials import _three_trials
+
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    run = build_toy_trials_run(tmp_path / "runs")
+    _three_trials(run, harness)
+    _rubrica("smoke", "--run", run.root, "--runs", harness)
+    for cause, ruling in (("incomplete", "agent_error"), ("assertion:r-south", "task_defect")):
+        reason = f"CANARY {ruling} on {cause}"
+        argv = ("--run", run.root, "--scenario", PLAN, "--cause", cause, "--ruling", ruling)
+        _rubrica("rule", *argv, "--reason", reason)
+    return run
+
+
+def _open_fix_run(tmp_path):
+    """-> _ruled_trials_run's run, with scn-plan's fix started by `rubrica fix-start`."""
+    run = _ruled_trials_run(tmp_path)
+    _rubrica("fix-start", "--run", run.root, "--scenario", PLAN)
+    return run
+
+
+def _fix_dispatch(tmp_path, run, *args, **env):
+    """The print-settings dispatch of instantiate for scn-plan's fix."""
+    return _dispatch(
+        tmp_path, "instantiate", str(run.root), *args, run=run.root, RUBRICA_FIX="1", **env
+    )
+
+
+def _covers(grant, path):
+    """-> whether a `Tool(/pattern)` grant matches `path`, a pattern ending `/**` included."""
+    pattern = grant[grant.index("(") + 2 : -1]
+    if pattern.endswith("/**"):
+        return path.startswith(pattern[: -len("**")])
+    return path == pattern
+
+
+def test_a_fix_notice_quotes_the_answered_rulings_and_their_evidence(tmp_path):
+    """The notice is the brief's heading and fix.json's `answered`, as jq prints it.
+
+    That is the task_defect fix-start recorded, with its cause's 07-trials.json
+    entry: its trials' detail lines. The agent_error, which the fix does not
+    answer, stays out, and so does the rest of the record. No re-seed or repair
+    block is built.
+    """
+    run = _open_fix_run(tmp_path)
+    record = json.loads(run.fix(PLAN).read_text(encoding="utf-8"))
+    [answer] = record["answered"]
+    assert answer["cause_id"] == "assertion:r-south"
+    assert answer["cause"]["trials"], answer
+    proc = _fix_dispatch(tmp_path, run, PLAN)
+    _, _, prompt_file = _paths(proc)
+    prompt = Path(prompt_file).read_text(encoding="utf-8")
+    heading = FIX_HEADING.format(sid=PLAN, path=run.fix(PLAN))
+    quoted = json.dumps(record["answered"], indent=2, ensure_ascii=False)
+    assert prompt.endswith(f"\n\n{heading}\n\n{quoted}\n"), prompt
+    for trial in answer["cause"]["trials"]:
+        assert json.dumps(trial["detail"], ensure_ascii=False) in prompt
+    assert "CANARY agent_error" not in prompt
+    for key in ("before", "pack_sha256", "started_at", "scenario_id"):
+        assert f'"{key}":' not in prompt, key
+    assert "did not list the cause" not in prompt
+    assert "re-seed" not in prompt
+    assert "A gate reported findings" not in prompt
+    assert proc.stderr == ""
+
+
+def test_a_fix_notice_names_an_answered_cause_the_report_did_not_list(tmp_path):
+    """An answer whose `cause` is null is quoted with its cause id and its reason.
+
+    fix-start records a null cause when 07-trials.json did not list the cause when
+    the fix started, and still answers its ruling. The notice says there is no
+    evidence to quote for it. The record is written as fix-start writes it
+    (tests/toy_fix.py), with a second task_defect, on `assertion:r-north`, which
+    the report does not list: the script reads only fix.json.
+    """
+    from rubrica import rulings
+    from tests.toy_fix import write_fix
+
+    run = _ruled_trials_run(tmp_path)
+    entries = rulings.load(run)
+    north = {**entries[1], "cause_id": "assertion:r-north", "reason": "CANARY north reason"}
+    write_fix(run, PLAN, answered=[(1, entries[1]), (2, north)])
+    record = json.loads(run.fix(PLAN).read_text(encoding="utf-8"))
+    assert [a["cause"] is None for a in record["answered"]] == [False, True]
+    _, _, prompt_file = _paths(_fix_dispatch(tmp_path, run, PLAN))
+    prompt = Path(prompt_file).read_text(encoding="utf-8")
+    heading = FIX_HEADING.format(sid=PLAN, path=run.fix(PLAN))
+    quoted = json.dumps(record["answered"], indent=2, ensure_ascii=False)
+    unlisted = FIX_UNLISTED.format(cause="assertion:r-north")
+    assert prompt.endswith(f"\n\n{heading}\n\n{quoted}\n\n{unlisted}\n"), prompt
+    assert '"cause_id": "assertion:r-north"' in prompt
+    assert '"reason": "CANARY north reason"' in prompt
+    assert prompt.count("did not list the cause") == 1
+
+
+def test_a_fix_dispatch_moves_nothing_aside(tmp_path):
+    """The member finds every file of its instance where it was, byte for byte.
+
+    The move-aside runs after the print-only modes, so this one dispatch is real,
+    against the stub `claude`, which records what it finds on disk.
+    """
+    run = _open_fix_run(tmp_path)
+    instance = run.instance_dir(PLAN)
+    own = [instance / name for name in INSTANCE_FILES if (instance / name).exists()]
+    assert len(own) >= 4, own
+    before = {path: path.read_bytes() for path in own}
+    proc, record = _dispatch_with_stub_claude(
+        tmp_path,
+        "instantiate",
+        str(run.root),
+        PLAN,
+        run=run.root,
+        RUBRICA_FIX="1",
+        **_probe_env(tmp_path, own),
+    )
+    assert record.exists(), "the stub was not dispatched"
+    assert _probe(tmp_path) == {str(path): "present" for path in own}
+    assert {path: path.read_bytes() for path in own} == before
+    assert not (run.root / "superseded").exists()
+    assert "moved aside" not in proc.stdout
+
+
+def test_a_fix_dispatch_cannot_write_the_seed(tmp_path):
+    """No Write or Edit grant reaches seed.json, and both are denied by name.
+
+    The other files the fix may change are still granted, and expected.json is
+    not. A plain instantiate dispatch of the same task grants the seed, so it is
+    the fix that takes it away.
+    """
+    run = _open_fix_run(tmp_path)
+    seed = str(run.seed(PLAN))
+    perms, _, _ = _paths(_fix_dispatch(tmp_path, run, PLAN))
+    allow, deny = perms["permissions"]["allow"], perms["permissions"]["deny"]
+    for tool in ("Write", "Edit"):
+        assert f"{tool}(/{seed})" in deny
+        grants = [g for g in allow if g.startswith(f"{tool}(")]
+        assert grants, f"the fix may {tool} nothing"
+        assert not [g for g in grants if _covers(g, seed)], grants
+        assert not [g for g in grants if _covers(g, str(run.expected(PLAN)))], grants
+        for name in ("task.json", "reference_a.json", "reference_b.json", "rationale.md"):
+            assert f"{tool}(/{run.instance_dir(PLAN) / name})" in allow, name
+    plain, _, _ = _paths(_dispatch(tmp_path, "instantiate", str(run.root), PLAN, run=run.root))
+    assert f"Write(/{seed})" in plain["permissions"]["allow"]
+    assert f"Write(/{seed})" not in plain["permissions"]["deny"]
+
+
+@pytest.mark.parametrize("state", ["none", "passed", "failed"])
+def test_a_fix_with_no_open_fix_is_exit_2(tmp_path, state):
+    """No folder under 07-fixes/ for the task, or a fix checked already."""
+    from tests.toy_fix import checked, write_check
+
+    if state == "none":
+        run = _ruled_trials_run(tmp_path)
+    else:
+        run = _open_fix_run(tmp_path)
+        problems = ["CANARY problem"] if state == "failed" else []
+        write_check(run, PLAN, checked(run, PLAN, problems=problems))
+    proc = _fix_dispatch(tmp_path, run, PLAN)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", NO_OPEN_FIX)
+
+
+def test_a_fix_with_an_unsafe_scenario_id_has_no_open_fix(tmp_path):
+    """As fix-check reads it: an id that is no safe path segment names no fix folder."""
+    run = tmp_path / "run"
+    run.mkdir()
+    proc = _dispatch(tmp_path, "instantiate", str(run), "scn..plan", run=run, RUBRICA_FIX="1")
+    assert (proc.returncode, proc.stdout, proc.stderr) == (
+        2,
+        "",
+        "scn..plan has no open fix; run rubrica fix-start first\n",
+    )
+
+
+def _without_answered(path):
+    record = json.loads(path.read_text(encoding="utf-8"))
+    del record["answered"]
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "why"),
+    [
+        (lambda path: path.write_text("{", encoding="utf-8"), None),
+        (lambda path: path.write_text("[]", encoding="utf-8"), "[] is not of type 'object'"),
+        (_without_answered, "'answered' is a required property"),
+        (lambda path: path.unlink(), None),
+    ],
+    ids=["not-json", "a-json-array", "no-answered", "no-fix-json"],
+)
+def test_a_fix_record_that_is_not_one_is_exit_2(tmp_path, rewrite, why):
+    """One stderr line, in the words fix-start and rule give it, and no traceback."""
+    run = _open_fix_run(tmp_path)
+    rewrite(run.fix(PLAN))
+    proc = _fix_dispatch(tmp_path, run, PLAN)
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
+    [line] = proc.stderr.splitlines()
+    start = f"{run.fix_dir(PLAN)} is not a fix record: "
+    assert line.startswith(start), line
+    if why is not None:
+        assert line == f"{start}{why}"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_a_fix_record_that_cannot_be_opened_is_exit_2(tmp_path):
+    run = _open_fix_run(tmp_path)
+    path = run.fix(PLAN)
+    path.chmod(0o000)
+    try:
+        proc = _fix_dispatch(tmp_path, run, PLAN)
+    finally:
+        path.chmod(0o644)
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
+    [line] = proc.stderr.splitlines()
+    assert line.startswith(f"cannot read the fix of {PLAN}: "), line
+    assert str(path) in line
+
+
+def test_a_fix_record_jq_cannot_read_is_exit_2(tmp_path):
+    """The quote is jq's: a jq that fails on fix.json is one stderr line, not a bare prompt.
+
+    rubrica's own reader holds the record first, so this jq is a stub that fails
+    only when it is handed fix.json, and runs the real jq otherwise.
+    """
+    run = _open_fix_run(tmp_path)
+    bin_dir = tmp_path / "jq-bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "jq"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in */fix.json) echo "jq: error: CANARY" >&2; exit 2 ;; esac\n'
+        "done\n"
+        f'exec {shutil.which("jq")} "$@"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    proc = _fix_dispatch(
+        tmp_path, run, PLAN, PATH=_path_with(bin_dir, _bwrap_dir(tmp_path, works=True))
+    )
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
+    assert proc.stderr == f"jq cannot read {run.fix(PLAN)}; there is no fix notice to quote\n"
+
+
+@pytest.mark.parametrize("which", ["reseed", "findings"])
+def test_a_fix_with_reseed_or_findings_is_exit_2(tmp_path, which):
+    """A fix carries its own notice and no other, even when the fix is open."""
+    run = _open_fix_run(tmp_path)
+    if which == "reseed":
+        env = {"RUBRICA_RESEED": "1"}
+    else:
+        findings = tmp_path / "findings.txt"
+        findings.write_text("[refs] CANARY-GATE-FINDING\n", encoding="utf-8")
+        env = {"RUBRICA_FINDINGS_FILE": str(findings)}
+    proc = _fix_dispatch(tmp_path, run, PLAN, **env)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (
+        2,
+        "",
+        "RUBRICA_FIX cannot be set with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE; a fix "
+        "dispatch carries its own notice and no other\n",
+    )
+
+
+def test_a_fix_without_a_slice_is_exit_2(tmp_path):
+    run = _open_fix_run(tmp_path)
+    proc = _fix_dispatch(tmp_path, run)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (
+        2,
+        "",
+        "RUBRICA_FIX needs the scenario_id of the task whose fix is dispatched\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("stage", "slice_id"), [("challenge", PLAN), ("score", None), ("extract", "art-1")]
+)
+def test_a_fix_for_another_stage_is_exit_2(tmp_path, stage, slice_id):
+    run = tmp_path / "run"
+    run.mkdir()
+    args = [stage, str(run)] + ([slice_id] if slice_id else [])
+    proc = _dispatch(tmp_path, *args, run=run, RUBRICA_FIX="1")
+    assert (proc.returncode, proc.stdout, proc.stderr) == (
+        2,
+        "",
+        f"RUBRICA_FIX applies only to instantiate; {stage} takes no fix notice\n",
+    )
+
+
+def test_no_fix_flag_means_no_fix_notice(tmp_path):
+    """An open fix alone changes nothing: without RUBRICA_FIX the dispatch is as before."""
+    run = _open_fix_run(tmp_path)
+    proc = _dispatch(tmp_path, "instantiate", str(run.root), PLAN, run=run.root)
+    perms, _, prompt_file = _paths(proc)
+    assert "one fix" not in Path(prompt_file).read_text(encoding="utf-8")
+    assert not [rule for rule in perms["permissions"]["deny"] if rule.startswith("Write(")]
 
 
 # --- the repair append --------------------------------------------------------

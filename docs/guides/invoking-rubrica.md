@@ -261,6 +261,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
+| `RUBRICA_FIX` | unset | dispatch `instantiate` for a task's one fix, once `rubrica fix-start` has started it: the prompt quotes the rulings the fix answers from `07-fixes/<sid>/fix.json`, nothing is moved aside, and the seed cannot be written (§5) |
 | `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration passes or says nothing about the scenario, and `07-rulings.json` makes the scenario a task to remove (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
@@ -441,16 +442,18 @@ by whoever dispatches:
 |---|---|---|
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
+| a task's one fix, for an `instantiate` re-dispatch | `RUBRICA_FIX=1` | the record's `answered`, `jq`'d out of `07-fixes/<sid>/fix.json`: each `task_defect` ruling the fix answers, with its cause's `07-trials.json` entry when the fix started |
 | a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that `07-rulings.json` makes a task to remove, its task_defect rulings in force and the reason `task_defect` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
 third, and `rb-score`'s own Inputs section is what names it — "a whole kind of
 dispatch rather than an edge case" — because `score`'s `reads` excludes
-`05-verdicts/`, so quoted text is the only way a rejection reaches it. All three
-are **verbatim machine text**: each is a file, or a projection of an artifact
-by `jq` or by Rubrica's own code, so a paraphrase is not something the harness
-declines to write, it is something it cannot express. What is deliberately
+`05-verdicts/`, so quoted text is the only way a rejection reaches it. The fix
+notice is a fourth (below). All four are **verbatim machine text**: each is a
+file, or a projection of an artifact by `jq` or by Rubrica's own code, so a
+paraphrase is not something the harness declines to write, it is something it
+cannot express. What is deliberately
 *not* in a challenge rejection's payload is `rejected_reason` — that enum is
 `score`'s to choose from the quoted evidence, and a notice that had already
 picked from it would be the conclusion-passing the orchestrator's own rules
@@ -500,15 +503,53 @@ a rulings document, or cannot be read, is exit `2` with one line that names it.
 A person made the ruling, not a judging stage, and `task_defect` is the one
 reason that records it. check-refs holds that reason to a ruling in force too.
 
+A fix notice is for a task's one fix at gate 4, and `RUBRICA_FIX=1` carries it.
+A first `task_defect` on a task's assertion cause asks for one fix of the task,
+and `rubrica fix-start` starts it: it writes `07-fixes/<sid>/fix.json`, the
+record, and a byte copy of the instance under `07-fixes/<sid>/before/`. The fix
+dispatch is then `instantiate` for that one task, and `rubrica fix-check` holds
+what it wrote to the copy afterwards:
+
+```bash
+RUBRICA_FIX=1 ./scripts/dispatch-stage.sh instantiate "$RUN" scn-005
+```
+
+The notice is the heading "This is the one fix of {sid}'s task, after gate 4.
+Keep seed.json byte for byte and do not write it. Change or remove only the
+assertions these rulings name, with their weights. Add nothing. The references
+and rationale.md may change. The rulings it answers, and each cause's evidence
+from 07-trials.json when the fix started, quoted verbatim from {path}:", on one
+line, then the record's `answered`, `jq`'d out of `fix.json`. That is each
+`task_defect` ruling the fix answers, with its cause's `07-trials.json` entry
+when the fix started, which holds each trial's detail line. An answer whose
+`cause` is null names a cause that report did not list then. It is quoted all
+the same, and one line after the quote says there is no evidence to quote for
+it. The notice carries none of the agent's files from the trials, so the fix
+answers the rulings, not the runs.
+
+Three more things differ from any other `instantiate` dispatch. Nothing is moved
+aside (below): the member changes the instance where it is. The write scope
+leaves out `seed.json` and `expected.json` (`scripts/stage-write-scope.py
+--fix`). And the settings deny `Write` and `Edit` on the instance's `seed.json`
+by name. `RUBRICA_FIX` is for `instantiate` only, with the scenario id, and not
+with `RUBRICA_RESEED` or `RUBRICA_FINDINGS_FILE`. Each of these is exit `2` with
+one stderr line, before anything is dispatched: another stage, no scenario id,
+either of those two set beside it, a task with no open fix ("<sid> has no open
+fix; run rubrica fix-start first"), and a `fix.json` that is not a fix record
+or that `jq` cannot read. Rubrica's own code reads the record first
+(`fixes.load` and `fixes.state`), so the script and `fix-check` agree on what an
+open fix is.
+
 One thing a re-dispatch *loses* rather than gains: before it dispatches a
 `challenge` or `instantiate` member, the script moves that member's own earlier
 output (`05-verdicts/<sid>.json`, or the instance's files under
 `04-instances/<sid>/`) into `superseded/<stage>/<sid>/<n>/`, prints a
 `moved aside:` line for each file, and denies that folder to the stage, so the
 member never reads its earlier judgment. An artifact instance's calibration
-verdict stays where it is. A move that fails is exit `2` before anything is
-dispatched; see [`superseded/`](../reference/artifacts.md#superseded) for the
-folder itself and the list of files.
+verdict stays where it is, and a fix dispatch moves nothing. A move that fails
+is exit `2` before anything is dispatched; see
+[`superseded/`](../reference/artifacts.md#superseded) for the folder itself and
+the list of files.
 
 ## 6. Isolation, and what only looks enforced
 

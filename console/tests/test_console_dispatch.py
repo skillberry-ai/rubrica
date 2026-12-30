@@ -109,6 +109,19 @@ def test_leftover_dispatch_setting_from_the_shell_does_not_reach_the_dispatch(
     assert name not in _env(tmp_path)
 
 
+def test_env_for_a_fix_sets_rubrica_fix(tmp_path):
+    fix = env_for(credentials={}, lab=tmp_path / "lab", model="sonnet", effort="medium", fix=True)
+    assert fix["RUBRICA_FIX"] == "1"
+    assert "RUBRICA_FIX" not in _env(tmp_path)
+
+
+def test_rubrica_fix_is_cleared(tmp_path, monkeypatch):
+    # A leftover export would turn every instantiate dispatch into a fix dispatch.
+    assert "RUBRICA_FIX" in dispatch.CLEARED_SETTINGS
+    monkeypatch.setenv("RUBRICA_FIX", "1")
+    assert "RUBRICA_FIX" not in _env(tmp_path)
+
+
 def test_deliberately_inherited_settings_still_reach_the_dispatch(tmp_path, monkeypatch):
     for name in dispatch.INHERITED_SETTINGS:
         monkeypatch.setenv(name, "kept")

@@ -4,8 +4,8 @@ The script is called exactly as a human calls it -- stage, run directory, an
 optional slice id -- with the environment variables it documents. The console
 adds nothing to the prompt: the only re-dispatch additions are the ones the
 script itself reads from files (`RUBRICA_FINDINGS_FILE`, `RUBRICA_RESEED`,
-`RUBRICA_REJECT`), so the "verbatim machine text, never paraphrased" rule in
-CLAUDE.md is the script's to keep, and it already keeps it.
+`RUBRICA_REJECT`, `RUBRICA_FIX`), so the "verbatim machine text, never
+paraphrased" rule in CLAUDE.md is the script's to keep, and it already keeps it.
 """
 
 from __future__ import annotations
@@ -142,13 +142,15 @@ def read_progress(log: Path) -> Progress:
 # inherited value from the shell the server was started in would quietly change
 # a dispatch the UI did not ask for. Some of these do worse than change it: a
 # leftover RUBRICA_TIMEOUT kills every dispatch with exit 124, either
-# RUBRICA_PRINT_* makes every dispatch "succeed" without calling the model, and
-# RUBRICA_NO_SANDBOX turns the sandbox off with nothing in the UI saying so.
+# RUBRICA_PRINT_* makes every dispatch "succeed" without calling the model,
+# RUBRICA_NO_SANDBOX turns the sandbox off with nothing in the UI saying so, and
+# RUBRICA_FIX makes an instantiate dispatch a task's one fix.
 CLEARED_SETTINGS = (
     "RUBRICA_BUDGET",
     "RUBRICA_FINDINGS_FILE",
     "RUBRICA_RESEED",
     "RUBRICA_REJECT",
+    "RUBRICA_FIX",
     "RUBRICA_TIMEOUT",
     "RUBRICA_PRINT_SETTINGS",
     "RUBRICA_PRINT_TRANSCRIPT",
@@ -179,6 +181,7 @@ def env_for(
     findings_file: Path | None = None,
     reseed: bool = False,
     reject: list[str] | None = None,
+    fix: bool = False,
 ) -> dict[str, str]:
     # Model access comes from the console's own credentials and nowhere else: an
     # inherited ANTHROPIC_* from the shell the server was started in would decide,
@@ -199,4 +202,6 @@ def env_for(
         env["RUBRICA_RESEED"] = "1"
     if reject:
         env["RUBRICA_REJECT"] = " ".join(reject)
+    if fix:
+        env["RUBRICA_FIX"] = "1"
     return env

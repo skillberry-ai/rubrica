@@ -32,10 +32,11 @@ DISPATCHABLE = tuple(
 )
 
 
-def _scope(run_dir, stage, slice_id=None) -> subprocess.CompletedProcess:
+def _scope(run_dir, stage, slice_id=None, *flags) -> subprocess.CompletedProcess:
     argv = [sys.executable, str(SCRIPT), str(run_dir), stage]
     if slice_id is not None:
         argv.append(slice_id)
+    argv.extend(flags)
     return subprocess.run(argv, capture_output=True, text=True)
 
 
@@ -152,6 +153,38 @@ def test_the_output_is_sorted_and_free_of_duplicates(tmp_path):
     assert first == second
     assert lines == sorted(lines)
     assert len(lines) == len(set(lines))
+
+
+def test_the_fix_scope_drops_the_seed_and_expected(tmp_path):
+    """A task's one fix keeps seed.json byte for byte and adds no expected.json.
+
+    So `--fix` grants the instantiate member the rest of its own files, and
+    neither of those two. dispatch-stage.sh passes it for RUBRICA_FIX=1.
+    """
+    instance = tmp_path / "04-instances" / "scn-1"
+    plain = _scope(tmp_path, "instantiate", "scn-1")
+    fix = _scope(tmp_path, "instantiate", "scn-1", "--fix")
+    assert (plain.returncode, fix.returncode) == (0, 0), (plain.stderr, fix.stderr)
+    assert f"{instance}/seed.json" in plain.stdout.split()
+    assert f"{instance}/expected.json" in plain.stdout.split()
+    assert fix.stdout.split() == [
+        f"{instance}/{name}"
+        for name in ("rationale.md", "reference_a.json", "reference_b.json", "task.json")
+    ]
+    assert fix.stdout.split() == [
+        line for line in plain.stdout.split() if not line.endswith(("/seed.json", "/expected.json"))
+    ]
+    assert fix.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("stage", "slice_id"), [("instantiate", None), ("challenge", "scn-1"), ("extract", "art-1")]
+)
+def test_the_fix_scope_is_for_one_instantiate_member(tmp_path, stage, slice_id):
+    """`--fix` for another stage, or with no scenario id, is a caller bug: exit 2."""
+    result = _scope(tmp_path, stage, slice_id, "--fix")
+    assert (result.returncode, result.stdout) == (2, ""), result
+    assert result.stderr == "error: --fix applies only to instantiate, with a scenario id\n"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")

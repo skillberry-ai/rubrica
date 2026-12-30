@@ -2809,7 +2809,8 @@ instance has `task.json` and its two references in its place. Moved, not copied.
 `<n>` counts up from `1`, one folder per re-dispatch, so two re-dispatches of the
 same member never overwrite each other. Each move is printed in the dispatch
 output; a move that fails is exit 2 before anything is dispatched. A first
-dispatch moves nothing, and nothing is moved in the print-only modes.
+dispatch moves nothing, and nothing is moved in the print-only modes, nor in a
+task's one fix (`RUBRICA_FIX=1`), which changes the instance where it is.
 
 An artifact instance's calibration verdict, `05-calibration/<scenario_id>.json`,
 is not moved. It is the `calibrate` stage's output, not the member's, and it stays
