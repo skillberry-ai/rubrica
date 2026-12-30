@@ -1133,6 +1133,9 @@ def _scenarios(run: RunPaths):
             # that none of them put a task on disk.
             else '<span class="absent">no package</span>'
         )
+        # A task whose one fix was checked says so beside its status: "active
+        # (fixed)", or "rejected (fix failed)" once its removal is done.
+        fix = f" ({esc(row.fix)})" if row.fix else ""
         rows.append(
             "<tr>"
             f'<td class="mono">{ident}</td>'
@@ -1142,7 +1145,7 @@ def _scenarios(run: RunPaths):
             f'<td class="mono">{_val(row.actor_id)}</td>'
             f"<td>{_val(row.hop_depth)}</td>"
             f'<td class="mono">{_val(", ".join(row.cells))}</td>'
-            f"<td>{_val(row.status)}</td>"
+            f"<td>{_val(row.status)}{fix}</td>"
             f'<td title="{esc(row.notes)}">{_val(row.verdict)}</td>'
             f"<td>{_val(row.uniquely_determined)}</td>"
             f"<td>{_val(row.derivable)}</td>"

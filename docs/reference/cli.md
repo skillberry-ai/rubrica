@@ -1685,12 +1685,29 @@ that gives gate 3 its calibration block. On another run the brief says the run
 has no gate 4. Until [`rubrica smoke`](#rubrica-smoke) has written
 `07-trials.json`, it says that no real runs are imported yet, and how to run the
 cases of `06-dataset/` with the harness and import them, with one `--runs` for
-each run folder, or one for a folder that holds them. Then it has four parts,
+each run folder, or one for a folder that holds them. Then it has these parts,
 in this order:
 
 - the failure list, rendered from the report as smoke renders `07-failures.md`;
 - **Rulings in force**: one line per cause of the report, task by task in report
-  order, with the ruling in force on it and its reason, or "no ruling";
+  order, with the ruling that stands on it and its reason, or "no ruling". A
+  ruling that a passed fix answered no longer stands, so its cause, while the
+  report still lists it, reads `CAUSE: no ruling since its fix (the fix
+  answered task_defect: REASON)`;
+- **Fixes**: one line for each task's one fix under `07-fixes/`, in scenario
+  id order, by its state. The part is left out when the run has no fix
+  record:
+
+  ```
+  SID: open since STAMP; answers CAUSE, CAUSE
+  SID: passed at STAMP; changed IDS, removed IDS
+  SID: failed at STAMP: PROBLEM; to be removed
+  ```
+
+  An open fix names each cause it answers. A passed fix names the assertions
+  its check found changed and removed, or "none". A failed fix gives its first
+  problem; once its task is no longer active, the line ends `; removed` in
+  place of `; to be removed`;
 - **Tasks that need real runs**: each active artifact task with no imported
   trial, in the words `check-refs` uses for it;
 - **Open gate-4 findings**: each finding gate 4 is held to, as `check-refs`
@@ -1706,16 +1723,26 @@ out of date, one line after the open findings says so:
 Those findings are not gate 4's, and the open findings leave them out, but the
 report can still match the old dataset then: a removal that stopped after the
 seals and before `emit`, for one. The brief ends with the
-[`rubrica rule`](#rubrica-rule) command that rules a cause. Only when no
+[`rubrica rule`](#rubrica-rule) command that rules a cause, `[--remove]`
+included, and one line on what a task defect asks for:
+
+```
+A task ruled a task defect gets one fix, started by rubrica fix-start --run RUN --scenario SID, made by an rb-instantiate dispatch with RUBRICA_FIX=1 and checked by rubrica fix-check --run RUN --scenario SID; a ruling with --remove removes it with no fix, and a second task defect, or a fix that fails its check, removes it.
+```
+
+Only when no
 gate-4 finding is open and `06-dataset/` is not out of date does it then say
 that gate 4 passes with a `human gate 4: <note>` line in `decisions.md`, in a
 human's words. The console does not read a `gate 4:` line as gate 4 passed. A
 `07-trials.json` that is not a readable trials report gives one line in place of
 the failure list and the rulings, and the open findings name it. The brief reads
 `07-rulings.json` only for the rulings, as `check-refs` reads it only once
-`07-trials.json` is a trials report. When the OS will not read `07-trials.json`,
-or a file under `07-trials/` such as a stored trial, one line takes the place of
-the four parts and the closing lines: it names that file and
+`07-trials.json` is a trials report. A `07-rulings.json` that is not a rulings
+document, or that cannot be read, is exit 2, as it is for `check-refs`. So is
+a fix record under `07-fixes/` that is not one, or that cannot be read: the
+brief cannot tell which rulings stand without it. When the OS will not read
+`07-trials.json`, or a file under `07-trials/` such as a stored trial, one line
+takes the place of every part and the closing lines: it names that file and
 `rubrica check-refs --run RUN`, and the brief exits 0.
 
 Every gate after gate 0 leads with **the waivers in force**, on a run that carries
@@ -1804,10 +1831,13 @@ shipped judge was `ok`, and the real runs smoke scored), how many scenarios were
 judged and emitted, the last coverage verdict with cells and goals covered, and
 the world-model counts with claim utilisation. The real runs are one line read
 from `07-trials.json`, `T trials of N tasks; U not scored; C causes, R with no
-ruling`, where a cause with no ruling is one that `check-refs` names at gate 4.
-On a report of an earlier pack, `check-refs` names the pack in place of the
-causes, and the line still counts them. On a dataset that smoke replayed with
-no real run imported, the line says so.
+ruling`, where a cause with no ruling is one with no ruling that stands, which
+`check-refs` names at gate 4. A ruling that a passed fix answered no longer
+stands. On a report of an earlier pack, `check-refs` names the pack in place of
+the causes, and the line still counts them; so too for a cause whose ruling a
+passed fix answered, which `check-refs` names once the fixed task is scored
+again. When `07-fixes/` cannot be read, the line says it is unreadable. On a
+dataset that smoke replayed with no real run imported, the line says so.
 The rule-based flags follow, open.
 
 Every other section is collapsed under its heading and a one-line count, and
@@ -1815,7 +1845,8 @@ holds the full detail: the smoke result (verdict, mean reward per role, the
 agents, the tasks the reference agent did not pass, and every task's rewards);
 the challenge tally, the emitted Harbor packages and dataset cases, and the
 active scenarios that neither output holds; one line per scenario joined to its
-verdict and package; the coverage progression with both of `latest.json`'s
+verdict and package, whose status says "(fixed)" or "(fix failed)" once a
+task's one fix is checked; the coverage progression with both of `latest.json`'s
 matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
 same drivability counts gate 2 shows (drivable /
 bound-but-not-to-an-agent-tool / unbound, and a class for another binding kind

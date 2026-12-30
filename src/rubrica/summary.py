@@ -37,7 +37,7 @@ from pathlib import Path
 # local copy would be a second spelling of a guard whose whole point is that
 # there is one, and half a module's worth of inconsistent isinstance checks is
 # the defect `_mapping` exists to have fixed.
-from rubrica import phase, rulings
+from rubrica import fixes, phase, rulings
 from rubrica.artifacts import is_temp_name
 
 #
@@ -1389,6 +1389,24 @@ class ScenarioRow:
     # direction or the other and a tri-state would make each of them branch on a
     # value meaning "neither".
     difficulty_understated: bool
+    # FIX_WORDS' word for the task's one fix once it is checked: "fixed" or "fix
+    # failed". "" for a scenario with no fix record, an open fix, and a record that
+    # is not one or cannot be read, which check-refs names (_fix_records).
+    fix: str
+
+
+# The word a task row shows for a fix that its check passed or failed (fixes.state).
+FIX_WORDS = {fixes.PASSED: "fixed", fixes.FAILED: "fix failed"}
+
+
+def _fix_words(run: RunPaths) -> dict[str, str]:
+    """-> {scenario id: its FIX_WORDS word} for each fix record whose check is made."""
+    records = _fix_records(run) or {}
+    return {
+        sid: FIX_WORDS[state]
+        for sid, record in records.items()
+        if (state := fixes.state(record)) in FIX_WORDS
+    }
 
 
 def _suite_files(run: RunPaths, scenario_id: str) -> list[str]:
@@ -1440,12 +1458,17 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
     upstream of `_quietly`'s guard around the read. Guarding the package probe
     alone would leave two of the three raising, which is this module's one absolute
     promise broken for a run that is perfectly readable.
+
+    A task whose one fix was checked carries its word, "fixed" or "fix failed",
+    from 07-fixes/ (_fix_words). The records are listed once, by their folder
+    names, so that join needs no id guard.
     """
     payload = _mapping(_quietly(run.scenarios))
     if not payload:
         return _absent_or_malformed(
             run.scenarios, "02-scenarios.json", "nothing could be read from it"
         )
+    words = _fix_words(run)
     rows = []
     for member in _dicts(payload.get("scenarios")):
         sid = str(member.get("id", ""))
@@ -1525,6 +1548,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
                 # the adversary that found one had only free-text `notes` (the
                 # unrecordable understatement, measured on run-20260907-065438).
                 difficulty_understated=(comparable and found > hop),
+                fix=words.get(sid, ""),
             )
         )
     return rows
@@ -1825,7 +1849,7 @@ class Trials:
     trials: int
     # The trials the report gives no score.
     unscored: int
-    # The causes the report lists, task by task, and those with no ruling in force.
+    # The causes the report lists, task by task, and those with no ruling that stands.
     causes: int
     unruled: int
 
@@ -1835,16 +1859,22 @@ def trials(run: RunPaths) -> Trials | Marker:
 
     smoke writes 07-trials.json once a trial is stored. It is read as check-refs
     reads it (refs.trials_report), and the causes are counted as check-refs'
-    gate-4 rule counts the ones it names: a cause of a task with no ruling in
-    force on that (scenario, cause) (rulings.in_force), so the page and the gate
-    agree about one run. On a report of an earlier pack check-refs names the
+    gate-4 rule counts the ones it names: a cause of a task with no ruling that
+    stands on that (scenario, cause) (rulings.standing), so the page and the
+    gate agree about one run. The rulings that stand are the ones in force less
+    those a passed fix answered, read from the fix records as check-refs reads
+    them (_fix_records): a record that is not one spends nothing, and
+    check-refs names it. On a report of an earlier pack check-refs names the
     pack in place of the causes, and the page still counts them: they still
-    have no ruling, and the page does not read the pack.
+    have no ruling, and the page does not read the pack. So too for a cause
+    whose ruling a passed fix spent, which check-refs names only once the fixed
+    task is scored again.
 
     `Absent` when there is no report: no real run is imported yet. `Malformed`
-    when the report cannot be read or is not a trials report, and when
-    07-rulings.json is one that rulings.load refuses, since then no ruling in
-    force can be read. check-refs names both, and a report cannot raise.
+    when the report cannot be read or is not a trials report, when
+    07-rulings.json is one that rulings.load refuses, and when 07-fixes/ cannot
+    be read, since then no ruling that stands can be told. check-refs names
+    each, and a report cannot raise.
     """
     try:
         report = trials_report(run)
@@ -1855,9 +1885,13 @@ def trials(run: RunPaths) -> Trials | Marker:
             run.trials_report, "07-trials.json", "it is not a trials report that can be read"
         )
     try:
-        force = rulings.in_force(rulings.load(run))
+        entries = rulings.load(run)
     except Exception:  # deliberate: rulings.load raises UsageError, which is not an OSError
         return Malformed("07-rulings.json", "it is not a rulings document that can be read")
+    records = _fix_records(run)
+    if records is None:
+        return Malformed("07-fixes/", "a fix record could not be read")
+    stand = rulings.standing(run, entries, records=records)
     tasks = report["tasks"]
     causes = [(task["scenario_id"], cause["id"]) for task in tasks for cause in task["causes"]]
     return Trials(
@@ -1865,8 +1899,23 @@ def trials(run: RunPaths) -> Trials | Marker:
         trials=sum(len(task["trials"]) for task in tasks),
         unscored=sum(trial["value"] is None for task in tasks for trial in task["trials"]),
         causes=len(causes),
-        unruled=sum(key not in force for key in causes),
+        unruled=sum(key not in stand for key in causes),
     )
+
+
+def _fix_records(run: RunPaths) -> dict[str, dict] | None:
+    """-> {scenario id: its fix record} for each record under 07-fixes/, or None.
+
+    fixes.records, as check-refs reads them (refs.check_rulings): a record that
+    is not one is left out, and check-refs names it. None when 07-fixes/ or a
+    record in it cannot be read, which check-refs makes exit 2: a report cannot
+    raise.
+    """
+    try:
+        found, _ = fixes.records(run)
+    except Exception:  # deliberate: an unreadable folder is a UsageError, a file an OSError
+        return None
+    return found
 
 
 def orphaned_temp_files(run: RunPaths) -> list[str]:

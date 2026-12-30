@@ -3644,6 +3644,102 @@ def test_summary_counts_the_causes_with_no_ruling_as_check_refs_does(tmp_path):
     assert len(unruled) == got.unruled
 
 
+def _ruled_a_task_defect(tmp_path) -> RunPaths:
+    """The toy trials run, scored, with scn-plan's `incomplete` an agent error (entry 0)
+    and its r-south a task defect (entry 1)."""
+    from rubrica import rulings
+    from tests.harness_run import build_toy_trials_run
+    from tests.unit.test_trials import _three_trials
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    assert cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    rulings.record(run, "scn-plan", "incomplete", "agent_error", "it stopped early")
+    rulings.record(run, "scn-plan", "assertion:r-south", "task_defect", "south is not asked")
+    return run
+
+
+def _fix_south(run: RunPaths, check: dict | None = None) -> None:
+    """The fix record that answers entry 1, as rubrica fix-start writes it."""
+    from rubrica import rulings
+    from tests.toy_fix import write_fix
+
+    write_fix(run, "scn-plan", answered=[(1, rulings.load(run)[1])], check=check)
+
+
+def test_the_unruled_count_reads_the_standing_rulings(tmp_path):
+    """A passed fix spends the ruling it answered (rulings.standing), so its cause has
+    no ruling again, and check-refs names it. An open fix spends nothing, and neither
+    does a record that is not one: check-refs names the record, and counts the cause
+    as ruled, as the page does."""
+    from rubrica.refs import check_rulings
+    from tests.toy_fix import checked, write_check
+
+    run = _ruled_a_task_defect(tmp_path)
+    assert summary.trials(run).unruled == 0
+    _fix_south(run)
+    assert summary.trials(run).unruled == 0
+    write_check(run, "scn-plan", checked(run, "scn-plan", changed=["r-south"]))
+    got = summary.trials(run)
+    assert got == summary.Trials(tasks=2, trials=4, unscored=0, causes=2, unruled=1)
+    unruled = [f for f in check_rulings(run) if " has no ruling" in f.message]
+    assert [f.message.split(" (")[0] for f in unruled] == [
+        "the cause assertion:r-south of scn-plan has no ruling since its fix"
+    ]
+    assert "4 trials of 2 tasks; 0 not scored; 2 causes, 1 with no ruling" in _glance(
+        summary.run_summary(run)
+    )
+    run.fix("scn-plan").write_text("{}", encoding="utf-8")
+    assert summary.trials(run).unruled == 0
+    assert [f for f in check_rulings(run) if " has no ruling" in f.message] == []
+
+
+@pytest.mark.parametrize(
+    "state,word", [("open", ""), ("passed", "fixed"), ("failed", "fix failed")]
+)
+def test_a_task_row_shows_its_fix(tmp_path, state, word):
+    """The scenario table's status cell says when a task's fix passed or failed its
+    check. An open fix, a task with no fix and a record that is not one say nothing."""
+    from tests.toy_fix import checked
+
+    run = _ruled_a_task_defect(tmp_path)
+    check = {
+        "open": None,
+        "passed": checked(run, "scn-plan", changed=["r-south"]),
+        "failed": checked(run, "scn-plan", problems=["seed.json changed"]),
+    }[state]
+    _fix_south(run, check)
+    rows = {row.id_: row for row in summary.scenarios(run)}
+    assert (rows["scn-plan"].fix, rows["scn-quiet"].fix) == (word, "")
+    html = summary.run_summary(run)
+    for each in ("fixed", "fix failed"):
+        assert (f"<td>active ({each})</td>" in html) == (each == word)
+    run.fix("scn-plan").write_text("{}", encoding="utf-8")
+    assert {row.fix for row in summary.scenarios(run)} == {""}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_summary_marks_an_unreadable_fixes_folder(tmp_path):
+    """With 07-fixes/ unreadable, no ruling that stands can be told, so the trials line
+    is the malformed marker, the task rows say nothing of a fix, and the page renders."""
+    from tests.toy_fix import checked
+
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, "scn-plan", changed=["r-south"]))
+    run.fixes_dir.chmod(0o000)
+    try:
+        got = summary.trials(run)
+        rows = summary.scenarios(run)
+        html = summary.run_summary(run)
+    finally:
+        run.fixes_dir.chmod(0o755)
+    assert isinstance(got, summary.Malformed) and got.what == "07-fixes/"
+    assert '<span class="malformed">07-fixes/ is present but unreadable' in _glance(html)
+    assert {row.fix for row in rows} == {""}
+
+
 def test_summary_marks_absent_trials(tmp_path):
     """A dataset run that smoke replayed, with no trial imported: the glance says
     that no real run is imported yet. A tool-only run says nothing of trials."""

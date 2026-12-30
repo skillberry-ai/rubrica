@@ -31,6 +31,7 @@ from tests.toy_artifact import (
     reference_b_below_1,
     render_raises_over_two_lines,
 )
+from tests.toy_fix import CHECKED, STARTED, checked, write_check, write_fix
 from tests.unit.test_brief_waivers import _waive
 from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
 from tests.unit.test_refs_rulings import AGAIN, _add_scenario
@@ -920,9 +921,15 @@ def _rule_every_cause(run: RunPaths) -> None:
 
 
 def _usage(run: RunPaths) -> str:
+    """The brief's closing lines on ruling: the rule command, then what a task defect asks for."""
     return (
         f"Rule a cause: rubrica rule --run {run.root} --scenario SID --cause CAUSE --ruling "
-        "agent_error|task_defect|pack_defect --reason TEXT"
+        "agent_error|task_defect|pack_defect --reason TEXT [--remove]\n"
+        f"A task ruled a task defect gets one fix, started by rubrica fix-start --run "
+        f"{run.root} --scenario SID, made by an rb-instantiate dispatch with RUBRICA_FIX=1 "
+        f"and checked by rubrica fix-check --run {run.root} --scenario SID; a ruling with "
+        "--remove removes it with no fix, and a second task defect, or a fix that fails its "
+        "check, removes it."
     )
 
 
@@ -1227,6 +1234,189 @@ def test_gate_4_on_another_file_the_os_will_not_read_is_exit_2(tmp_path, capsys,
         assert path.name in err
     finally:
         path.chmod(0o644)
+
+
+# --- gate 4: the one fix of a task ruled a task defect ---------------------------------
+# `incomplete` is ruled an agent error (entry 0) and r-south a task defect (entry 1), and
+# the fix record answers entry 1, as rubrica fix-start writes it (tests/toy_fix.py).
+SOUTH_REASON = "the brief never names south"
+SEED_CHANGED = "seed.json changed; a fix keeps the seed byte for byte"
+
+
+def _ruled_a_task_defect(tmp_path) -> RunPaths:
+    run = _scored_trials_run(tmp_path)
+    rulings.record(run, PLAN, INCOMPLETE, "agent_error", "the agent timed out")
+    rulings.record(run, PLAN, SOUTH, "task_defect", SOUTH_REASON)
+    return run
+
+
+def _fix_south(run: RunPaths, check: dict | None = None) -> None:
+    write_fix(run, PLAN, answered=[(1, rulings.load(run)[1])], check=check)
+
+
+def _headers(text: str) -> list[str]:
+    """The headers of the gate-4 brief's parts that list lines, in order."""
+    known = {
+        brief.RULINGS_HEADER,
+        brief.FIXES_HEADER,
+        brief.UNTRIED_HEADER,
+        brief.OPEN_FINDINGS_HEADER,
+    }
+    return [line for line in text.splitlines() if line in known]
+
+
+@pytest.mark.parametrize(
+    "state,line",
+    [
+        ("passed-changed", f"  {PLAN}: passed at {CHECKED}; changed r-south, removed none"),
+        ("passed-removed", f"  {PLAN}: passed at {CHECKED}; changed none, removed r-south"),
+        ("failed", f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; to be removed"),
+    ],
+)
+def test_gate_4_lists_each_fix_and_its_state(tmp_path, state, line):
+    """A part after the rulings, one line per record: a passed fix with the named
+    assertions it changed and removed, and a failed one with its first problem. A
+    failed fix asks for the task's removal. An open fix has its own test below."""
+    run = _ruled_a_task_defect(tmp_path)
+    check = {
+        "passed-changed": checked(run, PLAN, changed=["r-south"]),
+        "passed-removed": checked(run, PLAN, removed=["r-south"]),
+        "failed": checked(run, PLAN, problems=[SEED_CHANGED, "another problem"]),
+    }[state]
+    _fix_south(run, check)
+    assert brief.FIXES_HEADER == "Fixes"
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.FIXES_HEADER) == [line]
+    assert _headers(text) == [
+        brief.RULINGS_HEADER,
+        brief.FIXES_HEADER,
+        brief.UNTRIED_HEADER,
+        brief.OPEN_FINDINGS_HEADER,
+    ]
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+def test_gate_4_lists_an_open_fix_with_each_cause_it_answers(tmp_path):
+    """An open fix names each cause its record answers, in the record's order: here
+    a second task_defect, written by hand, on a cause the report does not list."""
+    run = _scored_trials_run(tmp_path)
+    entries = [
+        {
+            "scenario_id": PLAN,
+            "cause_id": cause,
+            "ruling": ruling,
+            "reason": "ruled by hand",
+            "recorded_at": STARTED,
+            "pack_sha256": None,
+        }
+        for cause, ruling in (
+            (INCOMPLETE, "agent_error"),
+            (SOUTH, "task_defect"),
+            ("assertion:r-north", "task_defect"),
+        )
+    ]
+    run_id = read_json(run.manifest)["run_id"]
+    write_json(run.rulings, {"schema_version": "0.1", "run_id": run_id, "rulings": entries})
+    write_fix(run, PLAN, answered=[(1, entries[1]), (2, entries[2])])
+    assert _part(brief.gate_brief(run, 4), brief.FIXES_HEADER) == [
+        f"  {PLAN}: open since {STARTED}; answers {SOUTH}, assertion:r-north"
+    ]
+
+
+def test_gate_4_says_a_failed_fix_removed_its_task_once_it_is_rejected(tmp_path):
+    """Once score has rejected the task, the record is history: it no longer says the
+    task is to be removed."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, problems=[SEED_CHANGED]))
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, document)
+    assert _part(brief.gate_brief(run, 4), brief.FIXES_HEADER) == [
+        f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; removed"
+    ]
+
+
+def test_a_ruling_spent_by_a_fix_shows_no_ruling_since_its_fix(tmp_path):
+    """A passed fix spends the ruling it answered (rulings.standing). Its cause, still
+    in the report, has no ruling since the fix, and the line gives the reason the fix
+    answered. An open fix spends nothing, and a ruling made after the fix stands."""
+    run = _ruled_a_task_defect(tmp_path)
+    agent = f"  {PLAN} {INCOMPLETE}: agent_error: the agent timed out"
+    _fix_south(run)
+    assert _part(brief.gate_brief(run, 4), brief.RULINGS_HEADER) == [
+        agent,
+        f"  {PLAN} {SOUTH}: task_defect: {SOUTH_REASON}",
+    ]
+    write_check(run, PLAN, checked(run, PLAN, changed=["r-south"]))
+    assert _part(brief.gate_brief(run, 4), brief.RULINGS_HEADER) == [
+        agent,
+        f"  {PLAN} {SOUTH}: no ruling since its fix (the fix answered task_defect: {SOUTH_REASON})",
+    ]
+    rulings.record(run, PLAN, SOUTH, "agent_error", "the agent wrote only the north item")
+    assert _part(brief.gate_brief(run, 4), brief.RULINGS_HEADER) == [
+        agent,
+        f"  {PLAN} {SOUTH}: agent_error: the agent wrote only the north item",
+    ]
+
+
+def test_the_rule_usage_line_names_remove(tmp_path):
+    """The rule command the brief closes with gives `--remove`, which `rubrica rule`
+    takes, and the next line says what a task defect asks for: one fix, or a removal."""
+    run = _ruled_a_task_defect(tmp_path)
+    usage, fix = _usage(run).split("\n")
+    assert usage.endswith(" --reason TEXT [--remove]")
+    assert brief.GATE_4_FIX.format(root=run.root) == fix
+    assert f"\n\n{usage}\n{fix}\n" in brief.gate_brief(run, 4)
+    argv = ["rule", "--run", str(run.root), "--scenario", PLAN, "--cause", SOUTH]
+    assert cli.main([*argv, "--ruling", "task_defect", "--reason", "r", "--remove"]) == 0
+    assert rulings.load(run)[-1]["remove"] is True
+
+
+def test_a_run_with_no_fix_has_no_fixes_part(tmp_path):
+    """No record, no part: a task ruled a task defect with no fix started yet, and
+    fix-start's temporary folder, which is no record until it is renamed."""
+    run = _ruled_a_task_defect(tmp_path)
+    assert brief.FIXES_HEADER not in brief.gate_brief(run, 4).splitlines()
+    (run.fixes_dir / f".{PLAN}.tmp" / "before").mkdir(parents=True)
+    text = brief.gate_brief(run, 4)
+    assert brief.FIXES_HEADER not in text.splitlines()
+    assert _headers(text) == [
+        brief.RULINGS_HEADER,
+        brief.UNTRIED_HEADER,
+        brief.OPEN_FINDINGS_HEADER,
+    ]
+
+
+@pytest.mark.parametrize("bad", ["not-json", "not-a-record", "locked"])
+def test_gate_4_on_a_fix_record_that_cannot_be_read_is_exit_2(tmp_path, capsys, bad):
+    """As for 07-rulings.json: a fix record that is not one is a usage error that names
+    it (rulings.fix_records), and one the OS will not read stays exit 2 on cli.py's
+    shared catch. The brief prints nothing."""
+    if bad == "locked" and os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run)
+    path = run.fix(PLAN)
+    if bad == "not-json":
+        path.write_text("{", encoding="utf-8")
+    elif bad == "not-a-record":
+        path.write_text("{}", encoding="utf-8")
+    else:
+        path.chmod(0o000)
+    try:
+        if bad != "locked":
+            with pytest.raises(UsageError, match=f"07-fixes/{PLAN} is not a fix record: "):
+                brief.gate_brief(run, 4)
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 2
+        out, err = capsys.readouterr()
+    finally:
+        path.chmod(0o644)
+    assert out == ""
+    named = str(path) if bad == "locked" else f"07-fixes/{PLAN} is not a fix record: "
+    assert named in err
 
 
 @pytest.mark.parametrize("label", ["malformed", "non-object", "locked-file"])
