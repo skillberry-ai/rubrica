@@ -2341,7 +2341,7 @@ to.
 | A `06-dataset/` that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
 | A task with no `task_defect` that stands, or whose `task_defect`s all name causes `07-trials.json` no longer lists. When one of them names a listed cause, the fix starts and answers them all | `SID has no task_defect ruling to fix` |
 | A task whose `task_defect` was ruled with `--remove` | `SID is ruled a task defect to remove (--remove); it gets no fix` |
-| An assertion cause of the task with no ruling: the first one, in the order of `07-trials.json` | `SID's cause CAUSE has no ruling; rule every assertion cause of SID before its fix, since a task_defect ruled after the fix removes the task` |
+| An assertion cause of the task with no ruling, or with a `pack_defect` ruled on an earlier pack while the cause is still found, which `check-refs` asks to rule again: the first such cause, in the order of `07-trials.json` | `SID's cause CAUSE has no ruling; rule every assertion cause of SID before its fix, since a task_defect ruled after the fix removes the task`, or `SID CAUSE was ruled a pack defect, and it is still found after the pack changed; rule it again before its fix, since a task_defect ruled after the fix removes the task` |
 | A `pack_defect` on a cause of the task, ruled on the pack the trials were scored with | `SID CAUSE is ruled a pack defect; fix the pack first, with rubrica repack` |
 | An instance whose challenge verdict is not `accept`, or whose calibration verdict is not current and passing | `SID's instance is not accepted with a passing calibration (challenge verdict VERDICT, calibration STATE); a fix starts from the task smoke scored` |
 
@@ -2349,8 +2349,11 @@ The out-of-date, earlier-pack and removal texts are `rule`'s. The check of
 `06-dataset/` comes after the fix folder, as in `rule`: a fix under way that
 has changed the instance, or a passed fix before the task is scored again,
 leaves the dataset out of date, and the fix is the refusal named. A pack
-defect ruled on an earlier pack does not hold the fix back: the pack has
-changed since. While `06-dataset/` is current, each case is accepted with a
+defect ruled on an earlier pack does not hold the fix back on an `incomplete`
+or `validity:<rule>` cause: the pack has changed since. On an assertion cause
+it does: `check-refs` asks to rule that cause again, and a `task_defect` ruled
+on it after the fix would remove the task. While `06-dataset/` is current,
+each case is accepted with a
 passing calibration, so the last refusal is a guard: the copy must be the
 task smoke scored. VERDICT is `none` when there is no challenge verdict, and
 STATE is one of `fail`, `out_of_date`, `missing` and `malformed`.

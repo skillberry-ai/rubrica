@@ -120,6 +120,30 @@ def scored_an_earlier_pack(run: RunPaths) -> str:
     )
 
 
+def to_rule_again(entry: dict, scored_with: str | None) -> bool:
+    """-> whether `entry`, the ruling that stands on a cause the report lists, is to be made again.
+
+    `scored_with` is the pack digest 07-trials.json records. A pack_defect made
+    on another pack: the pack has changed since, and the re-score still finds
+    the cause, so the ruling no longer says what costs the score. The one test,
+    for check-refs' line on such a ruling (refs._ruling_findings) and
+    fix-start's refusal while an assertion cause of the task waits for one
+    (fix_refusal).
+    """
+    return entry["ruling"] == PACK_DEFECT and entry["pack_sha256"] != scored_with
+
+
+def found_after_the_pack_changed(sid: str, cause: str) -> str:
+    """-> what to do about a ruling to_rule_again holds: rule `sid`'s `cause` again.
+
+    The one text, for check-refs' line and the start of fix-start's refusal.
+    """
+    return (
+        f"{sid} {cause} was ruled a pack defect, and it is still found after the pack "
+        "changed; rule it again"
+    )
+
+
 def removal_started(sid: str, part: str) -> str:
     """-> what to do while `part`, the latest score part, rules `sid` rejected.
 
@@ -409,9 +433,11 @@ def fix_refusal(run: RunPaths, sid: str) -> str | None:
        report does not list (fixes.start);
     7. one was ruled with `--remove`: the task is to be removed without a fix;
     8. an assertion cause of the task, in the report's order, has no ruling
-       that stands: a task_defect ruled on it after the fix would remove the
-       task. `incomplete` and a validity cause never wait: neither can be a
-       task defect;
+       that stands, or one to be made again (to_rule_again: a pack_defect on
+       an earlier pack, while the cause is still found). Either way a
+       task_defect ruled on it after the fix would remove the task.
+       `incomplete` and a validity cause never wait: neither can be a task
+       defect;
     9. a cause of the task has a standing pack_defect ruled on the pack the
        trials were scored with: the pack is fixed first;
     10. the instance is not accepted with a passing calibration: the copy must
@@ -460,11 +486,19 @@ def fix_refusal(run: RunPaths, sid: str) -> str | None:
     if defect.action == REMOVE:
         return f"{sid} is ruled a task defect to remove (--remove); it gets no fix"
     stand = standing(run, entries, records=records)
+    after_the_fix = "since a task_defect ruled after the fix removes the task"
     for cause in task["causes"]:
-        if cause["kind"] == ASSERTION and (sid, cause["id"]) not in stand:
+        if cause["kind"] != ASSERTION:
+            continue
+        entry = stand.get((sid, cause["id"]))
+        if entry is None:
             return (
                 f"{sid}'s cause {cause['id']} has no ruling; rule every assertion cause of {sid} "
-                "before its fix, since a task_defect ruled after the fix removes the task"
+                f"before its fix, {after_the_fix}"
+            )
+        if to_rule_again(entry, digest):
+            return (
+                f"{found_after_the_pack_changed(sid, cause['id'])} before its fix, {after_the_fix}"
             )
     for cause in task["causes"]:
         entry = stand.get((sid, cause["id"]))

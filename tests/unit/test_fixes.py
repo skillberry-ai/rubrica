@@ -590,6 +590,39 @@ def test_fix_start_refuses_a_standing_pack_defect(run, cli, tmp_path):
     assert _start(cli, run) == _started(PLAN, SOUTH)
 
 
+def test_fix_start_refuses_an_assertion_cause_to_rule_again(four, cli, tmp_path):
+    """r-areas is ruled a pack defect, and still found after the repack and the re-score:
+    check-refs asks to rule it again. A task_defect ruled on it after the fix would be a
+    second one, and remove the task, so the fix waits for that ruling, as for a cause
+    with none. Once it is ruled again, the fix starts."""
+    _rule(cli, four, SOUTH, "task_defect", "the brief never names south")
+    _rule(cli, four, AREAS, "pack_defect", "the parser drops the area of an item")
+    _rule(cli, four, ELSEWHERE, "agent_error", "the agent built outside the brief")
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    _ok(cli("repack", "--run", four.root, "--pack", pack, "--reason", "the parser is fixed"))
+    for argv in (
+        ("calibrate", "--run", four.root),
+        ("emit", "--run", four.root, "--format", "aeh"),
+        ("smoke", "--run", four.root),
+    ):
+        _ok(cli(*argv))
+    assert AREAS in [cause["id"] for cause in _task(four)["causes"]]
+    again = (
+        f"{PLAN} {AREAS} was ruled a pack defect, and it is still found after the pack "
+        "changed; rule it again"
+    )
+    checked_refs = cli("check-refs", "--run", four.root)
+    assert checked_refs.exit_code == 1, checked_refs
+    assert again in checked_refs.stdout, checked_refs
+    _refused(
+        cli,
+        four,
+        f"{again} before its fix, since a task_defect ruled after the fix removes the task",
+    )
+    _rule(cli, four, AREAS, "agent_error", "the agent left the area out")
+    assert _start(cli, four) == _started(PLAN, SOUTH)
+
+
 def _reseed(run: RunPaths) -> None:
     verdict = read_json(run.verdict(PLAN))
     verdict["verdict"] = "re-seed"

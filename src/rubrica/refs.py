@@ -9204,11 +9204,8 @@ def _ruling_findings(
                 f"{sid} {cause} is ruled a pack defect; fix the pack with rubrica repack, then "
                 "run rubrica calibrate, rubrica emit --format aeh and rubrica smoke"
             )
-        elif ruling == rulings.PACK_DEFECT:
-            message = (
-                f"{sid} {cause} was ruled a pack defect, and it is still found after the pack "
-                "changed; rule it again"
-            )
+        elif rulings.to_rule_again(entry, report["pack_sha256"]):
+            message = rulings.found_after_the_pack_changed(sid, cause)
         else:
             continue
         out.append(Finding(run.rulings, "refs", f"/rulings/{i}", message))
