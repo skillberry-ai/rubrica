@@ -542,6 +542,109 @@ def test_a_trial_json_that_is_not_a_trial_record_is_null(run, harness, cli, chan
     assert str(_null(run, "t1", PLAN, trial["error"])) in result.stdout.splitlines()
 
 
+def _with_path(run: RunPaths, path: str) -> Path:
+    """Set the path of the first file of trial t1 of scn-plan to `path`. -> its trial.json."""
+    trial = run.trial("t1", PLAN)
+    record = read_json(trial)
+    record["files"][0]["path"] = path
+    write_json(trial, record)
+    return trial
+
+
+@pytest.mark.parametrize(
+    ("path", "valid"),
+    [
+        (f"out/{'a' * 255}", True),
+        (f"{'a' * 255}/{'b' * 255}", True),
+        ("out/i1\u0000.txt", False),
+        ("out/i1\u001f.txt", False),
+        ("out/i1\u007f.txt", False),
+        ("out/i1\n.txt", False),
+        (f"out/{'a' * 256}", False),
+        (f"{'a' * 256}/i1.txt", False),
+        ("/out/i1.txt", False),
+        ("./out/i1.txt", False),
+        ("out/../i1.txt", False),
+        ("out/.", False),
+    ],
+    ids=[
+        "name-part-of-255",
+        "two-parts-of-255",
+        "nul",
+        "unit-separator",
+        "delete",
+        "line-break",
+        "name-part-of-256",
+        "folder-part-of-256",
+        "leading-slash",
+        "dot-part",
+        "dot-dot-part",
+        "trailing-dot-part",
+    ],
+)
+def test_the_trial_schema_holds_a_file_path_to_what_a_disk_can_name(run, harness, path, valid):
+    """A file's path holds no control character (U+0000 to U+001F, U+007F) and no
+    part longer than 255 characters, the longest name macOS and Linux hold, beside
+    the rules it had: no leading '/', and no '.' or '..' part."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    _import(run, harness)
+    problems = validate_artifact(_with_path(run, path), "trial")
+    assert (problems == []) is valid, problems
+    assert all(p.pointer == "/files/0/path" for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "path", ["out/i1\u0000.txt", f"out/{'a' * 300}.txt"], ids=["nul", "name-part-over-255"]
+)
+def test_a_trial_file_path_with_a_nul_or_a_long_name_part_is_named_never_internal(
+    run, harness, cli, path
+):
+    """validate --stage smoke names the trial.json, smoke gives the trial no score, and
+    check-refs names it once smoke has scored again: each is exit 1. None says
+    [internal] or exits 2, as an open of the path did."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    trial = _with_path(run, path)
+    before = cli("check-refs", "--run", run.root)
+    assert before.exit_code != 2 and "[internal]" not in before.stdout, before
+    validated = cli("validate", "--run", run.root, "--stage", "smoke")
+    assert validated.exit_code == 1, validated
+    assert [line for line in validated.stdout.splitlines() if str(trial) in line], validated
+    assert all(
+        line.startswith(f"[schema] {trial}#/files/0/path: ")
+        for line in validated.stdout.splitlines()
+    ), validated
+    smoked = cli("smoke", "--run", run.root)
+    assert smoked.exit_code == 1, smoked
+    assert "[internal]" not in smoked.stdout
+    error = _trial(read_json(run.trials_report), "t1")["error"]
+    assert error.startswith("its trial.json is not a trial record: /files/0/path: "), error
+    assert str(_null(run, "t1", PLAN, error)) in smoked.stdout.splitlines()
+    refs = cli("check-refs", "--run", run.root)
+    assert refs.exit_code == 1, refs
+    assert "[internal]" not in refs.stdout
+    named = trials.null_trial_finding(run, "t1", PLAN, error, layer="refs")
+    assert str(named) in refs.stdout.splitlines()
+
+
+def test_a_stored_path_the_disk_refuses_as_too_long_is_a_changed_file(run, harness, cli):
+    """A path whose every part is 255 characters at most passes the schema, and can still
+    be longer than the longest path the disk opens. check-refs names the trial as out of
+    date, and smoke gives it no score: its stored files changed. Neither exits 2."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    trial = _with_path(run, "/".join(["a" * 250] * 20))
+    assert validate_artifact(trial, "trial") == []
+    reason = "its stored files changed since import; import it again"
+    refs = cli("check-refs", "--run", run.root)
+    assert refs.exit_code == 1, refs
+    out_of_date = f"[refs] {trial}: trial t1 of {PLAN} is out of date: {reason}"
+    assert out_of_date in refs.stdout.splitlines(), refs
+    smoked = cli("smoke", "--run", run.root)
+    assert smoked.exit_code == 1, smoked
+    assert str(_null(run, "t1", PLAN, reason)) in smoked.stdout.splitlines()
+
+
 def test_a_judge_that_raises_for_one_trial_makes_only_it_null(run, harness):
     """The pack's parser in the judge folder raises on a file that says boom. Carry 20:
     the trial is listed and counted, never dropped."""

@@ -30,6 +30,8 @@ PLAN, QUIET = ARTIFACT_SIDS
 NO_RECORD = (
     "the harness wrote no usable run record here, so collect the run again or leave the folder out"
 )
+_running_as_root = hasattr(os, "geteuid") and os.geteuid() == 0
+_ROOT_SKIP = "root reads a chmod-000 file, so it is not unreadable"
 
 
 @pytest.fixture
@@ -633,6 +635,46 @@ def test_file_names_that_differ_only_in_case_make_the_trial_unscorable(run, harn
     assert sorted(p.name for p in stored.iterdir()) == ["I1.txt", "i2.txt", "summary.txt"]
     assert (stored / "I1.txt").read_bytes() == b"name: north\n"
     assert validate_artifact(run.trial("t1", PLAN), "trial") == []
+
+
+def test_a_file_name_with_a_control_character_makes_the_trial_unscorable(run, harness, monkeypatch):
+    """macOS and Linux hold a name with a control character in it, and trial.json's
+    schema refuses one in a path: a record that listed it would not be a trial record,
+    and importing it again would write the same record. The import finds it before
+    anything is written: the trial is unscorable, the file is not stored, and trial.json
+    validates. The name is shown with the character escaped."""
+    folder = _write(run, harness, counts={PLAN: {"out": 4}})
+    _list_one_more(monkeypatch, "a\u0001b.txt", b"a note\n")
+    _import(run, folder)
+    assert _trial(run)["unscorable"] == (
+        "the file name out/a\\x01b.txt holds a control character, so it cannot be stored"
+    )
+    assert _paths(run) == list(_reference_a(run))
+    assert validate_artifact(run.trial("t1", PLAN), "trial") == []
+
+
+# -- reading one file ------------------------------------------------------------
+def test_read_regular_reads_a_path_with_a_nul_as_no_file(tmp_path):
+    """os.open raises ValueError for a path with a NUL: no file has that name."""
+    assert harness_runs.read_regular(tmp_path / "out\u0000x") is None
+
+
+def test_read_regular_reads_a_name_too_long_for_the_disk_as_no_file(tmp_path):
+    """os.open raises ENAMETOOLONG for a name part over 255 bytes: no file has that name."""
+    assert harness_runs.read_regular(tmp_path / ("a" * 300)) is None
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+def test_read_regular_still_raises_an_unreadable_file(tmp_path):
+    """Only a path no file can have is no file: a file it cannot read is the run's, and raises."""
+    path = tmp_path / "x"
+    path.write_bytes(b"x")
+    path.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            harness_runs.read_regular(path)
+    finally:
+        path.chmod(0o644)
 
 
 # -- writing ---------------------------------------------------------------------

@@ -2350,7 +2350,9 @@ folder when it was imported; `exit_code`, the case's in `run_result.json`
 `token_usage`, the case's in `run_result.json`, each null when the harness
 wrote none; `input_sha256`, the SHA-256 of the case's `input.yaml`; `files`,
 `[{path, sha256}]`, each stored file in the order the judge's record has it;
-and `unscorable`.
+and `unscorable`. A `path` is relative and stays inside `files/`: no leading
+`/`, no `.` or `..` part, no control character (U+0000 to U+001F, U+007F), and
+no part longer than 255 characters, the longest name macOS and Linux hold.
 
 `unscorable` is null, or why the judge would not run on the trial, as the
 import found it. The first reason that applies:
@@ -2367,6 +2369,9 @@ import found it. The first reason that applies:
 - a file name that is not UTF-8, which `trial.json`, a UTF-8 file, cannot
   hold. The file is not copied, and the reason shows each byte that is not
   UTF-8 as `\xNN`;
+- a file name with a control character, which a disk can hold and the schema
+  refuses in a `path`. The file is not copied, and the reason shows the
+  character as `\xNN`;
 - two file names that differ only in case, which a disk that ignores case
   stores as one file. Only the first of the two, in the order of the judge's
   `files` record, is copied.
@@ -2383,13 +2388,15 @@ to its schema. `check-refs` names each stored trial of a case of `06-dataset/`
 that no longer matches, on its `trial.json`: `trial TRIAL of SID is out of
 date: REASON`, where REASON is `it answered an earlier input.yaml; run the case
 again and import it` or `its stored files changed since import; import it
-again`. It is the check smoke scores with, so once smoke runs again the report
-gives such a trial no score, for the same reason. From then on the trial is
-named once, as a trial with no score (gate 4's rules, under
-[`rulings`](#rulings)), and no longer as out of date: that finding holds only
-while `07-trials.json` is missing, is not a trials report, or still gives the
-trial a score. A `trial.json` that is not a trial record is not checked there,
-and neither are the trials of a case no longer in `06-dataset/`.
+again`. A stored `path` the disk cannot open, one longer than the longest path
+it holds, is a file that is not there. It is the check smoke scores with, so
+once smoke runs again the report gives such a trial no score, for the same
+reason. From then on the trial is named once, as a trial with no score (gate
+4's rules, under [`rulings`](#rulings)), and no longer as out of date: that
+finding holds only while `07-trials.json` is missing, is not a trials report,
+or still gives the trial a score. A `trial.json` that is not a trial record is
+not checked there, and neither are the trials of a case no longer in
+`06-dataset/`.
 
 ## `trials`
 

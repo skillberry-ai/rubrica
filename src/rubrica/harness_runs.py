@@ -59,11 +59,12 @@ the harness could not collect; a declared output path leaves the case folder
 (it is absolute, has a `..` part or a NUL, or resolves outside it or to the
 case folder itself, as `.` and `""` do), whose files are not copied;
 collection.json counts other than the number of files found under a declared
-output; a file name that is not UTF-8, which trial.json cannot hold;
-or two file names that differ only in case, which a disk that ignores case
-stores as one file. A file of the last two reasons is not copied (of two names
-that differ only in case, the second), and plan_import finds both, so neither
-stops write_import half way. A timeout, exit code -1 with no error, is scored,
+output; a file name that is not UTF-8, which trial.json cannot hold; a
+file name with a control character, which trial.json's schema refuses; or two
+file names that differ only in case, which a disk that ignores case stores as
+one file. A file of the last three reasons is not copied (of two names that
+differ only in case, the second), and plan_import finds each, so none stops
+write_import half way. A timeout, exit code -1 with no error, is scored,
 as the harness's own rollouts score it.
 
 The findings are on 07-trials/<tid>/<sid>, with the pointer "". The notes are
@@ -105,7 +106,7 @@ UNLISTABLE = "_unlistable"
 # The paths under _modified/ that score.py prunes, by a string prefix: so
 # `hooksX.md` is pruned too.
 PRUNED = (".work", "subagents", "hooks")
-# A control character, which _shown shows as \xNN.
+# A control character: _shown shows one as \xNN, and trial.json's schema refuses one in a path.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -374,16 +375,21 @@ def _drop_unstorable(files: dict[str, bytes]) -> str | None:
 
     A path that is not UTF-8 cannot be written into trial.json, a UTF-8 file:
     on Linux, os.listdir gives each byte of a name that is not UTF-8 as a lone
-    surrogate. Of two paths that differ only in case, the second is dropped: a
-    disk that ignores case, as macOS's does, stores the two as one file, and
-    the record would list a file the disk no longer holds. Both are found
-    here, before anything is written.
+    surrogate. A path with a control character, which macOS and Linux hold in
+    a name, is one trial.json's schema refuses. Of two paths that differ only
+    in case, the second is dropped: a disk that ignores case, as macOS's does,
+    stores the two as one file, and the record would list a file the disk no
+    longer holds. Each is found here, before anything is written.
     """
     why = None
     seen: dict[str, str] = {}
     for rel in list(files):
         if not _is_utf_8(rel):
             reason = f"the file name {_shown(rel)} is not UTF-8, so it cannot be stored"
+        elif _CONTROL.search(rel):
+            reason = (
+                f"the file name {_shown(rel)} holds a control character, so it cannot be stored"
+            )
         elif (first := seen.setdefault(rel.casefold(), rel)) != rel:
             reason = (
                 f"the file names {first} and {rel} differ only in case, and a disk "
@@ -514,14 +520,18 @@ def read_regular(path: Path) -> bytes | None:
     The approach of pack._read_regular: open with O_NONBLOCK, then fstat what
     was opened, so a FIFO never blocks the open or the read. O_NOFOLLOW makes a
     link at `path` fail the open, so no link is followed. A folder on the path
-    that is a file (ENOTDIR) is no file too. Any other error, an unreadable
+    that is a file (ENOTDIR) is no file too, and so is a path no file can have:
+    one with a NUL (ValueError) or one longer than the disk holds
+    (ENAMETOOLONG), which a trial.json can name. Any other error, an unreadable
     file above all, is raised.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
+    except ValueError:
+        return None
     except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR, errno.ENAMETOOLONG):
             return None
         raise
     try:
