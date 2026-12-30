@@ -601,12 +601,16 @@ def test_a_trial_file_path_with_a_nul_or_a_long_name_part_is_named_never_interna
 ):
     """validate --stage smoke names the trial.json, smoke gives the trial no score, and
     check-refs names it once smoke has scored again: each is exit 1. None says
-    [internal] or exits 2, as an open of the path did."""
-    _write(run, harness, "t1", {PLAN: _reference_a(run)})
+    [internal] or exits 2, as an open of the path did.
+
+    Until smoke scores again, check-refs is clean: it does not check a trial.json that
+    is not a trial record (refs.check_stored_trials), and validate is what names it.
+    Each case has a trial that scores 1, so no gate-4 rule has a finding either."""
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
     assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
+    assert cli("check-refs", "--run", run.root) == Result(0, "", "")
     trial = _with_path(run, path)
-    before = cli("check-refs", "--run", run.root)
-    assert before.exit_code != 2 and "[internal]" not in before.stdout, before
+    assert cli("check-refs", "--run", run.root) == Result(0, "", "")
     validated = cli("validate", "--run", run.root, "--stage", "smoke")
     assert validated.exit_code == 1, validated
     assert [line for line in validated.stdout.splitlines() if str(trial) in line], validated
