@@ -60,7 +60,7 @@ from tests.toy_artifact import (
     toy_artifact_verdict,
 )
 from tests.toy_fix import fix_task
-from tests.unit.test_trials import _three_trials
+from tests.unit.test_trials import _reference_a, _three_trials, _write
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
 
@@ -3787,20 +3787,24 @@ def _rubrica(*argv: object) -> int:
     return rubrica_cli.main([str(arg) for arg in argv])
 
 
-def _trials_console(tmp_path, fake, *, three: bool = True):
+def _trials_console(tmp_path, fake, *, three: bool = True, quiet_note: bool = False):
     """The toy trials run (tests/harness_run.py), and a console over it.
 
     With `three`, test_trials' three trials are imported and scored: scn-plan's two
     causes, `incomplete` and `assertion:r-south`, have no ruling yet, and
-    scn-quiet's one trial scores 1.0. Without, only the replay has run, and smoke
-    asks for harness runs. instantiate, challenge and score are saved as
-    dispatched with OPTS.
+    scn-quiet's one trial scores 1.0. With `quiet_note` too, a fourth trial of
+    scn-quiet writes no note, so scn-quiet has the cause `assertion:q-note`.
+    Without `three`, only the replay has run, and smoke asks for harness runs.
+    instantiate, challenge and score are saved as dispatched with OPTS.
     """
     run = build_toy_trials_run(tmp_path / "runs")
     if three:
         harness = tmp_path / "harness"
         harness.mkdir()
         _three_trials(run, harness)
+        if quiet_note:
+            quiet = {**_reference_a(run, _QUIET), "out/summary.txt": "count: 1\n"}
+            _write(run, harness, "t4", {_QUIET: quiet})
         assert _rubrica("smoke", "--run", run.root, "--runs", harness) == 0
     console = _console(tmp_path, run.root.parent, fake)
     name = run.root.name
@@ -3887,13 +3891,11 @@ def test_rule_records_through_the_cli(tmp_path, fake, monkeypatch):
         console.rule(name, _PLAN, "incomplete", "agent_error", "  ")
 
 
-def _rule_south_to_remove(run) -> None:
-    """Rule scn-plan's `assertion:r-south` a task defect to remove without a fix, with
-    `rubrica rule --remove`: Console.rule passes no --remove."""
-    argv = ["rule", "--run", run.root, "--scenario", _PLAN, "--cause", _SOUTH]
-    assert (
-        _rubrica(*argv, "--ruling", "task_defect", "--reason", "ruled task_defect", "--remove") == 0
-    )
+def _rule_south_to_remove(console, name: str) -> None:
+    """Rule scn-plan's `assertion:r-south` a task defect to remove without a fix, through
+    Console.rule with `remove`, which passes `rubrica rule --remove`."""
+    job = console.rule(name, _PLAN, _SOUTH, "task_defect", "ruled task_defect", remove=True)
+    assert job.status == SUCCEEDED, job.message
 
 
 def _task_defect_ref(tmp_path) -> Path:
@@ -3926,7 +3928,7 @@ def test_remove_task_defects_runs_score_seals_emit_and_smoke(tmp_path, fake, mon
     run, console, name = _trials_console(tmp_path, fake)
     job = console.rule(name, _PLAN, "incomplete", "agent_error", "ruled agent_error")
     assert job.status == SUCCEEDED
-    _rule_south_to_remove(run)
+    _rule_south_to_remove(console, name)
     monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
     defects = pipeline.find(console.steps(name), "task-defects")
     assert (defects.status, defects.members_todo) == (pipeline.READY, [_PLAN])
@@ -3986,7 +3988,7 @@ def test_a_task_defects_halt_after_the_seals_resumes_at_emit(
     run, console, name = _trials_console(tmp_path, fake)
     job = console.rule(name, _PLAN, "incomplete", "agent_error", "ruled agent_error")
     assert job.status == SUCCEEDED
-    _rule_south_to_remove(run)
+    _rule_south_to_remove(console, name)
     monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
     _halt_once_at(console, monkeypatch, halt_at)
     job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
@@ -4027,7 +4029,7 @@ def test_a_ruling_again_after_a_halt_is_refused_and_the_step_finishes(tmp_path, 
     run, console, name = _trials_console(tmp_path, fake)
     job = console.rule(name, _PLAN, "incomplete", "agent_error", "ruled agent_error")
     assert job.status == SUCCEEDED
-    _rule_south_to_remove(run)
+    _rule_south_to_remove(console, name)
     monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
     _halt_once_at(console, monkeypatch, "emit")
     job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
@@ -4100,7 +4102,7 @@ def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, mo
     and smoking again would remove nothing, and a chain would pay for score again.
     The job halts there and names it."""
     run, console, name = _trials_console(tmp_path, fake)
-    _rule_south_to_remove(run)
+    _rule_south_to_remove(console, name)
     ref = tmp_path / "unchanged-ref"
     shutil.copytree(run.root / "03-score", ref / "03-score")
     monkeypatch.setenv("FAKE_REF", str(ref))
@@ -4113,6 +4115,44 @@ def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, mo
         "the score dispatch's log, then run this step again"
     )
     assert order == ["check-skills", *_REJECTION]
+    assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
+
+
+def test_the_removal_step_refuses_to_empty_the_run(tmp_path, fake, monkeypatch):
+    """scn-plan is ruled a task defect to remove without a fix, and scn-quiet a first task
+    defect, which asks for its one fix. That fix fails its check, so the removal would
+    remove every artifact task of the run, which is not supported yet. The removal step
+    shows check-refs' text for it as its reason, and a Run halts with that text before
+    score: nothing is dispatched, and both tasks stay active."""
+    run, console, name = _trials_console(tmp_path, fake, quiet_note=True)
+    _rule_south_to_remove(console, name)
+    job = console.rule(name, _QUIET, "assertion:q-note", "task_defect", "a quiet brief")
+    assert job.status == SUCCEEDED, job.message
+    rid = ["--run", run.root, "--scenario", _QUIET]
+    assert _rubrica("fix-start", *rid) == 0
+    seed = run.seed(_QUIET)
+    seed.write_text(json.dumps(read_json(seed), separators=(",", ":")), encoding="utf-8")
+    assert _rubrica("fix-check", *rid) == 0
+    assert fixes.state(fixes.load(run, _QUIET)) == fixes.FAILED
+    assert rulings.removal_empties_the_run(run, rulings.load(run))
+    text = rulings.LAST_TASK_UNSUPPORTED
+    [line] = [str(f) for f in refs.gate_4_findings(run) if f.artifact == run.fix(_QUIET)]
+    assert line.endswith(f"; {text}"), line
+    steps = console.steps(name)
+    assert pipeline.find(steps, "fix-task-defects").status == pipeline.DONE
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo, defects.reason) == (
+        pipeline.READY,
+        [_PLAN, _QUIET],
+        text,
+    )
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert (job.status, job.message) == (HALTED, text)
+    assert order == ["check-skills"]
+    assert _calls(fake) == []
+    statuses = {s["id"]: s["status"] for s in read_json(run.scenarios)["scenarios"]}
+    assert (statuses[_PLAN], statuses[_QUIET]) == ("active", "active")
     assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
 
 
@@ -4375,6 +4415,77 @@ def test_a_fixed_task_that_is_not_accepted_halts_before_emit(tmp_path, fake, mon
     assert _stages_called(fake) == ["instantiate", "challenge"]
     assert console._state(name).data["reseeded"] == []
     assert pipeline.find(console.steps(name), "fix-task-defects").status == pipeline.DONE
+
+
+def _rejection_part(ref: Path, reason: str) -> None:
+    """Add to `ref` what the fake copies for score: the part a dispatch with a rejection
+    notice writes, scn-plan rejected as `reason`, and an `unreachable` hole for each row
+    only it covered."""
+    why = f"{_PLAN}, the row's only task, is rejected"
+    holes = [{"ref": row, "reason": "unreachable", "justification": why} for row in _PLAN_ROWS]
+    rulings_ = [
+        {"scenario_id": _PLAN, "status": "rejected", "rejected_reason": reason},
+        {"scenario_id": _QUIET, "status": "active"},
+    ]
+    part = {"schema_version": "0.1", "round": 1, "rulings": rulings_, "holes": holes}
+    (ref / "03-score").mkdir(parents=True, exist_ok=True)
+    write_json(ref / "03-score" / "round-1.json", {**part, "verdict": "converged"})
+
+
+@pytest.mark.parametrize(
+    ("ref", "why", "step_id", "reason"),
+    [
+        ({"verdict": "re-seed"}, "re-seed", "followup", "ambiguous"),
+        (
+            {"edit": _weigh_south, "reference_b": True},
+            "failed_calibration",
+            "calibrate-followup",
+            "failed_calibration",
+        ),
+    ],
+    ids=["re-seed", "calibration"],
+)
+def test_the_step_after_the_fix_steps_halt_rejects_the_fixed_task(
+    tmp_path, fake, monkeypatch, ref, why, step_id, reason
+):
+    """From the fix step's halt on a fixed task that is not accepted, the next step is the
+    follow-up that rejects it: B9's for a re-seed verdict, B9a's for a calibration that
+    fails. It sends the task to score and both seals, with no re-seed or repair first, and
+    spends no re-dispatch. Its check-refs leaves the lines on the task's case, still in
+    06-dataset/, to the removal step, which emits and smokes again. Then gate 4 is ready
+    with no finding."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch, **ref)
+    _rejection_part(Path(os.environ["FAKE_REF"]), reason)
+    job = _run_fix_step(console, name)
+    assert (job.status, job.message) == (
+        HALTED,
+        f"{_PLAN}'s fixed task was not accepted ({why}); the next step rejects it",
+    )
+    assert pipeline.next_step(console.steps(name)).id == step_id
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, step_id, OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    # check-skills ran once for this server, before the fix step's dispatch.
+    assert order == [*_REJECTION, *_CALIBRATE, "check-refs"]
+    assert _stages_called(fake) == ["instantiate", "challenge", "score"]
+    [score] = [c for c in _calls(fake) if c["stage"] == "score"]
+    assert (score["reject"], score["reseed"]) == (_PLAN, None)
+    assert console._state(name).data["reseeded"] == []
+    scenarios = {s["id"]: s for s in read_json(run.scenarios)["scenarios"]}
+    assert (scenarios[_PLAN]["status"], scenarios[_PLAN]["rejected_reason"]) == (
+        "rejected",
+        reason,
+    )
+    check = Path(job.entries[-1].log).read_text(encoding="utf-8")
+    assert f"{run.dataset_case(_PLAN)}: emit would not write the case {_PLAN} now" in check
+    defects = pipeline.find(console.steps(name), "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    steps = (step_id, "fix-task-defects", "task-defects", "gate-4")
+    assert _statuses(console, name, *steps) == [pipeline.DONE] * 3 + [pipeline.READY]
+    assert refs.gate_4_findings(run) == []
 
 
 def test_a_fix_dispatch_that_did_not_finish_is_not_checked(tmp_path, fake, monkeypatch):

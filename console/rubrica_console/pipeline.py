@@ -127,14 +127,17 @@ SUMMARIES = {
     "gate-2": "You approve the scenarios before paying for each one to be turned into a test.",
     "instantiate": "Turns each approved scenario into a concrete, runnable test.",
     "challenge": "Has a second model look for problems in each test and say keep, redo or reject.",
-    "followup": "Redoes the tests marked for another try and drops the rejected ones.",
+    "followup": (
+        "Redoes the tests marked for another try and drops the rejected ones; a test "
+        "that had its one fix is dropped, not redone."
+    ),
     "calibrate": (
         "Checks each artifact test with the target's own rules, in code with no model, "
         "and records whether it passes."
     ),
     "calibrate-followup": (
         "Redoes each test that failed that check, once, and drops a test that fails it "
-        "after its one redo."
+        "after its one redo or its one fix."
     ),
     "gate-3": "You review which tests were redone or rejected before the suite is built.",
     "emit": "Builds the final test suite from the approved tests.",
@@ -217,7 +220,8 @@ class Ledger:
     file says which pass it is), or a failed calibration repaired once (B9a).
     Calibration repair shares this set with re-seed, because the two spend one
     budget: an instance re-seeded by challenge that then fails calibration is
-    rejected, not rebuilt again.
+    rejected, not rebuilt again. A fix spends none of it, so a fixed task may have
+    no entry here; the follow-ups still give it no second change (_FixWork.passed).
     `failed`: step ids whose latest job ended with findings a human has not yet
     accepted -- shown as failed and not counted as done, even though the stage's
     artifact is on disk, because a stage whose gate is red is not finished.
@@ -625,6 +629,18 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
     return sorted(set(rulings.task_defect_ids(run)) & _active_ids(run))
 
 
+def removal_empties_the_run(run: RunPaths) -> bool:
+    """-> whether removing the tasks ruled task defects would remove every active artifact task.
+
+    rulings.removal_empties_the_run over 07-rulings.json as it is: a failed fix
+    of the last artifact task asks for that. No command can make the removal
+    yet, so the task-defects step shows rulings.LAST_TASK_UNSUPPORTED, the text
+    check-refs gives on that fix, and its op refuses to run. Raises what
+    rulings.task_defects raises.
+    """
+    return rulings.removal_empties_the_run(run, rulings.load(run))
+
+
 def _passed_fixes(run: RunPaths) -> list[str]:
     """-> the active scenarios whose fix passed its check (fixes.valid_records), sorted.
 
@@ -778,13 +794,17 @@ class _FixWork(NamedTuple):
     Each list is None when it cannot be read, and `reason` says why
     (FIXES_UNREAD, RULINGS_UNREAD or UNFINISHED_UNREAD, or the last two joined
     by "; "); it is empty when both are read. `dispatches` is _fix_dispatches
-    over the lists that were read.
+    over the lists that were read. `passed` holds the active tasks whose fix
+    passed (_passed_fixes). Each gets no second change: the follow-ups reject
+    it, and never re-seed or repair it. It is empty when the fix records cannot
+    be read, and both gate-4 follow-ups are held then (FIXES_UNREAD).
     """
 
     fix: list[str] | None
     unfinished: list[str] | None
     reason: str
     dispatches: int = 0
+    passed: frozenset[str] = frozenset()
 
     @property
     def tasks(self) -> frozenset[str]:
@@ -795,12 +815,14 @@ class _FixWork(NamedTuple):
 def _fix_work(run: RunPaths) -> _FixWork:
     """-> what the fix step has to do, read once for the steps (_late_steps).
 
-    The fix records first: neither list can be told without them. Then each
-    list on its own, since fixes_unfinished reads no ruling: a 07-rulings.json
-    that cannot be read still leaves each passed fix's task to the fix step.
+    The fix records first, and the passed fixes in them: neither list can be
+    told without them. Then each list on its own, since fixes_unfinished reads
+    no ruling: a 07-rulings.json that cannot be read still leaves each passed
+    fix's task to the fix step.
     """
     try:
         rulings.fix_records(run)
+        passed = frozenset(_passed_fixes(run))
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
         return _FixWork(None, None, FIXES_UNREAD)
     reasons = []
@@ -817,7 +839,7 @@ def _fix_work(run: RunPaths) -> _FixWork:
         unfinished = None
         reasons.append(UNFINISHED_UNREAD)
     count = _fix_dispatches(run, fix or [], unfinished or [])
-    return _FixWork(fix, unfinished, "; ".join(reasons), count)
+    return _FixWork(fix, unfinished, "; ".join(reasons), count, passed)
 
 
 def removed_but_still_emitted(run: RunPaths) -> list[str]:
@@ -847,6 +869,28 @@ def removed_but_still_emitted(run: RunPaths) -> list[str]:
     }
     emitted = set(run.scenario_ids_with_cases()) | listed
     return sorted(sid for sid in emitted if statuses.get(sid) != "active")
+
+
+def removed_case_lines(run: RunPaths) -> frozenset[str]:
+    """check-refs' lines on the 06-dataset/ case of a scenario that is not active, or a file in it.
+
+    A follow-up that rules a task rejected leaves its case in 06-dataset/ when
+    emit has run already: at gate 4, a fixed task that challenge did not
+    accept, or that fails calibration, is one (fixes_to_reject). refs.check_dataset
+    names the case until emit writes the dataset again. That is the
+    task-defects step's to finish: it is not done while removed_but_still_emitted
+    lists the scenario, and its emit and smoke write the dataset and the trials
+    again. So both follow-ups' check-refs leave these lines to it. One line per
+    finding, as check-refs prints it. Empty when a file they read cannot be
+    read: check-refs names it then.
+    """
+    try:
+        removed = set(removed_but_still_emitted(run))
+        found = refs.check_dataset(run) if removed else []
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return frozenset()
+    cases = run.dataset_cases_dir
+    return frozenset(str(finding) for finding in found if _case_of(finding, cases) in removed)
 
 
 # findings.Finding.__str__ starts with `[<layer>] `, then the path, any `#pointer`,
@@ -1312,18 +1356,20 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     # calibrates the fixed task again, so the earlier steps leave it out.
     fixing = work.tasks
     chal_todo = [s for s in instances if s not in verdicts and s not in fixing]
+    # The tasks with no change left: one re-dispatch spent (Ledger.reseeded), or a
+    # passed fix, whose fix was the task's one change and spent no re-dispatch.
+    spent = ledger.reseeded | work.passed
     reseed_todo = sorted(
         s
         for s, v in verdicts.items()
-        if v == "re-seed" and status.get(s) == "active" and s not in ledger.reseeded
+        if v == "re-seed" and status.get(s) == "active" and s not in spent
     )
-    # B9: a reject, and a re-seed already spent once, both end as `rejected` in the
+    # B9: a reject, and a re-seed with no change left, both end as `rejected` in the
     # scenario list -- through one score re-dispatch and both seals, never an edit.
     reject_todo = sorted(
         s
         for s, v in verdicts.items()
-        if status.get(s) == "active"
-        and (v == "reject" or (v == "re-seed" and s in ledger.reseeded))
+        if status.get(s) == "active" and (v == "reject" or (v == "re-seed" and s in spent))
     )
     follow = Step(
         "followup",
@@ -1387,7 +1433,14 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     if _has_artifact_scenario(world, listed):
         states = _calibration_states(run, world, listed)
         steps += _calibrate_steps(
-            states, ledger, instances, verdicts, latest_round, phase=phase, fixing=fixing
+            states,
+            ledger,
+            instances,
+            verdicts,
+            latest_round,
+            phase=phase,
+            fixing=fixing,
+            fixed=work.passed,
         )
     steps += [
         Step(
@@ -1440,7 +1493,9 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
     emitted and smoked again. Its members are the tasks score must still rule
     rejected (task_defects_to_remove). It is done only when there is none, and
     no scenario that is not active still has a case in 06-dataset/ or a task in
-    07-trials.json (removed_but_still_emitted), which reads no ruling.
+    07-trials.json (removed_but_still_emitted), which reads no ruling. When the
+    removal would remove every active artifact task (removal_empties_the_run),
+    its reason is rulings.LAST_TASK_UNSUPPORTED, and its op refuses.
 
     Neither is done when what it reads cannot be read, and a fix record that
     cannot be read holds both (FIXES_UNREAD). Approve at gate 4 needs both
@@ -1474,9 +1529,10 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
     if reason != FIXES_UNREAD:
         try:
             remove = task_defects_to_remove(run)
+            last = bool(remove) and removal_empties_the_run(run)
             reason = LEFT_UNREAD
             stale = removed_but_still_emitted(run)
-            reason = ""
+            reason = rulings.LAST_TASK_UNSUPPORTED if last else ""
         except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
             stale = None
     defects = Step(
@@ -1521,6 +1577,7 @@ def _calibrate_steps(
     *,
     phase: str,
     fixing: frozenset[str] = frozenset(),
+    fixed: frozenset[str] = frozenset(),
 ) -> list[Step]:
     """B9a: calibrate, then its repair, between B9's follow-up and gate 3.
 
@@ -1542,6 +1599,10 @@ def _calibrate_steps(
 
     `fixing` are the tasks the fix step has work on (_FixWork.tasks). Its op
     calibrates each again, so neither step waits on one, nor lists it.
+
+    `fixed` are the tasks whose fix passed (_FixWork.passed). The fix was the
+    task's one change, so one that fails is under `reject`, whatever
+    `Ledger.reseeded` says: a fixed task gets no calibration repair.
     """
     current = states is not None and all(
         state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL)
@@ -1555,8 +1616,9 @@ def _calibrate_steps(
         and verdicts.get(state.scenario_id) == "accept"
         and state.scenario_id not in fixing
     )
-    recalibrate = [sid for sid in failing if sid not in ledger.reseeded]
-    reject = [sid for sid in failing if sid in ledger.reseeded]
+    spent = ledger.reseeded | fixed
+    recalibrate = [sid for sid in failing if sid not in spent]
+    reject = [sid for sid in failing if sid in spent]
     calibrated = bool(instances) and current
     follow = Step(
         "calibrate-followup",
@@ -1579,8 +1641,8 @@ def _calibrate_steps(
         follow.notes.append(f"{len(recalibrate)} failed instance(s) to re-instantiate once")
     if reject:
         follow.notes.append(
-            f"{len(reject)} failed instance(s), re-dispatched once already, to rule "
-            "rejected via score"
+            f"{len(reject)} failed instance(s), re-dispatched or fixed once already, to "
+            "rule rejected via score"
         )
     return [
         Step(

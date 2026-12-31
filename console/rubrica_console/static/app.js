@@ -1209,7 +1209,10 @@ function gatePanel(step, busy) {
 // Gate 4's form: one ruling on one cause, through rubrica rule. The scenarios and
 // their causes come from 07-trials.json itself, so the form offers what the report
 // lists; rule checks each again, and refuses a task_defect on a cause that is not
-// an assertion cause.
+// an assertion cause. The "Remove without a fix" box shows for a task_defect only,
+// and `remove` is sent only then: rule's --remove removes the task with no fix, and
+// the route refuses it on any other ruling. (A display style, not `hidden`: the
+// label rule in app.css would show a hidden label.)
 function ruleForm(busy) {
   let tasks = [];
   const cause = h("select", {});
@@ -1218,7 +1221,11 @@ function ruleForm(busy) {
     put(cause, ...(task ? task.causes : []).map((c) => h("option", { value: c.id }, `${c.id} (${c.kind})`)));
   };
   const scenario = h("select", { onchange: fillCauses });
-  const ruling = h("select", {}, ...STATE.rulings.map((r) => h("option", { value: r }, r)));
+  const removeBox = h("input", { type: "checkbox" });
+  const removeLabel = h("label", { style: "font-weight:400" }, removeBox, " Remove without a fix");
+  const showRemove = () => { removeLabel.style.display = ruling.value === "task_defect" ? "" : "none"; };
+  const ruling = h("select", { onchange: showRemove }, ...STATE.rulings.map((r) => h("option", { value: r }, r)));
+  showRemove();
   const reason = h("textarea", { placeholder: "Why the cause is the agent's, the task's or the pack's. Recorded in decisions.md." });
   const status = h("p", { class: "muted" }, "Reading the causes in 07-trials.json…");
   api(`/runs/${encodeURIComponent(RUN.name)}/07-trials.json`).then((report) => {
@@ -1229,8 +1236,8 @@ function ruleForm(busy) {
   }).catch(() => put(status, "No trials report yet: smoke writes 07-trials.json once harness runs are imported."));
   return h("details", { class: "subform", open: true }, h("summary", {}, "Rule a cause (rubrica rule)"), status,
     h("div", { class: "grid2" }, h("div", {}, h("label", {}, "Scenario"), scenario), h("div", {}, h("label", {}, "Cause"), cause)),
-    h("label", {}, "Ruling"), ruling, h("label", {}, "Reason"), reason,
-    h("button", { disabled: busy, onclick: () => postAction("rule", { scenario: scenario.value, cause: cause.value, ruling: ruling.value, reason: reason.value }, "Ruling recorded") }, "Rule"));
+    h("label", {}, "Ruling"), ruling, removeLabel, h("label", {}, "Reason"), reason,
+    h("button", { disabled: busy, onclick: () => postAction("rule", { scenario: scenario.value, cause: cause.value, ruling: ruling.value, reason: reason.value, remove: ruling.value === "task_defect" && removeBox.checked }, "Ruling recorded") }, "Rule"));
 }
 
 function dynamicDetail(step) {

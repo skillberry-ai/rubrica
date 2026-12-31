@@ -41,7 +41,7 @@ from collections.abc import Container, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from rubrica import brief, fixes, skills
+from rubrica import brief, fixes, rulings, skills
 from rubrica.artifacts import write_json
 from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
@@ -1829,7 +1829,14 @@ class Console:
             raise _Stop(HALTED, f"unknown recipe op {kind!r}")
 
     def _followup(self, job, run, op, opts) -> None:
-        """B9: re-seed once (re-instantiate, then re-challenge); rejects via score."""
+        """B9: re-seed once (re-instantiate, then re-challenge); rejects via score.
+
+        A fixed task judged re-seed is in `reject`, never in `reseed`
+        (pipeline._late_steps): the fix was its one change. At gate 4 its case is
+        still in 06-dataset/ after the rejection, so check-refs' lines on it are
+        left to the task-defects step, which emits and smokes again
+        (pipeline.removed_case_lines).
+        """
         rid = ["--run", str(run.root)]
         reseed = list(op.get("reseed") or [])
         if reseed:
@@ -1854,7 +1861,7 @@ class Console:
             self._reject_via_score(job, run, reject, op, opts)
         # A re-seeded instance is calibrated again before check-refs reads its verdict.
         # The failing instances that challenge did not accept stay this step's findings.
-        self._calibrated_check_refs(job, run, own_unaccepted=True)
+        self._calibrated_check_refs(job, run, own_unaccepted=True, rejected=True)
 
     def _calibrated_check_refs(
         self,
@@ -1865,6 +1872,7 @@ class Console:
         own_unaccepted: bool = False,
         unjudged: frozenset[str] = frozenset(),
         emit_follows: bool = False,
+        rejected: bool = False,
     ) -> None:
         """check-refs, with calibrate before it once calibrate has run (B9a).
 
@@ -1895,7 +1903,10 @@ class Console:
         `unjudged` holds more lines to leave: the instantiate step's members with
         no challenge verdict yet (_own_unjudged). With `emit_follows`, for the
         fix step, whose op emits and smokes next, the lines on 06-dataset/ and
-        07-replay.json are left too (_EmitLines).
+        07-replay.json are left too (_EmitLines). With `rejected`, for B9's
+        follow-up, which rules tasks rejected, the lines on the 06-dataset/
+        case of a scenario no longer active are left to the task-defects step
+        (pipeline.removed_case_lines).
 
         It spends no re-dispatch and writes no `reseeded`: only the two
         follow-ups do, after it or around it.
@@ -1905,6 +1916,8 @@ class Console:
         lines = pipeline.failing_calibration_lines(run, accepted=True) | unjudged
         if not own_unaccepted:
             lines |= pipeline.failing_calibration_lines(run, accepted=False)
+        if rejected:
+            lines |= pipeline.removed_case_lines(run)
         leave: Container[str] = _AnyOf(lines, _EmitLines(run)) if emit_follows else lines
         self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
 
@@ -1921,11 +1934,13 @@ class Console:
         has nothing to redo, so it is dropped (_calibration_findings): nothing is
         dispatched for it, and its re-dispatch stays unspent.
 
-        `reject` lists the instances whose re-dispatch was spent already, and an
-        instance that fails again joins it. score rules each one rejected from
-        RUBRICA_REJECT's notice, which quotes the verdict's findings and names
-        failed_calibration. Then both seals, and calibrate once more before
-        check-refs.
+        `reject` lists the instances whose re-dispatch was spent already, or
+        whose fix passed, and an instance that fails again joins it. score rules
+        each one rejected from RUBRICA_REJECT's notice, which quotes the
+        verdict's findings and names failed_calibration. Then both seals, and
+        calibrate once more before check-refs. At gate 4 a fixed task's case is
+        still in 06-dataset/ after the rejection, and check-refs' lines on it
+        are the task-defects step's (pipeline.removed_case_lines).
         """
         rid = ["--run", str(run.root)]
         recalibrate = list(op.get("recalibrate") or [])
@@ -1966,6 +1981,7 @@ class Console:
         # its rejection did not take, and running the step again would pay for score
         # again with nothing changed.
         leave = pipeline.failing_calibration_lines(run, accepted=False)
+        leave |= pipeline.removed_case_lines(run)
         self._gate(job, ["check-refs", *rid], "check-refs", leave=leave)
 
     def _reject_via_score(self, job, run, reject: list[str], op: dict, opts) -> None:
@@ -2001,12 +2017,19 @@ class Console:
         task is active, so nothing goes to score and nothing halts for it, and
         emit and smoke run again (pipeline.removed_but_still_emitted keeps the
         step not done until they have).
+
+        A removal that would remove every active artifact task
+        (pipeline.removal_empties_the_run) is refused before score: the job
+        halts with rulings.LAST_TASK_UNSUPPORTED, the step's reason.
         """
         rid = ["--run", str(run.root)]
         try:
             remove = pipeline.task_defects_to_remove(run)
+            last = bool(remove) and pipeline.removal_empties_the_run(run)
         except (UsageError, OSError) as exc:
             raise _Stop(HALTED, f"the tasks ruled task defects cannot be read: {exc}") from exc
+        if last:
+            raise _Stop(HALTED, rulings.LAST_TASK_UNSUPPORTED)
         if remove:
             self._reject_via_score(job, run, remove, op, opts)
             # Read again, as the step will be: an id the seals did not reject is left.
@@ -2807,9 +2830,13 @@ class Console:
         if step is None:
             raise ConsoleError(f"no step {step_id} in this run")
         # An accepted step reads as done, and gate 4 has no later stage to prove it
-        # passed: only a human's line does, Approve's after its open-findings guard.
+        # passed: only a human's line does, Approve's after its open-findings guard,
+        # or one a person writes with rubrica decide (pipeline.approved_gates).
         if step.kind == pipeline.GATE and step.gate == 4:
-            raise ConsoleError("gate 4 passes only through Approve, which checks its open findings")
+            raise ConsoleError(
+                "gate 4 passes only through Approve, which checks its open findings, or a "
+                '"human gate 4: <note>" line in decisions.md, written with rubrica decide'
+            )
         # Accepted, the task-defects step would read as done with a ruled task still in
         # the dataset, and none of gate 4's findings names a case of a rejected task.
         if any(op["op"] == _REMOVE_TASK_DEFECTS for op in step.recipe):
@@ -2913,13 +2940,16 @@ class Console:
             ],
         )
 
-    def rule(self, name: str, scenario: str, cause: str, ruling: str, reason: str) -> Job:
+    def rule(
+        self, name: str, scenario: str, cause: str, ruling: str, reason: str, remove: bool = False
+    ) -> Job:
         """Gate 4: a human's ruling on one cause of a failed run, through `rubrica rule`.
 
         rule checks the scenario, the cause and the ruling against 07-trials.json
         and refuses what it cannot record (exit 2), so the job halts and nothing is
         added. The reason ends a decisions.md line, so it is one line here, as a
-        waiver's is.
+        waiver's is. With `remove`, rule gets `--remove`: a task_defect that
+        removes the task with no fix. rule refuses it on any other ruling.
         """
         run = self.run_paths(name)
         return self._human(
@@ -2938,6 +2968,7 @@ class Console:
                     ruling,
                     "--reason",
                     self._note(reason),
+                    *(["--remove"] if remove else []),
                 ]
             ],
         )

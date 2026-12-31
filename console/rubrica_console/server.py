@@ -232,6 +232,20 @@ def _text(body: dict, name: str) -> str:
     return raw
 
 
+def _flag(body: dict, name: str) -> bool:
+    """A request field that must be true or false; missing or null is false.
+
+    Refused by type, as `_text` refuses a non-string: a string "false" or a 1 read
+    as truthy would pass a flag the page never sent.
+    """
+    raw = body.get(name)
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise ConsoleError(f"{name} is {json_type_words(raw)}, not true or false")
+    return raw
+
+
 def _choice(body: dict, name: str) -> str | None:
     """A trimmed string field, or None when it is blank.
 
@@ -1020,13 +1034,14 @@ class Handler(BaseHTTPRequestHandler):
                 _text(body, "reason"),
             )
         elif action == ["rule"]:
-            job = c.rule(
-                name,
-                _text(body, "scenario"),
-                _text(body, "cause"),
-                _text(body, "ruling"),
-                _text(body, "reason"),
-            )
+            scenario, cause = _text(body, "scenario"), _text(body, "cause")
+            ruling, reason = _text(body, "ruling"), _text(body, "reason")
+            remove = _flag(body, "remove")
+            # rubrica rule refuses --remove on another ruling too; refused here first,
+            # so nothing runs and no job is made.
+            if remove and ruling != rulings.TASK_DEFECT:
+                raise ConsoleError("remove applies to a task_defect ruling only")
+            job = c.rule(name, scenario, cause, ruling, reason, remove=remove)
         elif action == ["set-limit"]:
             # Only a missing key or null means "no limits": `or {}` read `[]`, `0`
             # and `false` as an empty object, so the refusal named no limit given

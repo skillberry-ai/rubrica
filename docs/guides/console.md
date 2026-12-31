@@ -252,7 +252,9 @@ verdicts**, before gate 3. On a run with no such scenario, neither step is shown
   it, its re-dispatch stays unspent, and the job's message names it. A test that
   fails after that, or whose re-dispatch a re-seed spent already, is ruled rejected
   through score, with `RUBRICA_REJECT`. Then both seals run, and calibrate and
-  `check-refs` run once more.
+  `check-refs` run once more. A test whose one fix passed at gate 4 (see
+  **Fix the tasks ruled task defects** below) gets no calibration repair: when
+  it fails, it is ruled rejected, whatever re-dispatch it has left.
 
 Once `05-calibration/` exists on a run with an artifact scenario, three earlier
 steps also run calibrate and `validate --stage calibrate` before their `check-refs`:
@@ -297,7 +299,13 @@ After smoke, on such a run and only on such a run, come these steps:
   back as it was, and nothing more runs for it: the test is the next step's to
   remove. A fixed test that challenge does not accept, or that fails
   calibration, halts the job before emit, and the message names it: the fix was
-  its one change, so a follow-up step rejects it. A job that stopped with a fix
+  its one change, so it gets no re-seed and no calibration repair. The next step
+  rejects it instead, through score and both seals: **Act on re-seed and reject
+  verdicts** for a `reject` or `re-seed` verdict, and **Act on failed
+  calibrations** for a failed calibration, however much of its one re-dispatch is
+  left. Its case is still in `06-dataset/` then, so that step's `check-refs`
+  leaves the lines on the case to **Remove the tasks ruled task defects**, which
+  emits and smokes again. A job that stopped with a fix
   open picks up there: an open fix whose instance is still the copy is
   dispatched again, and one whose instance has changed is checked as it stands.
   A job that stopped after a fix passed dispatches only what is missing: the
@@ -339,7 +347,12 @@ After smoke, on such a run and only on such a run, come these steps:
   picks up at emit. A job that stopped after score and before the seals leaves
   the test active while score's part already rules it rejected: `rubrica rule`
   refuses a ruling on it then too, and running the step again sends it to
-  score again. When
+  score again. When the removal would remove every active artifact test, as
+  after a failed fix of the last one, no command can make it yet: the step's
+  reason gives the text `check-refs` gives, that removing the last artifact task
+  is not supported yet, and names the entry in
+  [`docs/design/limitations.md`](../design/limitations.md) that says what to do
+  by hand. A Run halts with that text, and nothing is sent to score. When
   `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
   step is not done and its reason says so. When `07-fixes/` or a fix record in it
   cannot be read, both this step and the fix step are held, and their reason says
@@ -387,7 +400,10 @@ loop** there.
 Gate 4 shows only on a run with an artifact scenario. Its panel has a **Rule a
 cause** form in place of the waive and limit forms: pick a test and one of its
 causes, both read from `07-trials.json`, then a ruling (`agent_error`,
-`task_defect` or `pack_defect`) and a reason, and it runs `rubrica rule`. A ruling
+`task_defect` or `pack_defect`) and a reason, and it runs `rubrica rule`. For a
+`task_defect` the form also shows a **Remove without a fix** box: ticked, it runs
+`rubrica rule --remove`, which removes the test with no fix. The box is not shown
+for the other rulings, and the console refuses `remove` with them. A ruling
 `rubrica rule` refuses, such as a `task_defect` on a cause that is not an
 assertion cause, halts the job with nothing recorded. A first `task_defect` on a
 test makes **Fix the tasks ruled task defects** ready, and one on a test that gets
@@ -396,7 +412,8 @@ refuses while gate 4 has an open finding (a cause with no ruling, a trial with n
 score, a test with no real run, a ruling that asks for a fix) and says to run
 `rubrica check-refs` to list them. Approve, or a `human gate 4: <note>` line in
 `decisions.md` written with `rubrica decide`, is the only way past gate 4: the
-console's accept action, which can mark a step done as it stands, refuses gate 4.
+console's accept action, which can mark a step done as it stands, refuses gate 4,
+and its refusal names both ways.
 Gate 4 has no waive form because each of its findings is closed by a ruling or a
 fix, never waived, and it has no limit to change. Once approved, gate 4 stays
 done, even when a later import or ruling opens a finding again; see
@@ -436,7 +453,9 @@ repository root only. Restarting the console marks jobs that were running as
 
 Losing the lab directory loses one fact the run's files do not hold: which
 scenarios already had their one re-dispatch, by a re-seed or a calibration repair.
-The next follow-up would re-dispatch them again.
+The next follow-up would re-dispatch them again. A passed fix is not lost that way:
+its record is in the run's `07-fixes/`, so a fixed test still gets no re-seed and
+no calibration repair.
 
 ## Safety
 

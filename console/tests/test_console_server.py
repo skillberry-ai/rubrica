@@ -25,7 +25,7 @@ from rubrica_console import server as console_server
 from rubrica_console.cli import main
 from rubrica_console.jobs import Console, Entry, Job, Member
 
-from rubrica import brief, summary
+from rubrica import brief, rulings, summary
 from rubrica import cli as rubrica_cli
 from tests.harness_run import build_toy_trials_run
 from tests.toy import build_toy_run
@@ -654,9 +654,10 @@ def test_gate_4_page_lists_its_link(tmp_path):
     assert json.loads(state)["rulings"] == ["agent_error", "task_defect", "pack_defect"]
 
 
-def test_accept_refuses_gate_4(tmp_path):
-    """Gate 4 passes only through Approve, which checks its open findings: accepting
-    the gate-4 step as it stands is a 409, and nothing is written."""
+def test_the_gate_4_accept_refusal_names_both_ways(tmp_path):
+    """Gate 4 passes only through Approve, which checks its open findings, or a
+    `human gate 4: <note>` line written with rubrica decide: accepting the gate-4 step
+    as it stands is a 409 whose text names both ways, and nothing is written."""
     trials = build_toy_trials_run(tmp_path / "trials")
     name = trials.root.name
     console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
@@ -667,7 +668,8 @@ def test_accept_refuses_gate_4(tmp_path):
         )
     assert status == 409, reply
     assert json.loads(reply) == {
-        "error": "gate 4 passes only through Approve, which checks its open findings"
+        "error": "gate 4 passes only through Approve, which checks its open findings, or a "
+        '"human gate 4: <note>" line in decisions.md, written with rubrica decide'
     }
     assert console._state(name).data["accepted"] == []
     assert console.jobs(name) == []
@@ -718,6 +720,102 @@ def test_rule_route_refuses_a_list_reason(console, run):
         )
     assert status == 409, reply
     assert json.loads(reply) == {"error": "reason is a list, not a string"}
+    assert not run.rulings.exists()
+    assert console.jobs(run.root.name) == []
+
+
+def _scored_trials(tmp_path):
+    """The toy trials run with test_trials' three trials imported and scored, and a console
+    over it: scn-plan's causes `incomplete` and `assertion:r-south` have no ruling yet."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(trials, harness)
+    assert rubrica_cli.main(["smoke", "--run", str(trials.root), "--runs", str(harness)]) == 0
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    return trials, console
+
+
+def test_a_rule_refusal_surfaces_through_the_rule_route(tmp_path):
+    """A ruling rubrica rule refuses, a task_defect on a cause that is not an assertion
+    cause, reaches the page as a halted job: the route answers 200 with the job, whose
+    message says rule exited 2. Its log holds rule's own words, and nothing is recorded."""
+    trials, console = _scored_trials(tmp_path)
+    name = trials.root.name
+    body = {"scenario": "scn-plan", "cause": "incomplete", "ruling": "task_defect"}
+    with _serving(console) as port:
+        status, _, reply = _req(port, "POST", f"/api/runs/{name}/rule", {**body, "reason": "r"})
+    assert status == 200, reply
+    job = json.loads(reply)
+    assert (job["status"], job["message"]) == (
+        "halted",
+        "rule exited 2: the run or harness needs a human, and a re-dispatch cannot help",
+    )
+    [ran] = console.jobs(name)
+    log = Path(ran.entries[-1].log).read_text(encoding="utf-8")
+    assert rulings.not_an_assertion_cause("incomplete") in log
+    assert not trials.rulings.exists()
+
+
+def test_the_rule_form_sends_remove_for_a_task_defect_only(tmp_path):
+    """The rule form has a "Remove without a fix" box, shown for task_defect only, and it
+    sends `remove` only with a task_defect. Through the route, `remove` reaches rubrica
+    rule as --remove: the ruling is to remove the task without a fix, so the removal step
+    lists it and the fix step has nothing to do."""
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert '"font-weight:400" }, removeBox, " Remove without a fix")' in app
+    assert 'removeLabel.style.display = ruling.value === "task_defect" ? "" : "none";' in app
+    assert 'h("select", { onchange: showRemove }' in app
+    assert 'remove: ruling.value === "task_defect" && removeBox.checked' in app
+    trials, console = _scored_trials(tmp_path)
+    name = trials.root.name
+    body = {"scenario": "scn-plan", "cause": "assertion:r-south", "ruling": "task_defect"}
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/rule", {**body, "reason": "the task", "remove": True}
+        )
+    assert status == 200, reply
+    assert json.loads(reply)["status"] == "succeeded", reply
+    entry = json.loads(trials.rulings.read_text(encoding="utf-8"))["rulings"][-1]
+    assert (entry["cause_id"], entry["ruling"], entry["remove"]) == (
+        "assertion:r-south",
+        "task_defect",
+        True,
+    )
+    last = trials.decisions.read_text(encoding="utf-8").splitlines()[-1]
+    assert last.endswith(" ruled scn-plan assertion:r-south task_defect --remove: the task"), last
+    steps = console.steps(name)
+    assert pipeline.find(steps, "fix-task-defects").members_todo == []
+    assert pipeline.find(steps, "task-defects").members_todo == ["scn-plan"]
+
+
+@pytest.mark.parametrize("ruling", ["agent_error", "pack_defect"])
+def test_rule_with_remove_on_another_ruling_is_refused(console, run, ruling):
+    """`remove` is for a task_defect only: with another ruling the route refuses it with a
+    409, before rubrica rule runs, and nothing is recorded."""
+    body = {"scenario": "scn-plan", "cause": "incomplete", "ruling": ruling, "reason": "r"}
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{run.root.name}/rule", {**body, "remove": True}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {"error": "remove applies to a task_defect ruling only"}
+    assert not run.rulings.exists()
+    assert console.jobs(run.root.name) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "words"), [("yes", "a string"), (1, "a number"), ([True], "a list")], ids=repr
+)
+def test_rule_route_refuses_a_remove_that_is_not_true_or_false(console, run, value, words):
+    """`remove` is true or false; missing or null is false. Any other value is a 409 that
+    names its type, and nothing is recorded."""
+    body = {"scenario": "scn-plan", "cause": "assertion:r-south", "ruling": "task_defect"}
+    body |= {"reason": "r", "remove": value}
+    with _serving(console) as port:
+        status, _, reply = _req(port, "POST", f"/api/runs/{run.root.name}/rule", body)
+    assert status == 409, reply
+    assert json.loads(reply) == {"error": f"remove is {words}, not true or false"}
     assert not run.rulings.exists()
     assert console.jobs(run.root.name) == []
 

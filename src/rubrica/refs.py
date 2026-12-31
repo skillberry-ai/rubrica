@@ -9265,10 +9265,7 @@ def _task_defect_finding(
         )
     if action == rulings.REMOVE and record is not None and state == fixes.FAILED:
         if rulings.removal_empties_the_run(run, entries, records=records):
-            remove_it = (
-                'removing the last artifact task is not supported yet; see "The last '
-                'artifact task cannot be removed" in docs/design/limitations.md'
-            )
+            remove_it = rulings.LAST_TASK_UNSUPPORTED
         first = record["check"]["problems"][0]
         message = f"the fix of {sid} failed its check ({first}); {remove_it}"
         return Finding(run.fix(sid), "refs", "/check", message)

@@ -99,6 +99,16 @@ def removes_every_artifact_task(sid: str, cause: str) -> str:
     )
 
 
+# Why a removal the rulings ask for cannot be made when it would remove every active
+# artifact task (removal_empties_the_run), as a failed fix of the last task asks.
+# The one text, for check-refs' line on that fix (refs.check_rulings, rule 6c) and
+# for the console's removal step, which shows it and refuses to run.
+LAST_TASK_UNSUPPORTED = (
+    'removing the last artifact task is not supported yet; see "The last artifact task '
+    'cannot be removed" in docs/design/limitations.md'
+)
+
+
 def out_of_date(run: RunPaths) -> str:
     """-> what to do when 07-trials.json is missing or is not the report smoke would write now.
 

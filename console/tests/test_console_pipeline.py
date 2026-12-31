@@ -935,6 +935,88 @@ def test_a_passed_fix_is_still_read_when_the_rulings_cannot_be_read(tmp_path):
     assert pipeline.find(steps, "challenge").status == DONE
 
 
+# -- after a passed fix: no second change -------------------------------------------
+
+
+def _judge_the_fix(run, verdict: str) -> None:
+    """After _pass_the_fix: rb-challenge's `verdict` on the fixed task, then calibrate."""
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    graded = toy_artifact_verdict(_PLAN, artifact_answers=answers, verdict=verdict)
+    write_json(run.verdict(_PLAN), graded)
+    _cli_ok("calibrate", "--run", run.root)
+
+
+def _followup_lists(run, reseeded: set[str]) -> tuple[list[str], list[str]]:
+    """-> B9's follow-up's (reseed, reject), with `reseeded` as the spent re-dispatches."""
+    op = pipeline.find(pipeline.steps(run, _artifact_ledger(reseeded=reseeded)), "followup")
+    return op.recipe[0]["reseed"], op.recipe[0]["reject"]
+
+
+def test_a_fixed_task_with_a_reseed_verdict_is_rejected_not_reseeded(tmp_path):
+    """A fixed task gets no second change. When rb-challenge judges the fixed task
+    re-seed, B9's follow-up lists it under reject, not re-seed, whether its one
+    re-dispatch is spent or not: the fix step never spends it. The fix step has
+    nothing left to do, and the follow-up is the next step."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _judge_the_fix(run, "re-seed")
+    assert pipeline.fixes_to_reject(run) == {_PLAN: "re-seed"}
+    for reseeded in (set(), {_PLAN}):
+        assert _followup_lists(run, reseeded) == ([], [_PLAN])
+    steps = pipeline.steps(run, _artifact_ledger())
+    follow = pipeline.find(steps, "followup")
+    assert follow.notes == ["1 scenario(s) to rule rejected via score"]
+    assert pipeline.find(steps, "fix-task-defects").status == DONE
+    assert pipeline.next_step(steps) is follow
+
+
+def test_an_unfixed_task_still_gets_its_reseed(tmp_path):
+    """Only a fixed task loses its re-seed. Beside scn-plan's fixed task, judged re-seed,
+    scn-quiet has no fix and is judged re-seed too: it gets its one re-seed while that is
+    unspent, and is rejected once it is spent, as before."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _judge_the_fix(run, "re-seed")
+    _set_verdict(run, _QUIET, "re-seed")
+    assert _followup_lists(run, set()) == ([_QUIET], [_PLAN])
+    assert _followup_lists(run, {_QUIET}) == ([], [_PLAN, _QUIET])
+
+
+def test_a_fixed_task_that_fails_calibration_is_rejected_not_repaired(tmp_path):
+    """A fixed task that challenge accepts and that fails calibration gets no calibration
+    repair: B9a's follow-up lists it under reject, not recalibrate, whether its one
+    re-dispatch is spent or not. check-refs gives calibration's lines on the file it
+    blamed beside the line that says to reject the task, and neither makes it a repair."""
+    run = _ruled_for_a_fix(tmp_path)
+    rid = ("--run", run.root)
+    _cli_ok("fix-start", *rid, "--scenario", _PLAN)
+    task = read_json(run.artifact_task(_PLAN))
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+    write_json(run.artifact_task(_PLAN), task)
+    reference_b_below_1(run)
+    _cli_ok("fix-check", *rid, "--scenario", _PLAN)
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN))
+    assert calibrate_run(run), "fixture-cannot-reach: the fixed task must fail calibrate"
+    assert pipeline.fixes_to_reject(run) == {_PLAN: "failed_calibration"}
+    for reseeded in (set(), {_PLAN}):
+        follow = _calibration_followup(run, _artifact_ledger(reseeded=reseeded))
+        assert (follow["recalibrate"], follow["reject"]) == ([], [_PLAN])
+    steps = pipeline.steps(run, _artifact_ledger())
+    follow = pipeline.find(steps, "calibrate-followup")
+    assert follow.notes == [
+        "1 failed instance(s), re-dispatched or fixed once already, to rule rejected via score"
+    ]
+    assert pipeline.next_step(steps) is follow
+    found = refs.check_all(run)
+    blamed = [f.message for f in found if f.artifact == run.reference_b(_PLAN)]
+    assert blamed and all(m.startswith("calibration failed on this file") for m in blamed)
+    fixed = [f.message for f in found if f.artifact == run.fix(_PLAN)]
+    assert [m.split(";")[0] for m in fixed] == [
+        f"the fix of {_PLAN} passed, but its calibration does not pass"
+    ]
+    assert "reject it" in fixed[0]
+
+
 _UNREADABLE = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
 
 
