@@ -511,7 +511,8 @@ Whichever notice it carries, a rejection re-dispatch is gated with
 `rubrica validate --stage score --run <run> --rejected <sid> …`, the ids
 `RUBRICA_REJECT` held: it exits 1 when the newest score part does not rule a
 named scenario `rejected`, or changes the judgment that `02-scenarios.json`
-holds for a scenario the notice does not name
+holds for a scenario the notice does not name, but for a duplicate of a
+scenario it names, which may take a new judgment
 ([`rubrica validate`](../reference/cli.md#rubrica-validate)). Its findings are
 repaired as any gate's, by one re-dispatch with the same `RUBRICA_REJECT` and the
 findings in `RUBRICA_FINDINGS_FILE`.

@@ -251,10 +251,12 @@ verdicts**, before gate 3. On a run with no such scenario, neither step is shown
   passes by the time calibrate runs has nothing to redo: nothing is dispatched for
   it, its re-dispatch stays unspent, and the job's message names it. A test that
   fails after that, or whose re-dispatch a re-seed spent already, is ruled rejected
-  through score, with `RUBRICA_REJECT`. Then both seals run, and calibrate and
-  `check-refs` run once more. A test whose one fix passed at gate 4 (see
-  **Fix the tasks ruled task defects** below) gets no calibration repair: when
-  it fails, it is ruled rejected, whatever re-dispatch it has left.
+  through score, with `RUBRICA_REJECT`, and score's part is held to that notice
+  by `validate --stage score --rejected`, as after every rejection through score,
+  a reject on **Act on re-seed and reject verdicts** included. Then both seals
+  run, and calibrate and `check-refs` run once more. A test whose one fix passed
+  at gate 4 (see **Fix the tasks ruled task defects** below) gets no calibration
+  repair: when it fails, it is ruled rejected, whatever re-dispatch it has left.
 
 Once `05-calibration/` exists on a run with an artifact scenario, three earlier
 steps also run calibrate and `validate --stage calibrate` before their `check-refs`:
@@ -341,7 +343,8 @@ After smoke, on such a run and only on such a run, come these steps:
   seals, score's part is held to the notice by
   `validate --stage score --rejected` with the same ids, as after every
   rejection through score: a part that does not rule each of them rejected, or
-  that changes a scenario the notice does not name, fails the step at
+  that changes a scenario the notice does not name (a duplicate of one it names
+  aside), fails the step at
   **validate score**, with its lines as the findings, so nothing is sealed,
   emitted or scored again for nothing. The step
   dispatches score, so the model, effort and skill file score used before

@@ -1805,6 +1805,19 @@ def test_the_rejection_gate_says_what_it_holds_and_how_it_is_repaired():
     assert "as b9 does for a `reject`" in _b9a_step_4(), "B9a's step 4 must point at B9's gate"
 
 
+# The one judgment besides the named ones that a rejection may change: a fold onto a
+# scenario the notice names, since rb-score folds nothing onto a rejected scenario.
+_FOLD_EXEMPT = "except a duplicate of a scenario it names, which may take a new judgment"
+
+
+def test_the_rejection_gate_lets_a_fold_onto_a_named_scenario_change():
+    for where, text in (
+        ("B9's reject", _b9_reject()),
+        ("B12's removal step 1", _removal_step_1()),
+    ):
+        assert _FOLD_EXEMPT in text, f"{where} must state the gate's exemption: {_FOLD_EXEMPT}"
+
+
 def test_b9a_gates_the_rejection_before_the_seals():
     step = _b9a_step_4()
     gate = step.index(_norm(_REJECTED_GATE))

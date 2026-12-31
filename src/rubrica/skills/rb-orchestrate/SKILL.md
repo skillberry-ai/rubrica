@@ -971,9 +971,11 @@ Then read each verdict and act:
   ids the notice names, before the seals. The option holds the part to the
   notice, which changes only the scenarios it names: each of them is ruled
   `rejected`, and every other scenario keeps the judgment it has in
-  `02-scenarios.json`. Its findings are repaired as any gate's (A4): one
-  re-dispatch, with `RUBRICA_REJECT` set to the same ids and the findings
-  appended by `RUBRICA_FINDINGS_FILE`.
+  `02-scenarios.json`, except a duplicate of a scenario it names, which may
+  take a new judgment, since no fold may stay on a rejected scenario. Its
+  findings are repaired as any gate's (A4): one re-dispatch, with
+  `RUBRICA_REJECT` set to the same ids and the findings appended by
+  `RUBRICA_FINDINGS_FILE`.
 
 **A fixed task gets no re-seed.** A task whose one fix passed at gate 4 (B12a)
 had its one change in that fix. So a fixed task's `re-seed`, a first one
@@ -1286,9 +1288,11 @@ It is B9's rejection, followed by a new dataset and a new score of the trials:
    `rubrica validate --stage score --run <run> --rejected <the same ids>`. The
    option holds the part to the notice, which changes only the scenarios it
    names: each of them is ruled `rejected`, and every other scenario keeps the
-   judgment it has in `02-scenarios.json`. Its findings are repaired as any
-   gate's (A4): one re-dispatch, with `RUBRICA_REJECT` set to the same ids and
-   the findings appended by `RUBRICA_FINDINGS_FILE`.
+   judgment it has in `02-scenarios.json`, except a duplicate of a scenario it
+   names, which may take a new judgment, since no fold may stay on a rejected
+   scenario. Its findings are repaired as any gate's (A4): one re-dispatch,
+   with `RUBRICA_REJECT` set to the same ids and the findings appended by
+   `RUBRICA_FINDINGS_FILE`.
 2. `rubrica propose-seal --run <run>`, then
    `rubrica validate --stage propose-seal --run <run>`.
 3. `rubrica score-seal --run <run> --round <latest>`, where `<latest>` is the

@@ -1196,10 +1196,20 @@ sessions, and
 `4fefdc0f66f9d08b7af0f9620b2097fdb32303575d4f3216f619a9e1fbc22f37` after the
 change. It changed once more when B9, B9a and step 1 of the removal path
 gained the gate `rubrica validate --stage score --run <run> --rejected <the
-same ids>`, and is
-`82850e50a6f296c052162807d9e04a0200fa605a942da14a6fe9fb6dc937039c` now.
-Session B was run again with it: see "Session B again, with the rejection
+same ids>`, and was
+`82850e50a6f296c052162807d9e04a0200fa605a942da14a6fe9fb6dc937039c` when
+session B was run again with it: see "Session B again, with the rejection
 gate" below.
+
+It changed again after that. In B9's `reject` and in step 1 of the removal
+path, the sentence on what the gate holds, "every other scenario keeps the
+judgment it has in `02-scenarios.json`", now goes on "except a duplicate of a
+scenario it names, which may take a new judgment, since no fold may stay on a
+rejected scenario". Its sha256 is
+`09b1801887a17f60696b7519c45b27ab2b787fcd8f6913f48cd580634d345d50` now.
+Session B was not run again for this change: its removal names `scn-plan`, and
+no scenario of its run is folded onto `scn-plan`, so a new run would not reach
+the clause.
 
 Two headless `claude -p` sessions on 2026-12-31, from the fourth setup above,
 each a fresh conversation on a run of its own. A first attempt of each ran
