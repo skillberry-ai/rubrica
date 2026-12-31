@@ -102,10 +102,13 @@ def removes_every_artifact_task(sid: str, cause: str) -> str:
 # Why a removal the rulings ask for cannot be made when it would remove every active
 # artifact task (removal_empties_the_run), as a failed fix of the last task asks.
 # The one text, for check-refs' line on that fix (refs.check_rulings, rule 6c) and
-# for the console's removal step, which shows it and refuses to run.
+# for the console's removal step, which shows it and refuses to run. The gate-4 brief's
+# line on that fix ends with its first clause alone (brief.FIX_FAILED_LAST): the brief's
+# open findings give check-refs' whole line beside it.
+LAST_TASK_CLAUSE = "removing the last artifact task is not supported yet"
 LAST_TASK_UNSUPPORTED = (
-    'removing the last artifact task is not supported yet; see "The last artifact task '
-    'cannot be removed" in docs/design/limitations.md'
+    f'{LAST_TASK_CLAUSE}; see "The last artifact task cannot be removed" in '
+    "docs/design/limitations.md"
 )
 
 

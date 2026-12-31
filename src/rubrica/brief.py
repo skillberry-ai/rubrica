@@ -345,8 +345,7 @@ FIX_OPEN = "{sid}: open since {stamp}; answers {causes}"
 FIX_PASSED = "{sid}: passed at {stamp}; changed {changed}, removed {removed}"
 FIX_FAILED = "{sid}: failed at {stamp}: {problem}; to be removed"
 FIX_FAILED_LAST = (
-    "{sid}: failed at {stamp}: {problem}; to be removed, but removing the last artifact "
-    "task is not supported yet"
+    "{sid}: failed at {stamp}: {problem}; to be removed, but " + rulings.LAST_TASK_CLAUSE
 )
 FIX_FAILED_REMOVED = "{sid}: failed at {stamp}: {problem}; removed"
 UNTRIED_HEADER = "Tasks that need real runs"
