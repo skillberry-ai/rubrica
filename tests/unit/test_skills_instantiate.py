@@ -1404,11 +1404,13 @@ def test_the_fix_section_holds_the_change_to_calibrate():
 
     - a sentence that says calibrate runs every probe again. Its "runs" turned to
       "does not run" turns this red;
-    - a sentence that says not to run calibrate, and none that says the member
+    - a sentence that says calibrate is not one of the member's checks, so not to
+      run it, as it writes a calibration verdict; and none that says the member
       cannot run it: the dispatch grants `rubrica *` and denies only fix-check,
       fix-start and rule, so "cannot" is a claim, not a rule. "do not run it"
-      turned to "run it", or the old "You cannot run it yourself" put back, turns
-      this red;
+      turned to "run it", "is not one of your checks" turned to "is one of your
+      checks", "a calibration verdict" turned to "a verdict", or the old "You
+      cannot run it yourself" put back, turns this red;
     - a sentence that keeps each required assertion's weight above 0. "above 0"
       turned to "at 0", or "keep" turned to "do not keep", turns this red. The
       weight's words are those of _POSITIVE_WEIGHT, which the calibration-repair
@@ -1471,10 +1473,19 @@ def test_the_fix_section_holds_the_change_to_calibrate():
         "the fix section does not say that a removal, another weight or looser parameters "
         f"must not let a probe score above its limit, naming {_PROBE_LIMITS}"
     )
-    assert any(
-        "`calibrate`" in s and _negated(r"run\b", 0).search(s) and re.search(r"\bchecks?\b", s)
-        for s in sentences
-    ), "the fix section does not say that calibrate is not the member's to run"
+    # The whole clause: `calibrate` is not one of the member's checks, so the member does
+    # not run it. A negation of "run" alone would let "is one of your checks" through.
+    not_to_run = re.compile(
+        rf"`calibrate`\s+is\s+{_NOT}\s+(?:one\s+of\s+)?your\s+checks?\b,?\s+so\s+"
+        r"(?:do\s+not|don't|never)\s+run\s+it\b"
+    )
+    assert any(not_to_run.search(s) for s in sentences), (
+        "the fix section does not say that calibrate is not one of the member's checks, "
+        "so the member does not run it"
+    )
+    assert any(not_to_run.search(s) and "calibration verdict" in s for s in sentences), (
+        "the fix section does not say that calibrate writes a calibration verdict"
+    )
     assert not any(re.search(r"\bcannot\s+run\b", s) for s in sentences), (
         "the fix section says the member cannot run a command; say it is not to run it"
     )
@@ -1485,18 +1496,26 @@ def test_the_fix_section_holds_a_changed_reference_a_to_the_probes():
     (calibrate.py), so a fix that changes reference_a changes those probes too. The
     fix section needs one sentence that names the three as built from
     `reference_a` and holds a changed `reference_a` to their limits: `mute` and
-    `fabricate` within theirs, each `wrong_<id>` below 1.0.
+    `fabricate` within theirs, each `wrong_<id>` below 1.0. The probes' self-checks
+    are built on the same round trip, so after a changed `reference_a` every
+    assertion, not only a changed one, must still be one the probes can turn.
 
     Red with "are built from it" turned to "are not built from it", with "must
     still leave" turned to "need not leave", with `fabricate` deleted from the
     list of what is built from it (measured: a looser version stayed green, since
-    the sentence names `fabricate` again after it), and with `reference_a`
-    swapped for `reference_b`. Green with "`mute`,
-    `fabricate` and every `wrong_<id>` start from it, so ... must keep".
+    the sentence names `fabricate` again after it), with "`mute` and `fabricate`"
+    deleted from what a changed `reference_a` must leave within their limits, with
+    "or any assertion after a change to `reference_a`" deleted from the "can turn"
+    sentence, and with `reference_a` swapped for `reference_b`. Green with
+    "`mute`, `fabricate` and every `wrong_<id>` start from it, so ... must keep".
     """
     # The probes name the reference by its contract name, `reference_a`, not its file.
     reference = Path(REFERENCE_A).stem
-    held = re.compile(r"\b(?:leave|keep)\b[^.;]*\blimits?\b[^.;]*\bbelow 1\.0\b")
+    # The probes held, named in the clause that holds them.
+    held = re.compile(
+        r"\b(?:leave|keep)\b[^.;]*`mute`[^.;]*`fabricate`[^.;]*\blimits?\b"
+        r"[^.;]*`wrong_<id>`[^.;]*\bbelow 1\.0\b"
+    )
 
     def built_from(s: str) -> bool:
         # The three probes are named in the clause that says what they are built from,
@@ -1515,6 +1534,14 @@ def test_the_fix_section_holds_a_changed_reference_a_to_the_probes():
     ), (
         "the fix section does not say that mute, fabricate and every wrong_<id> are built from "
         "reference_a, and that a changed reference_a must keep them within their limits"
+    )
+    can_turn = re.compile(
+        rf"\b(?:any|every|each)\s+assertion\b[^.;:]*\bafter\s+a\s+change\s+to\s+`{reference}`"
+        r"[^.;:]*\bcan\s+turn\b"
+    )
+    assert any(can_turn.search(s) for s in _sentences(fix_section())), (
+        "the fix section does not say that after a change to reference_a every assertion must "
+        "still be one the probes can turn"
     )
 
 
