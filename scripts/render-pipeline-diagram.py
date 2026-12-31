@@ -49,6 +49,7 @@ FAN_OFF = 7  # per-shadow offset for a fan-out stack
 ROW_GAP = 20
 BAND_H = 42
 BAND_GAP = 16
+NOTE_LEAD = 16  # from one line of a note to the next
 
 MONO_W = 0.60  # advance width per em, monospace
 SANS_W = 0.53
@@ -391,12 +392,27 @@ ROWS: list[dict] = [
         sub="The failure list of the real runs, when 06-dataset/ has a case. Each cause is ruled "
         "an agent error, a task defect or a pack defect; only a human passes it.",
     ),
+    # The one fix is drawn as this note, not as an arrow: it sends one task back
+    # through stages the spine has drawn already, and only that task. One list
+    # item is one drawn line.
     dict(
         kind="note",
-        text="A task defect is removed: score, both seals, then emit and smoke again. "
-        "A pack defect stops gate 4 until the pack is fixed.",
+        text=[
+            "A task defect gets one fix: instantiate again with the seed kept and only the "
+            "named assertions changed,",
+            "then challenge, calibrate, emit and smoke on the stored runs.",
+            "A second task defect, or a fix that fails its check, removes the task: "
+            "score, both seals, then emit and smoke again.",
+            "A pack defect stops gate 4 until the pack is fixed.",
+        ],
     ),
 ]
+
+
+def note_lines(row: dict) -> list[str]:
+    """A note's drawn lines: its `text`, a string for one line or a list for several."""
+    text = row["text"]
+    return [text] if isinstance(text, str) else list(text)
 
 
 def is_prompt(row: dict) -> bool:
@@ -414,7 +430,7 @@ def lay_out(rows: list[dict]) -> int:
             y = row["y"] + row["h"] + BAND_GAP
         elif row["kind"] == "note":
             row["y"] = y + 6
-            row["h"] = 20
+            row["h"] = 20 + NOTE_LEAD * (len(note_lines(row)) - 1)
             y = row["y"] + row["h"] + 8
         elif row["kind"] == "verdicts":
             row["y"] = y + 4
@@ -509,7 +525,8 @@ def hero() -> str:
             continue
 
         if row["kind"] == "note":
-            a(text(BOX_X, y + 14, row["text"], "loop-note", "start", 11))
+            for i, line in enumerate(note_lines(row)):
+                a(text(BOX_X, y + 14 + NOTE_LEAD * i, line, "loop-note", "start", 11))
             continue
 
         if row["kind"] == "verdicts":
@@ -1215,9 +1232,13 @@ skill file path. If a stage needs a fact, it reads it from an artifact, or it do
         <td>The failure list in <code>07-failures.md</code>, on a run whose
         <code>06-dataset/</code> has a case. A human rules on each cause of a failed trial with
         <code>rubrica rule</code>: an agent error, a task defect or a pack defect, kept in
-        <code>07-rulings.json</code>. A task ruled a task defect is removed, and the trials are
-        scored again without it; a pack defect stops the gate until the pack is fixed. Only a
-        human's word passes it.</td></tr>
+        <code>07-rulings.json</code>. A task ruled a task defect gets one fix:
+        <code>instantiate</code> again with the seed kept and only the named assertions changed,
+        then <code>challenge</code>, <code>calibrate</code>, <code>emit</code> and
+        <code>smoke</code> on the stored runs. A second task defect, a fix that fails its check,
+        or a task defect ruled with <code>--remove</code> removes the task: <code>score</code>,
+        both seals, then <code>emit</code> and <code>smoke</code> again. A pack defect stops the
+        gate until the pack is fixed. Only a human's word passes it.</td></tr>
     </tbody>
   </table>
   </div>
