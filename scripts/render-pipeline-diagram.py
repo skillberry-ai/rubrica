@@ -401,7 +401,8 @@ ROWS: list[dict] = [
             "A task defect gets one fix: instantiate again with the seed kept and only the "
             "named assertions changed,",
             "then challenge, calibrate, emit and smoke on the stored runs.",
-            "A second task defect, or a fix that fails its check, removes the task: "
+            "A second task defect, a fix that fails its check, or a ruling made with --remove "
+            "removes the task:",
             "score, both seals, then emit and smoke again.",
             "A pack defect stops gate 4 until the pack is fixed.",
         ],
@@ -1236,7 +1237,7 @@ skill file path. If a stage needs a fact, it reads it from an artifact, or it do
         <code>instantiate</code> again with the seed kept and only the named assertions changed,
         then <code>challenge</code>, <code>calibrate</code>, <code>emit</code> and
         <code>smoke</code> on the stored runs. A second task defect, a fix that fails its check,
-        or a task defect ruled with <code>--remove</code> removes the task: <code>score</code>,
+        or a ruling made with <code>--remove</code> removes the task: <code>score</code>,
         both seals, then <code>emit</code> and <code>smoke</code> again. A pack defect stops the
         gate until the pack is fixed. Only a human's word passes it.</td></tr>
     </tbody>

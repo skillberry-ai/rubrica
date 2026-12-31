@@ -238,7 +238,7 @@ footer{
   dispatched at all. The magenta bands are where the run stops for a human.</p>
 
   <figure>
-    <div class="plate wide"><svg viewBox="0 0 1120 3311" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score, calibrate and smoke.">
+    <div class="plate wide"><svg viewBox="0 0 1120 3327" class="dia hero" role="img" aria-label="Every stage of a Rubrica run in order, each with what it runs as, the artifact it writes into the run directory, and the deterministic gates that follow it. The human gates sit as full-width bands after triage, the seal, score, calibrate and smoke.">
 <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar"/></marker><marker id="ar-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ar-s"/></marker></defs>
 <text x="96" y="30" class="hd" text-anchor="end" font-size="11">dir</text>
 <text x="108" y="30" class="hd" text-anchor="start" font-size="11">stage · what runs it</text>
@@ -632,8 +632,9 @@ footer{
 <text x="80" y="3204" class="band-s" text-anchor="start" font-size="12">The failure list of the real runs, when 06-dataset/ has a case. Each cause is ruled an agent error, a task defect or a pack defect; only a human passes it.</text>
 <text x="108" y="3243" class="loop-note" text-anchor="start" font-size="11">A task defect gets one fix: instantiate again with the seed kept and only the named assertions changed,</text>
 <text x="108" y="3259" class="loop-note" text-anchor="start" font-size="11">then challenge, calibrate, emit and smoke on the stored runs.</text>
-<text x="108" y="3275" class="loop-note" text-anchor="start" font-size="11">A second task defect, or a fix that fails its check, removes the task: score, both seals, then emit and smoke again.</text>
-<text x="108" y="3291" class="loop-note" text-anchor="start" font-size="11">A pack defect stops gate 4 until the pack is fixed.</text>
+<text x="108" y="3275" class="loop-note" text-anchor="start" font-size="11">A second task defect, a fix that fails its check, or a ruling made with --remove removes the task:</text>
+<text x="108" y="3291" class="loop-note" text-anchor="start" font-size="11">score, both seals, then emit and smoke again.</text>
+<text x="108" y="3307" class="loop-note" text-anchor="start" font-size="11">A pack defect stops gate 4 until the pack is fixed.</text>
 <path d="M102 2296 H30 V1888 H102" class="edge loop" marker-end="url(#ar)"/>
 <text x="24" y="2092" class="loop-t" text-anchor="middle" font-size="9.5" transform="rotate(-90 24 2092)">continue</text>
 <path d="M102 2616 H44 V2534 H102" class="edge back" marker-end="url(#ar-s)"/>
@@ -984,7 +985,7 @@ meaningful once the last member has finished.">
         <code>instantiate</code> again with the seed kept and only the named assertions changed,
         then <code>challenge</code>, <code>calibrate</code>, <code>emit</code> and
         <code>smoke</code> on the stored runs. A second task defect, a fix that fails its check,
-        or a task defect ruled with <code>--remove</code> removes the task: <code>score</code>,
+        or a ruling made with <code>--remove</code> removes the task: <code>score</code>,
         both seals, then <code>emit</code> and <code>smoke</code> again. A pack defect stops the
         gate until the pack is fixed. Only a human's word passes it.</td></tr>
     </tbody>
