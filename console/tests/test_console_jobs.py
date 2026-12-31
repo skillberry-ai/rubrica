@@ -59,7 +59,7 @@ from tests.toy_artifact import (
     toy_artifact_answers,
     toy_artifact_verdict,
 )
-from tests.toy_fix import fix_task
+from tests.toy_fix import checked, fix_task, write_check
 from tests.unit.test_trials import _reference_a, _three_trials, _write
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
@@ -4373,6 +4373,53 @@ def test_a_failed_fix_leaves_the_task_to_the_removal_step(tmp_path, fake, monkey
     assert (defects.status, defects.members_todo) == (pipeline.READY, [_PLAN])
     assert pipeline.find(steps, "fix-task-defects").status == pipeline.DONE
     assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+
+
+def test_a_failed_fix_whose_copy_is_not_back_is_put_back_before_the_removal(
+    tmp_path, fake, monkeypatch
+):
+    """A fix-check that recorded a failure and halted before its restore leaves a failed
+    fix whose instance and verdict are not the copy. The task's task_defect asks for its
+    removal, so the removal step is ready. check-refs says to run fix-check to put the
+    copy back, and rb-orchestrate's B12a runs it first; so does the step, before score
+    and both seals, then emit and smoke as for any removal."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    assert _rubrica("fix-start", "--run", run.root, "--scenario", _PLAN) == 0
+    fix_task(run, _PLAN, _drop_south)
+    run.verdict(_PLAN).unlink()
+    write_check(run, _PLAN, checked(run, _PLAN, problems=["CANARY problem"]))
+    lines = [str(finding) for finding in refs.check_all(run)]
+    for path in (f"04-instances/{_PLAN}/task.json", f"05-verdicts/{_PLAN}.json"):
+        line = f"{path} is not the copy before the fix; run rubrica fix-check"
+        assert any(line in found for found in lines), lines
+    # The earlier steps leave the task to the removal step: no challenge of the
+    # missing verdict, no calibrate of the changed task.
+    steps = console.steps(name)
+    for step_id in ("challenge", "calibrate", "fix-task-defects"):
+        assert pipeline.find(steps, step_id).status == pipeline.DONE, step_id
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [_PLAN])
+    monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == [
+        "check-skills",
+        f"fix-check {_PLAN}",
+        *_REJECTION,
+        "emit",
+        "validate emit",
+        "smoke",
+        "check-refs",
+    ]
+    copy = {path.name: path.read_bytes() for path in run.fix_before(_PLAN).iterdir()}
+    assert run.verdict(_PLAN).read_bytes() == copy.pop(fixes.VERDICT)
+    assert {path.name: path.read_bytes() for path in run.instance_dir(_PLAN).iterdir()} == copy
+    assert fixes.state(fixes.load(run, _PLAN)) == fixes.FAILED
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
 
 
 @pytest.mark.parametrize(

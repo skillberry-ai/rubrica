@@ -329,8 +329,12 @@ After smoke, on such a run and only on such a run, come these steps:
 - **Remove the tasks ruled task defects** acts on each active test that has a
   `task_defect` ruling in force and gets no fix (see gate 4 below): its fix
   failed, or it was ruled a task defect again after its fix, or the ruling was
-  made with `--remove`. Score rules each one rejected, with `RUBRICA_REJECT`,
-  and both seals run. Then, in this order:
+  made with `--remove`. A failed fix whose copy is not back, after a
+  `fix-check` that halted while it put the copy back, comes first: the step
+  runs `rubrica fix-check` for it, which puts the copy back, as `check-refs`
+  says. Until then **Challenge each instance** and **Calibrate each artifact
+  instance** leave that test to this step. Score rules each one rejected, with
+  `RUBRICA_REJECT`, and both seals run. Then, in this order:
   `rubrica emit --format aeh`, which writes the dataset without the test's case;
   `validate --stage emit`; `rubrica smoke`, with no harness runs and no roster,
   which scores the trials already imported again; and `check-refs`. A test that

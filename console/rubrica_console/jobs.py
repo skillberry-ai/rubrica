@@ -2025,6 +2025,13 @@ class Console:
         emit and smoke run again (pipeline.removed_but_still_emitted keeps the
         step not done until they have).
 
+        First, `fix-check` for each task to remove whose failed fix's copy is
+        not back (pipeline.fixes_to_restore): a fix-check that halted in its
+        restore. It puts the copy back, as check-refs' line on each such file
+        and rb-orchestrate's B12a say, and the tasks are read again. Score would
+        otherwise judge the half-restored task, and dispatch-stage.sh builds the
+        rejection notice from the verdict the restore puts back.
+
         A step that would leave the run with no artifact task
         (pipeline.removal_is_unsupported) is refused before score and emit: the
         job halts with rulings.LAST_TASK_UNSUPPORTED, the step's reason. Either the
@@ -2034,6 +2041,14 @@ class Console:
         rid = ["--run", str(run.root)]
         try:
             remove = pipeline.task_defects_to_remove(run)
+            restore = [sid for sid in pipeline.fixes_to_restore(run) if sid in remove]
+        except (UsageError, OSError) as exc:
+            raise _Stop(HALTED, f"the tasks ruled task defects cannot be read: {exc}") from exc
+        for sid in restore:
+            self._gate(job, ["fix-check", *rid, "--scenario", sid], f"fix-check {sid}")
+        try:
+            if restore:
+                remove = pipeline.task_defects_to_remove(run)
             last = pipeline.removal_is_unsupported(run, remove)
         except (UsageError, OSError) as exc:
             raise _Stop(HALTED, f"the tasks ruled task defects cannot be read: {exc}") from exc

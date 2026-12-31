@@ -29,6 +29,7 @@ from typing import NamedTuple
 
 from rubrica import fixes, refs, rulings, summary
 from rubrica.artifacts import read_json_or_none
+from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths, is_safe_segment
 
@@ -637,6 +638,33 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
     return sorted(set(rulings.task_defect_ids(run)) & _active_ids(run))
 
 
+def fixes_to_restore(run: RunPaths) -> list[str]:
+    """-> the active scenarios whose failed fix's instance or verdict is not the copy, sorted.
+
+    The console side of check-refs' "... is not the copy before the fix; run
+    rubrica fix-check ... to put it back" lines (refs.check_fixes' rule 6): a
+    fix-check that halted in its restore, or a file changed since. These are
+    the failed records fixes.to_check returns, and fix-check puts the copy back.
+    The task's task_defect asks for its removal, so the task-defects step runs
+    fix-check for each first, as rb-orchestrate's B12a does, and the earlier
+    steps leave the task to it: a challenge or a calibrate of the instance would
+    judge files the restore replaces. A failed fix that fix-check refuses (a
+    copy under before/ that is not the one fix-start made) is not one:
+    check-refs names that copy. Raises what fixes.valid_records raises.
+    """
+    active = _active_ids(run)
+    out = []
+    for sid, record in fixes.valid_records(run).items():
+        if sid not in active or fixes.state(record) != fixes.FAILED:
+            continue
+        try:
+            fixes.to_check(run, sid)
+        except UsageError:
+            continue
+        out.append(sid)
+    return sorted(out)
+
+
 def removal_empties_the_run(run: RunPaths) -> bool:
     """-> whether removing the tasks ruled task defects would remove every active artifact task.
 
@@ -830,6 +858,8 @@ class _FixWork(NamedTuple):
     it, and never re-seed or repair it. It is empty when the fix records cannot
     be read (`fixes_unread`). Both gate-4 follow-ups are held then, and so are
     B9's and B9a's, which cannot tell a fixed task without them (FIXES_UNREAD).
+    `restore` holds the active tasks whose failed fix's copy is not back
+    (fixes_to_restore): the task-defects step's, which puts it back first.
     """
 
     fix: list[str] | None
@@ -837,6 +867,7 @@ class _FixWork(NamedTuple):
     reason: str
     dispatches: int = 0
     passed: frozenset[str] = frozenset()
+    restore: frozenset[str] = frozenset()
 
     @property
     def tasks(self) -> frozenset[str]:
@@ -860,6 +891,7 @@ def _fix_work(run: RunPaths) -> _FixWork:
     try:
         rulings.fix_records(run)
         passed = frozenset(_passed_fixes(run))
+        restore = frozenset(fixes_to_restore(run))
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
         return _FixWork(None, None, FIXES_UNREAD)
     reasons = []
@@ -876,7 +908,7 @@ def _fix_work(run: RunPaths) -> _FixWork:
         unfinished = None
         reasons.append(UNFINISHED_UNREAD)
     count = _fix_dispatches(run, fix or [], unfinished or [])
-    return _FixWork(fix, unfinished, "; ".join(reasons), count, passed)
+    return _FixWork(fix, unfinished, "; ".join(reasons), count, passed, restore)
 
 
 def removed_but_still_emitted(run: RunPaths) -> list[str]:
@@ -1395,8 +1427,10 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     gate_4 = refs.has_artifact_scenario(world, listed)
     work = _fix_work(run) if gate_4 else _FixWork([], [], "")
     # A task the fix step has work on is its alone: its op challenges and
-    # calibrates the fixed task again, so the earlier steps leave it out.
-    fixing = work.tasks
+    # calibrates the fixed task again, so the earlier steps leave it out. So is a
+    # failed fix's task whose copy is not back: the task-defects step puts it back
+    # first, and a challenge or calibrate before would judge the files it replaces.
+    fixing = work.tasks | work.restore
     chal_todo = [s for s in instances if s not in verdicts and s not in fixing]
     # The tasks with no change left: one re-dispatch spent (Ledger.reseeded), or a
     # passed fix, whose fix was the task's one change and spent no re-dispatch.
@@ -1538,7 +1572,8 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
     It is done only when there is none, and no passed fix's task is still to
     be challenged, calibrated, emitted and smoked again (fixes_unfinished):
     `work` is both, read once by _late_steps. A failed fix leaves its task to
-    the removal step: rulings.task_defects then asks to remove it.
+    the removal step: rulings.task_defects then asks to remove it. One whose
+    copy is not back (fixes_to_restore) is put back first, by the removal's op.
 
     The removal: score rules each such task rejected, and the dataset is
     emitted and smoked again. Its members are the tasks score must still rule
@@ -1601,6 +1636,11 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
         defects.notes.append(
             f"{len(remove)} task(s) ruled a task defect, to rule rejected via score"
         )
+    if work.restore:
+        defects.notes.append(
+            f"{len(work.restore)} failed fix(es) whose copy is not back, to put back with "
+            "rubrica fix-check first"
+        )
     if stale:
         defects.notes.append(
             f"{len(stale)} scenario(s) not active still have a case in 06-dataset/ or a "
@@ -1650,8 +1690,11 @@ def _calibrate_steps(
     (a stray one) is listed nowhere: no re-dispatch or rejection clears it, so
     check-refs shows it as a finding.
 
-    `fixing` are the tasks the fix step has work on (_FixWork.tasks). Its op
-    calibrates each again, so neither step waits on one, nor lists it.
+    `fixing` are the tasks the fix step has work on (_FixWork.tasks), and the
+    failed fixes whose copy is not back (_FixWork.restore). The fix step's op
+    calibrates each of its tasks again, and the task-defects step puts each
+    copy back before it removes the task, so neither step here waits on one,
+    nor lists it.
 
     `fixed` are the tasks whose fix passed (_FixWork.passed). The fix was the
     task's one change, so one that fails is under `reject`, whatever
