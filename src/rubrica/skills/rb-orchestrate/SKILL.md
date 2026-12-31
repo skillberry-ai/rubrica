@@ -393,7 +393,10 @@ a conclusion:
    `failed_calibration`, and calibrate's own lines for that instance, verbatim
    (step B9a). A rejection of a task ruled a task defect at gate 4 appends the
    scenario id, the reason `task_defect`, and the rulings that remove it,
-   quoted from `07-rulings.json` (step B12).
+   quoted from `07-rulings.json` (step B12). The dispatch of `rb-instantiate`
+   for a task's one fix carries the fix notice, which the script builds from
+   `07-fixes/<sid>/fix.json`: each ruling the fix answers, with its cause's
+   evidence, quoted (step B12a).
 
 If what you are about to append is not a finding, a verdict field quoted from
 the file that holds it, or a named artifact defect, it does not go in the prompt.
@@ -1476,8 +1479,8 @@ points at:
 ## 4. Invariants
 
 1. **Every dispatch carries exactly the run directory, the stage name and the
-   skill path** -- plus a slice id for a fan-out member, plus findings or
-   `alternative_answers` on a repair. Nothing else, ever.
+   skill path** -- plus a slice id for a fan-out member, plus a notice A1
+   names. Nothing else, ever.
 
 2. **At most two dispatches of the same stage for the same failure.** The
    first, and one repair with the findings appended. A third is forbidden even

@@ -763,6 +763,21 @@ def _invariant(number: int) -> str:
     return rest[: stop.start()] if stop else rest
 
 
+def test_a1_and_invariant_1_name_the_fix_notice():
+    """B12a's dispatch carries the fix notice, which the script builds from fix.json. A1's
+    named exceptions list every notice the script builds, the fix notice too, and
+    invariant 1 defers to that list rather than naming two of them, so the skill does not
+    say "nothing else, ever" of a notice it sends."""
+    a1 = _norm(step_body(method_body(), "A1"))
+    exceptions = a1[a1.find("**two named exceptions") :]
+    assert "the fix notice" in exceptions and "`07-fixes/<sid>/fix.json`" in exceptions, (
+        "A1's named exceptions must name the fix notice B12a's dispatch carries"
+    )
+    first = _norm(_invariant(1))
+    assert "plus a notice a1 names" in first, "invariant 1 must defer to A1's list"
+    assert "`alternative_answers` on a repair" not in first, "invariant 1 still names two notices"
+
+
 def test_the_record_stage_rules_name_every_code_stage():
     """A5 and invariant 4 each say which stages are code and so are not recorded.
 

@@ -1176,6 +1176,26 @@ in `decisions.md`.
 
 ## Run record: the one fix at gate 4, from the fourth setup
 
+**A note added on 2026-12-31, after this record.** `rb-orchestrate/SKILL.md`
+changed after these sessions, and they were not run again:
+
+- A1's named exceptions now name the fix notice that B12a's dispatch
+  carries, which the script builds from `07-fixes/<sid>/fix.json`, and
+  Invariant 1 now says "plus a notice A1 names" in place of "plus findings or
+  `alternative_answers` on a repair". Session A's B12a sent that notice
+  already.
+- B12a step 5 and its branch row also name `check-refs`' line on the
+  challenge verdict, `05-verdicts/<sid>.json is not the copy before the fix;
+  ...`, which `check-refs` gives since. No `check-refs` line in this record
+  has that form, and session B's end state has the verdict byte-identical to
+  its copy.
+
+Its sha256 was
+`7e43f30c7b11d0472dce080445671c4837e219312e7108f2f7e9ab157ed7b2ea` in these
+sessions, and is
+`4fefdc0f66f9d08b7af0f9620b2097fdb32303575d4f3216f619a9e1fbc22f37` after the
+change.
+
 Two headless `claude -p` sessions on 2026-12-31, from the fourth setup above,
 each a fresh conversation on a run of its own. A first attempt of each ran
 under the third setup's settings, with no allow for the script, no `RUBRICA_*`
