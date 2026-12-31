@@ -681,17 +681,12 @@ def test_accept_refuses_the_task_defects_step(tmp_path):
     """The task-defects step is done only once its removal, emit and smoke have run:
     accepting it as it stands, with a task ruled a task defect still active, is a
     409, and nothing is written."""
-    trials = build_toy_trials_run(tmp_path / "trials")
-    harness = tmp_path / "harness"
-    harness.mkdir()
-    _three_trials(trials, harness)
+    trials, console = _scored_trials(tmp_path)
     rid = ["--run", str(trials.root)]
-    assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
     rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
     ruling = ["--ruling", "task_defect", "--reason", "the task", "--remove"]
     assert rubrica_cli.main([*rule, *ruling]) == 0
     name = trials.root.name
-    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
     defects = pipeline.find(console.steps(name), "task-defects")
     assert (defects.done_on_disk, defects.members_todo) == (False, ["scn-plan"])
     decisions = trials.decisions.read_bytes()
@@ -724,13 +719,18 @@ def test_rule_route_refuses_a_list_reason(console, run):
     assert console.jobs(run.root.name) == []
 
 
-def _scored_trials(tmp_path):
+def _scored_trials(tmp_path, *, quiet_note: bool = False):
     """The toy trials run with test_trials' three trials imported and scored, and a console
-    over it: scn-plan's causes `incomplete` and `assertion:r-south` have no ruling yet."""
+    over it: scn-plan's causes `incomplete` and `assertion:r-south` have no ruling yet. With
+    `quiet_note`, a fourth trial of scn-quiet writes no note, so scn-quiet has the cause
+    `assertion:q-note`."""
     trials = build_toy_trials_run(tmp_path / "trials")
     harness = tmp_path / "harness"
     harness.mkdir()
     _three_trials(trials, harness)
+    if quiet_note:
+        quiet = {**_reference_a(trials, "scn-quiet"), "out/summary.txt": "count: 1\n"}
+        _write(trials, harness, "t4", {"scn-quiet": quiet})
     assert rubrica_cli.main(["smoke", "--run", str(trials.root), "--runs", str(harness)]) == 0
     console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
     return trials, console
@@ -823,22 +823,15 @@ def test_rule_route_refuses_a_remove_that_is_not_true_or_false(console, run, val
 def test_rule_route_records_a_first_task_defect_on_the_last_task(tmp_path):
     """scn-plan is already ruled a task defect to remove without a fix, and a scn-quiet
     trial wrote no note, so scn-quiet has an assertion cause too and is the last artifact
-    task. The route sends no --remove, so a task_defect on that cause through it is a
+    task. The request has no `remove`, so a task_defect on that cause through it is a
     first one: it asks for a fix and removes nothing, so rubrica rule records it, the job
     succeeds, and scn-quiet stays in the run."""
-    trials = build_toy_trials_run(tmp_path / "trials")
-    harness = tmp_path / "harness"
-    harness.mkdir()
-    _three_trials(trials, harness)
-    quiet = {**_reference_a(trials, "scn-quiet"), "out/summary.txt": "count: 1\n"}
-    _write(trials, harness, "t4", {"scn-quiet": quiet})
+    trials, console = _scored_trials(tmp_path, quiet_note=True)
     rid = ["--run", str(trials.root)]
-    assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
     rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
     ruling = ["--ruling", "task_defect", "--reason", "the task", "--remove"]
     assert rubrica_cli.main([*rule, *ruling]) == 0
     name = trials.root.name
-    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
     body = {"scenario": "scn-quiet", "cause": "assertion:q-note", "ruling": "task_defect"}
     with _serving(console) as port:
         status, _, reply = _req(
