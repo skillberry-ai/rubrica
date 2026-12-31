@@ -922,7 +922,11 @@ def rejection_findings(
         elif scenario.get("status") in _JUDGED:
             if ruling is not None and _judgment(ruling) == _judgment(scenario):
                 continue
-            if scenario.get("status") == "duplicate" and scenario.get("duplicate_of") in named:
+            if (
+                ruling is not None
+                and scenario.get("status") == "duplicate"
+                and scenario.get("duplicate_of") in named
+            ):
                 continue
             now = missing if ruling is None else f"the part rules it {_judgment(ruling)}"
             message = (

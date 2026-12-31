@@ -2140,7 +2140,7 @@ def _seal_and_check_folds(run: RunPaths) -> list[str]:
     return [str(f) for f in check_score_parts(run)]
 
 
-def test_a_fold_kept_on_a_named_scenario_is_check_refs_finding(tmp_path, capsys):
+def test_a_fold_kept_on_a_named_scenario_is_a_check_refs_finding(tmp_path):
     """The gate leaves the duplicate's new judgment to the stage, and check-refs still
     holds its shape: a part that restates scn-open-dup's fold onto the rejected scn-open
     passes the gate, and check_score_parts names the fold once it is sealed."""
@@ -2161,6 +2161,25 @@ def test_a_duplicate_of_a_named_scenario_may_fold_onto_an_unnamed_one(tmp_path, 
     assert validate_stage(run, "score", rejected=["scn-open"]) == []
     assert _validate_cli(run, "--rejected", "scn-open") == 0
     assert capsys.readouterr().out == ""
+
+
+def test_a_duplicate_of_a_named_scenario_with_no_ruling_is_one_finding(tmp_path, capsys):
+    """The exemption is for a new judgment, and a dropped ruling is none: the seal
+    would leave scn-open-dup proposed, which coverage counts as live with no test."""
+    run = _scored_toy_run(tmp_path)
+
+    def drop(rulings):
+        rulings.remove(_ruling_of(rulings, "scn-open-dup"))
+
+    path = _rejection_part(run, drop, reject=("scn-open",))
+    message = (
+        "scn-open-dup is duplicate of scn-open in 02-scenarios.json and the notice does not "
+        f"name it, but the part has no ruling for it: {_RESTATES}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-open"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings", message)]
+    assert _validate_cli(run, "--rejected", "scn-open") == 1
+    assert capsys.readouterr().out.splitlines() == [f"[rejection] {path}#/rulings: {message}"]
 
 
 def test_a_duplicate_of_an_unnamed_scenario_that_changes_is_one_finding(tmp_path, capsys):
