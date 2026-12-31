@@ -22,7 +22,7 @@ from collections.abc import Callable
 import pytest
 
 from rubrica import cli as rubrica_cli
-from rubrica import refs, rulings
+from rubrica import rulings
 from rubrica.artifacts import read_json, write_json
 from rubrica.brief import FIXES_HEADER, GATE_4_PASSES
 from rubrica.findings import Finding
@@ -121,8 +121,13 @@ def _calibration_out_of_date(run: RunPaths) -> Finding:
     )
 
 
+def _emit_again(run: RunPaths) -> str:
+    """-> the repair each 06-dataset line names, typed out here so its wording is held too."""
+    return f"re-run `rubrica emit --run {run.root} --format aeh`, which writes 06-dataset/ again"
+
+
 def _case_not_current(run: RunPaths, why: str) -> Finding:
-    return Finding(run.dataset_case(PLAN), "refs", "", f"{why}; {refs.reemit(run)}")
+    return Finding(run.dataset_case(PLAN), "refs", "", f"{why}; {_emit_again(run)}")
 
 
 def _annotations_not_current(run: RunPaths) -> Finding:
@@ -131,7 +136,7 @@ def _annotations_not_current(run: RunPaths) -> Finding:
         "refs",
         "/rubrica/task",
         f"the task in annotations.yaml is not 04-instances/{PLAN}/task.json as it is now; "
-        f"{refs.reemit(run)}",
+        f"{_emit_again(run)}",
     )
 
 
@@ -235,8 +240,9 @@ def test_the_fix_path_on_the_toy_run(scored, cli):
 
 
 def test_a_weight_fix_leaves_the_cause_to_rule_again(scored, cli, tmp_path):
-    """Review Focus 2. The fix sets r-south's weight to 0.5: t2 scores 0.8 and r-south is
-    still found, so rule 3 asks for a new ruling on it, since its fix. The `incomplete`
+    """A cause can survive the fix that answered it. The fix sets r-south's weight to 0.5:
+    t2 scores 0.8 and r-south is still found, so rule 3 asks for a new ruling on it, since
+    its fix. The `incomplete`
     agent_error stands. An agent_error on r-south leaves gate 4 clear; a task_defect
     instead is a second one, after the fix, and asks for the task's removal (rule 6d)."""
     passed = _passed(changed=["r-south"])
@@ -278,9 +284,11 @@ def _remove(cli, run: RunPaths) -> None:
     rb-score's part is the one a dispatch with the task_defect notice writes:
     scn-plan rejected as `task_defect`, scn-quiet still active, and a
     `task_defect` hole for each row only scn-plan covered. Then propose-seal and
-    score-seal, after which check-refs names the case emit would not write now;
-    then emit and smoke. Gate 4 is then clear, and scn-quiet stays: still active,
-    a case of 06-dataset and a task of 07-trials.json.
+    score-seal. From the seal on, the rejection has its evidence (no
+    refs._task_defect_findings line), and check-refs names only the case emit
+    would not write now; then emit, which leaves the case out, and smoke. Gate
+    4 is then clear, and scn-quiet stays: still active, a case of 06-dataset
+    and a task of 07-trials.json.
     """
     holes = [
         {
@@ -307,6 +315,7 @@ def _remove(cli, run: RunPaths) -> None:
     sealed = cli("score-seal", "--run", run.root, "--round", 1)
     assert sealed == Result(0, f"{run.coverage_round(1)}\n", ""), sealed
     assert read_json(run.coverage_latest)["holes"] == holes
+    assert _findings(run) == []
     not_active = (
         f"emit would not write the case {PLAN} now: it is not an active artifact scenario "
         "with an instance folder"
@@ -314,6 +323,7 @@ def _remove(cli, run: RunPaths) -> None:
     assert _check_refs(cli, run) == _says(_case_not_current(run, not_active))
     emitted = cli("emit", "--run", run.root, "--format", "aeh")
     assert emitted == Result(0, f"{run.dataset_case(QUIET)}\n", "")
+    assert not run.dataset_case(PLAN).exists()
     assert cli("smoke", "--run", run.root) == Result(0, _smoked(run), NOT_A_CASE)
 
     scenarios = {s["id"]: s for s in read_json(run.scenarios)["scenarios"]}
@@ -346,18 +356,27 @@ def test_a_failed_fix_goes_the_removal_path(scored, cli):
 def test_a_removal_with_remove_on_the_toy_run(scored, cli):
     """A task_defect ruled with --remove asks for the removal with no fix (rule 6d), and
     no fix is ever started."""
-    _rule(cli, scored, INCOMPLETE, "agent_error", "the agent timed out")
-    _rule(cli, scored, SOUTH, "task_defect", "the brief never names south", "--remove")
+    for cause, ruling, reason, flags in (
+        (INCOMPLETE, "agent_error", "the agent timed out", ()),
+        (SOUTH, "task_defect", "the brief never names south", ("--remove",)),
+    ):
+        argv = ("--scenario", PLAN, "--cause", cause, "--ruling", ruling, "--reason", reason)
+        ruled = cli("rule", "--run", scored.root, *argv, *flags)
+        recorded = " ".join(("recorded:", PLAN, cause, ruling, *flags))
+        assert ruled == Result(0, f"{recorded}\n", ""), ruled
     assert rulings.task_defect_ids(scored) == [PLAN]
     assert _check_refs(cli, scored) == _says(_remove_it(scored, 1))
     _remove(cli, scored)
     assert not scored.fixes_dir.exists()
+    # Read from 07-rulings.json alone: the removed task's causes have left 07-trials.json.
+    assert rulings.task_defect_ids(scored) == [PLAN]
 
 
 # -- a run whose task_defect has no `remove` key ----------------------------------------------
 def test_an_older_removal_with_no_remove_key_reads_clean(scored, cli):
-    """Review Focus 3. When every task_defect removed its task, a ruling had no `remove`
-    key, and a removal was finished with no fix record. Its ruling still stands, so the
+    """A removal finished before a first task_defect asked for a fix reads clean. Then
+    every task_defect removed its task, a ruling had no `remove` key, and the removal left
+    no fix record. Its ruling still stands, so the
     rejection has its evidence: check-refs names no rejection (refs._task_defect_findings)
     and no fix, and the gate-4 brief has no Fixes part."""
     _ruled(cli, scored)
@@ -375,8 +394,9 @@ def test_an_older_removal_with_no_remove_key_reads_clean(scored, cli):
 
 
 def test_an_older_task_defect_with_no_remove_key_asks_for_a_fix(scored, cli):
-    """Review Focus 3. The same ruling on a task that is still active asks for its one
-    fix now (rule 6a), not for its removal."""
+    """A task_defect ruled with no `remove` key before a first one asked for a fix, on a
+    task that is still active, now asks for the task's one fix (rule 6a), not for its
+    removal."""
     _ruled(cli, scored)
     entries = rulings.load(scored)
     assert set(entries[1]) == NO_REMOVE_KEYS

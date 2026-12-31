@@ -11,6 +11,9 @@ scenario rejected as `task_defect` must be an artifact scenario that
 rulings.task_defect_ids names. That set is read from 07-rulings.json alone,
 because a removed task's causes leave 07-trials.json. Otherwise the finding is
 on 02-scenarios.json, at the scenario's rejected_reason.
+
+tests/unit/test_fix_path.py runs the removal itself on the toy run, after
+`rule --remove` and after a failed fix.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from rubrica import refs, rulings
 from rubrica.artifacts import read_json, write_json
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
-from rubrica.refs import gate_4_findings
 from tests.harness_run import build_toy_trials_run
 from tests.toy import SIDS, build_toy_run
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
@@ -35,7 +37,8 @@ from tests.unit.test_trials import _three_trials
 PLAN, QUIET = ARTIFACT_SIDS
 SOUTH = "assertion:r-south"
 # The two rows that scn-plan covers and no other scenario does: its cell, and
-# the goal, whose row needs a scenario of hop depth 2.
+# the goal, whose row needs a scenario of hop depth 2. The removal's score part
+# gives each a task_defect hole (tests/unit/test_fix_path.py).
 PLAN_ROWS = ("cell:cap-plan/oc-plan-ok", "goal:goal-plan")
 STAMP = "2026-12-28T09:00:00Z"
 
@@ -249,104 +252,4 @@ def test_a_rulings_file_that_cannot_be_opened_is_exit_2(tmp_path, cli):
 def test_the_rulings_file_is_not_read_with_no_task_defect_rejection(tmp_path, cli):
     run = build_toy_artifact_run(tmp_path / "runs")
     run.rulings.write_text("[]", encoding="utf-8")
-    assert cli("check-refs", "--run", run.root) == Result(0, "", "")
-
-
-# -- the removal path ---------------------------------------------------------------
-def test_the_removal_path_on_the_toy_run(tmp_path, cli):
-    """Rule, reject through score's part, seal, emit and smoke, with no model call.
-
-    The toy trials run with test_trials' three trials imported and scored, and
-    scn-plan's two causes ruled: `incomplete` an agent error, and
-    `assertion:r-south` a task defect with --remove, which check-refs says to remove
-    without a fix. rb-score's part is the one a dispatch with the task_defect notice
-    writes: scn-plan rejected as `task_defect`, scn-quiet still active, and a
-    `task_defect` hole for each row only scn-plan covered.
-    """
-    run = build_toy_trials_run(tmp_path / "runs")
-    harness = tmp_path / "harness"
-    harness.mkdir()
-    _three_trials(run, harness)
-    assert cli("smoke", "--run", run.root, "--runs", harness).exit_code == 0
-    for cause, ruling, flags in (
-        ("incomplete", "agent_error", ()),
-        (SOUTH, "task_defect", ("--remove",)),
-    ):
-        ruled = cli(
-            "rule",
-            "--run",
-            run.root,
-            "--scenario",
-            PLAN,
-            "--cause",
-            cause,
-            "--ruling",
-            ruling,
-            "--reason",
-            f"ruled {ruling} by a test",
-            *flags,
-        )
-        recorded = " ".join(("recorded:", PLAN, cause, ruling, *flags))
-        assert ruled == Result(0, f"{recorded}\n", ""), ruled
-    remove_it = Finding(
-        run.rulings,
-        "refs",
-        "/rulings/1",
-        f"{PLAN} is ruled a task defect ({SOUTH}) to remove without a fix; remove it: dispatch "
-        f"rb-score with RUBRICA_REJECT={PLAN}, then propose-seal and score-seal, then rubrica "
-        "emit --format aeh and rubrica smoke",
-    )
-    assert cli("check-refs", "--run", run.root) == Result(1, f"{remove_it}\n", "")
-
-    holes = [
-        {
-            "ref": ref,
-            "reason": "task_defect",
-            "justification": f"{PLAN}, the row's only task, was ruled a task defect at gate 4",
-        }
-        for ref in PLAN_ROWS
-    ]
-    write_json(
-        run.score_part(1),
-        {
-            "schema_version": "0.1",
-            "round": 1,
-            "rulings": [
-                {"scenario_id": PLAN, "status": "rejected", "rejected_reason": "task_defect"},
-                {"scenario_id": QUIET, "status": "active"},
-            ],
-            "holes": holes,
-            "verdict": "converged",
-        },
-    )
-    assert cli("propose-seal", "--run", run.root) == Result(0, f"{run.scenarios}\n", "")
-    sealed = cli("score-seal", "--run", run.root, "--round", 1)
-    assert sealed == Result(0, f"{run.coverage_round(1)}\n", ""), sealed
-    assert read_json(run.coverage_latest)["holes"] == holes
-    assert _findings(run) == []
-
-    # The dataset still holds scn-plan's case, and check-refs names it.
-    stale = Finding(
-        run.dataset_case(PLAN),
-        "refs",
-        "",
-        f"emit would not write the case {PLAN} now: it is not an active artifact scenario with "
-        f"an instance folder; {refs.reemit(run)}",
-    )
-    assert cli("check-refs", "--run", run.root) == Result(1, f"{stale}\n", "")
-
-    assert cli("emit", "--run", run.root, "--format", "aeh").exit_code == 0
-    assert not run.dataset_case(PLAN).exists()
-    assert run.scenario_ids_with_cases() == [QUIET]
-
-    smoked = cli("smoke", "--run", run.root)
-    assert smoked == Result(
-        0,
-        f"{run.replay_report}\n{run.trials_report}\n{run.failures}\n",
-        f"note: 3 stored trial(s) of {PLAN} are left out: it is not a case of 06-dataset\n",
-    ), smoked
-    assert [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]] == [QUIET]
-
-    assert rulings.task_defect_ids(run) == [PLAN]
-    assert gate_4_findings(run) == []
     assert cli("check-refs", "--run", run.root) == Result(0, "", "")
