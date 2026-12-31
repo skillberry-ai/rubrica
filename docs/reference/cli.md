@@ -2506,7 +2506,7 @@ A file it reads that cannot be read (`chmod 000`) is exit 2 too, and so is a
 blank, is not a directory, or is not a run.
 
 The check proves which assertions changed, not that the change is right; see
-"A fix is held to its shape, not its intent" in
+"A task defect gets one fix, held only by its shape" in
 [`docs/design/limitations.md`](../design/limitations.md).
 
 ```bash

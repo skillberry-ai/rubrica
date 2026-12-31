@@ -295,9 +295,11 @@ After smoke, on such a run and only on such a run, come these steps:
   `validate --stage challenge`; calibrate, `validate --stage calibrate` and
   `check-refs`; then `rubrica emit --format aeh`, `validate --stage emit`,
   `rubrica smoke`, with no harness runs and no roster, which scores the trials
-  already imported again, and `check-refs`. A fix that fails its check is put
-  back as it was, and nothing more runs for it: the test is the next step's to
-  remove. A fixed test that challenge does not accept, or that fails
+  already imported again, and `check-refs`. Nothing is moved into
+  `superseded/` for a fix: the instantiate dispatch changes the test where it
+  is, and the challenge finds no verdict to move. A fix that fails its check is
+  put back as it was, and nothing more runs for it: the test is the next step's
+  to remove. A fixed test that challenge does not accept, or that fails
   calibration, halts the job before emit, and the message names it: the fix was
   its one change, so it gets no re-seed and no calibration repair. The next step
   rejects it instead, through score and both seals: **Act on re-seed and reject
@@ -415,7 +417,8 @@ causes, both read from `07-trials.json`, then a ruling (`agent_error`,
 `rubrica rule --remove`, which removes the test with no fix. The box is not shown
 for the other rulings, and the console refuses `remove` with them. A ruling
 `rubrica rule` refuses, such as a `task_defect` on a cause that is not an
-assertion cause, halts the job with nothing recorded. A first `task_defect` on a
+assertion cause, or any ruling on a test whose fix is open or has failed its
+check, halts the job with nothing recorded. A first `task_defect` on a
 test makes **Fix the tasks ruled task defects** ready, and one on a test that gets
 no fix makes **Remove the tasks ruled task defects** ready. **Approve** at gate 4
 refuses while gate 4 has an open finding (a cause with no ruling, a trial with no

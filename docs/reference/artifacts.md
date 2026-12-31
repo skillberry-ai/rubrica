@@ -2660,12 +2660,13 @@ a repair prompt to.
   beside `07-rulings.json`: `fix.json` (`RunPaths.fix`) and `before/`
   (`RunPaths.fix_before`)
 
-A task ruled a task defect at gate 4 gets one fix before it is removed. The
-fix lives here, one folder per task, and the folder itself spends that one
-fix. `rubrica fix-start` writes the folder under the temporary name
-`07-fixes/.<scenario_id>.tmp` and renames it last, so `07-fixes/<scenario_id>/`
-is always a whole record. A leftover temporary folder is no record:
-`fix-start` clears it, and `check-refs` does not read it.
+A task ruled a task defect at gate 4 gets one fix, unless the ruling was made
+with `rubrica rule --remove`. A fix that fails its check, or a task defect ruled
+after the fix passed, removes the task. The fix lives here, one folder per task,
+and the folder itself spends that one fix. `rubrica fix-start` writes the folder
+under the temporary name `07-fixes/.<scenario_id>.tmp` and renames it last, so
+`07-fixes/<scenario_id>/` is always a whole record. A leftover temporary folder
+is no record: `fix-start` clears it, and `check-refs` does not read it.
 
 `before/` holds a byte copy of each of the instance's `seed.json`,
 `task.json`, `reference_a.json`, `reference_b.json` and `rationale.md` that
@@ -2692,12 +2693,19 @@ Fields of `fix.json`:
   was checked.
 
 A fix is open while `check` is null, passed when `check.ok` is true, and failed
-otherwise. A passed fix spends the rulings it answered (`rulings.standing`): if
-the score of the fixed task still finds a cause one of them named, that cause
-needs a new ruling, and a `task_defect` then removes the task. `check-refs`
-names the cause only once `07-trials.json` scores the fixed task, after
-`rb-challenge`, `calibrate`, `emit` and `smoke` have run again. A failed fix
-leaves its rulings standing, and the task is removed.
+otherwise. A pass removes the task's challenge verdict,
+`05-verdicts/<scenario_id>.json`, whose copy stays under `before/`: its answers
+are for the task before the fix, so `emit` cannot carry the task until
+`rb-challenge` judges it again. A passed fix spends the rulings it answered
+(`rulings.standing`): if the score of the fixed task still finds a cause one of
+them named, that cause needs a new ruling, and a `task_defect` then removes the
+task. `check-refs` names the cause only once `07-trials.json` scores the fixed
+task, after `rb-challenge`, `calibrate`, `emit` and `smoke` have run again. A
+failed fix leaves its rulings standing, and the task is removed.
+
+A fix moves nothing into [`superseded/`](#superseded), which stays the
+dispatcher's. The fix dispatch (`RUBRICA_FIX=1`) changes the instance where it
+is, and `before/` is the copy the fix is checked against and put back from.
 
 `check-refs` names, on `fix.json` unless it says otherwise ([`rubrica
 check-refs`](cli.md#rubrica-check-refs) gives each text):
@@ -2813,7 +2821,10 @@ instance has `task.json` and its two references in its place. Moved, not copied.
 same member never overwrite each other. Each move is printed in the dispatch
 output; a move that fails is exit 2 before anything is dispatched. A first
 dispatch moves nothing, and nothing is moved in the print-only modes, nor in a
-task's one fix (`RUBRICA_FIX=1`), which changes the instance where it is.
+task's one fix (`RUBRICA_FIX=1`), which changes the instance where it is. The
+challenge after a passed fix finds no verdict to move either: `rubrica
+fix-check` removed it, and its copy is under
+[`07-fixes/<scenario_id>/before/`](artifacts.md#07-fixes).
 
 An artifact instance's calibration verdict, `05-calibration/<scenario_id>.json`,
 is not moved. It is the `calibrate` stage's output, not the member's, and it stays

@@ -2964,8 +2964,9 @@ no artifact task without a real run, and no ruling in force that asks for a
 fix. Once the line is written, the console reads gate 4 as done from it alone.
 A later `smoke --runs` can import runs whose causes nobody has ruled, and a
 later `rubrica rule` can put a `pack_defect` in force, and gate 4 still shows
-as done. A new `task_defect` ruling is still acted on, because the step that
-removes such tasks comes before gate 4, but gate 4 is not asked again after it.
+as done. A new `task_defect` ruling is still acted on, because the steps that
+fix and remove such tasks come before gate 4, but gate 4 is not asked again
+after it.
 
 This matters because the approval records what a person ruled on the trials
 scored then, not on the ones the run holds now. `check-refs` and `gate-brief
@@ -4738,37 +4739,30 @@ even if it is ever reversed: looping after instantiation makes run cost
 unbounded and the experiment much harder to read, and "87%, three cells lost to
 rejected scenarios" tells a reader more than a 100% that hides how it got there.
 
-### A task ruled a task defect is removed, and nothing fixes it
+### A task defect gets one fix, held only by its shape
 
-A `task_defect` ruling at gate 4 removes its task, and `check-refs` names the
-ruling while the scenario is still active. `rb-score`, dispatched with the
-task_defect notice, rules the scenario rejected with `rejected_reason:
-"task_defect"`, both seals record it, and the dataset is emitted and smoked
-again without it. Nothing writes a fixed task in its place: no stage reads the
-ruling's reason, instantiates the scenario again or challenges it again with
-the ruling in hand. Each cell or goal that only this task covered becomes a
-hole whose reason is `task_defect`, and no later round closes it
-(`rounds.closable_holes` keeps it out of the worklist).
+A first `task_defect` ruling at gate 4, made without `--remove`, asks for one
+fix of its task, and `check-refs` names the ruling, then the open fix, until
+the fix is checked. `rubrica fix-start` records the fix with a byte copy of
+the instance, an `rb-instantiate` dispatch with `RUBRICA_FIX=1` changes the
+task where it is, and `rubrica fix-check` holds the fix to its shape: the seed
+byte for byte, only the assertions its rulings name changed or removed,
+nothing added, and no finding of `validate` or `check-refs` on the instance.
+So it proves which assertions changed. It does not prove that a change answers
+the reason of the ruling, or that the task is right now. A fix that changes
+only the weight or the rationale text of a named assertion passes as readily
+as one that rewrites what the ruling found wrong. A named assertion whose
+cause a re-score had lost before the fix started may stay as it was.
 
-This matters because a task defect can be a small fault, such as one assertion
-that the rules do not support, in a task that tests a real cell. Removing the
-task loses the cell's coverage, as a rejection does in the entry above.
-
-Parked because a fix needs a way to hand a ruling to `rb-instantiate` and
-`rb-challenge`, and neither has one: neither reads `07-rulings.json`, and the
-rejection notice reaches `rb-score` only. Until there is one, the ruling
-removes the task and does nothing more. Reasoned, not measured.
-
-### A fix is held to its shape, not its intent
-
-`rubrica fix-check` holds a task's one fix to its shape: the seed byte for
-byte, only the assertions its rulings name changed or removed, nothing added,
-and no finding of `validate` or `check-refs` on the instance. So it proves
-which assertions changed. It does not prove that a change answers the reason
-of the ruling, or that the task is right now. A fix that changes only the
-weight or the rationale text of a named assertion passes as readily as one
-that rewrites what the ruling found wrong. A named assertion whose cause a
-re-score had lost before the fix started may stay as it was.
+A task is removed when its fix fails the check, when it is ruled a task defect
+again after its fix passed, and when the ruling was made with `--remove`.
+`rb-score`, dispatched with the task_defect notice, rules the scenario
+rejected with `rejected_reason: "task_defect"`, both seals record it, and the
+dataset is emitted and smoked again without it. Each cell or goal that only
+this task covered becomes a hole whose reason is `task_defect`, and no later
+round closes it (`rounds.closable_holes` keeps it out of the worklist).
+Removing the task loses the cell's coverage, as a rejection does in the entry
+above.
 
 This matters because a pass is not a judgment of the task. A reader of
 `fix.json` sees that the check passed and which assertions changed, and
@@ -4777,22 +4771,54 @@ nothing in the record says the new task is the one the ruling asked for.
 Accepted because the task is judged after the check, by the steps that judge
 every task. `fix-check` removes the challenge verdict, so `rb-challenge`
 judges the fixed task again, `calibrate` holds its references and probes to
-the mechanical gate, and smoke scores the stored runs against it. A fixed task
-gets no second change: a `reject` or `re-seed` verdict, or a calibration that
-fails, rejects it, and a second `task_defect`, ruled on what the fixed task
-scored, removes it. Reasoned, not measured.
+the mechanical gate, and smoke scores the stored runs against it. The
+challenge reads no ruling (the next entry). A fixed task gets no second
+change: a `reject` or `re-seed` verdict, or a calibration that fails, rejects
+it, and a second `task_defect`, ruled on what the fixed task scored, removes
+it. Reasoned, not measured.
+
+### A re-challenge after a fix reads no ruling
+
+After a passed fix, `rb-challenge` judges the fixed task as a first challenge
+does. Its `reads` name `02-scenarios.json`, the instance's seed, task and
+references, and the pack's target, and neither `07-rulings.json` nor
+`07-fixes/`, and its dispatch carries no notice. So it does not know which
+assertions the fix changed, or why the task was ruled a task defect. It asks
+of each assertion of the new task the four questions it asks of every artifact
+task, and its verdict does not say whether the change answers the ruling's
+reason.
+
+This matters because the challenge is the one stage that reads the fixed task
+and judges what it asks, and `fix-check` proves only its shape (the entry
+above). Nothing in the run holds the fix to the reason of the ruling it
+answers. Only a person can, at gate 4, from the brief's Fixes part, which says
+which assertions each passed fix changed and removed, and from `task.json`.
+
+Parked because whether a re-challenge should read the ruling is not decided.
+Reading it would let the challenge check the fix against the reason, but the
+adversary would then judge the task with the ruling's view in hand, not from
+the seed alone, which is the anchoring that "A re-challenge is
+indistinguishable from a first challenge" below records. Nor is either file
+denied to the stage: the dispatcher denies no path that `check-refs` reads, so
+only the dispatch prompt, which forbids reading outside `reads`, keeps the
+challenge from `07-rulings.json` and from the copy of its earlier verdict
+under `07-fixes/<scenario_id>/before/`. Deciding it changes `rb-challenge`'s
+`reads` and its Method, and the skill would be measured again. Reasoned, not
+measured.
 
 ### Nothing ties a `task_defect` hole to the task it removed except `rb-score`'s text
 
-When `rb-score` rules a task-defect scenario rejected, each row that only that
-scenario covered becomes a hole whose `reason` is `task_defect`. The hole names
-its row (`ref`), and its `justification` is prose that `rb-score` writes and
-`score-seal` copies. No field records which scenario the hole came from.
-`check-refs` holds the rejected scenario to `07-rulings.json`: a `task_defect`
-rejection needs a task_defect ruling in force for it. It holds no `task_defect`
-hole to a scenario or a ruling, so a hole with that reason on a row that no
-removed task covered is not a finding, and neither is one whose justification
-names another scenario.
+When `rb-score` rules a task-defect scenario rejected, after its fix failed,
+after a second task defect, or after a ruling made with `--remove`, each row
+that only that scenario covered becomes a hole whose `reason` is
+`task_defect`. The hole names its row (`ref`), and its `justification` is
+prose that `rb-score` writes and `score-seal` copies. No field records which
+scenario the hole came from. `check-refs` holds the rejected scenario to
+`07-rulings.json` and `07-fixes/`: a `task_defect` rejection needs a
+task_defect ruling that stands for it, one in force that no passed fix
+answered. It holds no `task_defect` hole to a scenario or a ruling, so a hole
+with that reason on a row that no removed task covered is not a finding, and
+neither is one whose justification names another scenario.
 
 This matters because a reader of the coverage document, or of the run summary,
 where such a hole is a closed question, learns which task was removed, and why,
@@ -4802,8 +4828,9 @@ Parked because the link would be a new field on a hole, as `gap_id` is for a
 `blocked_by_gap` hole: a change to `coverage-0.1.json`, to `rb-score`'s Method
 and to `score-seal`, after which `rb-score` must be measured again. The
 scenario's own row in `02-scenarios.json` keeps `rejected_reason:
-"task_defect"`, and `07-rulings.json` keeps the ruling, so the facts are in
-the run; only the link from the hole is prose. Reasoned, not measured.
+"task_defect"`, `07-rulings.json` keeps the ruling, and `07-fixes/` keeps the
+task's fix when it had one, so the facts are in the run; only the link from
+the hole is prose. Reasoned, not measured.
 
 ### A re-challenge is indistinguishable from a first challenge
 
@@ -4833,6 +4860,11 @@ and reading it is the anchoring this experiment is trying to observe.
 oracle and rationale from the world model, its scenario and the verdict text in
 its prompt, so each alternative answer is plainly wrong in the new world, rather
 than telling the member to edit in place a seed it can no longer see.
+A task's one fix at gate 4 moves nothing: its `rb-instantiate` member
+(`RUBRICA_FIX=1`) changes the instance where it is, and the challenge after a
+passed fix finds no verdict to move, since `fix-check` removed it. The
+instance and the verdict as they were are the copies `fix-start` made under
+`07-fixes/<scenario_id>/before/`, not in `superseded/`.
 
 **What is still not signalled.** The new verdict or instance carries nothing
 saying it replaced an earlier one; only the presence of a `superseded/` folder
@@ -4890,7 +4922,7 @@ also a stall.
 
 The notice for a failed calibration does name its reason, `failed_calibration`,
 because code found that failure and no other reason describes it, and the notice
-for a task ruled a task defect at gate 4 names `task_defect`. That does not help
+for a task that gate 4 removes names `task_defect`. That does not help
 here: an escalated re-seed is a challenge verdict, not a calibration failure or
 a gate-4 ruling.
 
