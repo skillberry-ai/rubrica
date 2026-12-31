@@ -4775,7 +4775,10 @@ the mechanical gate, and smoke scores the stored runs against it. The
 challenge reads no ruling (the next entry). A fixed task gets no second
 change: a `reject` or `re-seed` verdict, or a calibration that fails, rejects
 it, and a second `task_defect`, ruled on what the fixed task scored, removes
-it. Reasoned, not measured.
+it. The cell a removal loses is accepted for the same reason: a second change
+would fit the task to the runs that scored it ("Why a task defect gets one
+fix, held to the defect" in [`docs/design/rationale.md`](rationale.md)).
+Reasoned, not measured.
 
 ### A re-challenge after a fix reads no ruling
 
@@ -4791,8 +4794,9 @@ reason.
 This matters because the challenge is the one stage that reads the fixed task
 and judges what it asks, and `fix-check` proves only its shape (the entry
 above). Nothing in the run holds the fix to the reason of the ruling it
-answers. Only a person can, at gate 4, from the brief's Fixes part, which says
-which assertions each passed fix changed and removed, and from `task.json`.
+answers. Only a person can, at gate 4, from `gate-brief --gate 4`'s Fixes
+part, which says which assertions each passed fix changed and removed, and
+from `task.json`.
 
 Parked because whether a re-challenge should read the ruling is not decided.
 Reading it would let the challenge check the fix against the reason, but the
@@ -4805,6 +4809,35 @@ challenge from `07-rulings.json` and from the copy of its earlier verdict
 under `07-fixes/<scenario_id>/before/`. Deciding it changes `rb-challenge`'s
 `reads` and its Method, and the skill would be measured again. Reasoned, not
 measured.
+
+### The one fix is spent only by its folder
+
+A task's one fix is spent by its folder, `07-fixes/<scenario_id>/`, and by
+nothing else that Rubrica reads. `rubrica fix-start` refuses a task that has
+the folder, whatever its record holds. `fix-start` and `fix-check` write no
+line in `decisions.md`, and the console's ledger does not record a fix;
+`rb-orchestrate` records fix-check's line in `decisions.md`, which no check
+reads. So a person who deletes or moves the folder by hand gives the task a
+second fix. With no record, a `task_defect` that stands on the task asks for a
+fix again (`rulings.task_defects`), and the rulings a passed fix had answered
+stand again (`rulings.standing` reads them from the record), so a cause they
+named that `07-trials.json` still lists asks for a fix as well. After a failed
+fix, the copy was put back, so the instance is accepted with a passing
+calibration, and `fix-start` can start a second fix on it. `check-refs` names
+nothing: it holds the instance to the record's `after` hashes after a passed
+fix, and to the copy under `before/` after a failed one, and both went with
+the folder.
+
+This matters because one fix is what keeps a task from being fitted to the
+runs that score it, and no check of the run sees a second fix made this way:
+its record reads as a first one.
+
+Parked because closing it needs a second record of the fix that `check-refs`
+can hold the folder to, and the run has none yet. The console's ledger is not
+in the run. `decisions.md` is denied to every stage, so `check-refs`, which a
+stage runs inside its dispatch, reads none of it, `rb-orchestrate`'s fix line
+included. Nothing in these documents or in the console asks a person to move
+`07-fixes/` aside, as they do for a stage's outputs. Reasoned, not measured.
 
 ### Nothing ties a `task_defect` hole to the task it removed except `rb-score`'s text
 
@@ -4860,6 +4893,7 @@ and reading it is the anchoring this experiment is trying to observe.
 oracle and rationale from the world model, its scenario and the verdict text in
 its prompt, so each alternative answer is plainly wrong in the new world, rather
 than telling the member to edit in place a seed it can no longer see.
+
 A task's one fix at gate 4 moves nothing: its `rb-instantiate` member
 (`RUBRICA_FIX=1`) changes the instance where it is, and the challenge after a
 passed fix finds no verdict to move, since `fix-check` removed it. The
