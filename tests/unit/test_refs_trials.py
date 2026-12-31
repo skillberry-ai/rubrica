@@ -322,6 +322,8 @@ def _answered(record: dict, change: str) -> None:
         del digests["notes/area-guide.txt"]
     if change in ("gone", "first"):
         digests["a-note.md"] = "0" * 64
+    if change == "unprintable":
+        digests["a\tnote.md"] = "0" * 64
 
 
 @pytest.mark.parametrize(
@@ -332,6 +334,8 @@ def _answered(record: dict, change: str) -> None:
         ("gone", "a-note.md is gone"),
         # Of two files that differ, the first in sorted order is named.
         ("first", "a-note.md is gone"),
+        # A path that is not printable is shown as JSON, so the reason stays one line.
+        ("unprintable", '"a\\tnote.md" is gone'),
     ],
 )
 def test_a_trial_of_an_earlier_case_is_out_of_date(scored, change, said):

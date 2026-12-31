@@ -458,11 +458,14 @@ def test_a_stored_path_must_stay_inside_files(tmp_path, path, valid):
         ({"/etc/passwd": "0" * 64}, False),
         ({"notes/./x": "0" * 64}, False),
         ({"input.yaml": "not-a-digest"}, False),
+        # A case file's name can hold a control character, which a stored path may not.
+        ({"notes/a\tb.txt": "0" * 64}, True),
     ],
 )
 def test_case_digests_name_files_inside_the_case(tmp_path, digests, valid):
     """case_sha256 is optional: a trial imported before it was recorded has none
-    (minimal_trial). Its keys are paths in the case folder, as a stored path is."""
+    (minimal_trial). Its keys are paths inside the case folder: none starts with / or
+    has a . or .. part. Unlike a stored path, a key may hold a control character."""
     findings = _findings(tmp_path, "trial", minimal_trial(case_sha256=digests))
     assert (findings == []) is valid
     assert all(finding.pointer.startswith("/case_sha256") for finding in findings)

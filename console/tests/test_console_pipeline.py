@@ -633,7 +633,7 @@ def test_only_a_human_gate_4_line_passes_gate_4(tmp_path, line, passes):
 
 
 def test_gate_4_step_only_on_an_artifact_run(tmp_path):
-    """P24: a run with an artifact scenario has gate 4, after smoke and the steps that
+    """A run with an artifact scenario has gate 4, after smoke and the steps that
     fix and remove the tasks ruled task defects. A tool run has none of them."""
     tool = pipeline.steps(build_toy_run(tmp_path / "tool"))
     assert [s.id for s in tool if s.phase == "Suite"] == _TOOL_SUITE
@@ -687,7 +687,7 @@ def test_gate_4_is_never_inferred(tmp_path):
 
 
 def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
-    """P27: a task_defect in force on an assertion cause of an active task, ruled with
+    """A task_defect in force on an assertion cause of an active task, ruled with
     --remove, makes the step ready, with that task as its member, and gate 4 waits for
     it. Once score has ruled the task rejected the step is still ready while
     06-dataset/ has its case or 07-trials.json lists its task: emit and smoke must run

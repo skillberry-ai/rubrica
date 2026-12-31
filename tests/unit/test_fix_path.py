@@ -24,7 +24,7 @@ import pytest
 from rubrica import cli as rubrica_cli
 from rubrica import rulings
 from rubrica.artifacts import read_json, write_json
-from rubrica.brief import FIXES_HEADER, GATE_4_PASSES
+from rubrica.brief import GATE_4_PASSES
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.refs import check_fixes, check_rulings, gate_4_findings
@@ -376,9 +376,8 @@ def test_a_removal_with_remove_on_the_toy_run(scored, cli):
 def test_an_older_removal_with_no_remove_key_reads_clean(scored, cli):
     """A removal finished before a first task_defect asked for a fix reads clean. Then
     every task_defect removed its task, a ruling had no `remove` key, and the removal left
-    no fix record. Its ruling still stands, so the
-    rejection has its evidence: check-refs names no rejection (refs._task_defect_findings)
-    and no fix, and the gate-4 brief has no Fixes part."""
+    no fix record. Its ruling still stands, so the rejection has its evidence: check-refs
+    names no rejection (refs._task_defect_findings) and no fix, and gate 4 passes."""
     _ruled(cli, scored)
     assert set(rulings.load(scored)[1]) == NO_REMOVE_KEYS
     _remove(cli, scored)
@@ -388,9 +387,7 @@ def test_an_older_removal_with_no_remove_key_reads_clean(scored, cli):
     assert check_fixes(scored) == []
     shown = cli("gate-brief", "--run", scored.root, "--gate", 4)
     assert (shown.exit_code, shown.stderr) == (0, ""), shown
-    lines = shown.stdout.splitlines()
-    assert FIXES_HEADER not in lines
-    assert GATE_4_PASSES in lines
+    assert GATE_4_PASSES in shown.stdout.splitlines()
 
 
 def test_an_older_task_defect_with_no_remove_key_asks_for_a_fix(scored, cli):

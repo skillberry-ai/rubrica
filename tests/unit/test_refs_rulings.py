@@ -350,7 +350,7 @@ def test_a_report_of_an_earlier_pack_is_one_finding_in_place_of_its_causes(score
 # -- rule 4: a task_defect on a cause that is not an assertion cause --------------------------
 def test_a_task_defect_on_a_cause_that_is_not_an_assertion_cause_is_a_finding(scored):
     """`rubrica rule` refuses it, so the file was written by hand. The ruling is named,
-    not the removal it would ask for."""
+    not the fix it would ask for."""
     _write_rulings(
         scored,
         _entry(PLAN, SOUTH, "agent_error"),

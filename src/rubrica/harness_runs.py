@@ -107,7 +107,6 @@ from rubrica.emit_aeh import ANNOTATIONS, INPUT
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths, is_safe_segment, safe_segment, segment_key
-from rubrica.refs import finite_number
 
 SCHEMA_VERSION = "0.1"
 # The layer of every finding of the import: smoke imports the trials.
@@ -553,7 +552,7 @@ def _not_finite(value: Any) -> bool:
         return any(_not_finite(item) for item in value.values())
     if isinstance(value, list):
         return any(_not_finite(item) for item in value)
-    return _is_number(value) and not finite_number(value)
+    return _is_number(value) and not refs.finite_number(value)
 
 
 def _collected(path: Path, sid: str, value: Any) -> tuple[dict[str, int], list[str]]:
