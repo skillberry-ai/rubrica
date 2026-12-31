@@ -919,8 +919,13 @@ def removed_case_lines(run: RunPaths) -> frozenset[str]:
     lists the scenario, and its emit and smoke write the dataset and the trials
     again. So both follow-ups' check-refs leave these lines to it. One line per
     finding, as check-refs prints it. Empty when a file they read cannot be
-    read: check-refs names it then.
+    read, and when 02-scenarios.json is not a scenario list, which would make
+    every case look like one of a scenario that is not active: check-refs names
+    the file then.
     """
+    doc = _quietly(run.scenarios)
+    if not (isinstance(doc, dict) and isinstance(doc.get("scenarios"), list)):
+        return frozenset()
     try:
         removed = set(removed_but_still_emitted(run))
         found = refs.check_dataset(run) if removed else []

@@ -4567,6 +4567,24 @@ def test_an_unfixed_last_task_rejected_by_the_calibration_followup_is_not_remove
     _assert_the_last_removal_halts(run, console, name, fake, monkeypatch)
 
 
+@pytest.mark.parametrize("listed", ["{not json", "[]", '{"scenarios": {}}'])
+def test_no_case_line_is_left_while_the_scenario_list_cannot_be_read(tmp_path, listed):
+    """The follow-ups' check-refs leaves its lines on the case of a scenario that is not
+    active to the removal step (pipeline.removed_case_lines). A 02-scenarios.json that
+    cannot be read or is not a scenario list gives no scenario a status, so every case
+    would look like one of a scenario that is not active, an active task's case too: no
+    line is left then, and check-refs names the file."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    _rejection_part(run.root, {_QUIET: "ambiguous"})
+    for command in (("propose-seal",), ("score-seal", "--round", "1")):
+        assert _rubrica(command[0], "--run", run.root, *command[1:]) == 0
+    case = str(run.dataset_case(_QUIET))
+    lines = pipeline.removed_case_lines(run)
+    assert lines and all(case in line for line in lines), lines
+    run.scenarios.write_text(listed, encoding="utf-8")
+    assert pipeline.removed_case_lines(run) == frozenset()
+
+
 def test_a_fix_dispatch_that_did_not_finish_is_not_checked(tmp_path, fake, monkeypatch):
     """fix-check fails an instance the fix left as it was, so a fix dispatch that did not
     finish halts the job before any check: the fix stays open, and the step ready."""
