@@ -1034,8 +1034,8 @@ NO_OPEN_FIX = f"{PLAN} has no open fix; run rubrica fix-start first\n"
 CHECKED_ALREADY = (
     "{sid}'s one fix was checked already ({state}); there is no open fix to dispatch\n"
 )
-# The rubrica commands a fix member must not run, each by both spellings the allow
-# list grants: bare, and by the venv's path.
+# The rubrica commands no member may run, a fix's or any other, each by both
+# spellings the allow list grants: bare, and by the venv's path.
 FIX_COMMANDS = ("fix-check", "fix-start", "rule")
 
 
@@ -1202,6 +1202,15 @@ def _not_reads(rules):
     return [rule for rule in rules if not rule.startswith("Read(")]
 
 
+def _command_denies() -> list[str]:
+    """-> the Bash denies of FIX_COMMANDS, each bare and by the venv's path, in order."""
+    return [
+        f"Bash({prefix} {command} *)"
+        for command in FIX_COMMANDS
+        for prefix in ("rubrica", f"{REPO}/.venv/bin/rubrica")
+    ]
+
+
 def test_a_fix_dispatch_cannot_check_start_or_rule_its_own_fix(tmp_path):
     """The member keeps `rubrica *` for validate and check-refs, and is denied three commands.
 
@@ -1210,16 +1219,13 @@ def test_a_fix_dispatch_cannot_check_start_or_rule_its_own_fix(tmp_path):
     `rule` are the driver's and the person's. Each is denied bare and by the
     venv's path, the two spellings the allow list grants. Besides the Read
     rules, which name the lab and the harness's config dirs, a fix adds exactly
-    these and the two seed rules to the deny list, and a plain instantiate
-    dispatch of the same task denies WebSearch alone, as it did before.
+    the two seed rules to the deny list of a plain instantiate dispatch of the
+    same task, which denies WebSearch and the three commands, as every dispatch
+    does.
     """
     run = _open_fix_run(tmp_path)
     seed = run.seed(PLAN)
-    bash = [
-        f"Bash({prefix} {command} *)"
-        for command in FIX_COMMANDS
-        for prefix in ("rubrica", f"{REPO}/.venv/bin/rubrica")
-    ]
+    bash = _command_denies()
     fix, _, _ = _paths(_fix_dispatch(tmp_path, run, PLAN))
     assert _not_reads(fix["permissions"]["deny"]) == [
         "WebSearch",
@@ -1230,7 +1236,31 @@ def test_a_fix_dispatch_cannot_check_start_or_rule_its_own_fix(tmp_path):
     assert "Bash(rubrica *)" in fix["permissions"]["allow"]
     assert f"Bash({REPO}/.venv/bin/rubrica *)" in fix["permissions"]["allow"]
     plain, _, _ = _paths(_dispatch(tmp_path, "instantiate", str(run.root), PLAN, run=run.root))
-    assert _not_reads(plain["permissions"]["deny"]) == ["WebSearch"]
+    assert _not_reads(plain["permissions"]["deny"]) == ["WebSearch", *bash]
+
+
+@pytest.mark.parametrize(
+    ("stage", "slice_id"),
+    [
+        ("propose", None),
+        ("score", None),
+        ("triage-objective", None),
+        ("instantiate", PLAN),
+        ("challenge", PLAN),
+    ],
+)
+def test_every_dispatch_denies_the_human_and_driver_commands(tmp_path, stage, slice_id):
+    """`rubrica rule` is a person's, and `fix-start` and `fix-check` the driver's: no
+    skill a member runs invokes them. So every dispatch denies the three, bare and by the
+    venv's path, not only a fix: a score or challenge member, the re-challenge of a
+    passed fix included, keeps `rubrica *` for its own validate and no more."""
+    run = tmp_path / "run"
+    run.mkdir()
+    args = [stage, str(run), *([slice_id] if slice_id else [])]
+    perms, _, _ = _paths(_dispatch(tmp_path, *args, run=run))
+    deny, allow = perms["permissions"]["deny"], perms["permissions"]["allow"]
+    assert _not_reads(deny) == ["WebSearch", *_command_denies()]
+    assert "Bash(rubrica *)" in allow
 
 
 @pytest.mark.parametrize("state", ["none", "passed", "failed"])

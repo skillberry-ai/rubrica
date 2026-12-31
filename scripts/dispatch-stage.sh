@@ -45,7 +45,9 @@
 #   RUBRICA_FIX          set to 1 to dispatch instantiate for a task's one fix,
 #                        once `rubrica fix-start` has started it: the prompt quotes
 #                        the rulings the fix answers from 07-fixes/<sid>/fix.json,
-#                        nothing is moved aside, and the seed cannot be written
+#                        nothing is moved aside, the seed cannot be written, and,
+#                        as in every dispatch, `rubrica fix-check`, `fix-start`
+#                        and `rule` are denied
 #   RUBRICA_REJECT       space-separated scenario ids whose rejection is being
 #                        carried into a score re-dispatch, verbatim: from the
 #                        challenge verdict when it is reject or re-seed, and from
@@ -407,12 +409,16 @@ export CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-64000}"
 #                   would anchor the new judgment on the old one, which is the
 #                   whole reason it is moved rather than left in place.
 #
-# Derived, not guessed: the union of every skill's `reads` is capabilities_part,
-# claims_dir, contradictions_dir, coverage_latest, entities_part,
-# expected, goals_part, input_file, manifest, outcomes_part, scenarios, seed,
-# subjects, verdict and world_model. None of these three is in it -- and, per
-# the block below, neither is read by check-refs, which is the constraint that
-# actually bounds this list. Re-derive rather than trust this line:
+# Derived, not guessed: the union of every skill's `reads` is artifact_task,
+# batches, calibration, capabilities_part, claims_dir, contradictions_dir,
+# coverage_latest, dispositions_dir, entities_part, expected, goals_part,
+# input_file, manifest, objective, outcomes_part, pack_target, rationale,
+# reference_a, reference_b, replay_report, report, rulings, scenarios, seed,
+# slice_shard, slices, subjects, trials_report, verdict and world_model. It
+# holds rb-instantiate's own instance files, which it reads in a fix. None of
+# these three is in it -- and, per the block below, neither is read by
+# check-refs, which is the constraint that actually bounds this list.
+# Re-derive rather than trust this line:
 #   uv run python -c "from rubrica.skills import discover; print(sorted(
 #     {n for s in discover() for n in s.contract.get('reads', [])}))"
 RUN_DENY=("$RUN/decisions.md" "$RUN/measurement" "$RUN/superseded")
@@ -595,7 +601,8 @@ fi
 # switch is for instantiate only, with the scenario id, and needs an open fix: a
 # record with no check yet.
 #
-# Four things differ from any other instantiate dispatch:
+# Three things differ from any other instantiate dispatch, and a fourth holds
+# for every dispatch:
 #
 #   - The prompt carries the fix notice (FIX_BLOCK): fix.json's `answered`,
 #     quoted with jq. That is each task_defect ruling the fix answers, with its
@@ -609,11 +616,12 @@ fi
 #   - Nothing is moved aside (the block before the dispatch line). The member
 #     changes the instance where it is, and the copy that fix-check holds it to
 #     is already under before/.
-#   - The settings deny `rubrica fix-check`, `rubrica fix-start` and `rubrica
-#     rule`, by both spellings the allow list grants. The member could
-#     otherwise check its own fix part-way: a failing check puts before/ back
-#     and spends the fix, and a passing one closes it before the member is done.
-#     Starting a fix and ruling a cause are the driver's and the person's.
+#   - As in every dispatch, the settings deny `rubrica fix-check`, `rubrica
+#     fix-start` and `rubrica rule`, by both spellings the allow list grants
+#     (COMMAND_DENY below). A fix member could otherwise check its own fix
+#     part-way: a failing check puts before/ back and spends the fix, and a
+#     passing one closes it before the member is done. Starting a fix and
+#     ruling a cause are the driver's and the person's.
 #
 # Not with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE: a fix answers its rulings,
 # and a second notice beside them would ask for a second change. RUBRICA_REJECT
@@ -624,8 +632,9 @@ fi
 # does not parse or fails its schema is refused in the words fix-start and rule
 # use (rulings.not_a_fix_record). A record checked already, passed or failed,
 # has a refusal of its own: fix-start would refuse it too, so "run fix-start"
-# is the next step only when there is no record. jq then reads only a record that code has accepted, and a jq that still
-# cannot read it is refused too, so a notice is never sent without its quote.
+# is the next step only when there is no record. jq then reads only a record
+# that code has accepted, and a jq that still cannot read it is refused too, so
+# a notice is never sent without its quote.
 # The paths come from RunPaths, and an id that is not a safe path segment has no
 # fix folder, as fix-check reads it.
 # ---------------------------------------------------------------------------
@@ -644,7 +653,8 @@ if [ "${RUBRICA_FIX:-0}" = "1" ]; then
     exit 2
   fi
   if [ "${RUBRICA_RESEED:-0}" = "1" ] || [ -n "${RUBRICA_FINDINGS_FILE:-}" ]; then
-    echo "RUBRICA_FIX cannot be set with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE; a fix dispatch carries its own notice and no other" >&2
+    echo "RUBRICA_FIX cannot be set with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE;" \
+      "a fix dispatch carries its own notice and no other" >&2
     exit 2
   fi
   # Two lines: the record's path, then the seed's. Any failure is one stderr line
@@ -749,17 +759,24 @@ WRITE_PATHS=()
   exit 2
 }
 
+# Every dispatch is denied three rubrica commands, by both spellings `allow`
+# grants below: `rule` is a person's, and `fix-start` and `fix-check` are the
+# driver's (the console's or rb-orchestrate's, in its own session). No skill a
+# member runs invokes them, and a member that ran one could rule a cause, start
+# a fix or check one part-way (the fix block above says what that costs).
+# Claude Code matches a Bash rule against the command's text, so a spelling it
+# does not match, such as `rubrica -- fix-check`, is not denied.
+COMMAND_DENY=$(jq -n --arg repo "$REPO" \
+  '[("fix-check", "fix-start", "rule") as $command
+    | "Bash(rubrica " + $command + " *)",
+      "Bash(" + $repo + "/.venv/bin/rubrica " + $command + " *)"]')
+
 # In a fix the seed is denied by name too, not only left out of the write scope:
-# permissions.deny holds whatever the allow list grants. So are the three rubrica
-# commands a fix member must not run, by both spellings `allow` grants below (the
-# fix block above says why).
+# permissions.deny holds whatever the allow list grants.
 FIX_DENY='[]'
 if [ -n "$FIX" ]; then
-  FIX_DENY=$(jq -n --arg seed "$FIX_SEED" --arg repo "$REPO" \
-    '["Write(/" + $seed + ")", "Edit(/" + $seed + ")"]
-     + [("fix-check", "fix-start", "rule") as $command
-        | "Bash(rubrica " + $command + " *)",
-          "Bash(" + $repo + "/.venv/bin/rubrica " + $command + " *)"]')
+  FIX_DENY=$(jq -n --arg seed "$FIX_SEED" \
+    '["Write(/" + $seed + ")", "Edit(/" + $seed + ")"]')
 fi
 
 # A "//abs" rule is "/" prepended to a path that already starts with "/".
@@ -770,9 +787,9 @@ jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
       printf '%s\n' "${WS_DENY[@]}" | jq -R .; } | jq -s .)" \
   --argjson writes "$(printf '%s\n' "${WRITE_PATHS[@]}" \
       | jq -R '"Write(/" + . + ")", "Edit(/" + . + ")"' | jq -s .)" \
-  --argjson fixdeny "$FIX_DENY" \
+  --argjson fixdeny "$FIX_DENY" --argjson commanddeny "$COMMAND_DENY" \
   '{permissions: {
-      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"] + $fixdeny),
+      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"] + $fixdeny + $commanddeny),
       allow: (["Read(/" + $skilldir + "/**)", "Read(/" + $run + "/**)",
                "Bash(rubrica *)", "Bash(" + $repo + "/.venv/bin/rubrica *)"] + $writes)
     }}' > "$SETTINGS_FILE"

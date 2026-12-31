@@ -261,7 +261,7 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_FIX` | unset | dispatch `instantiate` for a task's one fix, once `rubrica fix-start` has started it: the prompt quotes the rulings the fix answers from `07-fixes/<sid>/fix.json`, nothing is moved aside, and the seed cannot be written (§5) |
+| `RUBRICA_FIX` | unset | dispatch `instantiate` for a task's one fix, once `rubrica fix-start` has started it: the prompt quotes the rulings the fix answers from `07-fixes/<sid>/fix.json`, nothing is moved aside, the seed cannot be written, and, as in every dispatch, `rubrica fix-check`, `rubrica fix-start` and `rubrica rule` are denied (§5) |
 | `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration passes or says nothing about the scenario, and `07-rulings.json` makes the scenario a task to remove (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
@@ -531,16 +531,17 @@ the same, and one line after the quote says there is no evidence to quote for
 it. The notice carries none of the agent's files from the trials, so the fix
 answers the rulings, not the runs.
 
-Four more things differ from any other `instantiate` dispatch. Nothing is moved
-aside (below): the member changes the instance where it is. The write scope
-leaves out `seed.json` and `expected.json` (`scripts/stage-write-scope.py
---fix`). The settings deny `Write` and `Edit` on the instance's `seed.json` by
-name. And the member cannot run `rubrica fix-check`, `rubrica fix-start` or
-`rubrica rule`: the settings deny each of them, bare and by the venv's path,
-while the rest of `rubrica` stays granted for its own `validate` and
+Three more things differ from any other `instantiate` dispatch. Nothing is
+moved aside (below): the member changes the instance where it is. The write
+scope leaves out `seed.json` and `expected.json` (`scripts/stage-write-scope.py
+--fix`). And the settings deny `Write` and `Edit` on the instance's `seed.json`
+by name. As in every dispatch (§6), the settings also deny `rubrica fix-check`,
+`rubrica fix-start` and `rubrica rule`, bare and by the venv's path, while the
+rest of `rubrica` stays granted for the member's own `validate` and
 `check-refs`. A check run part-way through the dispatch would check the fix
 before the member is done, and a failing one would put the copy back and spend
-the fix.
+the fix. The commands are denied as Claude Code matches command text, so a form
+it does not match, such as `rubrica -- fix-check`, is not denied.
 
 `RUBRICA_FIX` is for `instantiate` only, with the scenario id, and not with
 `RUBRICA_RESEED` or `RUBRICA_FINDINGS_FILE`. Each of these is exit `2` with one
@@ -648,6 +649,16 @@ was removed. No stage uses `WebSearch`, and denying it here strips it from the
 request's tools array (25 → 24, verified on the wire), which is what defeats the
 name match — a permission-only block would still advertise the tool and still be
 intercepted.
+
+**Three `rubrica` commands are denied to every dispatch.** `rubrica rule` is a
+person's, and `rubrica fix-start` and `rubrica fix-check` are the driver's: the
+console's, or `rb-orchestrate`'s in its own session. No skill a member runs
+invokes them. So the settings deny each, bare and by the venv's path, while
+`Bash(rubrica *)` stays granted for a stage's own `validate` and `check-refs`.
+A member that ran one could rule a cause, start a fix, or check a fix part-way
+and spend it. The commands are denied as Claude Code matches command text, so a
+form it does not match, such as `rubrica -- fix-check`, which `rubrica` parses
+as `fix-check`, is not denied.
 
 **The two settings scopes are not interchangeable, and this was measured.** On
 Claude Code 2.1.227, a `sandbox` block in the file passed to `--settings`
