@@ -368,6 +368,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_validate = parsers["validate"]
     p_validate.add_argument("--run", required=True)
     p_validate.add_argument("--stage", required=True, choices=list(STAGES))
+    # The ids of a score re-dispatch's rejection notice, as RUBRICA_REJECT gave
+    # them. Valid with --stage score only, which validate_stage checks.
+    p_validate.add_argument(
+        "--rejected",
+        nargs="+",
+        default=None,
+        metavar="SID",
+        help="with --stage score, after a re-dispatch with a rejection notice: the ids the "
+        "notice names. The newest score part must rule each of them rejected, and keep the "
+        "judgment that 02-scenarios.json holds for every other scenario",
+    )
 
     p_refs = parsers["check-refs"]
     p_refs.add_argument("--run", required=True)
@@ -1472,7 +1483,8 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "validate":
-            return _report(validate_stage(_real_run(args.run), args.stage))
+            run = _real_run(args.run)
+            return _report(validate_stage(run, args.stage, rejected=args.rejected))
 
         if args.command == "check-refs":
             return _report(refs.check_all(_real_run(args.run)))

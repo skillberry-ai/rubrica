@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import functools
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -791,15 +792,26 @@ def _owes_none(run: RunPaths, kind: str) -> bool:
     return False
 
 
-def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
+def validate_stage(
+    run: RunPaths, stage: str, *, rejected: Sequence[str] | None = None
+) -> list[Finding]:
     """Validate every artifact the named stage is responsible for.
 
     An expected-but-absent artifact is itself a finding. A stage that
     produced nothing has failed, and passing silently would let the
     orchestrator dispatch the next stage against a missing input.
+
+    `rejected` is for score alone: the scenario ids that a re-dispatch's
+    rejection notice names (RUBRICA_REJECT). With it, the newest score part is
+    held to the notice as well (check_rejection). With another stage, it is a
+    usage error.
     """
     if stage not in STAGES:
         raise UnknownStage(f"unknown stage {stage!r}; expected one of {', '.join(STAGES)}")
+    if rejected is not None and stage != "score":
+        raise UsageError(f"--rejected applies only to --stage score, not {stage!r}")
+    # First, so that a named id that is no scenario is exit 2 whatever the part holds.
+    drift = check_rejection(run, rejected) if rejected is not None else []
     findings: list[Finding] = []
     for kind in STAGE_ARTIFACTS[stage]:
         paths = _artifact_paths(run, kind)
@@ -809,4 +821,131 @@ def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
             )
         for path in paths:
             findings.extend(validate_artifact(path, kind))
+    return findings + drift
+
+
+# The rule that each finding of rejection_findings ends with, one for each half.
+REJECTION_KEEPS = "a rejection re-dispatch keeps every judgment the notice does not name"
+REJECTION_RULES = "a rejection re-dispatch rules every scenario its notice names rejected"
+# The statuses that a dispatch ruled on: no ruling gives `proposed`.
+_JUDGED = frozenset({"active", "duplicate", "rejected"})
+
+
+def _judgment(entry: dict) -> str:
+    """A scenario's or a ruling's judgment, in words: its status, with the
+    `duplicate_of` of a duplicate and the `rejected_reason` of a rejected one.
+
+    Two judgments are the same when their words are, since these are the fields
+    the rule compares.
+    """
+    status = entry.get("status")
+    if status == "duplicate":
+        target = entry.get("duplicate_of")
+        return f"duplicate of {target}" if isinstance(target, str) else "duplicate of no scenario"
+    if status == "rejected":
+        reason = entry.get("rejected_reason")
+        return f"rejected as {reason}" if isinstance(reason, str) else "rejected with no reason"
+    return status if isinstance(status, str) else "a ruling with no status"
+
+
+def _scenarios_named(scenarios: object, rejected: Sequence[str]) -> tuple[dict, list[str]]:
+    """-> (each scenario of 02-scenarios.json by id, the ids `rejected` names, once each).
+
+    A UsageError when the document has no scenarios list, or when `rejected`
+    names an id that is no scenario in it: 02-scenarios.json is code output and
+    the ids are the caller's, so no re-dispatch of score can repair either.
+    """
+    listed = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
+    if not isinstance(listed, list):
+        raise UsageError("02-scenarios.json has no scenarios list to hold a rejection to")
+    before: dict[str, dict] = {}
+    for scenario in listed:
+        sid = scenario.get("id") if isinstance(scenario, dict) else None
+        if isinstance(sid, str):
+            before.setdefault(sid, scenario)
+    named = list(dict.fromkeys(rejected))
+    unknown = [sid for sid in named if sid not in before]
+    if unknown:
+        which = "which is not a scenario" if len(unknown) == 1 else "which are not scenarios"
+        raise UsageError(f"--rejected names {', '.join(unknown)}, {which} in 02-scenarios.json")
+    return before, named
+
+
+def rejection_findings(
+    scenarios: object, part: object, part_path: Path, rejected: Sequence[str]
+) -> list[Finding]:
+    """-> the findings on a rejection re-dispatch's score part, held to its notice.
+
+    `scenarios` is 02-scenarios.json as it was before the dispatch: a score
+    dispatch does not write it, and only propose-seal rebuilds it. `part` is the
+    score part that the dispatch wrote, read from `part_path`, and `rejected`
+    holds the ids its notice names. rb-score's rule is that a scenario an earlier
+    round judged keeps that judgment unless the notice names it. So:
+
+    - each scenario that 02-scenarios.json carries as `active`, `duplicate` or
+      `rejected`, and that `rejected` does not name, has a ruling in the part
+      with the same judgment (_judgment);
+    - each id that `rejected` names has a ruling in the part that rules it
+      `rejected`.
+
+    One finding for each scenario that does not, in the order of
+    02-scenarios.json: on the ruling's entry, or on `/rulings` when the part has
+    no ruling for it. A part that is not an object with a `rulings` list gives
+    none: the score gate's schema check names it, and the next gate compares the
+    part that replaces it. The UsageErrors are _scenarios_named's.
+    """
+    before, named = _scenarios_named(scenarios, rejected)
+    rulings = part.get("rulings") if isinstance(part, dict) else None
+    if not isinstance(rulings, list):
+        return []
+    # Where an id comes first: propose-seal refuses a part that rules on one twice.
+    ruled: dict[str, int] = {}
+    for i, ruling in enumerate(rulings):
+        sid = ruling.get("scenario_id") if isinstance(ruling, dict) else None
+        if isinstance(sid, str):
+            ruled.setdefault(sid, i)
+    findings: list[Finding] = []
+    missing = "the part has no ruling for it"
+    for sid, scenario in before.items():
+        i = ruled.get(sid)
+        ruling = rulings[i] if i is not None else None
+        if sid in named:
+            if ruling is not None and ruling.get("status") == "rejected":
+                continue
+            now = missing if ruling is None else f"the part rules it {_judgment(ruling)}"
+            message = f"{sid} is named by the rejection notice, and {now}: {REJECTION_RULES}"
+        elif scenario.get("status") in _JUDGED:
+            if ruling is not None and _judgment(ruling) == _judgment(scenario):
+                continue
+            now = missing if ruling is None else f"it is now {_judgment(ruling)}"
+            message = (
+                f"{sid} was {_judgment(scenario)} before this rejection and the notice does not "
+                f"name it; {now}: {REJECTION_KEEPS}"
+            )
+        else:
+            continue
+        pointer = f"/rulings/{i}" if i is not None else "/rulings"
+        findings.append(Finding(part_path, "rejection", pointer, message))
     return findings
+
+
+def check_rejection(run: RunPaths, rejected: Sequence[str]) -> list[Finding]:
+    """-> rejection_findings for this run: 02-scenarios.json and the newest score part.
+
+    The newest part, `03-score/round-<N>.json` for the highest N, is the one a
+    rejection re-dispatch rewrites, for the round being scored again. A
+    02-scenarios.json that is absent or does not parse raises ArtifactError, and
+    one that cannot be read raises OSError, as a part that cannot be read does:
+    each is cli.py's exit 2, and so is one with no scenarios list, a UsageError
+    that names it. A run with no score part, or a part that is absent or does not
+    parse, gets no finding here: the score gate names it.
+    """
+    scenarios = read_json(run.scenarios)
+    if not isinstance(scenarios, dict) or not isinstance(scenarios.get("scenarios"), list):
+        raise UsageError(f"{run.scenarios} has no scenarios list to hold a rejection to")
+    rounds = run.score_part_rounds()
+    if not rounds:
+        _scenarios_named(scenarios, rejected)
+        return []
+    path = run.score_part(rounds[-1])
+    return rejection_findings(scenarios, read_json_or_none(path), path, rejected)
