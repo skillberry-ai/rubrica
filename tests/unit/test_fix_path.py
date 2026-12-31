@@ -355,7 +355,7 @@ def test_a_removal_with_remove_on_the_toy_run(scored, cli):
 
 
 # -- a run whose task_defect has no `remove` key ----------------------------------------------
-def test_an_s4_pr2_era_removal_reads_clean(scored, cli):
+def test_an_older_removal_with_no_remove_key_reads_clean(scored, cli):
     """Review Focus 3. When every task_defect removed its task, a ruling had no `remove`
     key, and a removal was finished with no fix record. Its ruling still stands, so the
     rejection has its evidence: check-refs names no rejection (refs._task_defect_findings)
@@ -374,7 +374,7 @@ def test_an_s4_pr2_era_removal_reads_clean(scored, cli):
     assert GATE_4_PASSES in lines
 
 
-def test_an_s4_pr2_era_task_defect_now_asks_for_a_fix(scored, cli):
+def test_an_older_task_defect_with_no_remove_key_asks_for_a_fix(scored, cli):
     """Review Focus 3. The same ruling on a task that is still active asks for its one
     fix now (rule 6a), not for its removal."""
     _ruled(cli, scored)
