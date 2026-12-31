@@ -2601,7 +2601,7 @@ which only a hand edit can write, asks for nothing.
 
 A task is removed through `rb-score`: dispatched with `RUBRICA_REJECT=<sid>`,
 it gets the task_defect notice, which quotes the task's `task_defect` rulings
-in force ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
+that stand ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
 the scenario with `rejected_reason` `task_defect`. Each row only that scenario
 covered gets a `task_defect` hole, which no later round closes. Then, in this
 order: `propose-seal` and `score-seal`; `rubrica emit --format aeh`, which

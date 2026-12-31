@@ -164,6 +164,14 @@ files stayed after the run until the operator deleted them. The other targets
 they named outside the run, on shared storage, do not exist, so those writes
 failed.
 
+The same holds at gate 4, where it was measured again. A member dispatched
+through the subagent tool, not the script, runs under the session's own
+permissions, so its skill's `reads` list is kept only by its prompt. In
+`rb-orchestrate`'s run record of the one fix, an `rb-score` member dispatched
+that way read `07-rulings.json`, which `rb-score`'s skill says it never opens.
+Its report says it listed the file by accident and acted only on the notice
+(`rb-orchestrate/exercise.md`).
+
 The only instrument that exists is a **transcript audit at dispatch time**:
 `scripts/audit-reads.sh` extracts every path a dispatched stage actually
 touched from the stream-JSON transcript `scripts/dispatch-stage.sh` writes, so
@@ -4764,6 +4772,15 @@ round closes it (`rounds.closable_holes` keeps it out of the worklist).
 Removing the task loses the cell's coverage, as a rejection does in the entry
 above.
 
+The fix member is kept from the agents' files by its prompt alone. Its
+dispatch quotes the rulings and their causes and none of the agents' files,
+but its settings allow `Read(<run>/**)`, as every dispatch's do, and deny no
+path that `check-refs` reads, so the files under `07-trials/` are open to it.
+Only the prompt, which forbids reading outside the skill's `reads`, keeps the
+member out of them. Both run records of the fix measured the member naming no
+file under `07-trials/` in any call (`rb-instantiate/exercise.md` and
+`rb-orchestrate/exercise.md`).
+
 This matters because a pass is not a judgment of the task. A reader of
 `fix.json` sees that the check passed and which assertions changed, and
 nothing in the record says the new task is the one the ruling asked for.
@@ -4776,8 +4793,9 @@ challenge reads no ruling (the next entry). A fixed task gets no second
 change: a `reject` or `re-seed` verdict, or a calibration that fails, rejects
 it, and a second `task_defect`, ruled on what the fixed task scored, removes
 it. The cell a removal loses is accepted for the same reason: a second change
-would fit the task to the runs that scored it ("Why a task defect gets one
-fix, held to the defect" in [`docs/design/rationale.md`](rationale.md)).
+would fit the task to the runs that scored it. A removal ruled with `--remove`
+follows no fix at all: a person chose to remove the task ("Why a task defect
+gets one fix, held to the defect" in [`docs/design/rationale.md`](rationale.md)).
 Reasoned, not measured.
 
 ### A re-challenge after a fix reads no ruling
@@ -4823,10 +4841,9 @@ fix again (`rulings.task_defects`), and the rulings a passed fix had answered
 stand again (`rulings.standing` reads them from the record), so a cause they
 named that `07-trials.json` still lists asks for a fix as well. After a failed
 fix, the copy was put back, so the instance is accepted with a passing
-calibration, and `fix-start` can start a second fix on it. `check-refs` names
-nothing: it holds the instance to the record's `after` hashes after a passed
-fix, and to the copy under `before/` after a failed one, and both went with
-the folder.
+calibration, and `fix-start` can start a second fix on it. `check-refs` sees
+no earlier fix: it names the task as one to fix once, and the record's `after`
+hashes and the `before/` copy went with the folder.
 
 This matters because one fix is what keeps a task from being fitted to the
 runs that score it, and no check of the run sees a second fix made this way:

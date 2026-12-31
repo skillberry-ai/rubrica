@@ -234,17 +234,17 @@ edited by hand.
 
 The one change a task ruled a **task defect** gets, kept in
 `07-fixes/<scenario-id>/` (`src/rubrica/fixes.py`). `rubrica fix-start`
-records the rulings in force it answers and a byte copy of the instance and
-its verdict, `rb-instantiate` changes the task, and `rubrica fix-check` checks
-the new task against the copy: the seed byte for byte, no assertion changed
-or removed but the ones the rulings name, and nothing added. The fix is open
-until it is checked. Once it passes, the task's verdict is removed, so the
-task is challenged, calibrated and emitted again, and smoke scores the runs
-already imported against it. The rulings it answered no longer stand, and a
-cause the next score still finds is ruled again. Once it fails, the copy is
-put back and the task is removed. A task gets one fix, so `check-refs` names
-an instance file that changes after it, and a task defect ruled after a
-passed fix removes the task.
+records the task's rulings that stand, which the fix answers, and a byte copy
+of the instance and its verdict, `rb-instantiate` changes the task, and
+`rubrica fix-check` checks the new task against the copy: the seed byte for
+byte, no assertion changed or removed but the ones the rulings name, and
+nothing added. The fix is open until it is checked. Once it passes, the
+task's verdict is removed, so the task is challenged, calibrated and emitted
+again, and smoke scores the runs already imported against it. The rulings it
+answered no longer stand, and a cause the next score still finds is ruled
+again. Once it fails, the copy is put back and the task is removed. A task
+gets one fix, so `check-refs` names an instance file that changes after it,
+and a task defect ruled after a passed fix removes the task.
 
 ## gap
 

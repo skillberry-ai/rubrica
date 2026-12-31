@@ -388,12 +388,15 @@ again after each new score could be changed until the stored runs pass it. It
 would then be fitted to those runs, and its score would say nothing about the
 next agent. So the folder `07-fixes/<scenario-id>/` spends the one fix, and
 the dispatch that makes it quotes the rulings and their causes, not the
-agents' files. A fixed task gets no re-seed and no calibration repair: a
-`reject` or `re-seed` verdict, or a calibration that fails, rejects it. A task
-defect ruled after the fix passed removes the task. Removal cannot make a
-score wrong: the case leaves the dataset, and each row that only the task
-covered becomes a `task_defect` hole, which no later round closes, so the gap
-is reported and not hidden. What it costs is the task.
+agents' files. Its prompt keeps the member from reading those files; nothing
+in its settings does ("A task defect gets one fix, held only by its shape" in
+[`docs/design/limitations.md`](limitations.md)). A fixed task gets no
+re-seed and no calibration repair: a `reject` or `re-seed` verdict, or a
+calibration that fails, rejects it. A task defect ruled after the fix passed
+removes the task. Removal cannot make a score wrong: the case leaves the
+dataset, and each row that only the task covered becomes a `task_defect`
+hole, which no later round closes, so the gap is reported and not hidden.
+What it costs is the task.
 
 ## What has actually been observed
 

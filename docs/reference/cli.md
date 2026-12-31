@@ -2401,7 +2401,8 @@ on it after the fix would remove the task. While `06-dataset/` is current,
 each case is accepted with a
 passing calibration, so the last refusal is a guard: the copy must be the
 task smoke scored. VERDICT is `none` when there is no challenge verdict, and
-STATE is one of `fail`, `out_of_date`, `missing` and `malformed`.
+STATE is one of `pass`, `fail`, `out_of_date`, `missing` and `malformed`. It
+is `pass` when the calibration passes and only the verdict is not `accept`.
 
 A `07-rulings.json` that does not parse or is not a rulings document is
 `PATH is not a rulings document: WHY`, a folder of `07-fixes/` of another task
