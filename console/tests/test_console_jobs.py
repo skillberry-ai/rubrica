@@ -4614,13 +4614,24 @@ def test_an_unfixed_last_task_rejected_by_the_calibration_followup_is_not_remove
     _assert_the_last_removal_halts(run, console, name, fake, monkeypatch)
 
 
-@pytest.mark.parametrize("listed", ["{not json", "[]", '{"scenarios": {}}'])
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "{not json",
+        "[]",
+        '{"scenarios": {}}',
+        '{"scenarios": []}',
+        '{"scenarios": [1, 2]}',
+        '{"scenarios": [{"id": "scn-plan", "status": "active"}, 1]}',
+    ],
+)
 def test_no_case_line_is_left_while_the_scenario_list_cannot_be_read(tmp_path, listed):
     """The follow-ups' check-refs leaves its lines on the case of a scenario that is not
     active to the removal step (pipeline.removed_case_lines). A 02-scenarios.json that
-    cannot be read or is not a scenario list gives no scenario a status, so every case
+    cannot be read or is not a scenario list gives a scenario no status, so its case
     would look like one of a scenario that is not active, an active task's case too: no
-    line is left then, and check-refs names the file."""
+    line is left then, and check-refs names the file. A list with no scenario in it, or
+    with an entry that is not an object with an id, is not a scenario list."""
     run = build_toy_trials_run(tmp_path / "runs")
     _rejection_part(run.root, {_QUIET: "ambiguous"})
     for command in (("propose-seal",), ("score-seal", "--round", "1")):

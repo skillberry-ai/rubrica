@@ -952,11 +952,17 @@ def removed_case_lines(run: RunPaths) -> frozenset[str]:
     again. So both follow-ups' check-refs leave these lines to it. One line per
     finding, as check-refs prints it. Empty when a file they read cannot be
     read, and when 02-scenarios.json is not a scenario list, which would make
-    every case look like one of a scenario that is not active: check-refs names
-    the file then.
+    a case look like one of a scenario that is not active: check-refs names
+    the file then. A `scenarios` list with no entry, or with an entry that is
+    not an object with a string id, is not one.
     """
     doc = _quietly(run.scenarios)
-    if not (isinstance(doc, dict) and isinstance(doc.get("scenarios"), list)):
+    rows = doc.get("scenarios") if isinstance(doc, dict) else None
+    if not (
+        isinstance(rows, list)
+        and rows
+        and all(isinstance(row, dict) and isinstance(row.get("id"), str) for row in rows)
+    ):
         return frozenset()
     try:
         removed = set(removed_but_still_emitted(run))
