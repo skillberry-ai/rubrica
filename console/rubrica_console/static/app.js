@@ -701,7 +701,8 @@ function dispatchCount(step) {
     : op.op === "followup" ? 2 * op.reseed.length + (op.reject.length ? 1 : 0)
     : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0)
     : op.op === "remove-task-defects" ? (step.members_todo.length ? 1 : 0)
-    : op.op === "fix-task-defects" ? 2 * step.members_todo.length : 0), 0);
+    // Its op reads its tasks when it runs; the step counts what that sends now.
+    : op.op === "fix-task-defects" ? (step.dispatches || 0) : 0), 0);
 }
 
 function averageCost() {

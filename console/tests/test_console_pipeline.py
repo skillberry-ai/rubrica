@@ -757,6 +757,21 @@ def _without_south(run) -> None:
     write_json(run.artifact_task(_PLAN), task)
 
 
+def _pass_the_fix(run) -> None:
+    """Open scn-plan's fix, remove r-south as the fix dispatch would, and pass the check."""
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    _without_south(run)
+    _cli_ok("fix-check", "--run", run.root, "--scenario", _PLAN)
+
+
+def _finish_the_fix(run) -> None:
+    """After _pass_the_fix: judge the fixed task, then calibrate, emit and smoke again."""
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN, artifact_answers=answers))
+    for command in (("calibrate",), ("emit", "--format", "aeh"), ("smoke",)):
+        _cli_ok(command[0], "--run", run.root, *command[1:])
+
+
 def test_the_fix_step_comes_before_the_removal_step(tmp_path):
     """The fix step comes after smoke and before the step that removes the tasks ruled
     task defects: a first task_defect asks for one fix, and only a task whose fix failed,
@@ -849,7 +864,96 @@ def test_the_fix_step_is_done_only_after_smoke_ran_again(tmp_path):
     assert _step(run, "gate-4").status == READY
 
 
+def test_a_removal_in_progress_keeps_its_own_resume_beside_a_finished_fix(tmp_path):
+    """scn-plan's fix is finished. Then scn-quiet is removed, and the job stops after the
+    seals and emit, before smoke: 07-trials.json scored an older 06-dataset, which
+    check-refs names on the report as a whole. That finding is the removal step's, whose
+    smoke scores the fixed task too, so the fix step stays done. The removal step is ready
+    and is the next step, and once smoke has run both are done."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _finish_the_fix(run)
+    assert _step(run, "fix-task-defects").status == DONE
+    listed = read_json(run.scenarios)
+    for scenario in listed["scenarios"]:
+        if scenario["id"] == _QUIET:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, listed)
+    _cli_ok("emit", "--run", run.root, "--format", "aeh")
+    assert pipeline.removed_but_still_emitted(run) == [_QUIET]
+    found = [(f.artifact, f.pointer) for f in refs.check_trials(run)]
+    assert (run.trials_report, "/dataset_index_sha256") in found, found
+    assert pipeline.fixes_unfinished(run) == []
+    steps = pipeline.steps(run, _artifact_ledger())
+    fixing, defects = (pipeline.find(steps, s) for s in ("fix-task-defects", "task-defects"))
+    assert (fixing.status, fixing.notes) == (DONE, [])
+    assert (defects.status, defects.members_todo) == (READY, [])
+    assert pipeline.next_step(steps) is defects
+    _cli_ok("smoke", "--run", run.root)
+    steps = pipeline.steps(run, _artifact_ledger())
+    assert [pipeline.find(steps, s).status for s in ("fix-task-defects", "task-defects")] == [
+        DONE,
+        DONE,
+    ]
+
+
+def test_the_fix_step_counts_the_dispatches_its_run_sends(tmp_path):
+    """The Run dialog shows how many model dispatches a Run sends. For the fix step that
+    is two (instantiate, then challenge) for a task with no fix yet and for an open fix
+    whose instance is still the copy, one (challenge) for an open fix whose instance
+    changed, one for a passed fix whose task has no verdict, and none once it has. Other
+    steps leave the count to their recipe. app.js reads the step's count."""
+    run = _ruled_for_a_fix(tmp_path)
+    assert _step(run, "fix-task-defects").dispatches == 2
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    assert _step(run, "fix-task-defects").dispatches == 2
+    _without_south(run)
+    assert _step(run, "fix-task-defects").dispatches == 1
+    _cli_ok("fix-check", "--run", run.root, "--scenario", _PLAN)
+    fixing = _step(run, "fix-task-defects")
+    assert (fixing.members_todo, fixing.dispatches) == ([], 1)
+    assert fixing.as_dict()["dispatches"] == 1
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN, artifact_answers=answers))
+    assert _step(run, "fix-task-defects").dispatches == 0
+    assert _step(run, "task-defects").dispatches is None
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert ': op.op === "fix-task-defects" ? (step.dispatches || 0)' in app
+
+
+def test_a_passed_fix_is_still_read_when_the_rulings_cannot_be_read(tmp_path):
+    """Whether a passed fix is finished reads no ruling. A 07-rulings.json that is not a
+    rulings document holds the fix step with its reason, and the step still has the
+    passed fix's work: its note, and challenge still leaves the task to it."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    run.rulings.write_text("[]\n", encoding="utf-8")
+    steps = pipeline.steps(run, _artifact_ledger())
+    fixing = pipeline.find(steps, "fix-task-defects")
+    assert (fixing.done_on_disk, fixing.members_todo) == (False, [])
+    assert (fixing.reason, fixing.notes) == (pipeline.RULINGS_UNREAD, [_UNFINISHED_NOTE])
+    assert pipeline.find(steps, "challenge").status == DONE
+
+
 _UNREADABLE = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+
+
+@_UNREADABLE
+def test_the_fix_step_is_held_when_whether_a_fix_is_finished_cannot_be_read(tmp_path):
+    """With a passed fix, a 07-trials.json that cannot be read leaves whether its task is
+    scored again not known. The fix step is held, not done, and its reason names the two
+    files and says to run rubrica check-refs, which names the one."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    run.trials_report.chmod(0)
+    try:
+        fixing = _step(run, "fix-task-defects")
+    finally:
+        run.trials_report.chmod(0o644)
+    assert (fixing.done_on_disk, fixing.members_todo) == (False, [])
+    assert fixing.reason == pipeline.UNFINISHED_UNREAD
+    for named in ("06-dataset/", "07-trials.json", "rubrica check-refs"):
+        assert named in pipeline.UNFINISHED_UNREAD
 
 
 @pytest.mark.parametrize(

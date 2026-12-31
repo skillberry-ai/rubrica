@@ -173,6 +173,10 @@ class Step:
     # Facts the UI shows beside a step: a gate's blocking gaps, a round's verdict.
     notes: list[str] = field(default_factory=list)
     done_on_disk: bool = False
+    # How many model dispatches a Run sends, for a step whose recipe does not say:
+    # the fix step's op reads its tasks when it runs (_fix_dispatches). None for
+    # every other step, whose count the page reads off its recipe.
+    dispatches: int | None = None
 
     @property
     def summary(self) -> str:
@@ -199,6 +203,7 @@ class Step:
             "members_total": len(self.members_done) + len(self.members_todo),
             "recipe": self.recipe,
             "notes": self.notes,
+            "dispatches": self.dispatches,
             "calls_model": self.calls_model,
         }
 
@@ -697,20 +702,28 @@ def fixes_unfinished(run: RunPaths) -> list[str]:
 
     - the task has no challenge verdict, which fix-check removed;
     - its case is not current: check_dataset has a finding on its case or a
-      file in it, or on 06-dataset/ as a whole, or 06-dataset/ has no case
-      for it;
+      file in it, or 06-dataset/ has no case for it;
     - its trials are not current: check_trials has a finding at its task in
-      07-trials.json, or on the report as a whole, or the report has no task
-      for it.
+      07-trials.json, or the report has no task for it;
+    - a finding is on the whole dataset or the whole report (on no one case
+      or task), while no removal is in progress (removed_but_still_emitted is
+      empty).
 
-    A finding on another task's case or task does not count, so another task's
-    fix or removal does not hold this one. A finding on the whole dataset or
-    report does. check-refs gives the task no line of its own then, and that
-    finding leads: after emit and before smoke the report scored an older
-    06-dataset, and the task is not scored again until smoke has run. A passed
-    fix whose task emit leaves out for good (fixes_to_reject) is not one, since
-    running these steps does not finish it. Raises a UsageError or an OSError
-    for a file that cannot be read.
+    A finding on another task's case or task does not count, so another
+    task's fix or removal does not hold this one.
+
+    Where this differs from check-refs: on the whole-artifact finding of the
+    last item, check-refs names no fix, since that finding leads. After emit
+    and before smoke, say, the report scored an older 06-dataset, and
+    check-refs names only that. The console still keeps the fix step not done
+    until smoke has run, so the step that emitted is the step that smokes.
+    While a removal is in progress the removal step owns that finding: its
+    emit and smoke score the fixed task too, and a Run of that step resumes
+    the removal.
+
+    A passed fix whose task emit leaves out for good (fixes_to_reject) is not
+    one, since running these steps does not finish it. Raises a UsageError or
+    an OSError for a file that cannot be read.
     """
     passed = _passed_fixes(run)
     left = _left_out(run, passed)
@@ -722,31 +735,56 @@ def fixes_unfinished(run: RunPaths) -> list[str]:
     report = refs.trials_report(run)
     tasks = [task["scenario_id"] for task in report["tasks"]] if report is not None else []
     cases = run.dataset_cases_dir
+    # None stands for a finding on no one case or task: it holds a fix only while
+    # no removal is in progress.
+    whole: tuple[None, ...] = () if removed_but_still_emitted(run) else (None,)
     out = []
     for sid in passed:
         unjudged = not run.verdict(sid).is_file()
         case = not run.dataset_case(sid).is_dir() or any(
-            _case_of(finding, cases) in (sid, None) for finding in dataset
+            _case_of(finding, cases) in (sid, *whole) for finding in dataset
         )
         scored = sid in tasks and not any(
-            _task_of(finding, run, tasks) in (sid, None) for finding in found
+            _task_of(finding, run, tasks) in (sid, *whole) for finding in found
         )
         if unjudged or case or not scored:
             out.append(sid)
     return out
 
 
+def _fix_dispatches(run: RunPaths, fix: list[str], unfinished: list[str]) -> int:
+    """-> how many model dispatches a Run of the fix step sends now, at most.
+
+    Two for each task in `fix` with no fix yet, and for each open fix whose
+    instance is still the copy (instantiate, then challenge once the check
+    passes). One for an open fix whose instance changed (challenge alone: it
+    is checked as it stands), and one for each passed fix in `unfinished`
+    whose task has no verdict. An instance that cannot be read counts as the
+    copy, so the count is the larger one.
+    """
+    count = 0
+    for sid in fix:
+        try:
+            touched = run.fix_dir(sid).is_dir() and not fixes.untouched(run, sid)
+        except OSError:  # deliberate: the console is a report, not a gate (see `_quietly`)
+            touched = False
+        count += 1 if touched else 2
+    return count + sum(1 for sid in unfinished if not _exists(run.verdict(sid)))
+
+
 class _FixWork(NamedTuple):
     """What the fix step has to do: task_defects_to_fix and fixes_unfinished.
 
     Each list is None when it cannot be read, and `reason` says why
-    (FIXES_UNREAD, RULINGS_UNREAD or UNFINISHED_UNREAD); it is empty when both
-    are read.
+    (FIXES_UNREAD, RULINGS_UNREAD or UNFINISHED_UNREAD, or the last two joined
+    by "; "); it is empty when both are read. `dispatches` is _fix_dispatches
+    over the lists that were read.
     """
 
     fix: list[str] | None
     unfinished: list[str] | None
     reason: str
+    dispatches: int = 0
 
     @property
     def tasks(self) -> frozenset[str]:
@@ -755,19 +793,31 @@ class _FixWork(NamedTuple):
 
 
 def _fix_work(run: RunPaths) -> _FixWork:
-    """-> what the fix step has to do, read once for the steps (_late_steps)."""
+    """-> what the fix step has to do, read once for the steps (_late_steps).
+
+    The fix records first: neither list can be told without them. Then each
+    list on its own, since fixes_unfinished reads no ruling: a 07-rulings.json
+    that cannot be read still leaves each passed fix's task to the fix step.
+    """
     try:
         rulings.fix_records(run)
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
         return _FixWork(None, None, FIXES_UNREAD)
+    reasons = []
+    fix: list[str] | None
+    unfinished: list[str] | None
     try:
         fix = task_defects_to_fix(run)
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
-        return _FixWork(None, None, RULINGS_UNREAD)
+        fix = None
+        reasons.append(RULINGS_UNREAD)
     try:
-        return _FixWork(fix, fixes_unfinished(run), "")
+        unfinished = fixes_unfinished(run)
     except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
-        return _FixWork(fix, None, UNFINISHED_UNREAD)
+        unfinished = None
+        reasons.append(UNFINISHED_UNREAD)
+    count = _fix_dispatches(run, fix or [], unfinished or [])
+    return _FixWork(fix, unfinished, "; ".join(reasons), count)
 
 
 def removed_but_still_emitted(run: RunPaths) -> list[str]:
@@ -1409,6 +1459,7 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
         done_on_disk=work.fix == [] and work.unfinished == [],
         reason=work.reason,
         recipe=[{"op": "fix-task-defects", "round": latest_round}],
+        dispatches=work.dispatches,
     )
     if work.fix:
         fixing.notes.append(f"{len(work.fix)} task(s) ruled a task defect, to fix once")

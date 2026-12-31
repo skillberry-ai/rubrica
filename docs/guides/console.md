@@ -300,15 +300,22 @@ After smoke, on such a run and only on such a run, come these steps:
   its one change, so a follow-up step rejects it. A job that stopped with a fix
   open picks up there: an open fix whose instance is still the copy is
   dispatched again, and one whose instance has changed is checked as it stands.
-  A job that stopped after a fix passed picks up at the first command still to
-  run, so no stage is dispatched twice for it. The step dispatches instantiate
+  A job that stopped after a fix passed dispatches only what is missing: the
+  challenge stage only for a test with no verdict yet. It then runs the checks,
+  calibrate, emit and smoke again, so nothing is dispatched twice. The Run
+  dialog counts the dispatches a Run sends now. The step dispatches instantiate
   and challenge, so the model, effort and skill files those stages used before
   apply, as for a re-seed. It spends none of the one re-dispatch a re-seed and a
   calibration repair share. While the step has work on a test, **Challenge each
   instance** and **Calibrate each artifact instance** leave that test to it. The
   step is done only when no active test asks for a fix, and each passed fix's
   test has its verdict, a current case in `06-dataset/` and current trials in
-  `07-trials.json`.
+  `07-trials.json`. A finding on the whole dataset or the whole report, such as
+  a report that scored an older `06-dataset/` after emit and before smoke, also
+  keeps it not done, though `check-refs` then names only that finding. While a
+  removal is in progress, that finding is the removal step's instead: its emit
+  and smoke score the fixed test too, and a Run of that step resumes the
+  removal.
 - **Remove the tasks ruled task defects** acts on each active test that has a
   `task_defect` ruling in force and gets no fix (see gate 4 below): its fix
   failed, or it was ruled a task defect again after its fix, or the ruling was

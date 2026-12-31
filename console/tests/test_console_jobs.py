@@ -4440,6 +4440,34 @@ def test_the_fix_step_is_held_to_the_earlier_instantiate_model(tmp_path, fake, m
         assert not run.fix_dir(_PLAN).exists()
 
 
+def test_the_fix_steps_check_refs_leaves_only_lines_on_the_dataset_and_the_replay(tmp_path):
+    """The fix step's check-refs before emit leaves the lines on 06-dataset/ and
+    07-replay.json, or on a file in either, since emit and smoke rewrite them next. A path
+    that only starts with the same text is another file, and so is a line that is no
+    finding, such as a path smoke printed: neither is left."""
+    run = RunPaths(tmp_path / "run")
+    root = run.root
+    leave = jobs_mod._EmitLines(run)
+    left = [
+        f"[refs] {root}/06-dataset: 06-dataset/ is not what emit would write now",
+        f"[refs] {root}/06-dataset/cases/{_PLAN}: emitted from an older calibration",
+        f"[refs] {root}/06-dataset/cases/{_PLAN}/annotations.yaml#/rubrica/task: older",
+        f"[waived] [refs] {root}/07-replay.json: the replay predates the current 06-dataset",
+        f"[refs] {root}/07-replay.json#/cases/0: the replay predates the current 06-dataset",
+    ]
+    kept = [
+        f"[refs] {root}/06-dataset-old/cases/{_PLAN}/annotations.yaml: emitted earlier",
+        f"[refs] {root}/06-datasets/index.json: not a dataset index",
+        f"[refs] {root}/07-replay.json.bak: not a replay report",
+        f"[refs] {root}/07-trials.json#/dataset_index_sha256: scored an older 06-dataset",
+        f"[refs] {tmp_path}/other/06-dataset/index.json: another run's dataset",
+        f"{root}/07-replay.json",
+        None,
+    ]
+    assert [line in leave for line in left] == [True] * len(left)
+    assert [line in leave for line in kept] == [False] * len(kept)
+
+
 @pytest.mark.parametrize(
     ("step_id", "labels"),
     [
