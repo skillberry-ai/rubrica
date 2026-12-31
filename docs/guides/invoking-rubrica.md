@@ -443,7 +443,7 @@ by whoever dispatches:
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
 | a task's one fix, for an `instantiate` re-dispatch | `RUBRICA_FIX=1` | the record's `answered`, `jq`'d out of `07-fixes/<sid>/fix.json`: each `task_defect` ruling the fix answers, with its cause's `07-trials.json` entry when the fix started |
-| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that `07-rulings.json` makes a task to remove, its task_defect rulings in force and the reason `task_defect` |
+| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that `07-rulings.json` and `07-fixes/` make a task to remove, its task_defect rulings that stand and the reason `task_defect` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
@@ -487,21 +487,25 @@ gate 4, to be removed. `check-refs` names such a ruling on a scenario that is
 still active, and says to dispatch `score` with `RUBRICA_REJECT=<sid>`. Such
 a task's challenge verdict is `accept`, and the calibration check above comes
 first. When calibration passes, or says nothing about the scenario, and
-`07-rulings.json` makes it a task to remove (`rulings.task_defect_ids`), the
-notice quotes the task's `task_defect` rulings in force
-(`rulings.task_defects`), in the file's order, under the heading "The
-following scenarios were ruled task defects at gate 4. The reason to record for
-each is `task_defect`. For each, the rulings in force:". A task is to be
-removed when a `task_defect` on one of its assertion causes
-(`rulings.names_a_task_defect`) was ruled with `rubrica rule --remove`, and the
-one in force is the last entry for its cause (`rulings.in_force`): these are
-the rules `check-refs` uses, read in the same Python call as the calibration
-state. A `task_defect` that asks for a fix, an entry overruled since, or a
-`task_defect` on another cause, is none, and an `accept` with none is refused
-as it always was. A `07-rulings.json` that is not
-a rulings document, or cannot be read, is exit `2` with one line that names it.
-A person made the ruling, not a judging stage, and `task_defect` is the one
-reason that records it. check-refs holds that reason to a ruling in force too.
+`07-rulings.json` and `07-fixes/` make it a task to remove
+(`rulings.task_defect_ids`), the notice quotes the task's `task_defect` rulings
+that stand (`rulings.task_defects`), in the file's order, under the heading
+"The following scenarios were ruled task defects at gate 4. The reason to
+record for each is `task_defect`. For each, the rulings in force:". A ruling
+stands when it is the last entry for its cause (`rulings.in_force`) and no
+passed fix answered it (`rulings.standing`). A task is to be removed when a
+`task_defect` on one of its assertion causes (`rulings.names_a_task_defect`)
+stands and one of three holds: the task's fix failed its check; its fix passed,
+so the `task_defect` was ruled after the fix, a second time; or it was ruled
+with `rubrica rule --remove`. These are the rules `check-refs` uses, read in
+the same Python call as the calibration state. A `task_defect` that asks for a
+fix or whose fix is still open, an entry overruled since, one a passed fix
+answered, or a `task_defect` on another cause, is none, and an `accept` with
+none is refused as it always was. A `07-rulings.json` that is not a rulings
+document, a folder under `07-fixes/` that is not a fix record, or either one
+that cannot be read, is exit `2` with one line that names it. A person made the
+ruling, not a judging stage, and `task_defect` is the one reason that records
+it. check-refs holds that reason to a ruling that stands too.
 
 A fix notice is for a task's one fix at gate 4, and `RUBRICA_FIX=1` carries it.
 A first `task_defect` on a task's assertion cause asks for one fix of the task,

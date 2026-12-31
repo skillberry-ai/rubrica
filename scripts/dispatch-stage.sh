@@ -921,26 +921,30 @@ fi
 # notice comes after the calibration check:
 #
 #   - `accept`, calibration "pass" or nothing at all, and the scenario one of
-#     rulings.task_defect_ids, the tasks to remove (here, a task with a
+#     rulings.task_defect_ids, the tasks to remove (a task whose fix failed its
+#     check, one ruled a task defect again after its fix passed, and one with a
 #     task_defect ruled with --remove): the task_defect notice. Its payload is
 #     that task's rulings (TaskDefect.rulings of rulings.task_defects): each
-#     task_defect on an assertion cause in force for it, in the file's order.
+#     task_defect on an assertion cause that stands for it (rulings.standing),
+#     in the file's order.
 #   - `accept`, and no such task: "would invent one", as above. A task_defect
-#     that asks for a fix is no removal, an entry overruled since is none, nor
-#     is a task_defect on a cause that is not an assertion cause.
-#   - A 07-rulings.json that rulings.load refuses, or that cannot be read: exit 2,
+#     that asks for a fix, or whose fix is open, is no removal; an entry
+#     overruled since is none, and so is one a passed fix answered, and a
+#     task_defect on a cause that is not an assertion cause.
+#   - A 07-rulings.json that rulings.load refuses, a fix record that
+#     rulings.fix_records refuses, or either one that cannot be read: exit 2,
 #     one stderr line, and nothing is dispatched.
 #
 # The entries come from the same Python call as the calibration state, through
 # one call of rulings.task_defects: the scenario's TaskDefect whose action is
 # REMOVE, which is what puts it in rulings.task_defect_ids, the set rule 6 uses.
 # So this script and check-refs cannot disagree about which task is to be
-# removed, and no "in force" rule is written a second time here. The path comes
-# from RunPaths.rulings.
+# removed, and no rule of which rulings stand is written a second time here.
+# The path comes from RunPaths.rulings.
 #
 # This notice names its reason too. A person made the ruling, not a judging
 # stage, `task_defect` is the one reason in the enum that records it, and
-# check-refs holds that reason to a ruling in force (refs._task_defect_findings).
+# check-refs holds that reason to a ruling that stands (refs._task_defect_findings).
 # ---------------------------------------------------------------------------
 REJECT_BLOCK=""
 CALIBRATION_BLOCK=""
@@ -967,7 +971,7 @@ if [ -n "${RUBRICA_REJECT:-}" ]; then
         # Three lines: the calibration state of this scenario ("none" when
         # calibration_states has no entry for it), its verdict's path, and the
         # path of 07-rulings.json. Then, only when it is a task to remove, its
-        # task_defects in force, as one JSON array. Any failure is one stderr
+        # task_defects that stand, as one JSON array. Any failure is one stderr
         # line from Python, not a traceback, and exit 2.
         CAL_OUT=$("$REPO/.venv/bin/python" -c '
 import json
