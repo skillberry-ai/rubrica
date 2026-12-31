@@ -25,9 +25,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
-from rubrica import refs, rulings, summary
+from rubrica import fixes, refs, rulings, summary
 from rubrica.artifacts import read_json_or_none
+from rubrica.findings import Finding
 from rubrica.paths import RunPaths, is_safe_segment
 
 # The five step kinds. `prompt` and `fanout` call a model; `code` runs a rubrica
@@ -137,9 +139,14 @@ SUMMARIES = {
     "gate-3": "You review which tests were redone or rejected before the suite is built.",
     "emit": "Builds the final test suite from the approved tests.",
     "smoke": "Runs the suite against a few agents to make sure it works end to end.",
+    "fix-task-defects": (
+        "Gives each test you ruled a task defect its one fix and checks it, then has it "
+        "judged and calibrated again, builds the dataset and scores the agents' runs again."
+    ),
     "task-defects": (
-        "Removes each test you ruled a task defect, then builds the dataset and scores "
-        "the agents' runs again."
+        "Removes each test ruled a task defect that gets no fix (its fix failed, you "
+        "ruled it a task defect again after its fix, or you ruled it to remove), then "
+        "builds the dataset and scores the agents' runs again."
     ),
     "gate-4": (
         "You rule on each cause of a failed run: the agent's error, a defect in the test, "
@@ -540,18 +547,62 @@ def unjudged_lines(run: RunPaths, ids: list[str]) -> frozenset[str]:
     return frozenset(str(finding) for finding in found if finding.artifact in folders)
 
 
-# The task-defects step's reason when 07-rulings.json cannot be read. A Run of the
-# step halts with what rulings.load says about the file.
+# The reason of both gate-4 follow-ups, the fix step and the task-defects step, when
+# 07-fixes/ cannot be listed, or a fix.json in it cannot be read or is not a fix record
+# (rulings.fix_records). Whether a task has had its one fix is then not known, so
+# neither which task to fix nor which to remove is. check-refs names the file.
+FIXES_UNREAD = (
+    "07-fixes/ or a fix record in it cannot be read, so which tasks ruled task defects "
+    "have had their one fix is not known; run rubrica check-refs"
+)
+# The reason of both when 07-rulings.json cannot be read. A Run of either step halts
+# with what rulings.load says about the file.
 RULINGS_UNREAD = (
     "07-rulings.json cannot be read, so the tasks ruled task defects are not known; "
     "running this step says why"
 )
-# Its reason when 06-dataset/cases/ or 07-trials.json cannot be read, so whether a
-# scenario that is not active is still in them is not known. check-refs names the file.
+# The fix step's reason when 06-dataset/ or 07-trials.json cannot be read, so whether
+# a passed fix's task is scored again is not known. check-refs names the file.
+UNFINISHED_UNREAD = (
+    "06-dataset/ or 07-trials.json cannot be read, so whether each passed fix is "
+    "finished is not known; run rubrica check-refs"
+)
+# The task-defects step's reason when 06-dataset/cases/ or 07-trials.json cannot be
+# read, so whether a scenario that is not active is still in them is not known.
+# check-refs names the file.
 LEFT_UNREAD = (
     "06-dataset/cases/ or 07-trials.json cannot be read, so whether a scenario that is "
     "not active is still in them is not known; run rubrica check-refs"
 )
+
+
+def _active_ids(run: RunPaths) -> set[str]:
+    """-> the ids 02-scenarios.json has active, each a safe path segment."""
+    return {
+        sid
+        for sid, status in _scenarios_by_status(run).items()
+        if status == "active" and is_safe_segment(sid)
+    }
+
+
+def task_defects_to_fix(run: RunPaths) -> list[str]:
+    """-> the active scenarios whose task_defects ask for a fix, or for an open one's check, sorted.
+
+    rulings.task_defects' FIX and CHECK answers, narrowed to the scenarios that
+    02-scenarios.json has active, as task_defects_to_remove narrows its REMOVE
+    ones. The fix step's members: its op starts a fix for a task with none
+    (FIX: no 07-fixes/<sid>/ yet), then dispatches or checks each open one.
+    Raises what rulings.task_defects raises: a UsageError for a 07-rulings.json
+    that is not a rulings document or a fix record that is not one, and an
+    OSError for a file that cannot be read.
+    """
+    asked = (rulings.FIX, rulings.CHECK)
+    active = _active_ids(run)
+    return sorted(
+        defect.scenario_id
+        for defect in rulings.task_defects(run)
+        if defect.action in asked and defect.scenario_id in active
+    )
 
 
 def task_defects_to_remove(run: RunPaths) -> list[str]:
@@ -562,16 +613,161 @@ def task_defects_to_remove(run: RunPaths) -> list[str]:
     02-scenarios.json still has active: the ones score must still rule rejected.
     A task whose task_defect asks for a fix (rulings.task_defects) is not one.
     The task-defects step's op sends these to score; the step is done when this
-    and removed_but_still_emitted are both empty. Raises what rulings.load raises
-    for a 07-rulings.json that is not a rulings document (UsageError) or cannot be
-    read (OSError).
+    and removed_but_still_emitted are both empty. Raises what rulings.task_defects
+    raises: a UsageError for a 07-rulings.json that is not a rulings document or
+    a fix record that is not one, and an OSError for a file that cannot be read.
     """
-    active = {
+    return sorted(set(rulings.task_defect_ids(run)) & _active_ids(run))
+
+
+def _passed_fixes(run: RunPaths) -> list[str]:
+    """-> the active scenarios whose fix passed its check (fixes.valid_records), sorted.
+
+    Raises what fixes.valid_records raises for 07-fixes/ or a file in it that
+    cannot be read.
+    """
+    active = _active_ids(run)
+    return [
         sid
-        for sid, status in _scenarios_by_status(run).items()
-        if status == "active" and is_safe_segment(sid)
-    }
-    return sorted(set(rulings.task_defect_ids(run)) & active)
+        for sid, record in fixes.valid_records(run).items()
+        if fixes.state(record) == fixes.PASSED and sid in active
+    ]
+
+
+def _left_out(run: RunPaths, passed: list[str]) -> dict[str, str]:
+    """-> {scenario id: why} for each of `passed` whose task emit leaves out for good.
+
+    By refs._why_a_fixed_task_is_left_out's two reasons: a challenge verdict
+    that is `reject` or `re-seed` (`why` is the verdict), and a calibration
+    verdict that is current and fails (`why` is `failed_calibration`, the
+    reason score records for it). A verdict or a state that cannot be read
+    reads as neither, as in the rest of this module.
+    """
+    if not passed:
+        return {}
+    verdicts = _verdicts(run, passed)
+    states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios))
+    failing = {s.scenario_id for s in states or [] if s.state == refs.CALIBRATION_FAIL}
+    out: dict[str, str] = {}
+    for sid in passed:
+        if verdicts.get(sid) in ("reject", "re-seed"):
+            out[sid] = verdicts[sid]
+        elif sid in failing:
+            out[sid] = "failed_calibration"
+    return out
+
+
+def fixes_to_reject(run: RunPaths) -> dict[str, str]:
+    """-> {scenario id: why} for each active task whose passed fix emit leaves out for good.
+
+    The console side of check-refs' "the fix of SID passed, but ...; reject
+    it" line (refs.check_fixes): a challenge verdict of `reject` or
+    `re-seed`, or a current calibration verdict that fails (_left_out). A
+    fixed task gets no second change, no re-seed and no calibration repair, so
+    running the fix step's commands again does not finish it: a follow-up step
+    rejects it. The fix step halts on one with `why` in its message. In
+    scenario id order. Raises what fixes.valid_records raises.
+    """
+    return _left_out(run, _passed_fixes(run))
+
+
+def _case_of(finding: Finding, cases: Path) -> str | None:
+    """-> the id of the 06-dataset/cases/ case `finding` is on, at its folder or in it, or None."""
+    path = finding.artifact
+    return path.relative_to(cases).parts[0] if cases in path.parents else None
+
+
+_TASK_POINTER = re.compile(r"^/tasks/(\d+)(?:/|$)")
+
+
+def _task_of(finding: Finding, run: RunPaths, tasks: list[str]) -> str | None:
+    """-> the scenario id of the 07-trials.json task `finding` is at, or None for one at no task."""
+    at = _TASK_POINTER.match(finding.pointer) if finding.artifact == run.trials_report else None
+    if at is None or int(at.group(1)) >= len(tasks):
+        return None
+    return tasks[int(at.group(1))]
+
+
+def fixes_unfinished(run: RunPaths) -> list[str]:
+    """-> the active scenarios whose fix passed and whose task is not scored again yet, sorted.
+
+    The console side of check-refs' "the fix of SID passed; finish it" line
+    (refs.check_fixes). A passed fix leaves its task to be challenged,
+    calibrated, emitted and smoked again, so it is unfinished while:
+
+    - the task has no challenge verdict, which fix-check removed;
+    - its case is not current: check_dataset has a finding on its case or a
+      file in it, or on 06-dataset/ as a whole, or 06-dataset/ has no case
+      for it;
+    - its trials are not current: check_trials has a finding at its task in
+      07-trials.json, or on the report as a whole, or the report has no task
+      for it.
+
+    A finding on another task's case or task does not count, so another task's
+    fix or removal does not hold this one. A finding on the whole dataset or
+    report does. check-refs gives the task no line of its own then, and that
+    finding leads: after emit and before smoke the report scored an older
+    06-dataset, and the task is not scored again until smoke has run. A passed
+    fix whose task emit leaves out for good (fixes_to_reject) is not one, since
+    running these steps does not finish it. Raises a UsageError or an OSError
+    for a file that cannot be read.
+    """
+    passed = _passed_fixes(run)
+    left = _left_out(run, passed)
+    passed = [sid for sid in passed if sid not in left]
+    if not passed:
+        return []
+    dataset = refs.check_dataset(run)
+    found = refs.check_trials(run)
+    report = refs.trials_report(run)
+    tasks = [task["scenario_id"] for task in report["tasks"]] if report is not None else []
+    cases = run.dataset_cases_dir
+    out = []
+    for sid in passed:
+        unjudged = not run.verdict(sid).is_file()
+        case = not run.dataset_case(sid).is_dir() or any(
+            _case_of(finding, cases) in (sid, None) for finding in dataset
+        )
+        scored = sid in tasks and not any(
+            _task_of(finding, run, tasks) in (sid, None) for finding in found
+        )
+        if unjudged or case or not scored:
+            out.append(sid)
+    return out
+
+
+class _FixWork(NamedTuple):
+    """What the fix step has to do: task_defects_to_fix and fixes_unfinished.
+
+    Each list is None when it cannot be read, and `reason` says why
+    (FIXES_UNREAD, RULINGS_UNREAD or UNFINISHED_UNREAD); it is empty when both
+    are read.
+    """
+
+    fix: list[str] | None
+    unfinished: list[str] | None
+    reason: str
+
+    @property
+    def tasks(self) -> frozenset[str]:
+        """The tasks the fix step has work on: the earlier steps leave them to it."""
+        return frozenset(self.fix or ()) | frozenset(self.unfinished or ())
+
+
+def _fix_work(run: RunPaths) -> _FixWork:
+    """-> what the fix step has to do, read once for the steps (_late_steps)."""
+    try:
+        rulings.fix_records(run)
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return _FixWork(None, None, FIXES_UNREAD)
+    try:
+        fix = task_defects_to_fix(run)
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return _FixWork(None, None, RULINGS_UNREAD)
+    try:
+        return _FixWork(fix, fixes_unfinished(run), "")
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return _FixWork(fix, None, UNFINISHED_UNREAD)
 
 
 def removed_but_still_emitted(run: RunPaths) -> list[str]:
@@ -1057,7 +1253,15 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     instances = _instance_ids(run)
     inst_todo = [s for s in active if s not in instances]
     verdicts = _verdicts(run, instances)
-    chal_todo = [s for s in instances if s not in verdicts]
+    world, listed = _quietly(run.world_model), _quietly(run.scenarios)
+    # Gate 4 exists only on a run with an artifact scenario, by the rule
+    # `gate-brief --gate 4` uses, and so does the fix step.
+    gate_4 = refs.has_artifact_scenario(world, listed)
+    work = _fix_work(run) if gate_4 else _FixWork([], [], "")
+    # A task the fix step has work on is its alone: its op challenges and
+    # calibrates the fixed task again, so the earlier steps leave it out.
+    fixing = work.tasks
+    chal_todo = [s for s in instances if s not in verdicts and s not in fixing]
     reseed_todo = sorted(
         s
         for s, v in verdicts.items()
@@ -1130,10 +1334,11 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         ),
         follow,
     ]
-    world, listed = _quietly(run.world_model), _quietly(run.scenarios)
     if _has_artifact_scenario(world, listed):
         states = _calibration_states(run, world, listed)
-        steps += _calibrate_steps(states, ledger, instances, verdicts, latest_round, phase=phase)
+        steps += _calibrate_steps(
+            states, ledger, instances, verdicts, latest_round, phase=phase, fixing=fixing
+        )
     steps += [
         Step(
             "gate-3",
@@ -1165,38 +1370,64 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             recipe=[{"op": "smoke", "agents": roster, "runs": _has_a_case(run)}],
         ),
     ]
-    # Gate 4 exists only on a run with an artifact scenario, by the rule
-    # `gate-brief --gate 4` uses.
-    if refs.has_artifact_scenario(world, listed):
-        steps += _gate_4_steps(run, latest_round)
+    if gate_4:
+        steps += _gate_4_steps(run, latest_round, work)
     return steps
 
 
-def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
-    """After smoke: remove the tasks ruled task defects, then gate 4.
+def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step]:
+    """After smoke: fix the tasks ruled task defects, remove the rest, then gate 4.
 
-    The removal is a follow-up: score rules each such task rejected, and the
-    dataset is emitted and smoked again. Its members are the tasks score must
-    still rule rejected (task_defects_to_remove). It is done only when there is
-    none, and no scenario that is not active still has a case in 06-dataset/ or
-    a task in 07-trials.json (removed_but_still_emitted), which reads no ruling.
-    It is not done when those cannot be read. Approve at gate 4 needs this step
-    done, so holding it holds gate 4. Gate 4 is passed by a human's approval line
-    alone (steps). It is ready only once the steps before it are done, and smoke
-    is done only once 07-trials.json exists, so gate 4 is never ready before
-    real runs are scored.
+    Both are follow-ups. The fix step comes first: a task ruled a task defect
+    gets its one fix, and only a task with no fix to come is removed. Its
+    members are the tasks to start or check a fix for (task_defects_to_fix).
+    It is done only when there is none, and no passed fix's task is still to
+    be challenged, calibrated, emitted and smoked again (fixes_unfinished):
+    `work` is both, read once by _late_steps. A failed fix leaves its task to
+    the removal step: rulings.task_defects then asks to remove it.
+
+    The removal: score rules each such task rejected, and the dataset is
+    emitted and smoked again. Its members are the tasks score must still rule
+    rejected (task_defects_to_remove). It is done only when there is none, and
+    no scenario that is not active still has a case in 06-dataset/ or a task in
+    07-trials.json (removed_but_still_emitted), which reads no ruling.
+
+    Neither is done when what it reads cannot be read, and a fix record that
+    cannot be read holds both (FIXES_UNREAD). Approve at gate 4 needs both
+    done, so holding either holds gate 4. Gate 4 is passed by a human's
+    approval line alone (steps). It is ready only once the steps before it are
+    done, and smoke is done only once 07-trials.json exists, so gate 4 is never
+    ready before real runs are scored.
     """
     phase = "Suite"
+    fixing = Step(
+        "fix-task-defects",
+        "Fix the tasks ruled task defects",
+        FOLLOWUP,
+        phase=phase,
+        members_todo=work.fix or [],
+        done_on_disk=work.fix == [] and work.unfinished == [],
+        reason=work.reason,
+        recipe=[{"op": "fix-task-defects", "round": latest_round}],
+    )
+    if work.fix:
+        fixing.notes.append(f"{len(work.fix)} task(s) ruled a task defect, to fix once")
+    if work.unfinished:
+        fixing.notes.append(
+            f"{len(work.unfinished)} passed fix(es) whose task is not scored again yet"
+        )
     remove: list[str] | None = None
     stale: list[str] | None = None
-    reason = RULINGS_UNREAD
-    try:
-        remove = task_defects_to_remove(run)
-        reason = LEFT_UNREAD
-        stale = removed_but_still_emitted(run)
-        reason = ""
-    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
-        stale = None
+    # Which task to remove needs the fix records too: a failed fix's task is one.
+    reason = FIXES_UNREAD if work.reason == FIXES_UNREAD else RULINGS_UNREAD
+    if reason != FIXES_UNREAD:
+        try:
+            remove = task_defects_to_remove(run)
+            reason = LEFT_UNREAD
+            stale = removed_but_still_emitted(run)
+            reason = ""
+        except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+            stale = None
     defects = Step(
         "task-defects",
         "Remove the tasks ruled task defects",
@@ -1217,6 +1448,7 @@ def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
             "task in 07-trials.json, to emit and smoke again"
         )
     return [
+        fixing,
         defects,
         Step(
             "gate-4",
@@ -1237,6 +1469,7 @@ def _calibrate_steps(
     latest_round: int,
     *,
     phase: str,
+    fixing: frozenset[str] = frozenset(),
 ) -> list[Step]:
     """B9a: calibrate, then its repair, between B9's follow-up and gate 3.
 
@@ -1255,14 +1488,21 @@ def _calibrate_steps(
     `reject`: score rules it rejected. A verdict for no active artifact instance
     (a stray one) is listed nowhere: no re-dispatch or rejection clears it, so
     check-refs shows it as a finding.
+
+    `fixing` are the tasks the fix step has work on (_FixWork.tasks). Its op
+    calibrates each again, so neither step waits on one, nor lists it.
     """
     current = states is not None and all(
-        state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL) for state in states
+        state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL)
+        for state in states
+        if state.scenario_id not in fixing
     )
     failing = sorted(
         state.scenario_id
         for state in states or []
-        if state.state == refs.CALIBRATION_FAIL and verdicts.get(state.scenario_id) == "accept"
+        if state.state == refs.CALIBRATION_FAIL
+        and verdicts.get(state.scenario_id) == "accept"
+        and state.scenario_id not in fixing
     )
     recalibrate = [sid for sid in failing if sid not in ledger.reseeded]
     reject = [sid for sid in failing if sid in ledger.reseeded]

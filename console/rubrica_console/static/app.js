@@ -687,8 +687,10 @@ const OP_TEXT = {
   },
   smoke: (op) => "rubrica smoke --run RUN" + (op.agents ? " --agents ROSTER" : "")
     + (op.runs ? " --runs PATH  (one --runs for each harness run folder given)" : ""),
+  // The tasks to fix are read when it runs: the step's members list them.
+  "fix-task-defects": () => "1. rubrica fix-start --run RUN --scenario <id> for each task ruled a task defect with no fix yet; 2. instantiate with RUBRICA_FIX=1 for each open fix whose instance is unchanged; 3. rubrica fix-check --run RUN --scenario <id> for each; 4. challenge each passed fix; 5. validate --stage challenge; calibrate; validate --stage calibrate; check-refs; 6. stop if a fixed task is not accepted or fails calibration (the next step rejects it); 7. rubrica emit --run RUN --format aeh; validate --stage emit; rubrica smoke --run RUN; check-refs",
   // The tasks to remove are read when it runs: the step's members list them.
-  "remove-task-defects": () => "each active task ruled a task defect → score with RUBRICA_REJECT, propose-seal, score-seal; rubrica emit --run RUN --format aeh; validate --stage emit; rubrica smoke --run RUN; check-refs",
+  "remove-task-defects": () => "each active task ruled a task defect that gets no fix (its fix failed, it was ruled a task defect again after its fix, or it was ruled to remove) → score with RUBRICA_REJECT, propose-seal, score-seal; rubrica emit --run RUN --format aeh; validate --stage emit; rubrica smoke --run RUN; check-refs",
   "approve-gate": () => 'rubrica decide --note "human gate N (console): YOUR NOTE"',
   "approve-gate-0": () => 'rubrica intake --run RUN; record-stage for the triage passes; rubrica decide --note "human gate 0 (console): YOUR NOTE"',
 };
@@ -698,7 +700,8 @@ function dispatchCount(step) {
   return step.recipe.reduce((n, op) => n + (op.op === "fanout" ? op.ids.length : op.op === "dispatch" ? 1
     : op.op === "followup" ? 2 * op.reseed.length + (op.reject.length ? 1 : 0)
     : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0)
-    : op.op === "remove-task-defects" ? (step.members_todo.length ? 1 : 0) : 0), 0);
+    : op.op === "remove-task-defects" ? (step.members_todo.length ? 1 : 0)
+    : op.op === "fix-task-defects" ? 2 * step.members_todo.length : 0), 0);
 }
 
 function averageCost() {

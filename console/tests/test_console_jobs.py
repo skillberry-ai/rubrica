@@ -39,9 +39,10 @@ from rubrica_console.jobs import (
 )
 
 from rubrica import cli as rubrica_cli
-from rubrica import refs, rulings, skills, trials
+from rubrica import fixes, refs, rulings, skills, trials
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
+from rubrica.paths import RunPaths
 from tests.harness_run import (
     build_toy_trials_run,
     render_toy_files,
@@ -55,7 +56,10 @@ from tests.toy_artifact import (
     reference_b_below_1,
     render_raises_over_two_lines,
     ship_judge_copy,
+    toy_artifact_answers,
+    toy_artifact_verdict,
 )
+from tests.toy_fix import fix_task
 from tests.unit.test_trials import _three_trials
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
@@ -78,6 +82,7 @@ _FAKE = textwrap.dedent(
                               if os.environ.get("RUBRICA_FINDINGS_FILE") else None),
             "reseed": os.environ.get("RUBRICA_RESEED"),
             "reject": os.environ.get("RUBRICA_REJECT"),
+            "fix": os.environ.get("RUBRICA_FIX"),
             "model": os.environ.get("RUBRICA_MODEL"),
             "token": os.environ.get("ANTHROPIC_AUTH_TOKEN"),
             "api_key": os.environ.get("ANTHROPIC_API_KEY"),
@@ -4109,6 +4114,330 @@ def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, mo
     )
     assert order == ["check-skills", *_REJECTION]
     assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
+
+
+# -- the fix step: a task's one fix, through the console ----------------------------
+
+# What the fix step runs after rb-challenge has judged a passed fix: validate, calibrate
+# and check-refs, then emit, validate emit, smoke and check-refs.
+_FINISH = [
+    "validate challenge",
+    *_CALIBRATE,
+    "check-refs",
+    "emit",
+    "validate emit",
+    "smoke",
+    "check-refs",
+]
+
+
+def _drop_south(task: dict) -> None:
+    """The measured fix that removes r-south."""
+    task["required"] = [a for a in task["required"] if a["id"] != "r-south"]
+
+
+def _weigh_south(task: dict) -> None:
+    """The measured fix that sets r-south's weight to 0.5."""
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+
+
+def _fix_ref(
+    tmp_path, run, edit=_drop_south, *, verdict="accept", seed=False, reference_b=False
+) -> Path:
+    """What the fake copies for scn-plan's fix: rb-instantiate's fix, task.json with `edit`
+    applied, and rb-challenge's `verdict` on the fixed task, with good answers for each
+    assertion it has. With `seed`, the fix also writes seed.json again in other bytes, which
+    fails the check. With `reference_b`, it also moves reference_b's south build north, so
+    the fixed task fails calibrate."""
+    ref = RunPaths(tmp_path / "fix-ref")
+    ref.instance_dir(_PLAN).mkdir(parents=True)
+    task = read_json(run.artifact_task(_PLAN))
+    edit(task)
+    write_json(ref.artifact_task(_PLAN), task)
+    if seed:
+        compact = json.dumps(read_json(run.seed(_PLAN)), separators=(",", ":"))
+        ref.seed(_PLAN).write_text(compact, encoding="utf-8")
+    if reference_b:
+        shutil.copyfile(run.reference_b(_PLAN), ref.reference_b(_PLAN))
+        reference_b_below_1(ref)
+    kept = {a["id"] for key in ("required", "forbidden") for a in task[key]}
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] in kept]
+    ref.verdict(_PLAN).parent.mkdir(parents=True)
+    graded = toy_artifact_verdict(_PLAN, artifact_answers=answers, verdict=verdict)
+    write_json(ref.verdict(_PLAN), graded)
+    return ref.root
+
+
+def _fix_console(tmp_path, fake, monkeypatch, **ref):
+    """The toy trials run with `incomplete` ruled an agent error and r-south a task defect
+    through the console: a first task_defect, which asks for scn-plan's one fix. The fake
+    copies scn-plan's fix and its verdict from _fix_ref(**ref)."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
+        job = console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}")
+        assert job.status == SUCCEEDED, job.message
+    monkeypatch.setenv("FAKE_REF", str(_fix_ref(tmp_path, run, **ref)))
+    return run, console, name
+
+
+def _run_fix_step(console, name: str) -> Job:
+    return console.wait(console.run_step(name, "fix-task-defects", OPTS).id, timeout=180)
+
+
+def _stages_called(fake) -> list[str]:
+    return [call["stage"] for call in _calls(fake)]
+
+
+def _statuses(console, name: str, *step_ids: str) -> list[str]:
+    steps = console.steps(name)
+    return [pipeline.find(steps, step_id).status for step_id in step_ids]
+
+
+def test_the_fix_op_runs_its_commands_in_order(tmp_path, fake, monkeypatch):
+    """The fix step opens scn-plan's fix with fix-start, dispatches rb-instantiate with
+    RUBRICA_FIX=1, and fix-check passes the fix, which removed r-south. rb-challenge judges
+    the fixed task; then validate, calibrate and check-refs, and emit, validate emit, smoke
+    and check-refs. After the re-score t2 scores 1.0, the step is done and gate 4 is ready
+    with no finding."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    fixing = pipeline.find(console.steps(name), "fix-task-defects")
+    assert (fixing.status, fixing.members_todo) == (pipeline.READY, [_PLAN])
+    commands = _record_commands(console, monkeypatch)
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == [
+        "check-skills",
+        f"fix-start {_PLAN}",
+        "dispatch instantiate",
+        f"fix-check {_PLAN}",
+        "dispatch challenge",
+        *_FINISH,
+    ]
+    rid = ["--run", str(run.root)]
+    assert commands[1:] == [
+        ["fix-start", *rid, "--scenario", _PLAN],
+        ["fix-check", *rid, "--scenario", _PLAN],
+        ["validate", "--stage", "challenge", *rid],
+        ["calibrate", *rid],
+        ["validate", "--stage", "calibrate", *rid],
+        ["check-refs", *rid],
+        ["emit", *rid, "--format", "aeh"],
+        ["validate", "--stage", "emit", *rid],
+        ["smoke", *rid],
+        ["check-refs", *rid],
+    ]
+    calls = [(c["stage"], c["member"], c["fix"], c["model"]) for c in _calls(fake)]
+    assert calls == [
+        ("instantiate", _PLAN, "1", "test-model"),
+        ("challenge", _PLAN, None, "test-model"),
+    ]
+    assert fixes.state(fixes.load(run, _PLAN)) == fixes.PASSED
+    [task] = [t for t in read_json(run.trials_report)["tasks"] if t["scenario_id"] == _PLAN]
+    assert [trial["value"] for trial in task["trials"]] == [1.0, 1.0, 0.0]
+    assert _statuses(console, name, "fix-task-defects", "task-defects", "gate-4") == [
+        pipeline.DONE,
+        pipeline.DONE,
+        pipeline.READY,
+    ]
+    assert refs.gate_4_findings(run) == []
+
+
+def test_a_resumed_open_fix_that_is_untouched_is_dispatched_again(tmp_path, fake, monkeypatch):
+    """A job that stopped after fix-start, before its dispatch changed anything, leaves an
+    open fix whose instance is still the copy. A Run starts no second fix and dispatches
+    rb-instantiate with RUBRICA_FIX=1 again, then checks and finishes the fix."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    assert _rubrica("fix-start", "--run", run.root, "--scenario", _PLAN) == 0
+    assert fixes.untouched(run, _PLAN)
+    fixing = pipeline.find(console.steps(name), "fix-task-defects")
+    assert (fixing.status, fixing.members_todo) == (pipeline.READY, [_PLAN])
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == [
+        "check-skills",
+        "dispatch instantiate",
+        f"fix-check {_PLAN}",
+        "dispatch challenge",
+        *_FINISH,
+    ]
+    [instantiate] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert (instantiate["member"], instantiate["fix"]) == (_PLAN, "1")
+    assert fixes.state(fixes.load(run, _PLAN)) == fixes.PASSED
+    assert _statuses(console, name, "fix-task-defects", "gate-4") == [
+        pipeline.DONE,
+        pipeline.READY,
+    ]
+
+
+def test_a_resumed_open_fix_that_was_touched_is_checked_as_it_stands(tmp_path, fake, monkeypatch):
+    """A job that stopped after its fix dispatch had changed the instance leaves an open
+    fix that is not the copy. Its calibration is out of date, and calibrate leaves it to the
+    fix step. A Run dispatches no second fix: fix-check checks the instance as it stands,
+    and the fix is finished."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    assert _rubrica("fix-start", "--run", run.root, "--scenario", _PLAN) == 0
+    fix_task(run, _PLAN, _drop_south)
+    assert not fixes.untouched(run, _PLAN)
+    assert _statuses(console, name, "calibrate", "fix-task-defects") == [
+        pipeline.DONE,
+        pipeline.READY,
+    ]
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == ["check-skills", f"fix-check {_PLAN}", "dispatch challenge", *_FINISH]
+    assert _stages_called(fake) == ["challenge"]
+    check = fixes.load(run, _PLAN)["check"]
+    assert (check["ok"], check["removed"]) == (True, ["r-south"])
+    assert _statuses(console, name, "fix-task-defects", "gate-4") == [
+        pipeline.DONE,
+        pipeline.READY,
+    ]
+
+
+def test_the_fix_op_does_not_spend_the_shared_redispatch(tmp_path, fake, monkeypatch):
+    """A fix is its task's one change, apart from the one re-dispatch that a re-seed and a
+    calibration repair share (Ledger.reseeded). The fix step spends none of it: the ledger
+    has no re-dispatch spent after it, and its instantiate dispatch carries the fix notice
+    alone, with no findings file and no re-seed notice."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert console._state(name).data["reseeded"] == []
+    assert console._state(name).ledger().reseeded == set()
+    [instantiate] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert (instantiate["fix"], instantiate["reseed"], instantiate["findings"]) == ("1", None, None)
+    assert _statuses(console, name, "followup", "calibrate-followup") == [
+        pipeline.DONE,
+        pipeline.DONE,
+    ]
+
+
+def test_a_failed_fix_leaves_the_task_to_the_removal_step(tmp_path, fake, monkeypatch):
+    """The fix removes r-south but writes seed.json again in other bytes, so fix-check fails
+    it and puts the copy back. Nothing more runs: no challenge, no emit. The task's
+    task_defect now asks for its removal, so the fix step is done and the removal step is
+    ready with the task as its member."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch, seed=True)
+    instance = run.instance_dir(_PLAN)
+    before = {path.name: path.read_bytes() for path in instance.iterdir()}
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == [
+        "check-skills",
+        f"fix-start {_PLAN}",
+        "dispatch instantiate",
+        f"fix-check {_PLAN}",
+    ]
+    assert _stages_called(fake) == ["instantiate"]
+    record = fixes.load(run, _PLAN)
+    assert fixes.state(record) == fixes.FAILED
+    assert record["check"]["problems"][0] == fixes.SEED_CHANGED
+    assert {path.name: path.read_bytes() for path in instance.iterdir()} == before
+    assert rulings.task_defect_ids(run) == [_PLAN]
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [_PLAN])
+    assert pipeline.find(steps, "fix-task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+
+
+@pytest.mark.parametrize(
+    ("ref", "why"),
+    [
+        ({"verdict": "re-seed"}, "re-seed"),
+        ({"edit": _weigh_south, "reference_b": True}, "failed_calibration"),
+    ],
+    ids=["re-seed", "calibration"],
+)
+def test_a_fixed_task_that_is_not_accepted_halts_before_emit(tmp_path, fake, monkeypatch, ref, why):
+    """A fixed task gets no second change. When rb-challenge does not accept it, or it
+    fails calibrate, the job halts after check-refs and before emit, and says that the next
+    step rejects it. The fix step is done, and no re-dispatch is spent."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch, **ref)
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == HALTED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert job.message == f"{_PLAN}'s fixed task was not accepted ({why}); the next step rejects it"
+    assert order == [
+        "check-skills",
+        f"fix-start {_PLAN}",
+        "dispatch instantiate",
+        f"fix-check {_PLAN}",
+        "dispatch challenge",
+        "validate challenge",
+        *_CALIBRATE,
+        "check-refs",
+    ]
+    assert _stages_called(fake) == ["instantiate", "challenge"]
+    assert console._state(name).data["reseeded"] == []
+    assert pipeline.find(console.steps(name), "fix-task-defects").status == pipeline.DONE
+
+
+def test_a_fix_dispatch_that_did_not_finish_is_not_checked(tmp_path, fake, monkeypatch):
+    """fix-check fails an instance the fix left as it was, so a fix dispatch that did not
+    finish halts the job before any check: the fix stays open, and the step ready."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    monkeypatch.setenv("FAKE_FAIL", f"instantiate:{_PLAN}")
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == HALTED, job.message
+    assert job.message == (
+        f"the fix dispatch of {_PLAN} did not finish, so no fix was checked; see its log, "
+        "then run this step again"
+    )
+    assert order == ["check-skills", f"fix-start {_PLAN}", "dispatch instantiate"]
+    assert fixes.state(fixes.load(run, _PLAN)) == fixes.OPEN
+    fixing = pipeline.find(console.steps(name), "fix-task-defects")
+    assert (fixing.status, fixing.members_todo) == (pipeline.READY, [_PLAN])
+
+
+def test_a_fix_op_halted_at_smoke_finishes_on_the_next_run(tmp_path, fake, monkeypatch):
+    """A halt at smoke leaves the passed fix's task not scored again, so the step stays
+    ready with no member. Run again, it dispatches nothing: its check-refs before emit
+    leaves the replay of the dataset emit wrote, which smoke writes again, and the job
+    emits, smokes and is done."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    _halt_once_at(console, monkeypatch, "smoke")
+    job = _run_fix_step(console, name)
+    assert (job.status, job.message) == (HALTED, "halted at smoke for the test")
+    fixing = pipeline.find(console.steps(name), "fix-task-defects")
+    assert (fixing.status, fixing.members_todo) == (pipeline.READY, [])
+    order = _record_order(console, monkeypatch)
+    job = _run_fix_step(console, name)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    # check-skills ran once for this server, before the first job's dispatch.
+    assert order == _FINISH
+    assert _stages_called(fake) == ["instantiate", "challenge"]
+    assert _statuses(console, name, "fix-task-defects", "gate-4") == [
+        pipeline.DONE,
+        pipeline.READY,
+    ]
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_the_fix_step_is_held_to_the_earlier_instantiate_model(tmp_path, fake, monkeypatch, ahead):
+    """The fix step dispatches instantiate and challenge beside the members those stages
+    wrote before, so it is held to the model they ran with, as a re-seed is: a Run with
+    another model is refused before anything runs. That holds too once the fix has
+    passed (`ahead`), when the step has no member left and only challenge is to come."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    if ahead:
+        assert _rubrica("fix-start", "--run", run.root, "--scenario", _PLAN) == 0
+        fix_task(run, _PLAN, _drop_south)
+        assert _rubrica("fix-check", "--run", run.root, "--scenario", _PLAN) == 0
+    fixing = pipeline.find(console.steps(name), "fix-task-defects")
+    assert (fixing.status, fixing.members_todo) == (pipeline.READY, [] if ahead else [_PLAN])
+    with pytest.raises(ConsoleError) as refused:
+        console.run_step(name, "fix-task-defects", OTHER)
+    message = str(refused.value)
+    assert "instantiate" in message and "other-model" in message and "test-model" in message
+    assert _calls(fake) == []
+    if not ahead:
+        assert not run.fix_dir(_PLAN).exists()
 
 
 @pytest.mark.parametrize(

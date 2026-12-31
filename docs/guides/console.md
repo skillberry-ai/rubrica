@@ -281,11 +281,39 @@ with the lines on its files, because rebuilding the test is the fix. A verdict f
 no active artifact scenario names no member, so the repair does not start, as for
 any such line.
 
-Two more steps come after smoke on such a run, and only on such a run:
+After smoke, on such a run and only on such a run, come these steps:
 
+- **Fix the tasks ruled task defects** comes first. It acts on each active test
+  whose `task_defect` rulings ask for its one fix (see gate 4 below), and on each
+  passed fix whose test is not scored again yet. In this order: `rubrica
+  fix-start` for each such test with no fix yet, which copies its instance into
+  `07-fixes/<id>/before/`; the instantiate stage with `RUBRICA_FIX=1` for each
+  open fix; `rubrica fix-check` for each, which passes or fails the fix; the
+  challenge stage for each passed fix, since a pass removes the test's verdict;
+  `validate --stage challenge`; calibrate, `validate --stage calibrate` and
+  `check-refs`; then `rubrica emit --format aeh`, `validate --stage emit`,
+  `rubrica smoke`, with no harness runs and no roster, which scores the trials
+  already imported again, and `check-refs`. A fix that fails its check is put
+  back as it was, and nothing more runs for it: the test is the next step's to
+  remove. A fixed test that challenge does not accept, or that fails
+  calibration, halts the job before emit, and the message names it: the fix was
+  its one change, so a follow-up step rejects it. A job that stopped with a fix
+  open picks up there: an open fix whose instance is still the copy is
+  dispatched again, and one whose instance has changed is checked as it stands.
+  A job that stopped after a fix passed picks up at the first command still to
+  run, so no stage is dispatched twice for it. The step dispatches instantiate
+  and challenge, so the model, effort and skill files those stages used before
+  apply, as for a re-seed. It spends none of the one re-dispatch a re-seed and a
+  calibration repair share. While the step has work on a test, **Challenge each
+  instance** and **Calibrate each artifact instance** leave that test to it. The
+  step is done only when no active test asks for a fix, and each passed fix's
+  test has its verdict, a current case in `06-dataset/` and current trials in
+  `07-trials.json`.
 - **Remove the tasks ruled task defects** acts on each active test that has a
-  `task_defect` ruling in force (see gate 4 below). Score rules each one
-  rejected, with `RUBRICA_REJECT`, and both seals run. Then, in this order:
+  `task_defect` ruling in force and gets no fix (see gate 4 below): its fix
+  failed, or it was ruled a task defect again after its fix, or the ruling was
+  made with `--remove`. Score rules each one rejected, with `RUBRICA_REJECT`,
+  and both seals run. Then, in this order:
   `rubrica emit --format aeh`, which writes the dataset without the test's case;
   `validate --stage emit`; `rubrica smoke`, with no harness runs and no roster,
   which scores the trials already imported again; and `check-refs`. A test that
@@ -306,8 +334,10 @@ Two more steps come after smoke on such a run, and only on such a run:
   refuses a ruling on it then too, and running the step again sends it to
   score again. When
   `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
-  step is ready and its reason says so. The step cannot be accepted as it
-  stands: to keep a test that is still active, rule its cause again with
+  step is not done and its reason says so. When `07-fixes/` or a fix record in it
+  cannot be read, both this step and the fix step are held, and their reason says
+  to run `rubrica check-refs`, which names the file. The step cannot be accepted
+  as it stands: to keep a test that is still active, rule its cause again with
   `rubrica rule`, since the latest ruling on a cause is the one in force.
 - **Gate 4** is last. Smoke is done only once it has written `07-trials.json`,
   so gate 4 is never ready before that file exists: no real run has been
@@ -351,17 +381,18 @@ Gate 4 shows only on a run with an artifact scenario. Its panel has a **Rule a
 cause** form in place of the waive and limit forms: pick a test and one of its
 causes, both read from `07-trials.json`, then a ruling (`agent_error`,
 `task_defect` or `pack_defect`) and a reason, and it runs `rubrica rule`. A ruling
-`rubrica rule` refuses, such as a `task_defect` on a cause that is not an assertion
-cause, halts the job with nothing recorded. A `task_defect` makes **Remove the
-tasks ruled task defects** ready again. **Approve** at gate 4 refuses while gate 4
-has an open finding (a cause with no ruling, a trial with no score, a test with no
-real run, a ruling that asks for a fix) and says to run `rubrica check-refs` to
-list them. Approve, or a `human gate 4: <note>` line in `decisions.md` written
-with `rubrica decide`, is the only way past gate 4: the console's accept action,
-which can mark a step done as it stands, refuses gate 4. Gate 4 has no waive
-form because each of its findings is closed by a ruling or a fix, never waived,
-and it has no limit to change. Once approved, gate 4 stays done, even when a
-later import or ruling opens a finding again; see
+`rubrica rule` refuses, such as a `task_defect` on a cause that is not an
+assertion cause, halts the job with nothing recorded. A first `task_defect` on a
+test makes **Fix the tasks ruled task defects** ready, and one on a test that gets
+no fix makes **Remove the tasks ruled task defects** ready. **Approve** at gate 4
+refuses while gate 4 has an open finding (a cause with no ruling, a trial with no
+score, a test with no real run, a ruling that asks for a fix) and says to run
+`rubrica check-refs` to list them. Approve, or a `human gate 4: <note>` line in
+`decisions.md` written with `rubrica decide`, is the only way past gate 4: the
+console's accept action, which can mark a step done as it stands, refuses gate 4.
+Gate 4 has no waive form because each of its findings is closed by a ruling or a
+fix, never waived, and it has no limit to change. Once approved, gate 4 stays
+done, even when a later import or ruling opens a finding again; see
 [`docs/design/limitations.md`](../design/limitations.md).
 
 A gate counts as passed when `decisions.md` has a line starting

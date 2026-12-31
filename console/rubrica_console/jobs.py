@@ -41,7 +41,7 @@ from collections.abc import Container, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from rubrica import brief, skills
+from rubrica import brief, fixes, skills
 from rubrica.artifacts import write_json
 from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
@@ -209,6 +209,33 @@ class _AnyOf:
         return any(line in part for part in self._parts)
 
 
+class _EmitLines:
+    """A `leave` for _gate: every finding line on 06-dataset/ or 07-replay.json, or a file in it.
+
+    For a check-refs that emit and smoke follow in the same op: the fix step's,
+    once a passed fix's task is challenged and calibrated again. Until emit has
+    run, check-refs names the fixed task's case as emitted from an older
+    calibration (refs.check_dataset), and until smoke has, the replay as older
+    than the dataset (refs.check_replay). Both are what the next commands
+    rewrite, and the check-refs after smoke is held to every line.
+    """
+
+    def __init__(self, run: RunPaths) -> None:
+        self._paths = (str(run.dataset_dir), str(run.replay_report))
+
+    def __contains__(self, line: object) -> bool:
+        if not isinstance(line, str):
+            return False
+        head = _FINDING_HEAD.match(line)
+        if head is None:
+            return False
+        rest = line[head.end() :]
+        return any(
+            rest.startswith(path) and rest[len(path) : len(path) + 1] in ("/", "#", ":")
+            for path in self._paths
+        )
+
+
 def _smoke_paths(run: RunPaths) -> frozenset[str]:
     """The lines smoke prints for the files it writes: each path alone on its line.
 
@@ -318,6 +345,10 @@ _FOLLOWUP_OPS = ("followup", "calibrate-followup")
 # The task-defects step's op. It lists no ids: it reads the tasks to remove when
 # it runs (pipeline.task_defects_to_remove).
 _REMOVE_TASK_DEFECTS = "remove-task-defects"
+# The fix step's op, which comes first. It lists no ids either: it reads the tasks
+# to fix, and the passed fixes to finish, when it runs (pipeline.task_defects_to_fix,
+# pipeline.fixes_unfinished).
+_FIX_TASK_DEFECTS = "fix-task-defects"
 
 
 def _dispatches_nothing(step: pipeline.Step) -> bool:
@@ -340,9 +371,19 @@ def _sends_members(step: pipeline.Step) -> bool:
     uses, so the plain-Run check and the chained-step check cannot drift apart."""
     if any(op["op"] == "fanout" and op["ids"] for op in step.recipe) or _sends_score(step):
         return True
-    if _removes_task_defects(step):
+    if _removes_task_defects(step) or _fixes_task_defects(step):
         return True
     return any(_followup_ids(step, key) for key in ("reseed", "recalibrate", "reject"))
+
+
+def _fixes_task_defects(step: pipeline.Step) -> bool:
+    """True when `step` is the fix step with work left: it may dispatch instantiate and challenge.
+
+    Its op lists no ids, and its members are only the tasks to start or check a
+    fix for. A passed fix whose task is not challenged again is work too, and
+    is no member, so any fix step that is not done counts.
+    """
+    return not step.done_on_disk and any(op["op"] == _FIX_TASK_DEFECTS for op in step.recipe)
 
 
 def _removes_task_defects(step: pipeline.Step) -> bool:
@@ -1246,7 +1287,9 @@ class Console:
         held to the same rule, once per stage it re-dispatches. The calibration
         follow-up re-dispatches the same three stages, its `recalibrate` as a
         re-seed does, so it is held to the rule the same way. The task-defects step
-        re-dispatches score for its rejections, as a reject does.
+        re-dispatches score for its rejections, as a reject does. The fix step
+        re-dispatches instantiate for a fix and challenge for a passed one, as a
+        re-seed does.
         """
         if any(op["op"] == "fanout" for op in step.recipe) or _sends_score(step):
             title = f"{step.title} (round {step.round})" if step.round else step.title
@@ -1265,7 +1308,7 @@ class Console:
             if conflict:
                 return conflict
         reseed = set(_followup_ids(step, "reseed")) | set(_followup_ids(step, "recalibrate"))
-        if not reseed:
+        if not reseed and not _fixes_task_defects(step):
             return None
         all_steps = self.steps(name)
         for stage in ("instantiate", "challenge"):
@@ -1780,6 +1823,8 @@ class Console:
             self._gate(job, argv, "smoke", repairable=False)
         elif kind == _REMOVE_TASK_DEFECTS:
             self._remove_task_defects(job, run, op, opts)
+        elif kind == _FIX_TASK_DEFECTS:
+            self._fix_task_defects(job, run, opts)
         else:
             raise _Stop(HALTED, f"unknown recipe op {kind!r}")
 
@@ -1819,6 +1864,7 @@ class Console:
         always: bool = False,
         own_unaccepted: bool = False,
         unjudged: frozenset[str] = frozenset(),
+        emit_follows: bool = False,
     ) -> None:
         """check-refs, with calibrate before it once calibrate has run (B9a).
 
@@ -1847,13 +1893,19 @@ class Console:
         that step's own finding, as the accepted half is _calibrate_followup's.
 
         `unjudged` holds more lines to leave: the instantiate step's members with
-        no challenge verdict yet (_own_unjudged).
+        no challenge verdict yet (_own_unjudged). With `emit_follows`, for the
+        fix step, whose op emits and smokes next, the lines on 06-dataset/ and
+        07-replay.json are left too (_EmitLines).
+
+        It spends no re-dispatch and writes no `reseeded`: only the two
+        follow-ups do, after it or around it.
         """
         if always or pipeline.calibration_ran(run):
             self._calibrate(job, run, unwritten_to_check_refs=True)
-        leave = pipeline.failing_calibration_lines(run, accepted=True) | unjudged
+        lines = pipeline.failing_calibration_lines(run, accepted=True) | unjudged
         if not own_unaccepted:
-            leave |= pipeline.failing_calibration_lines(run, accepted=False)
+            lines |= pipeline.failing_calibration_lines(run, accepted=False)
+        leave: Container[str] = _AnyOf(lines, _EmitLines(run)) if emit_follows else lines
         self._gate(job, ["check-refs", "--run", str(run.root)], "check-refs", leave=leave)
 
     def _calibrate_followup(self, job, run, step, op, opts) -> None:
@@ -1966,6 +2018,87 @@ class Console:
                     "and nothing was emitted or smoked; see the score dispatch's log, then "
                     "run this step again",
                 )
+        self._gate(job, ["emit", *rid, "--format", "aeh"], "emit")
+        self._gate(job, ["validate", "--stage", "emit", *rid], "validate emit")
+        self._gate(job, ["smoke", *rid], "smoke", repairable=False)
+        self._gate(job, ["check-refs", *rid], "check-refs")
+
+    def _fix_task_defects(self, job, run, opts) -> None:
+        """Give each task ruled a task defect its one fix, then score the fixed task again.
+
+        In order, for the tasks the step reads when it runs:
+
+        1. `fix-start` for each task to fix with no fix yet
+           (pipeline.task_defects_to_fix, no 07-fixes/<sid>/);
+        2. rb-instantiate with RUBRICA_FIX=1 for each open fix whose instance
+           is still the copy (fixes.untouched). An open fix whose instance has
+           changed, from a job that stopped after its dispatch, is checked as
+           it stands. A dispatch that did not finish halts the job before any
+           check, so a Run dispatches it again;
+        3. `fix-check` for each. A failed check puts the copy back, and needs
+           nothing more here: the task's task_defect now asks for its removal
+           (rulings.task_defects), which is the next step's;
+        4. rb-challenge for each passed fix whose task has no verdict
+           (pipeline.fixes_unfinished: fix-check removed it);
+        5. `validate --stage challenge`, then calibrate and check-refs
+           (_calibrated_check_refs). Its lines on 06-dataset/ and 07-replay.json
+           are left, since emit and smoke rewrite them next;
+        6. a fixed task that challenge did not accept, or that fails
+           calibration, halts the job: the fix was its one change, so the
+           follow-up steps reject it (pipeline.fixes_to_reject), and emit
+           would leave its case out;
+        7. `emit --format aeh`, `validate --stage emit`, smoke with no --runs
+           and no --agents, which scores the trials already stored, and
+           check-refs last, as in the removal step.
+
+        A Run after a job that stopped picks up where it stopped: a passed fix
+        not scored again yet is still the step's work (fixes_unfinished), and
+        only its missing commands dispatch anything. The step never writes
+        `reseeded`: a fix spends none of the one re-dispatch a re-seed and a
+        calibration repair share.
+        """
+        rid = ["--run", str(run.root)]
+        try:
+            members = pipeline.task_defects_to_fix(run)
+            for sid in members:
+                if not run.fix_dir(sid).is_dir():
+                    self._gate(job, ["fix-start", *rid, "--scenario", sid], f"fix-start {sid}")
+            redo = [sid for sid in members if fixes.untouched(run, sid)]
+        except (UsageError, OSError) as exc:
+            raise _Stop(HALTED, f"the tasks ruled task defects cannot be read: {exc}") from exc
+        sent = self._dispatch_members(job, run, "instantiate", redo, opts, fix=True)
+        unfinished = [sid for sid, m in zip(redo, sent, strict=True) if m.status == HALTED]
+        if unfinished:
+            raise _Stop(
+                HALTED,
+                f"the fix dispatch of {', '.join(unfinished)} did not finish, so no fix was "
+                "checked; see its log, then run this step again",
+            )
+        for sid in members:
+            self._gate(job, ["fix-check", *rid, "--scenario", sid], f"fix-check {sid}")
+        try:
+            finish = pipeline.fixes_unfinished(run)
+        except (UsageError, OSError) as exc:
+            raise _Stop(HALTED, f"the passed fixes cannot be read: {exc}") from exc
+        if not finish:
+            return
+        unjudged = [sid for sid in finish if not run.verdict(sid).is_file()]
+        self._dispatch_members(job, run, "challenge", unjudged, opts)
+        self._gate(job, ["validate", "--stage", "challenge", *rid], "validate challenge")
+        self._calibrated_check_refs(job, run, always=True, emit_follows=True)
+        try:
+            rejects = pipeline.fixes_to_reject(run)
+        except (UsageError, OSError) as exc:
+            raise _Stop(HALTED, f"the passed fixes cannot be read: {exc}") from exc
+        left = {sid: why for sid, why in rejects.items() if sid in finish}
+        if left:
+            raise _Stop(
+                HALTED,
+                "; ".join(
+                    f"{sid}'s fixed task was not accepted ({why}); the next step rejects it"
+                    for sid, why in left.items()
+                ),
+            )
         self._gate(job, ["emit", *rid, "--format", "aeh"], "emit")
         self._gate(job, ["validate", "--stage", "emit", *rid], "validate emit")
         self._gate(job, ["smoke", *rid], "smoke", repairable=False)
@@ -2217,9 +2350,16 @@ class Console:
         per_member: dict[str, Path] | None = None,
         reseed: bool = False,
         reject: list[str] | None = None,
-    ) -> None:
+        fix: bool = False,
+    ) -> list[Member]:
+        """Dispatch `stage` for each of `ids` at once. -> this dispatch's members, in `ids` order.
+
+        `fix` sets RUBRICA_FIX for each, as `reseed` sets RUBRICA_RESEED: the
+        fix step's instantiate (dispatch.env_for). A member that did not finish
+        is HALTED; the caller reads which.
+        """
         if not ids:
-            return
+            return []
         state = self._state(job.run)
         # Read once per fan-out, so a fan-out's members all use one set; a change in
         # Settings applies from the next step.
@@ -2248,6 +2388,7 @@ class Console:
                 findings_file=(per_member or {}).get(member_id) or findings,
                 reseed=reseed,
                 reject=reject,
+                fix=fix,
             )
             if env.get("RUBRICA_SKILLS_DIR"):
                 # Pinned to the folder the preflight checked, as an absolute path,
@@ -2312,6 +2453,7 @@ class Console:
             # will name it, and running the step again resumes only the missing ones.
             job.message = f"{len(failed)} {stage} dispatch(es) did not finish"
         self._persist(job)
+        return [job.members[k] for k in keys]
 
     def _note_skill(self, job: Job, stage: str, keys: list[str]) -> None:
         """Keep the SKILL.md path this fan-out's dispatches said they prompted from.
