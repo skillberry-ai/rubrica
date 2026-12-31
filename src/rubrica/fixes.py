@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from rubrica.artifacts import read_json, sha256_of, write_json
+from rubrica.artifacts import read_json, sha256_of, write_bytes_atomic, write_json
 from rubrica.errors import UsageError
 from rubrica.findings import Finding
 from rubrica.manifest import utc_stamp
@@ -174,7 +174,8 @@ def start(
     VERDICT, and then fix.json, with the sha256 of each copy and a null check.
     It renames the folder to 07-fixes/<sid>/ last. A file that cannot be read
     or written is an OSError (exit 2), and the temporary folder is cleared
-    again, so 07-fixes/ is as it was.
+    again, so no record of the task is left. A 07-fixes/ that the start made
+    may stay, empty.
     """
     # trials imports refs, which imports this module, as for load.
     from rubrica.trials import pack_digest
@@ -446,12 +447,14 @@ def check(
 
     - A failure writes the failed record first, then puts the copy back
       (restore). A check that halts in the restore leaves a failed fix whose
-      instance is not all the copy: check-refs names each such file, and the
-      next fix-check puts the copy back again (to_check). So an open fix is
-      never one this check has touched, and an untouched open fix is one whose
-      dispatch changed nothing. The other order would let a halt after the
-      last own file went back leave an open fix that looks untouched, which
-      would be dispatched again: a second fix.
+      instance or verdict is not all the copy, each file whole: the fix's or
+      the copy's. check-refs names each such file, the verdict too, and one
+      that does not parse as well, and the next fix-check puts the copy back
+      again (to_check). So an open fix is never one whose instance this check
+      has touched, and an untouched open fix is one whose dispatch changed
+      nothing. The other order would let a halt after the last own file went
+      back leave an open fix that looks untouched, which would be dispatched
+      again: a second fix.
     - A pass removes the task's challenge verdict, 05-verdicts/<sid>.json,
       first, then writes the record. The verdict's copy stays under before/.
       Its answers are for the task before the fix, so emit cannot carry the
@@ -498,16 +501,19 @@ def restore(run: RunPaths, sid: str) -> None:
     Each file under before/ goes back to its place byte for byte, and each own
     file the copy lacks is removed, so the instance is the copy again
     (untouched) and the removal finds the task accepted with a passing
-    calibration. A link or a folder at a file's place is removed, not
+    calibration. Each file is written whole (artifacts.write_bytes_atomic): to
+    a temporary file beside its place, which then replaces it, so a restore
+    that halts leaves each file the fix's or the copy's, never part of one. A
+    link at a file's place is replaced, and a folder there removed, not
     written through. A file that cannot be read or written is an OSError.
     """
     before = run.fix_before(sid)
     for name, place in _places(run, sid):
         copy = before / name
-        if place.is_symlink() or place.is_dir():
+        if place.is_dir() and not place.is_symlink():
             _clear(place)
         if copy.is_file():
-            shutil.copyfile(copy, place)
+            write_bytes_atomic(place, copy.read_bytes(), make_parents=False)
         else:
             _clear(place)
 

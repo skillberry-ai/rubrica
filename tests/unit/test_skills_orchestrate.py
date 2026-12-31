@@ -1714,7 +1714,15 @@ def test_b12a_puts_a_failed_fix_s_copy_back():
         "<run> --scenario <sid> to put it back`"
     )
     assert line in b12a, "B12a must quote check-refs' line on a failed fix's copy"
+    # The same line on the challenge verdict, which the restore puts back last.
+    assert "or says it of `05-verdicts/<sid>.json`" in b12a, (
+        "B12a must say check-refs names the verdict's copy the same way"
+    )
     assert any(
         "`rubrica fix-check`" in s and "as the line says" in s and "removal path" in s
         for s in _sentences(b12a)
     ), "B12a must run fix-check as that line says, then the removal path"
+    [row] = [row for row in _branch_rows() if "is not the copy before the fix; run" in row]
+    assert "or says it of `05-verdicts/<sid>.json`" in row, (
+        "the branch row for a copy to put back must match the verdict's line too"
+    )

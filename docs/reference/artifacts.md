@@ -2720,7 +2720,9 @@ check-refs`](cli.md#rubrica-check-refs) gives each text):
 - after a passed fix, each own file of the instance that is not what the check
   recorded, at the file: a task gets one fix;
 - after a failed fix, each own file that is not the copy, and each one the
-  copy lacks, at the file. `rubrica fix-check` puts the copy back;
+  copy lacks, at the file, and the challenge verdict when it is not the copy's.
+  `rubrica fix-check` puts the copy back, each file whole. These lines come
+  even while a file of the run does not parse;
 - after a passed fix of a task still active, one finding at its `check` until
   the fixed task is scored again, read from the task's own state: the first
   step left, from the challenge while it has no verdict, from `calibrate`

@@ -549,11 +549,18 @@ Once a task's fix has started, check-refs holds its record under
   ```
 
 - after a failed fix, at each own file that is not the copy before the fix, and
-  each one the copy lacks:
+  each one the copy lacks, then at the challenge verdict when it is not the
+  copy's (gone, or other bytes):
 
   ```
   04-instances/SID/NAME is not the copy before the fix; run rubrica fix-check --run RUN --scenario SID to put it back
+  05-verdicts/SID.json is not the copy before the fix; run rubrica fix-check --run RUN --scenario SID to put it back
   ```
+
+  These lines compare bytes only, so they are given even while a file of the
+  run does not parse, after the lines that name such files, when check-refs
+  checks nothing else. A file the fix wrote that does not parse is one of
+  them;
 
 - after a passed fix of a task still active, until the fixed task is scored
   again, one finding at `07-fixes/SID/fix.json#/check`. Gate 4's other rules
@@ -607,7 +614,8 @@ Once a task's fix has started, check-refs holds its record under
 
 A leftover temporary folder, `07-fixes/.SID.tmp`, is no finding: `rubrica
 fix-start` clears it. A `fix.json` that does not parse is named first, with the
-other files that do not parse. A folder or file of `07-fixes/` that cannot be
+other files that do not parse, and only the failed-fix lines above follow
+them. A folder or file of `07-fixes/` that cannot be
 read (`chmod 000`) is exit 2, and so is a `07-rulings.json` that is not a
 rulings document once a record is read.
 
@@ -2466,10 +2474,11 @@ fix gets none.
   passed fix beside its old verdict, and a fix is checked once.
 - A failure prints `failed: SID: PROBLEM`, with the first problem. It writes
   the record first, then puts the copy back. Each file under `before/` goes
-  back to its place byte for byte, the challenge verdict too, and each own file
-  the copy lacks is removed, such as an `expected.json` or a `rationale.md` the
-  fix wrote. The task is then to be removed, and `check-refs` says so at the
-  record.
+  back to its place byte for byte, the challenge verdict last, and each own
+  file the copy lacks is removed, such as an `expected.json` or a
+  `rationale.md` the fix wrote. Each file is written whole, to a temporary
+  file beside it that then replaces it. The task is then to be removed, and
+  `check-refs` says so at the record.
 
 A check can halt at two points. Neither changes the outcome, and neither gives
 the task a second fix:
@@ -2478,9 +2487,10 @@ the task a second fix:
   verdict, and `check-refs` names it as open. The next `fix-check` passes it
   again, since the instance is as it was, and writes the record.
 - During a failure's restore: the record already says the fix failed, so it is
-  not open. `check-refs` names each own file that is not the copy, with `run
-  rubrica fix-check --run RUN --scenario SID to put it back`, beside the
-  removal line, and the next `fix-check` puts the copy back. Writing the record
+  not open. Each file is the fix's or the copy's, never part of one.
+  `check-refs` names each own file that is not the copy, and the verdict when
+  it is not, with `run rubrica fix-check --run RUN --scenario SID to put it
+  back`, beside the removal line, and the next `fix-check` puts the copy back. Writing the record
   first is what keeps an open fix one that only its `rb-instantiate` dispatch
   has changed: a restore that halted with every own file back would otherwise
   leave an open fix that looks as if it never ran, and it would be dispatched

@@ -1207,15 +1207,15 @@ def test_a_failed_check_that_halts_in_the_restore_is_put_back_again(run, cli, mo
     _compact(run.seed(PLAN))
     _write_rationale(run)
     copied: list[str] = []
-    copyfile = shutil.copyfile
+    write = fixes.write_bytes_atomic
 
-    def halt(source, target):
+    def halt(path, data, **options):
         if "task.json" in copied:
             raise OSError("the disk is full")
-        copied.append(Path(target).name)
-        return copyfile(source, target)
+        copied.append(Path(path).name)
+        return write(path, data, **options)
 
-    monkeypatch.setattr(shutil, "copyfile", halt)
+    monkeypatch.setattr(fixes, "write_bytes_atomic", halt)
     assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
     monkeypatch.undo()
     assert "task.json" in copied
@@ -1250,20 +1250,52 @@ def test_a_failed_check_that_halts_before_its_verdict_goes_back_is_not_open(run,
     _fixing(cli, run)
     fix_task(run, PLAN, _weigh_south)
     _compact(run.seed(PLAN))
-    copyfile = shutil.copyfile
+    write = fixes.write_bytes_atomic
 
-    def halt(source, target):
-        if Path(target) == run.verdict(PLAN):
+    def halt(path, data, **options):
+        if Path(path) == run.verdict(PLAN):
             raise OSError("the disk is full")
-        return copyfile(source, target)
+        return write(path, data, **options)
 
-    monkeypatch.setattr(shutil, "copyfile", halt)
+    monkeypatch.setattr(fixes, "write_bytes_atomic", halt)
     assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
     monkeypatch.undo()
     assert fixes.untouched(run, PLAN) is True
     assert fixes.state(fixes.load(run, PLAN)) == fixes.FAILED
     expected = f"{_failed_line(run, SEED_CHANGED)}\n"
     assert cli("check-refs", "--run", run.root) == Result(1, expected, "")
+
+
+def test_a_restore_that_halts_in_a_write_leaves_the_file_whole(run, cli, monkeypatch):
+    """restore writes each file of the copy to a temporary file beside its place, then
+    moves it over the place (artifacts.write_bytes_atomic). A check that halts in the move
+    of task.json leaves the fix's task.json whole and no temporary file, never part of
+    one or the other. check-refs names it, and the next fix-check puts the copy back."""
+    _fixing(cli, run)
+    fix_task(run, PLAN, _weigh_south)
+    _compact(run.seed(PLAN))
+    fixed = run.artifact_task(PLAN).read_bytes()
+    replace = os.replace
+
+    def halt(source, target):
+        if Path(target) == run.artifact_task(PLAN):
+            raise OSError("the disk is full")
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", halt)
+    assert _check(cli, run) == Result(2, "", "error: the disk is full\n")
+    monkeypatch.undo()
+    assert fixes.state(fixes.load(run, PLAN)) == fixes.FAILED
+    assert run.artifact_task(PLAN).read_bytes() == fixed
+    names = sorted(path.name for path in run.instance_dir(PLAN).iterdir())
+    assert names == sorted(set(_files(run.fix_before(PLAN))) - {fixes.VERDICT})
+    put_back = (
+        f"04-instances/{PLAN}/task.json is not the copy before the fix; run rubrica "
+        f"fix-check --run {run.root} --scenario {PLAN} to put it back"
+    )
+    assert put_back in cli("check-refs", "--run", run.root).stdout
+    assert _check(cli, run) == Result(0, f"restored: {PLAN}\n", "")
+    _is_the_copy(run)
 
 
 def test_a_pass_that_halts_before_its_record_is_checked_again(run, cli, monkeypatch):

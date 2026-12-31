@@ -1367,9 +1367,9 @@ rejected. For each task `check-refs` names with
    `the fix of <sid> failed its check (<problem>); remove it: ...`. That is
    B12's removal path. If `check-refs` also says
    `04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check --run <run> --scenario <sid> to put it back`,
-   the copy is not back in place: run `rubrica fix-check` as the line says,
-   which prints `restored: <sid>`, then take the removal path, or, for the
-   run's last artifact task, stop as below.
+   or says it of `05-verdicts/<sid>.json`, the copy is not back in place: run
+   `rubrica fix-check` as the line says, which prints `restored: <sid>`, then
+   take the removal path, or, for the run's last artifact task, stop as below.
 
 When `check-refs` names several tasks to fix, take steps 1 to 3 for each; then
 step 4 once for the fixes that passed, with one `rb-challenge` member for each
@@ -1467,7 +1467,7 @@ points at:
 | `check-refs` says `the fix of <sid> passed; finish it: ...` | Take B12a's step 4 from the first step the line names | B12a |
 | `check-refs` says `the fix of <sid> passed, but <why>; a fixed task gets no second change: reject it: ...` | Reject it, with no re-seed and no repair: B9's `reject` path for a `reject` or `re-seed` verdict, B9a's step 4 with `failed_calibration` for a calibration that fails. Then `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs`, unless it was the run's last artifact task | B9, B9a, B12a |
 | `check-refs` says `the fix of <sid> failed its check (<problem>); remove it: ...` | The removal path, after `rubrica fix-check` when `check-refs` also says the copy is not back (next row) | B12, B12a |
-| `check-refs` says `04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check ... to put it back` | Run `rubrica fix-check` as the line says, which prints `restored: <sid>`; then follow the failed fix's own line: the removal path, or the stop for the run's last artifact task | B12a |
+| `check-refs` says `04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check ... to put it back`, or says it of `05-verdicts/<sid>.json` | Run `rubrica fix-check` as the line says, which prints `restored: <sid>`; then follow the failed fix's own line: the removal path, or the stop for the run's last artifact task | B12a |
 | On resume, `check-refs` ends a `task_defect`'s line on `07-rulings.json` with `remove it: ...`: the task has one ruled with `--remove`, or one ruled after its fix passed | The removal path: `rb-score` with `RUBRICA_REJECT`, both seals, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, and `check-refs` last | B12 |
 | At gate 4, B9 or B9a rejects the run's last artifact task, or `check-refs` ends a failed fix's line with `removing the last artifact task is not supported yet; ...` | Run no emit, no smoke and no removal path. After `rubrica fix-check` when `check-refs` also says the copy is not back (the row for `is not the copy before the fix`), record the stop, present that text to the person, and stop | B12a |
 | After a removal, `check-refs` names a file under `06-dataset/` | Emit again first: `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, then `check-refs`, with no repair spent | B12 |

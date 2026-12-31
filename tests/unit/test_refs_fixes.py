@@ -309,6 +309,64 @@ def test_an_instance_not_restored_after_a_failed_fix_is_a_finding(ruled):
     ]
 
 
+def _verdict_not_put_back(run: RunPaths) -> Finding:
+    return Finding(
+        run.verdict(PLAN),
+        "refs",
+        "",
+        f"05-verdicts/{PLAN}.json is not the copy before the fix; run rubrica fix-check "
+        f"--run {run.root} --scenario {PLAN} to put it back",
+    )
+
+
+def _remove_the_verdict(run: RunPaths) -> None:
+    run.verdict(PLAN).unlink()
+
+
+def _change_the_verdict(run: RunPaths) -> None:
+    verdict = read_json(run.verdict(PLAN))
+    verdict["notes"] = "written after the fix failed"
+    write_json(run.verdict(PLAN), verdict)
+
+
+@pytest.mark.parametrize("change", [_remove_the_verdict, _change_the_verdict])
+def test_a_verdict_not_restored_after_a_failed_fix_is_a_finding(ruled, change):
+    """fix-check puts the challenge verdict back with the instance, last. A verdict that
+    is gone or changed after a failed fix is named as an own file is: the next fix-check
+    puts it back (fixes.to_check counts it too), and the removal's rejection notice is
+    built from it."""
+    write_fix(ruled, PLAN, answered=_answered(ruled), check=checked(ruled, PLAN, problems=["x"]))
+    change(ruled)
+    assert check_fixes(ruled) == [_verdict_not_put_back(ruled)]
+
+
+def _truncate(path: Path) -> None:
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+
+
+@pytest.mark.parametrize(
+    "target",
+    [lambda run: run.artifact_task(PLAN), lambda run: run.verdict(PLAN)],
+    ids=["task", "verdict"],
+)
+def test_a_file_that_does_not_parse_after_a_failed_fix_still_names_fix_check(ruled, target):
+    """A failed fix whose task.json or verdict does not parse, such as the fix's own task
+    when a restore halted before it. check_all checks nothing else while a file does not
+    parse, but rule 6 on a failed fix compares bytes only, so it still says to run
+    fix-check, after the file's malformed-JSON line."""
+    write_fix(ruled, PLAN, answered=_answered(ruled), check=checked(ruled, PLAN, problems=["x"]))
+    path = target(ruled)
+    _truncate(path)
+    malformed = check_readable(ruled)
+    assert [finding.artifact for finding in malformed] == [path]
+    if path == ruled.verdict(PLAN):
+        put_back = _verdict_not_put_back(ruled)
+    else:
+        put_back = _not_put_back(ruled, "task.json")
+    assert check_all(ruled) == [*malformed, put_back]
+
+
 def _unfinished(run: RunPaths, *, challenged: bool = False) -> Finding:
     """-> the fix record's line for scn-plan's passed fix: from the challenge, or, once
     the task has its verdict again, from calibrate (refs._unfinished_fix)."""

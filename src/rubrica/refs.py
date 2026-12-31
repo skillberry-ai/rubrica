@@ -9310,7 +9310,10 @@ def check_fixes(run: RunPaths) -> list[Finding]:
     5. After a passed fix, each own file of the instance (fixes.OWN_FILES)
        that is not what the check recorded, at the file: a task gets one fix.
     6. After a failed fix, each own file that is not the copy before the fix,
-       and each one the copy lacks, at the file: fix-check puts the copy back.
+       and each one the copy lacks, at the file, then the challenge verdict
+       when it is not the copy's (_fixed_instance_findings): fix-check puts
+       the copy back. check_all gives these even while a file does not parse
+       (failed_fix_findings).
     7. A passed fix of an active task that emit leaves out for good, for a
        reject or re-seed verdict or a calibration that fails
        (_why_a_fixed_task_is_left_out): one finding, at the record's check,
@@ -9441,7 +9444,8 @@ def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None
     one finding, and leads too. So does a report that scored an older
     06-dataset: after emit, that is check_trials' one finding, on the whole
     report, and a gate-4 one. `seen` keeps what is read once for the run:
-    check_dataset, _cases_known, check_trials and the report.
+    check_dataset, _cases_known, check_trials, the report, and emit's case
+    inputs (_emit_case_inputs), which check_fixes reads too.
     """
     smoke = f"rubrica smoke --run {run.root}"
     rest = (
@@ -9519,7 +9523,14 @@ def _active_ids(run: RunPaths) -> set[str]:
 
 
 def _fixed_instance_findings(run: RunPaths, sid: str, record: dict) -> list[Finding]:
-    """-> check_fixes' rules 5 and 6: `sid`'s instance after a passed or a failed fix."""
+    """-> check_fixes' rules 5 and 6: `sid`'s instance after a passed or a failed fix.
+
+    Each own file is compared by its bytes, so a file that does not parse is
+    named too. After a failed fix the challenge verdict is held to its copy as
+    well: absent when the copy lacks it, else the same bytes. fix-check puts it
+    back with the instance (fixes.restore), and the removal's rejection notice
+    is built from it.
+    """
     state = fixes.state(record)
     if state == fixes.PASSED:
         held = record["check"]["after"]
@@ -9537,6 +9548,28 @@ def _fixed_instance_findings(run: RunPaths, sid: str, record: dict) -> list[Find
         path = run.instance_dir(sid) / name
         if current_sha256(path, "an instance file") != held.get(name):
             out.append(Finding(path, "refs", "", f"04-instances/{sid}/{name} {tail}"))
+    if state == fixes.FAILED:
+        verdict, copy = run.verdict(sid), record["before"].get(fixes.VERDICT)
+        if current_sha256(verdict, "a challenge verdict") != copy:
+            out.append(Finding(verdict, "refs", "", f"05-verdicts/{sid}.json {tail}"))
+    return out
+
+
+def failed_fix_findings(run: RunPaths) -> list[Finding]:
+    """-> check_fixes' rule 6 on each failed fix: each file that is not the copy before it.
+
+    For check_all while a file does not parse. A restore that halted can leave
+    a failed fix's own file or verdict as the fix wrote it, one that does not
+    parse among them, and only fix-check puts it back. Rule 6 compares bytes
+    and reads no other artifact, so it holds while nothing else is checked. A
+    record that is not one gives nothing here: check_readable names a fix.json
+    that does not parse.
+    """
+    records, _ = fixes.records(run)
+    out: list[Finding] = []
+    for sid, record in records.items():
+        if fixes.state(record) == fixes.FAILED:
+            out += _fixed_instance_findings(run, sid, record)
     return out
 
 
@@ -9561,7 +9594,9 @@ def gate_4_findings(run: RunPaths) -> list[Finding]:
 def check_all(run: RunPaths) -> list[Finding]:
     """Every layer-2 check that the run directory currently has inputs for.
 
-    An unparseable artifact short-circuits everything below it. Every checker
+    An unparseable artifact short-circuits everything below it, but for the
+    lines on a failed fix whose copy is not back (failed_fix_findings), which
+    compare bytes only and still say to run fix-check. Every checker
     treats an unreadable document as an absent one, so continuing produces
     findings that blame artifacts which are fine and never names the one that is
     broken -- and the orchestrator's single bounded repair attempt then rewrites
@@ -9579,7 +9614,9 @@ def check_all(run: RunPaths) -> list[Finding]:
     """
     unreadable = check_readable(run)
     if unreadable:
-        return unreadable
+        # But rule 6 on a failed fix, which compares bytes only: a file a halted
+        # restore left that does not parse is one fix-check puts back.
+        return unreadable + failed_fix_findings(run)
     findings: list[Finding] = []
     # First, so a document that is not an object is named before any checker
     # that reads it skips it as absent.

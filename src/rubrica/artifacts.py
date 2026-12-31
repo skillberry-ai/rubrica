@@ -200,7 +200,16 @@ def write_json(path: Path | str, payload: Any) -> None:
 def write_text_atomic(path: Path | str, text: str, *, make_parents: bool = True) -> None:
     """Write `text` at `path` as UTF-8, atomically: whole, or not at all.
 
-    The text goes to a temp file in `path`'s folder, named by temp_affixes so
+    write_bytes_atomic's write, of the text's UTF-8 bytes. Text that cannot be
+    encoded raises before any file is made.
+    """
+    write_bytes_atomic(path, text.encode("utf-8"), make_parents=make_parents)
+
+
+def write_bytes_atomic(path: Path | str, data: bytes, *, make_parents: bool = True) -> None:
+    """Write `data` at `path`, atomically: whole, or not at all.
+
+    The bytes go to a temp file in `path`'s folder, named by temp_affixes so
     run-summary can find one that a killed write leaves, and the temp file is
     then moved over `path`. On any error the temp file is removed, and `path`
     keeps what it held. The file lands with the mode a plain open() would give
@@ -214,11 +223,11 @@ def write_text_atomic(path: Path | str, text: str, *, make_parents: bool = True)
     prefix, suffix = temp_affixes(path.name)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=prefix, suffix=suffix)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "wb") as fh:
             # fchmod on the fd, before the write and the replace, so the file is
             # never visible at its final path with the wrong mode.
             os.fchmod(fh.fileno(), _FILE_MODE)
-            fh.write(text)
+            fh.write(data)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
