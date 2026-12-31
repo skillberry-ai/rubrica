@@ -13,8 +13,10 @@ import re
 
 from rubrica_console.pipeline import _GATE_LINE
 
+from rubrica.brief import FIXES_HEADER
 from rubrica.cli import CLEAN, FINDINGS, USAGE, subcommand_names
 from rubrica.paths import STAGES
+from rubrica.rulings import LAST_TASK_UNSUPPORTED
 from rubrica.skills import (
     CODE_ONLY_STAGES,
     ORCHESTRATOR,
@@ -280,6 +282,10 @@ def test_it_invokes_every_subcommand_the_loop_needs():
         "calibrate",
         "emit",
         "smoke",
+        # A task's one fix at gate 4 (B12a). Both are code, and the fix
+        # dispatch denies them to the member, so the orchestrator runs them.
+        "fix-start",
+        "fix-check",
     }
     assert required <= invokes, f"missing: {sorted(required - invokes)}"
     assert invokes <= set(subcommand_names())
@@ -1085,9 +1091,9 @@ def test_the_branch_table_has_the_calibrate_rows():
 
 
 def _b12() -> str:
-    """B12, gate 4, up to the branch table, which follows it in the Method section.
+    """B12, gate 4, up to B12a, or up to the branch table if no step follows.
 
-    The same cut as _b11's, for the same reason: B12 is the last step, so its
+    The same cut as _b11's, for the same reason: were B12 the last step, its
     slice would run on through every row of the table, and a row would satisfy
     a B12 predicate with the step's own prose deleted.
     """
@@ -1297,12 +1303,12 @@ def test_the_branch_table_has_the_gate_4_rows():
     assert gate_4, "no branch row for check-refs lines that are gate 4's"
     for name in ("07-trials.json", "07-failures.md", "07-rulings.json", "07-replay.json"):
         assert name in gate_4[0], f"the gate-4 row does not name {name}"
-    # The removal row below matches the resume after a task_defect ruling, whose
-    # `... remove it` line is an open gate-4 finding too, so this row leaves it.
-    assert "no ruling in force asks for a removal" in gate_4[0], (
-        "the gate-4 row also matches the case the removal row is for"
-    )
+    # The fix and removal rows match the resume after a task_defect ruling, whose
+    # lines are open gate-4 findings too, so this row leaves them.
+    leaves = "none of them asks for a fix, a fix's next step, a rejection or a removal"
+    assert leaves in gate_4[0], "the gate-4 row also matches the fix and removal rows' cases"
     assert "07-trials/" in gate_4[0].replace("07-trials.json", "")
+    assert "07-fixes/" in gate_4[0], "the gate-4 row does not name the fix records"
     assert any("B12" in row and "`task_defect`" in row and "removal path" in row for row in rows), (
         "no branch row for a task_defect in force"
     )
@@ -1316,9 +1322,11 @@ def test_no_stop_note_reads_as_a_gate_approval():
     reads as a gate approval to the console, except a human's `human gate 4:`.
 
     `_GATE_LINE` is the console's reading of a decisions.md line as a gate
-    passed (`rubrica_console/pipeline.py`). A stop note such as `gate 4: brief
-    presented` matches it, and the console would then show gate 4 as passed,
-    which only a human's word may do. `decide` writes `- <UTC stamp> <note>`.
+    approval (`rubrica_console/pipeline.py`). A note such as `gate 3: verdicts
+    presented` matches it, and the console would then show gate 3 as passed.
+    Gate 4 needs more: `approved_gates` passes it only on a line that starts
+    `human gate 4`, a human's word. No note in the orchestrator's own words takes
+    an approval's form at all. `decide` writes `- <UTC stamp> <note>`.
     """
     text = SKILL.read_text(encoding="utf-8")
     notes = re.findall(r'--note "([^"]*)"', text)
@@ -1337,3 +1345,280 @@ def test_no_stop_note_reads_as_a_gate_approval():
     assert any(
         "only" in s and '"human gate 4: ' in s and "passes gate 4" in s for s in _sentences(b12)
     ), "B12 must say only a human's `human gate 4:` note passes gate 4"
+
+
+def test_b12_reads_a_first_task_defect_as_a_fix():
+    """A first task_defect asks for the task's one fix, not its removal: check-refs
+    says `... fix it once: ...`, and B12a is how. A removal is asked for by a ruling
+    made with --remove, one made after the task's fix passed, or a fix that failed
+    its check, and each such line ends `remove it: ...`. The gate-4 brief B12
+    presents has a Fixes part (brief.FIXES_HEADER), one line per fix record.
+    """
+    b12 = _norm(_b12())
+    assert "`<sid> is ruled a task defect (<cause>); fix it once: ...`, and b12a is how" in b12, (
+        "B12 must say a first task_defect asks for the one fix of B12a"
+    )
+    assert "`<sid> is ruled a task defect (<cause>); remove it`, and the removal" not in b12, (
+        "B12 still reads every task_defect in force as a removal"
+    )
+    removal = [s for s in _sentences(b12) if "`remove it: dispatch rb-score" in s]
+    assert removal, "B12 must quote the end of check-refs' removal lines"
+    for needle in ("`--remove`", "after the task's fix passed", "failed its check"):
+        assert needle in removal[0], f"B12 must say a removal follows {needle!r}"
+    intro = b12[: b12.find("**which `check-refs` lines are gate 4's")]
+    assert f"a `{FIXES_HEADER.lower()}` part" in intro and "`07-fixes/`" in intro, (
+        "B12 must say the gate-4 brief has a Fixes part"
+    )
+
+
+def test_b12_gives_the_true_reason_no_note_of_yours_passes_gate_4():
+    """The console passes gate 4 only on a line that starts `human gate 4`
+    (pipeline.approved_gates): a `gate 4:` line no longer passes it. The
+    orchestrator's own notes at gate 4 start `stop at gate 4`, which passes no
+    gate. So B12's reason is about the `human gate 4` form, and it no longer says
+    that the console reads a `gate 4` line as the gate passed.
+    """
+    sentences = _sentences(_norm(_b12()))
+    assert any(
+        "console" in s and "only on a line that starts `human gate 4`" in s for s in sentences
+    ), "B12 must say the console passes gate 4 only on a `human gate 4` line"
+    assert any("`stop at gate 4`" in s and "passes no gate" in s for s in sentences), (
+        "B12 must say its own gate-4 notes start `stop at gate 4`, which passes no gate"
+    )
+    assert not any("`gate 4`" in s and "console" in s for s in sentences), (
+        "B12 still says the console reads a `gate 4` line as the gate passed"
+    )
+
+
+# ---------------------------------------------------------------------------
+# the one fix at gate 4
+# ---------------------------------------------------------------------------
+
+
+def _b12a() -> str:
+    """B12a, the one fix, up to the branch table, whitespace-normalised and lower-cased.
+
+    The same cut as _b12's: B12a is the last step, so without it a branch row
+    would satisfy a B12a predicate with the step's own prose deleted.
+    """
+    return _norm(step_body(method_body(), "B12a").split("### The branch table")[0])
+
+
+def _not_in_order(text: str, needles: list[str]) -> list[str]:
+    """-> the needles `text` does not hold in order, each looked for after the one before."""
+    at, missing = 0, []
+    for needle in needles:
+        hit = text.find(needle, at)
+        if hit < 0:
+            missing.append(needle)
+        else:
+            at = hit + len(needle)
+    return missing
+
+
+def test_b12a_runs_fix_start_the_dispatch_and_fix_check_in_order():
+    """For each task check-refs asks to fix once (its rule-6a line): fix-start, the
+    rb-instantiate dispatch with RUBRICA_FIX=1, then fix-check. On a pass:
+    rb-challenge, validate, calibrate, check-refs, emit --format aeh, validate
+    --stage emit, smoke with no new runs, check-refs last, and gate 4 again. On a
+    failure: B12's removal path.
+
+    The order is the code's. fix-start writes the copy fix-check holds the
+    instance to, and dispatch-stage.sh refuses RUBRICA_FIX with no open fix. A
+    pass removes the challenge verdict, so emit leaves the task out until
+    rb-challenge judges it again. The dispatch is instantiate's, with the one
+    scenario id and the notice the script builds, never with a re-seed or a
+    findings file, and it spends none of the one re-dispatch a re-seed and a
+    calibration repair share.
+    """
+    b12a = _b12a()
+    assert "`<sid> is ruled a task defect (<cause>); fix it once" in b12a, (
+        "B12a must name the tasks it fixes by check-refs' line"
+    )
+    steps = [
+        "`rubrica fix-start --run <run> --scenario <sid>`",
+        "`rubrica_fix=1 scripts/dispatch-stage.sh instantiate <run> <sid>`",
+        "`rubrica fix-check --run <run> --scenario <sid>`",
+        "on a pass",
+        "dispatch `rb-challenge`",
+        "`rubrica validate --stage challenge --run <run>`",
+        "`rubrica calibrate --run <run>`",
+        "`rubrica check-refs --run <run>`",
+        "`rubrica emit --run <run> --format aeh`",
+        "`rubrica validate --stage emit --run <run>`",
+        "`rubrica smoke --run <run>` with no `--runs`",
+        "`rubrica check-refs --run <run>`",
+        "present gate 4 again",
+        "on a failure",
+        "removal path",
+    ]
+    missing = _not_in_order(b12a, steps)
+    assert not missing, f"B12a does not run these, in this order: {missing}"
+    assert any(
+        "never" in s and "`rubrica_reseed`" in s and "`rubrica_findings_file`" in s
+        for s in _sentences(b12a)
+    ), "B12a must say the fix dispatch never carries a re-seed or a findings file"
+    assert "append nothing to it" in b12a, "B12a must leave the fix notice to the script"
+    assert any("none of the one re-dispatch" in s for s in _sentences(b12a)), (
+        "B12a must say the fix spends none of the one re-dispatch"
+    )
+
+
+def test_a_resumed_fix_is_dispatched_again_only_when_untouched():
+    """An open fix on resume (check-refs' `the fix of <sid> is open` line) is not
+    started again: fix-start refuses a task with a fix folder. Its dispatch is sent
+    again only while the instance is the copy under before/, as the console's
+    fixes.untouched reads it: a dispatch that did not run, or changed nothing.
+    Otherwise it goes straight to fix-check: a second dispatch would be a second
+    change. A passed fix still to finish resumes at the first step its line names.
+    """
+    sentences = _sentences(_b12a())
+    assert any("`the fix of <sid> is open" in s for s in sentences), (
+        "B12a must name an open fix by check-refs' line"
+    )
+    assert any("`rubrica fix-start`" in s and "again" in s and "not" in s for s in sentences), (
+        "B12a must say an open fix is not started again"
+    )
+    again = [s for s in sentences if "again only when" in s]
+    assert again, "B12a must say when an open fix is dispatched again"
+    assert "`07-fixes/<sid>/before/`" in again[0] and "byte for byte" in again[0], (
+        "B12a must say the instance is dispatched again only while it is the copy"
+    )
+    assert any(s.startswith("otherwise") and "`rubrica fix-check`" in s for s in sentences), (
+        "B12a must send a changed open fix straight to fix-check"
+    )
+    assert any("`the fix of <sid> passed; finish it" in s for s in sentences), (
+        "B12a must say how a passed fix still to finish resumes"
+    )
+
+
+def test_b9_gives_a_fixed_task_no_reseed():
+    """A task whose one fix passed gets no re-seed: the fix was its one change. A
+    re-seed of it, a first one included, is a rejection by B9's reject path, as
+    check-refs' line on the fix record says (`a fixed task gets no second change:
+    reject it`).
+    """
+    b9 = _norm(step_body(method_body(), "B9"))
+    fixed = [s for s in _sentences(b9) if "fixed task" in s]
+    assert any("no re-seed" in s for s in fixed), "B9 must give a fixed task no re-seed"
+    assert any("first" in s and "re-seed" in s and "rejection" in s for s in fixed), (
+        "B9 must treat a fixed task's first re-seed as a rejection"
+    )
+    assert "a fixed task gets no second change: reject it" in b9, (
+        "B9 must quote check-refs' line on a fixed task to reject"
+    )
+
+
+def test_b9a_gives_a_fixed_task_no_repair():
+    """A fixed task whose calibration fails is rejected with `failed_calibration`
+    at once, by step 4, however much of its one re-dispatch is left. check-refs
+    gives check_calibration's `calibration failed on this file` lines for it beside
+    the fix record's line that says to reject it. Elsewhere in B9a such lines ask
+    for a repair; for a fixed task they do not.
+    """
+    b9a = _b9a()
+    fixed = [s for s in _sentences(b9a) if "fixed task" in s]
+    assert any("no calibration repair" in s for s in fixed), (
+        "B9a must give a fixed task no calibration repair"
+    )
+    assert any("step 4" in s and "`failed_calibration`" in s for s in fixed), (
+        "B9a must reject a fixed task that fails calibration at step 4"
+    )
+    lines = [s for s in _sentences(b9a) if "`calibration failed on this file" in s]
+    assert lines, "B9a must name check-refs' calibration lines on a fixed task"
+    assert "no cue for a repair" in lines[0], "B9a must say those lines ask for no repair"
+
+
+def test_b12_step_1_names_the_rulings_that_remove_it():
+    """The removal's notice quotes the task_defect rulings that remove the task, the
+    ones dispatch-stage.sh quotes (the REMOVE answer of rulings.task_defects), not
+    every ruling in force on it: an agent_error on another cause is in force too,
+    and so, after a passed fix, is a ruling the fix answered. A1 says the same of
+    that notice.
+    """
+    path = _removal_path()
+    assert "the rulings that remove it" in path, "step 1 must quote the rulings that remove it"
+    assert "rulings in force on it" not in path
+    a1 = _norm(step_body(method_body(), "A1"))
+    assert "the rulings that remove it" in a1, "A1 must name the rulings that remove the task"
+    assert "rulings in force on it" not in a1
+
+
+def test_the_branch_table_has_the_fix_rows():
+    """One row for each line check-refs gives a task ruled a task defect, quoted as
+    check-refs prints it, each pointing at the step that acts on it: the fix (rule
+    6a), an open fix and a passed fix to finish (6b), a fixed task to reject, a
+    failed fix (6c) and its last-task form, and a removal (6d). A first task_defect
+    asks for a fix, so no row sends a task_defect in force straight to removal.
+    """
+    rows = _branch_rows()
+
+    def has(*needles: str) -> bool:
+        return any(all(needle in row for needle in needles) for row in rows)
+
+    assert has(
+        "B12a",
+        "`<sid> is ruled a task defect (<cause>); fix it once",
+        "`rubrica fix-start`",
+        "`RUBRICA_FIX=1`",
+        "`rubrica fix-check`",
+    ), "no branch row for a task to fix (6a)"
+    assert has("B12a", "`the fix of <sid> is open", "`07-fixes/<sid>/before/`", "fix-check"), (
+        "no branch row for an open fix (6b)"
+    )
+    assert has("B12a", "`the fix of <sid> passed; finish it"), (
+        "no branch row for a passed fix to finish"
+    )
+    assert has("B9a", "a fixed task gets no second change: reject it", "`failed_calibration`"), (
+        "no branch row for a fixed task to reject"
+    )
+    failed = "`the fix of <sid> failed its check (<problem>); remove it"
+    assert has("B12", failed, "removal path"), "no branch row for a failed fix (6c)"
+    assert has("B12a", "removing the last artifact task is not supported yet", "stop"), (
+        "no branch row for the last artifact task"
+    )
+    assert has("B12", "`task_defect`", "`--remove`", "after its fix", "removal path"), (
+        "no branch row for a removal (6d)"
+    )
+    assert not has("a `task_defect` in force on an active task"), (
+        "a row still sends every task_defect in force to the removal path"
+    )
+
+
+def test_it_still_never_runs_rubrica_rule():
+    """The fix gives the orchestrator two code commands, fix-start and fix-check, and
+    no ruling: `rubrica rule` stays out of `invokes`. The fix dispatch denies the
+    member all three, so the orchestrator runs the two itself, and a ruling is
+    still the human's.
+    """
+    invokes = load(SKILL).contract["invokes"]
+    assert {"fix-start", "fix-check"} <= set(invokes), "B12a runs fix-start and fix-check"
+    assert "rule" not in invokes, "`rubrica rule` is the human's"
+    named = [s for s in _sentences(_b12a()) if "`rubrica rule`" in s]
+    assert any(
+        "`rubrica fix-start`" in s and "`rubrica fix-check`" in s and "denies" in s for s in named
+    ), "B12a must say the fix dispatch denies the member the three commands"
+    assert any("human's" in s and "`invokes`" in s for s in named), (
+        "B12a must say `rubrica rule` stays the human's, out of invokes"
+    )
+
+
+def test_a_rejection_of_the_last_artifact_task_runs_no_emit():
+    """At gate 4, B9 or B9a may reject the run's last active artifact task: a fixed
+    task the re-challenge does not accept or that fails calibration, or one that
+    fails calibration after its one re-dispatch. With no artifact task left, emit
+    writes no 06-dataset/, and no command can finish the removal yet. The console
+    halts before emit with rulings.LAST_TASK_UNSUPPORTED, and the skill stops there
+    too and presents that text, in the constant's words. check-refs ends a failed
+    fix's line on the last task with the same text, and no removal path runs then.
+    """
+    b12a = _b12a()
+    assert _norm(LAST_TASK_UNSUPPORTED) in b12a, "B12a must present the console's text verbatim"
+    last = [s for s in _sentences(b12a) if "last artifact task" in s]
+    assert any("neither emit nor smoke" in s for s in last), (
+        "B12a must run no emit after a rejection of the last artifact task"
+    )
+    assert any("no removal path" in s for s in last), (
+        "B12a must run no removal path for a failed fix of the last artifact task"
+    )
+    assert '--note "stop at gate 4: ' in b12a, "B12a's stop has no fixed note"

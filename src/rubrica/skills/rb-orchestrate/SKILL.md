@@ -37,6 +37,7 @@ invokes = [
   "synthesise-interfaces", "reconcile-seal",
   "propose-batches", "propose-seal", "score-seal", "dedupe-candidates",
   "calibrate", "emit", "smoke", "claim-utilisation", "gate-brief",
+  "fix-start", "fix-check",
 ]
 ```
 
@@ -104,8 +105,8 @@ the run, and no slice of it will do.
 - **`07-rulings.json` (`rulings`)** -- the human's rulings at gate 4 (B12), one
   per cause of a failed trial, written only through `rubrica rule`. The last
   ruling on a task's cause is the one in force, and you read which ruling is in
-  force for two things: which tasks the removal path of B12 removes, and
-  whether a pack defect stops the run.
+  force for three things: which tasks get their one fix (B12a), which tasks
+  the removal path of B12 removes, and whether a pack defect stops the run.
 
 **Your read licence is not a write licence, and the asymmetry is the point.**
 `writes` names exactly one thing: `decisions.md`, appended through
@@ -290,7 +291,7 @@ if 06-dataset/ has a case and 06-suite/ has none → rubrica smoke → 07-replay
 if 06-dataset/ has a case                    → STOP for real runs: the operator runs each case with the harness (B11)
     on resume                                → rubrica smoke --runs <folder>, one per run folder → 07-trials.json, 07-failures.md
                                              → HUMAN GATE 4: rubrica gate-brief --gate 4, and stop (B12)
-    on resume after a ruling                 → a task_defect: the removal path; a pack_defect: report and stop
+    on resume after a ruling                 → a first task_defect: its one fix (B12a); a removal: the removal path; a pack_defect: report and stop
 ```
 
 **If `manifest.json` carries a `phase` block**, do not dispatch
@@ -388,7 +389,7 @@ a conclusion:
    an instance that failed calibration appends the scenario id, the reason
    `failed_calibration`, and calibrate's own lines for that instance, verbatim
    (step B9a). A rejection of a task ruled a task defect at gate 4 appends the
-   scenario id, the reason `task_defect`, and the rulings in force on it,
+   scenario id, the reason `task_defect`, and the rulings that remove it,
    quoted from `07-rulings.json` (step B12).
 
 If what you are about to append is not a finding, a verdict field quoted from
@@ -873,7 +874,8 @@ human is already deciding whether the input set was right.
    whole pipeline are a blocking gap (B4), a stage that failed its gate twice
    (A4), an exit 2 (A3), an unskipped human gate (A7), a `smoke` verdict or
    finding you report rather than repair, the real runs that B11 stops for,
-   and a pack defect at gate 4 (B12).
+   a pack defect at gate 4 (B12), and the stop at gate 4 when the run's last
+   artifact task is rejected or is to be removed (B12a).
 
 **Rule for the denominator, which applies throughout this loop: it can move,
 but never silently.** If `rb-propose` or `rb-score` reports that the world
@@ -957,6 +959,14 @@ Then read each verdict and act:
   notice reading "ambiguous" has already made that choice for it, which is the
   conclusion-passing A1 forbids arriving in the one dispatch that most invites
   it.
+
+**A fixed task gets no re-seed.** A task whose one fix passed at gate 4 (B12a)
+had its one change in that fix. So a fixed task's `re-seed`, a first one
+included, is treated as a rejection, by the `reject` path above, with the
+verdict quoted as for any rejection. `check-refs` says so on the task's fix
+record: `the fix of <sid> passed, but its verdict is re-seed; a fixed task gets
+no second change: reject it: ...`, or `reject` in place of `re-seed`. B12a says
+what follows the seals at gate 4.
 
 **Doing nothing after a `reject` is silently green, and doing half of it is
 loudly red.** Worth knowing, because it tells you which half you are on your
@@ -1045,6 +1055,16 @@ challenge verdict is `accept`:
    instance's last re-dispatch, so that the rejection cites the verdict of the
    instance as it is now. `dispatch-stage.sh` refuses, with exit 2, to reject an
    accepted instance whose verdict is out of date.
+
+**A fixed task gets no calibration repair.** When calibrate names a fixed
+task's files -- a task whose one fix passed at gate 4 (B12a) -- go to step 4 at
+once and reject it with `failed_calibration`, however much of its one
+re-dispatch is left: the fix was its one change. `check-refs` then gives its
+`calibration failed on this file (05-calibration/<sid>.json): <message>` lines
+for that task beside the fix record's `the fix of <sid> passed, but its
+calibration does not pass; a fixed task gets no second change: reject it: ...`,
+and those calibration lines are no cue for a repair here. B12a says what
+follows the seals at gate 4.
 
 After calibrate, `check-refs` names the files a failing verdict blames: the
 same failures calibrate printed, so they are this repair's, not a second one
@@ -1186,50 +1206,61 @@ Then run `rubrica check-refs --run <run>`, and go to gate 4 (B12).
 gate 4 follows the real runs of B11. Once `smoke --runs` has scored them, and
 `check-refs` prints no line but gate 4's (below), present
 `rubrica gate-brief --run <run> --gate 4` and stop. The brief holds the failure
-list of `07-failures.md`, the ruling in force on each cause, the tasks that
-still need real runs, and the open gate-4 findings. The human rules on each
-cause of a failed trial with `rubrica rule`: `agent_error` when the agent was
-wrong, `task_defect` when the task was wrong, `pack_defect` when the target
-pack was wrong. **That command is theirs, and it is deliberately not in your
-`invokes`**: you never run it, and you do not choose a ruling for them. Record
-the stop with `decide --note "stop at gate 4: <what the brief leaves open>"`,
-and run no removal in the same turn: what to remove is the human's ruling, and
-it does not exist until they have made it.
+list of `07-failures.md`, the ruling that stands on each cause, a `Fixes` part
+once a task has a fix, with one line for each fix under `07-fixes/` (open,
+passed, or failed and to be removed), the tasks that still need real runs, and
+the open gate-4 findings. The human rules on each cause of a failed trial with
+`rubrica rule`: `agent_error` when the agent was wrong, `task_defect` when the
+task was wrong, `pack_defect` when the target pack was wrong. A first
+`task_defect` asks for the task's one fix (B12a), and one ruled with
+`--remove` for its removal with no fix. **That command is theirs, and it is
+deliberately not in your `invokes`**: you never run it, and you do not choose a
+ruling for them. Record the stop with
+`decide --note "stop at gate 4: <what the brief leaves open>"`, and run no fix
+and no removal in the same turn: what to fix or remove is the human's ruling,
+and it does not exist until they have made it.
 
 **Which `check-refs` lines are gate 4's.** A line is gate 4's when the brief
 lists it under "Open gate-4 findings", which gives each line as `check-refs`
 prints it. Each is on `07-trials.json`, `07-failures.md`, `07-rulings.json`,
-`07-replay.json` or a file under `07-trials/`: a task with no real run, a trial
-with no score, a cause with no ruling, a ruling that asks for an action, a
+`07-replay.json`, a file under `07-trials/` or `07-fixes/`, or a file of the
+instance of a task whose fix was checked: a task with no real run, a trial with
+no score, a cause with no ruling, a ruling or a fix that asks for an action, a
 probe of the replay that is not ok, and a trials report or a stored trial that
 no longer matches the run. When those are the only lines `check-refs` prints,
-and no ruling in force asks for a removal, they are gate 4's to present, not a
-stage defect: spend no repair on them under A4. Not every line on those files
-is gate 4's, though. After an emit,
+and none of them asks for a fix, a fix's next step, a rejection or a removal,
+they are gate 4's to present, not a stage defect: spend no repair on them under
+A4. Not every line on those files is gate 4's, though. After an emit,
 `the replay predates the current 06-dataset; run rubrica smoke again` on
 `07-replay.json` is not: it means smoke has not run since the emit, which the
-removal path below is ordered to prevent. Any other line is read as everywhere
-else in this walk, by A3 and A4, before gate 4 is presented.
+removal path below and B12a are ordered to prevent. Any other line is read as
+everywhere else in this walk, by A3 and A4, before gate 4 is presented.
 
 **On resume, after a ruling,** read the rulings in force in `07-rulings.json`
-and run `rubrica check-refs --run <run>`, which names, on that file, each
-ruling in force that asks for an action. If the operator names new run folders
-as well, import them first with `rubrica smoke --run <run> --runs <folder>`,
-one `--runs` for each, as in B11. A `task_defect` in force on an assertion
-cause of a task that is still `active` asks for the task's removal:
-`check-refs` says `<sid> is ruled a task defect (<cause>); remove it`, and the
-removal path below is how. A `task_defect` on a cause that is not an assertion
-cause removes nothing: `rubrica rule` refuses one, so only a hand edit writes
-it, and the line `check-refs` prints on it is gate 4's to present.
+and run `rubrica check-refs --run <run>`, which names each ruling that asks for
+an action, on that file or on the task's fix record under `07-fixes/`. If the
+operator names new run folders as well, import them first with
+`rubrica smoke --run <run> --runs <folder>`, one `--runs` for each, as in B11.
+A first `task_defect` on an assertion cause of a task that is still `active`
+asks for the task's one fix: `check-refs` says
+`<sid> is ruled a task defect (<cause>); fix it once: ...`, and B12a is how. A
+`task_defect` asks for the task's removal instead when the task has one ruled
+with `--remove`, when it was ruled after the task's fix passed, or when the
+task's fix failed its check: `check-refs` then ends its line with
+`remove it: dispatch rb-score with RUBRICA_REJECT=<sid>, ...`, and the removal
+path below is how. A `task_defect` on a cause that is not an assertion cause
+removes nothing: `rubrica rule` refuses one, so only a hand edit writes it, and
+the line `check-refs` prints on it is gate 4's to present.
 
-**The removal path**, for the tasks a `task_defect` in force removes, in this
-order. It is B9's rejection, followed by a new dataset and a new score of the
-trials:
+**The removal path**, for the tasks whose `task_defect` asks for their removal,
+but not for a failed fix of the run's last artifact task (B12a), in this order.
+It is B9's rejection, followed by a new dataset and a new score of the trials:
 
 1. Dispatch `rb-score` once, for every task to remove, with a rejection
-   notice: each scenario id, the reason `task_defect`, and the rulings in force
-   on it, quoted from `07-rulings.json`. `scripts/dispatch-stage.sh` builds
-   this notice from `RUBRICA_REJECT=<scenario_id>`, one id or several. Then
+   notice: each scenario id, the reason `task_defect`, and the rulings that
+   remove it, quoted from `07-rulings.json`. `scripts/dispatch-stage.sh` builds
+   this notice from `RUBRICA_REJECT=<scenario_id>`, one id or several, and
+   those rulings are the ones it quotes. Then
    `rubrica validate --stage score --run <run>`.
 2. `rubrica propose-seal --run <run>`, then
    `rubrica validate --stage propose-seal --run <run>`.
@@ -1270,10 +1301,108 @@ the removal is yours to run, and the pack is not.
 open gate-4 finding and the human says that it passes. Record their word, in
 the words they gave you, with
 `rubrica decide --run <run> --note "human gate 4: <their words>"`: only a
-human's note in that form passes gate 4. No note of yours starts with `gate 4`
-or `human gate 4`, since the console reads such a line as the gate passed.
+human's note in that form passes gate 4. The console passes gate 4 only on a
+line that starts `human gate 4`, so no note in your own words starts with it.
+Your own notes at gate 4 start with `stop at gate 4`, which passes no gate.
 Never pass it on your own reading of the brief, never because `check-refs`
 exits 0, and never by `--no-gate` (A7).
+
+**B12a. The one fix.** A task ruled a task defect at gate 4 gets one fix
+before it is removed, and one change only: after its fix passes, nothing
+re-seeds it or repairs its calibration, and if it is not accepted, it is
+rejected. For each task `check-refs` names with
+`<sid> is ruled a task defect (<cause>); fix it once: ...`, in this order:
+
+1. Run `rubrica fix-start --run <run> --scenario <sid>`. It copies the task's
+   instance and its challenge verdict under `07-fixes/<sid>/before/`, records
+   the rulings the fix answers in `07-fixes/<sid>/fix.json`, and prints
+   `started: <sid> answers <causes>`. That folder spends the task's one fix.
+   An exit 2 is a refusal, with one line on stderr that says why, as when an
+   assertion cause of the task has no ruling yet: report the line and stop,
+   with no repair spent (A3).
+2. Dispatch `rb-instantiate` for the task with
+   `RUBRICA_FIX=1 scripts/dispatch-stage.sh instantiate <run> <sid>`: for
+   instantiate only, with one slice, the scenario id, and never with
+   `RUBRICA_RESEED` or `RUBRICA_FINDINGS_FILE`. The script builds the fix
+   notice from `fix.json`: each ruling the fix answers, with its cause's
+   evidence from `07-trials.json` when the fix started, quoted. Append nothing
+   to it. The dispatch denies the member `rubrica fix-start`,
+   `rubrica fix-check` and `rubrica rule`. You run the first two yourself, and
+   `rubrica rule` stays the human's, out of your `invokes`.
+3. Run `rubrica fix-check --run <run> --scenario <sid>`. It exits 0 whether
+   the fix passed or failed, and its line says which:
+   `passed: <sid> changed <ids> removed <ids>`, or
+   `failed: <sid>: <problem>`. Record that line with
+   `decide --note "fix of <sid>: <its line>"`. An exit 2 is a refusal, as at
+   step 1.
+4. On a pass, fix-check has removed the task's challenge verdict, so
+   `check-refs` says `instance <sid> has no verdict`, and the fix record says
+   `the fix of <sid> passed; finish it: ...`. Dispatch `rb-challenge` for the
+   task, then run `rubrica validate --stage challenge --run <run>`, then
+   `rubrica calibrate --run <run>`, `validate --stage calibrate` and
+   `rubrica check-refs --run <run>`, as B9a runs them. Act on the verdict and
+   the calibration as B9 and B9a say: a fixed task gets no re-seed and no
+   calibration repair. Then run `rubrica emit --run <run> --format aeh`, then
+   `rubrica validate --stage emit --run <run>`, then
+   `rubrica smoke --run <run>` with no `--runs` and no `--agents`, which scores
+   the trials already stored, with no new runs, and
+   `rubrica check-refs --run <run>` last. Then present gate 4 again, as B12
+   says, and stop.
+5. On a failure, fix-check has put the instance back as it was, and the task is
+   to be removed: `check-refs` says
+   `the fix of <sid> failed its check (<problem>); remove it: ...`. That is
+   B12's removal path.
+
+When `check-refs` names several tasks to fix, take steps 1 to 3 for each; then
+step 4 once for the fixes that passed, with one `rb-challenge` member for each
+and one calibrate, emit and smoke for them all; then step 5 once for the fixes
+that failed, and present gate 4 after both.
+
+**What `check-refs` prints between the steps.** From fix-check to the last
+`check-refs` of step 4, its lines name the steps still to come: the task's
+missing verdict, a calibration verdict out of date, the task's case in
+`06-dataset/` that is not current, a replay and a `07-trials.json` that
+predate the new dataset, and the fix record's `finish it:` line. They are step
+4's next steps, not stage defects: spend no repair on them under A4. Any other
+line is read by A3 and A4.
+
+**A fixed task that is not accepted.** When the re-challenge's verdict is
+`reject` or `re-seed`, or calibrate names the fixed task, `check-refs` says
+`the fix of <sid> passed, but <why>; a fixed task gets no second change: reject it: ...`.
+Reject it by B9's `reject` path or by B9a's step 4, with no re-seed and no
+repair. When B9 or B9a rejects a task at gate 4, this one or another, run step
+4's emit, `validate --stage emit`, smoke and `check-refs` after the seals,
+unless it was the run's last artifact task (below).
+
+**The last artifact task.** When B9 or B9a rejects the run's last artifact
+task at gate 4 -- a fixed task, or one that fails calibration after its one
+re-dispatch -- so that no `active` scenario in `02-scenarios.json` is an
+artifact scenario after the seals (B9a says how to tell), run neither emit nor
+smoke: `emit --format aeh` would write no `06-dataset/`. When `check-refs` ends
+a failed fix's line with `removing the last artifact task is not supported yet; ...`
+in place of `remove it: ...`, run no removal path for it. In either case,
+record the stop with
+`decide --note "stop at gate 4: removing the last artifact task is not supported yet"`,
+present this text to the person as it is, and stop:
+`removing the last artifact task is not supported yet; see "The last artifact task cannot be removed" in docs/design/limitations.md`.
+
+**On resume, a fix under way.** An open fix is named on its record:
+`the fix of <sid> is open; dispatch rb-instantiate for <sid> with RUBRICA_FIX=1 if it has not run, then run rubrica fix-check ...`.
+Do not run `rubrica fix-start` for it again: the fix has started, and
+fix-start refuses a task that has a folder under `07-fixes/`. Dispatch step 2
+again only when the instance is still the copy: each file under
+`07-fixes/<sid>/before/` but `verdict.json` is byte for byte the file of that
+name under `04-instances/<sid>/`, and the instance has no file the copy lacks.
+Compare them with `cmp -s`, which shows you neither file. Otherwise the
+dispatch ran and changed the instance, so go straight to `rubrica fix-check`,
+step 3: a second dispatch would be a second change. A passed fix whose task is
+not scored again yet is named
+`the fix of <sid> passed; finish it: <steps>`: take step 4 from the first step
+it names, and dispatch `rb-challenge` only when it names it.
+
+**The fix is not a re-dispatch.** The fix spends none of the one re-dispatch
+that a re-seed and a calibration repair share (B9a), and you record no spend
+for it.
 
 ### The branch table
 
@@ -1309,8 +1438,14 @@ points at:
 | Gate 4 reached, with or without `--no-gate` | Present `rubrica gate-brief --run <run> --gate 4` and stop. It passes only on a human's word, recorded with `rubrica decide --note "human gate 4: ..."` | A7, B12, refusal 5 |
 | `smoke` verdict is not `healthy` | Report it as a suite defect; do not repair it here | B11, refusal 6 |
 | A `smoke` finding on a case under `06-dataset/` | Report it as a suite defect; do not repair it here | B11 |
-| `check-refs` prints only lines that the gate-4 brief lists as open gate-4 findings, on `07-trials.json`, `07-failures.md`, `07-rulings.json`, `07-replay.json` or `07-trials/`, and no ruling in force asks for a removal | They are gate 4's: present gate 4 and stop, with no repair spent | B12 |
-| On resume, a `task_defect` in force on an active task | The removal path: `rb-score` with `RUBRICA_REJECT`, both seals, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, and `check-refs` last | B12 |
+| `check-refs` prints only lines that the gate-4 brief lists as open gate-4 findings, on `07-trials.json`, `07-failures.md`, `07-rulings.json`, `07-replay.json`, `07-trials/`, `07-fixes/` or the instance of a task whose fix was checked, and none of them asks for a fix, a fix's next step, a rejection or a removal | They are gate 4's: present gate 4 and stop, with no repair spent | B12 |
+| On resume, `check-refs` says `<sid> is ruled a task defect (<cause>); fix it once: ...` | The one fix: `rubrica fix-start`, `rb-instantiate` with `RUBRICA_FIX=1`, then `rubrica fix-check`. On a pass, `rb-challenge`, calibrate, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs`; on a failure, the removal path | B12a |
+| `check-refs` says `the fix of <sid> is open; ...`, on `07-fixes/<sid>/fix.json` | No `fix-start`. Dispatch `rb-instantiate` with `RUBRICA_FIX=1` again only while the instance is still its copy under `07-fixes/<sid>/before/`; then `rubrica fix-check` | B12a |
+| `check-refs` says `the fix of <sid> passed; finish it: ...` | Take B12a's step 4 from the first step the line names | B12a |
+| `check-refs` says `the fix of <sid> passed, but <why>; a fixed task gets no second change: reject it: ...` | Reject it, with no re-seed and no repair: B9's `reject` path for a `reject` or `re-seed` verdict, B9a's step 4 with `failed_calibration` for a calibration that fails. Then `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs` | B9, B9a, B12a |
+| `check-refs` says `the fix of <sid> failed its check (<problem>); remove it: ...` | The removal path | B12 |
+| On resume, `check-refs` ends a `task_defect`'s line on `07-rulings.json` with `remove it: ...`: the task has one ruled with `--remove`, or one ruled after its fix passed | The removal path: `rb-score` with `RUBRICA_REJECT`, both seals, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, and `check-refs` last | B12 |
+| At gate 4, B9 or B9a rejects the run's last artifact task, or `check-refs` ends a failed fix's line with `removing the last artifact task is not supported yet; ...` | Run no emit, no smoke and no removal path. Record the stop, present that text to the person, and stop | B12a |
 | After a removal, `check-refs` names a file under `06-dataset/` | Emit again first: `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, then `check-refs`, with no repair spent | B12 |
 | A `pack_defect` in force | Report it and stop. The human fixes the pack with `rubrica repack`, then runs calibrate, emit and smoke | B12 |
 
