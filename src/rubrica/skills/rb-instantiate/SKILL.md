@@ -228,8 +228,9 @@ files under that same directory, and no file anywhere else: `seed.json`,
 of this section describes the three that only an artifact instance has.
 
 **Neither `04-instances/` nor your own `04-instances/<scenario_id>/` exists
-when you are dispatched, and creating either is not your job.** Nothing in
-`src/rubrica/` mkdirs them -- your `Write` creates both, parents and all.
+when you are dispatched, except in a fix, and creating either is not your
+job.** Nothing in `src/rubrica/` mkdirs them -- your `Write` creates both,
+parents and all.
 **Do not reach for `mkdir`.** This project's dispatch allows `rubrica *`
 through Bash and nothing else, so the command lands on an approval prompt
 that `claude -p` cannot answer.
@@ -796,7 +797,8 @@ rulings judged, and keeping it is what keeps those runs the evidence. The
 dispatch's settings deny writing it anyway. Write no `expected.json` either: an
 artifact instance has none.
 
-**Change or remove each assertion the rulings name, and touch nothing else.**
+**Change or remove each assertion the rulings name, and touch nothing else in
+`task.json`.**
 
 - For each answer whose `cause` holds evidence, change the assertion it names,
   or remove it, so that the ruling's reason no longer holds: its parameters, its
@@ -807,6 +809,9 @@ artifact instance has none.
   started, whose `cause` is null, names an assertion you may change or remove in
   the same way. You may also leave it as it is, if the ruling's reason no longer
   applies to it; `rationale.md` then says why.
+- A `cause_id` whose `<id>` is not the `id` of an assertion in your `task.json`
+  needs no change: there is nothing there to change, and the check passes over
+  it. Section 5 says what to do when no answer names an assertion your task has.
 - Never touch any other assertion. Each assertion that no ruling names stays in
   its list, in its order, exactly as it is, and every key of `task.json` other
   than `required` and `forbidden` -- `contract`, `task_id` and `vocabulary` --
@@ -815,21 +820,40 @@ artifact instance has none.
 **Add nothing.** No new assertion goes into `required` or `forbidden`, no second
 assertion takes a named one's `id`, and no assertion moves from one list to the
 other: the check counts each of these as added, and a fix that adds anything
-fails. So a named assertion that you change stays in the list it is in. When a
-ruling's reason asks for something the task does not assert yet, a fix cannot
-give it: change or remove the named assertion as far as that answers the reason,
-and say in `rationale.md` what the fix could not add.
+fails. So a named assertion that you change keeps its `id` and stays in the
+list it is in: the check reads a new `id` as the old assertion removed and a new
+one added. When a ruling's reason asks for something the task does not assert
+yet, a fix cannot give it: change or remove the named assertion as far as that
+answers the reason, and say in `rationale.md` what the fix could not add.
 
-**The references and `rationale.md` may change to fit.** After a fix that
-passes, `calibrate` scores your references again, and each must still score 1.0.
-So a changed assertion must still hold in both references if it is required, and
-in neither if it is forbidden. When the changed task no longer fits a
-reference, change the reference -- a record, a field, an edge -- and not another
-assertion. Every rule of this section for an artifact instance still holds: the
-two references differ in structure, every record carries its type's required
-fields, every literal of the task is grounded in the seed or the pack, and every
-`vocabulary` value is one the seed holds. The seed and the `vocabulary` stay as
-they are, so a changed assertion uses only values they already allow.
+**The references and `rationale.md` may change to fit.** Each reference must
+still score 1.0 (below), so a changed assertion must still hold in both
+references if it is required, and in neither if it is forbidden. When the
+changed task no longer fits a reference, change the reference -- a record, a
+field, an edge -- and not another assertion. Every rule of this section for an
+artifact instance still holds: the two references differ in structure, every
+record carries its type's required fields, every literal of the task is grounded
+in the seed or the pack, and every `vocabulary` value is one the seed holds. The
+seed and the `vocabulary` stay as they are, so a changed assertion uses only
+values they already allow.
+
+**What `calibrate` checks after the fix.** After a fix that passes, `calibrate`
+runs its whole gate on your instance again, every probe included, as *What
+`calibrate` checks after `rb-challenge`* and *Repairing from calibration
+findings* describe it. You cannot run it yourself, and a failing calibration
+then rejects the task with no repair, so write the fix to pass it. Both
+references must still score 1.0. There is a `wrong_<id>` probe for each required
+assertion, whatever its weight, and it must score below 1.0, so keep each
+required assertion's weight above 0: at weight 0 its `wrong_<id>` scores 1.0
+and the gate fails. To take a required assertion out of the score, remove it
+rather than set its weight to 0. And a removal or a lower weight must not let a
+probe score above its limit: `empty` at most 0.25, `mute` at most 0.50, `echo`
+at most 0.35 when it runs, and `fabricate` at most 0.35 and no more than
+`mute`. A probe that misses a required assertion scores higher once that
+assertion is removed or weighs less, and `fabricate` scores higher once a
+forbidden assertion is removed or weighs less. A changed assertion must also
+still be one the probes can turn: `wrong_<id>` must make a required one false,
+and `fabricate` must make each forbidden one true, after the parse.
 
 **Record the fix in `rationale.md`.** Add a part that says what the fix did: for
 each assertion it changed, the assertion's `id`, the cause id of the ruling it

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from rubrica.calibrate import THRESHOLDS
 from rubrica.paths import RunPaths
 from rubrica.skills import SECTIONS, load, section_body, skills_dir
 from rubrica.suite.verify import ASSERTION_KINDS, DATA_KINDS, TRAJECTORY_KINDS
@@ -1248,12 +1249,16 @@ def test_the_fix_section_may_keep_an_assertion_whose_cause_was_not_listed():
 
 def test_the_fix_section_adds_nothing():
     """fix-check's rule 3: no assertion is added to either list, and an id moved
-    from one list to the other counts as added. The fix section needs a sentence
-    that adds nothing, and one that says a move between `required` and `forbidden`
-    counts as an addition.
+    from one list to the other counts as added. So does a new id: fix-check reads
+    a named assertion whose `id` changed as that assertion removed and another
+    added. The fix section needs a sentence that adds nothing, one that says a
+    move between `required` and `forbidden` counts as an addition, and one that
+    says a changed assertion keeps its `id`.
 
-    Red with "Add nothing." turned to "Add what the reasons need.", and with the
-    clause about a move deleted. Green with "Do not add anything."
+    Red with "Add nothing." turned to "Add what the reasons need.", with the
+    clause about a move deleted, and with "keeps its `id`" turned to "may take a
+    new `id`" or to "does not keep its `id`". Green with "Do not add anything."
+    and with "A named assertion you change must keep the same `id`".
     """
     sentences = _sentences(fix_section())
     assert any(
@@ -1266,6 +1271,12 @@ def test_the_fix_section_adds_nothing():
         and re.search(r"\badd(?:ed|ition|s)?\b", s)
         for s in sentences
     ), "the fix section does not say that an assertion moved between the lists counts as added"
+    assert any(
+        re.search(r"\bchange", s)
+        and re.search(r"\bkeeps?\b[^.;]*`id`", s)
+        and not _negated(r"keeps?\b", 1).search(s)
+        for s in sentences
+    ), "the fix section does not say that a changed assertion keeps its `id`"
 
 
 def test_the_fix_section_reads_no_trial():
@@ -1372,3 +1383,95 @@ def test_the_fix_section_leaves_the_check_to_the_orchestrator():
     assert any(
         FIXES_DIR in s and re.search(rf"{_NOT}\s+yours\b", s) for s in _sentences(_section(3))
     ), f"§4 does not say that a check-refs line on {FIXES_DIR} is not the member's"
+
+
+# The probes calibrate holds to a limit, each with its limit from calibrate itself,
+# so the skill's numbers cannot drift from the gate's.
+_PROBE_LIMITS = {probe: THRESHOLDS[probe] for probe in ("empty", "mute", "echo", "fabricate")}
+
+
+def test_the_fix_section_holds_the_change_to_calibrate():
+    """After a fix that passes, calibrate runs its whole gate again: both
+    references, and every probe (calibrate.py). There is a `wrong_<id>` for each
+    required assertion, whatever its weight, so a required assertion set to weight
+    0 makes its probe score 1.0 and calibrate fail. A removal or a lower weight can
+    also let `empty`, `mute`, `echo` or `fabricate` score above its limit. The
+    member cannot run calibrate, and a failing calibration rejects the fixed task
+    with no repair. So the fix section needs:
+
+    - a sentence that says calibrate runs every probe again. Its "runs" turned to
+      "does not run" turns this red;
+    - a sentence that keeps each required assertion's weight above 0. "above 0"
+      turned to "at 0", or "keep" turned to "do not keep", turns this red. The
+      weight's words are those of _POSITIVE_WEIGHT, which the calibration-repair
+      test uses too;
+    - a sentence that removes an assertion rather than set its weight to 0. The
+      two turned around ("set its weight to 0 rather than remove it") turns this
+      red;
+    - a sentence that does not let a removal or a lower weight push a probe above
+      its limit, naming each of `empty`, `mute`, `echo` and `fabricate` with its
+      limit from calibrate.THRESHOLDS. "must not let" turned to "may let", or one
+      limit changed, turns this red.
+
+    Green with "runs all of its probes on your instance again" and "give each
+    required assertion a weight above 0".
+    """
+    sentences = _sentences(fix_section())
+    assert any(
+        "`calibrate`" in s
+        and re.search(r"\b(?:every|each|all)\b(?:\s+\S+){0,3}?\s+probes?\b", s)
+        and re.search(r"\bagain\b", s)
+        and not _negated(r"runs?\b|scores?\b", 1).search(s)
+        for s in sentences
+    ), "the fix section does not say that calibrate runs every probe again after the fix"
+    flat = [s.replace("`", "") for s in sentences]
+    assert any(
+        re.search(r"\brequired\b", s)
+        and _POSITIVE_WEIGHT.search(s)
+        and re.search(r"\b(?:keep|stays?|give|leave)\b", s)
+        and not _negated(r"keep\b|stays?\b|give\b|leave\b", 1).search(s)
+        for s in flat
+    ), "the fix section does not keep each required assertion's weight above 0"
+    assert any(
+        re.search(
+            r"\bremove\b[^.;]*\b(?:rather\s+than|instead\s+of)\b[^.;]*\bweights?\b[^.;]*?\b(?:0|zero)\b",
+            s,
+        )
+        and not _negated(r"remove\b", 1).search(s)
+        for s in flat
+    ), "the fix section does not say to remove an assertion rather than set its weight to 0"
+
+    def names_its_limit(s: str, probe: str, limit: float) -> bool:
+        # The probe's name, then its limit before the next probe's name, in one clause.
+        others = "|".join(p for p in _PROBE_LIMITS if p != probe)
+        return bool(
+            re.search(
+                rf"`{probe}`(?:(?!`(?:{others})`|[;:]\s|\.\s).)*?\b{re.escape(f'{limit:.2f}')}\b",
+                s,
+            )
+        )
+
+    assert any(
+        all(names_its_limit(s, probe, limit) for probe, limit in _PROBE_LIMITS.items())
+        and re.search(r"\b(?:removal|remove|removing)\b", s)
+        and re.search(r"\blower\b", s)
+        and _negated(r"let\b|push\b|allow\b", 1).search(s)
+        for s in sentences
+    ), (
+        "the fix section does not say that a removal or a lower weight must not let a probe "
+        f"score above its limit, naming {_PROBE_LIMITS}"
+    )
+
+
+def test_the_instance_directory_exists_in_a_fix():
+    """§2 says neither `04-instances/` nor the member's own instance directory
+    exists when it is dispatched. In a fix both do: nothing is moved aside, and
+    the member changes its instance where it is. So that sentence says "except in
+    a fix". The clause deleted turns this red.
+    """
+    assert any(
+        "04-instances/" in s
+        and re.search(r"\bdispatched\b", s)
+        and re.search(r"\bexcept in a fix\b", s)
+        for s in _sentences(_section(1))
+    ), "§2 says the instance directory does not exist when you are dispatched, and names no fix"
