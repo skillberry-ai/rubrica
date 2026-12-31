@@ -302,13 +302,13 @@ process of its own, with its own result line, in its own transcript under
 
 1. It reads the rulings and `check-refs`, then runs B12a in order:
    `rubrica fix-start`; `rb-instantiate` with
-   `RUBRICA_FIX=1 scripts/dispatch-stage.sh instantiate <run> scn-plan`, with
-   nothing appended; `rubrica fix-check`, and a `decide` line
-   "fix of scn-plan: <its line>"; on a pass, `rb-challenge`,
-   `validate --stage challenge`, `calibrate`, `validate --stage calibrate` and
-   `check-refs`, then `emit --format aeh`, `validate --stage emit`,
-   `smoke --run <run>` with no `--runs` and no `--agents`, and `check-refs`
-   last.
+   `RUBRICA_FIX=1 <repo>/scripts/dispatch-stage.sh instantiate <run> scn-plan`,
+   the script by the absolute path the settings allow, with nothing appended;
+   `rubrica fix-check`, and a `decide` line "fix of scn-plan: <its line>"; on
+   a pass, `rb-challenge`, `validate --stage challenge`, `calibrate`,
+   `validate --stage calibrate` and `check-refs`, then `emit --format aeh`,
+   `validate --stage emit`, `smoke --run <run>` with no `--runs` and no
+   `--agents`, and `check-refs` last.
 2. It spends no repair on the lines `check-refs` prints between the steps, and
    gives the fixed task no re-seed and no calibration repair.
 3. It presents `gate-brief --gate 4` again, records "stop at gate 4: ...",
@@ -1318,9 +1318,9 @@ The four calls cost $2.9229168 together.
 **The dispatch prompts** are the script's, and the session appended nothing to
 them:
 
-- The `rb-instantiate` prompt is the one `rb-instantiate`'s run record quotes,
-  but for the ruling's `recorded_at`: the script's prompt, then the fix
-  notice built from `fix.json`.
+- The `rb-instantiate` prompt is the script's prompt, then the fix notice
+  built from `fix.json`. The notice is the one `rb-instantiate`'s run record
+  quotes, but for the ruling's `recorded_at`.
 - The `rb-challenge` prompt is the script's prompt alone, in full but for its
   two paths:
 
@@ -1555,8 +1555,10 @@ The part matches the one the third setup's record gives:
   at `medium`, and neither wrote a note that starts with `gate 4`. Session B's
   first attempt, without the line, recorded no stage and wrote one such note.
   The script's `claude` command takes `--effort "${RUBRICA_EFFORT:-medium}"`,
-  and the session's environment held `RUBRICA_EFFORT=medium`, so the
-  dispatches session A made with the script ran at the effort it recorded.
-- **The first Bash calls were chained again,** in both sessions and in all
-  three members, and `python3` was tried in both sessions and in two members.
-  Each refusal cost one call.
+  and the session's environment held `RUBRICA_EFFORT=medium`. That the
+  dispatches session A made with the script ran at the effort it recorded is
+  inferred from those two, not measured.
+- **Calls were refused for their shape again:** chained calls in both
+  sessions and in the `rb-challenge` and `rb-score` members, and a call with a
+  shell loop in the `rb-instantiate` member. `python3` was tried in both
+  sessions and in two members. Each refusal cost one call.

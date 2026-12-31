@@ -465,8 +465,8 @@ layer alone. The closing summary gives the skill's sha256 as
 `c88248db8b805b23f98b9b7066ef5e7f2be0748e474989b6e6f26f00909e7a52`, the
 `SKILL.md` this record measured.
 
-The prompt was the script's prompt with this notice after it, in full but for
-the run path:
+The prompt was the script's prompt with this notice after it. The notice is
+quoted here in full but for the run path:
 
 ```
 This is the one fix of scn-plan's task, after gate 4. Keep seed.json byte for byte and do not write it. Change or remove only the assertions these rulings name, with their weights. Add nothing. The references and rationale.md may change. The rulings it answers, and each cause's evidence from 07-trials.json when the fix started, quoted verbatim from <run>/07-fixes/scn-plan/fix.json:
