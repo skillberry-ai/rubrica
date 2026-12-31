@@ -825,7 +825,7 @@ def validate_stage(
 
 
 # The rule that each finding of rejection_findings ends with, one for each half.
-REJECTION_KEEPS = "a rejection re-dispatch keeps every judgment the notice does not name"
+REJECTION_RESTATES = "a rejection re-dispatch restates every judgment the notice does not name"
 REJECTION_RULES = "a rejection re-dispatch rules every scenario its notice names rejected"
 # The statuses that a dispatch ruled on: no ruling gives `proposed`.
 _JUDGED = frozenset({"active", "duplicate", "rejected"})
@@ -848,16 +848,19 @@ def _judgment(entry: dict) -> str:
     return status if isinstance(status, str) else "a ruling with no status"
 
 
-def _scenarios_named(scenarios: object, rejected: Sequence[str]) -> tuple[dict, list[str]]:
+def _scenarios_named(
+    scenarios: object, rejected: Sequence[str], source: object = "02-scenarios.json"
+) -> tuple[dict, list[str]]:
     """-> (each scenario of 02-scenarios.json by id, the ids `rejected` names, once each).
 
-    A UsageError when the document has no scenarios list, or when `rejected`
-    names an id that is no scenario in it: 02-scenarios.json is code output and
-    the ids are the caller's, so no re-dispatch of score can repair either.
+    A UsageError when the document has no scenarios list, naming it as `source`,
+    or when `rejected` names an id that is no scenario in it: 02-scenarios.json
+    is code output and the ids are the caller's, so no re-dispatch of score can
+    repair either.
     """
     listed = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
     if not isinstance(listed, list):
-        raise UsageError("02-scenarios.json has no scenarios list to hold a rejection to")
+        raise UsageError(f"{source} has no scenarios list to hold a rejection to")
     before: dict[str, dict] = {}
     for scenario in listed:
         sid = scenario.get("id") if isinstance(scenario, dict) else None
@@ -879,12 +882,14 @@ def rejection_findings(
     `scenarios` is 02-scenarios.json as it was before the dispatch: a score
     dispatch does not write it, and only propose-seal rebuilds it. `part` is the
     score part that the dispatch wrote, read from `part_path`, and `rejected`
-    holds the ids its notice names. rb-score's rule is that a scenario an earlier
-    round judged keeps that judgment unless the notice names it. So:
+    holds the ids its notice names. rb-score restates, in the part it writes,
+    every judgment the notice leaves alone. So:
 
     - each scenario that 02-scenarios.json carries as `active`, `duplicate` or
       `rejected`, and that `rejected` does not name, has a ruling in the part
-      with the same judgment (_judgment);
+      with the same judgment (_judgment). A duplicate of a named id is exempt:
+      rb-score folds nothing onto a rejected scenario, so it may take a new
+      judgment, and check-refs holds the shape of the one it takes;
     - each id that `rejected` names has a ruling in the part that rules it
       `rejected`.
 
@@ -917,10 +922,12 @@ def rejection_findings(
         elif scenario.get("status") in _JUDGED:
             if ruling is not None and _judgment(ruling) == _judgment(scenario):
                 continue
-            now = missing if ruling is None else f"it is now {_judgment(ruling)}"
+            if scenario.get("status") == "duplicate" and scenario.get("duplicate_of") in named:
+                continue
+            now = missing if ruling is None else f"the part rules it {_judgment(ruling)}"
             message = (
-                f"{sid} was {_judgment(scenario)} before this rejection and the notice does not "
-                f"name it; {now}: {REJECTION_KEEPS}"
+                f"{sid} is {_judgment(scenario)} in 02-scenarios.json and the notice does not "
+                f"name it, but {now}: {REJECTION_RESTATES}"
             )
         else:
             continue
@@ -937,15 +944,14 @@ def check_rejection(run: RunPaths, rejected: Sequence[str]) -> list[Finding]:
     02-scenarios.json that is absent or does not parse raises ArtifactError, and
     one that cannot be read raises OSError, as a part that cannot be read does:
     each is cli.py's exit 2, and so is one with no scenarios list, a UsageError
-    that names it. A run with no score part, or a part that is absent or does not
-    parse, gets no finding here: the score gate names it.
+    that names it, or a named id that is no scenario. A run with no score part,
+    or a part that is absent or does not parse, gets no finding here: the score
+    gate names it.
     """
     scenarios = read_json(run.scenarios)
-    if not isinstance(scenarios, dict) or not isinstance(scenarios.get("scenarios"), list):
-        raise UsageError(f"{run.scenarios} has no scenarios list to hold a rejection to")
+    _scenarios_named(scenarios, rejected, run.scenarios)
     rounds = run.score_part_rounds()
     if not rounds:
-        _scenarios_named(scenarios, rejected)
         return []
     path = run.score_part(rounds[-1])
     return rejection_findings(scenarios, read_json_or_none(path), path, rejected)

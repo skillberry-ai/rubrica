@@ -377,7 +377,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SID",
         help="with --stage score, after a re-dispatch with a rejection notice: the ids the "
         "notice names. The newest score part must rule each of them rejected, and keep the "
-        "judgment that 02-scenarios.json holds for every other scenario",
+        "judgment that 02-scenarios.json holds for every other scenario but a duplicate of "
+        "one it names",
     )
 
     p_refs = parsers["check-refs"]

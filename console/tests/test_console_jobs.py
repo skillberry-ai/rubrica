@@ -4137,9 +4137,9 @@ def test_a_rejection_that_changes_a_scenario_it_does_not_name_fails_at_validate_
     assert commands[1:] == [["validate", "--stage", "score", *rid, "--rejected", _PLAN]]
     part_path = Path(rid[1]) / "03-score" / "round-1.json"
     assert Path(job.findings_file).read_text(encoding="utf-8").splitlines() == [
-        f"[rejection] {part_path}#/rulings/1: {_QUIET} was active before this rejection and "
-        f"the notice does not name it; it is now duplicate of {_PLAN}: a rejection "
-        "re-dispatch keeps every judgment the notice does not name"
+        f"[rejection] {part_path}#/rulings/1: {_QUIET} is active in 02-scenarios.json and "
+        f"the notice does not name it, but the part rules it duplicate of {_PLAN}: a "
+        "rejection re-dispatch restates every judgment the notice does not name"
     ]
     assert run.scenarios.read_bytes() == before
     assert pipeline.find(console.steps(name), "task-defects").status == pipeline.FAILED

@@ -71,7 +71,8 @@ class Finding:
     "rejection" is `validate --stage score --rejected`'s layer
     (validate.rejection_findings): the artifact is the newest score part, and the
     failure is that a re-dispatch with a rejection notice changed a judgment the
-    notice does not name, or did not rule rejected a scenario it names. Distinct
+    notice does not name (a fold onto a scenario it names aside), or did not rule
+    rejected a scenario it names. Distinct
     from "schema" because the part can match its schema and still break the rule.
     """
 

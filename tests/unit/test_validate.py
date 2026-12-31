@@ -1956,7 +1956,7 @@ def test_validate_emit_on_an_unreadable_dataset_is_2(tmp_path, capsys):
 # propose-seal rebuilds that file. The toy run, sealed through score-seal, has four
 # active scenarios and scn-open-dup, a duplicate of scn-open.
 
-_KEEPS = "a rejection re-dispatch keeps every judgment the notice does not name"
+_RESTATES = "a rejection re-dispatch restates every judgment the notice does not name"
 _NAMED = "a rejection re-dispatch rules every scenario its notice names rejected"
 
 
@@ -2011,8 +2011,8 @@ def test_an_unnamed_active_scenario_turned_duplicate_is_one_finding(tmp_path, ca
 
     path = _rejection_part(run, fold)
     message = (
-        "scn-missing was active before this rejection and the notice does not name it; "
-        f"it is now duplicate of scn-empty: {_KEEPS}"
+        "scn-missing is active in 02-scenarios.json and the notice does not name it, "
+        f"but the part rules it duplicate of scn-empty: {_RESTATES}"
     )
     findings = validate_stage(run, "score", rejected=["scn-blocked"])
     assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings/3", message)]
@@ -2026,7 +2026,8 @@ def test_an_unnamed_active_scenario_turned_duplicate_is_one_finding(tmp_path, ca
     [("scn-empty", "active"), ("scn-open-dup", "duplicate of scn-open")],
 )
 def test_an_unnamed_scenario_missing_from_the_part_is_one_finding(tmp_path, capsys, sid, before):
-    """With no ruling in the part, propose-seal would give the scenario another status."""
+    """A re-dispatch restates each judgment the notice leaves alone, so a part with no
+    ruling for one is a finding, whatever an earlier round's part holds for it."""
     run = _scored_toy_run(tmp_path)
 
     def drop(rulings):
@@ -2034,8 +2035,8 @@ def test_an_unnamed_scenario_missing_from_the_part_is_one_finding(tmp_path, caps
 
     path = _rejection_part(run, drop)
     message = (
-        f"{sid} was {before} before this rejection and the notice does not name it; "
-        f"the part has no ruling for it: {_KEEPS}"
+        f"{sid} is {before} in 02-scenarios.json and the notice does not name it, "
+        f"but the part has no ruling for it: {_RESTATES}"
     )
     findings = validate_stage(run, "score", rejected=["scn-blocked"])
     assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings", message)]
@@ -2061,8 +2062,8 @@ def test_an_unnamed_rejected_scenario_with_another_reason_is_one_finding(tmp_pat
         (
             path,
             "/rulings/3",
-            "scn-missing was rejected as out_of_scope before this rejection and the notice "
-            f"does not name it; it is now rejected as ambiguous: {_KEEPS}",
+            "scn-missing is rejected as out_of_scope in 02-scenarios.json and the notice "
+            f"does not name it, but the part rules it rejected as ambiguous: {_RESTATES}",
         )
     ]
 
@@ -2112,6 +2113,77 @@ def test_a_named_scenario_missing_from_the_part_is_one_finding(tmp_path):
     ]
 
 
+def test_a_duplicate_of_a_named_scenario_may_be_promoted(tmp_path, capsys):
+    """rb-score folds nothing onto a rejected scenario, and check-refs reports a fold
+    that is left on one. So when the notice names scn-open, scn-open-dup, its
+    duplicate, may take a new judgment: here it is promoted to active."""
+    run = _scored_toy_run(tmp_path)
+
+    def promote(rulings):
+        dup = _ruling_of(rulings, "scn-open-dup")
+        del dup["duplicate_of"]
+        dup["status"] = "active"
+
+    _rejection_part(run, promote, reject=("scn-open",))
+    assert validate_stage(run, "score", rejected=["scn-open"]) == []
+    assert _validate_cli(run, "--rejected", "scn-open") == 0
+    assert capsys.readouterr().out == ""
+    # The part passes check-refs' hold on folds too, once propose-seal has sealed it.
+    assert _seal_and_check_folds(run) == []
+
+
+def _seal_and_check_folds(run: RunPaths) -> list[str]:
+    from rubrica.cli import main
+    from rubrica.refs import check_score_parts
+
+    assert main(["propose-seal", "--run", str(run.root)]) == 0
+    return [str(f) for f in check_score_parts(run)]
+
+
+def test_a_fold_kept_on_a_named_scenario_is_check_refs_finding(tmp_path, capsys):
+    """The gate leaves the duplicate's new judgment to the stage, and check-refs still
+    holds its shape: a part that restates scn-open-dup's fold onto the rejected scn-open
+    passes the gate, and check_score_parts names the fold once it is sealed."""
+    run = _scored_toy_run(tmp_path)
+    path = _rejection_part(run, reject=("scn-open",))
+    assert validate_stage(run, "score", rejected=["scn-open"]) == []
+    (line,) = _seal_and_check_folds(run)
+    assert line.startswith(f"[refs] {path}#/rulings/4/duplicate_of: folds scn-open-dup onto "), line
+
+
+def test_a_duplicate_of_a_named_scenario_may_fold_onto_an_unnamed_one(tmp_path, capsys):
+    run = _scored_toy_run(tmp_path)
+
+    def refold(rulings):
+        _ruling_of(rulings, "scn-open-dup").update(duplicate_of="scn-empty")
+
+    _rejection_part(run, refold, reject=("scn-open",))
+    assert validate_stage(run, "score", rejected=["scn-open"]) == []
+    assert _validate_cli(run, "--rejected", "scn-open") == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_a_duplicate_of_an_unnamed_scenario_that_changes_is_one_finding(tmp_path, capsys):
+    """The exemption is for a fold onto a scenario the notice names, and no other:
+    scn-open-dup's duplicate_of, scn-open, is not named here, so it keeps its fold."""
+    run = _scored_toy_run(tmp_path)
+
+    def promote(rulings):
+        dup = _ruling_of(rulings, "scn-open-dup")
+        del dup["duplicate_of"]
+        dup["status"] = "active"
+
+    path = _rejection_part(run, promote)
+    message = (
+        "scn-open-dup is duplicate of scn-open in 02-scenarios.json and the notice does not "
+        f"name it, but the part rules it active: {_RESTATES}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings/4", message)]
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 1
+    assert capsys.readouterr().out.splitlines() == [f"[rejection] {path}#/rulings/4: {message}"]
+
+
 def test_the_rejection_check_reads_the_newest_score_part(tmp_path):
     """A round-2 part is the one a re-dispatch of round 2 rewrote; round 1's is older."""
     from tests.toy import toy_score_part
@@ -2142,8 +2214,8 @@ def test_the_rejection_check_is_a_function_of_the_two_documents(tmp_path):
     path = tmp_path / "round-1.json"
     findings = rejection_findings(scenarios, part, path, ["sc-y"])
     assert [str(f) for f in findings] == [
-        f"[rejection] {path}#/rulings/0: sc-x was active before this rejection and the "
-        f"notice does not name it; it is now duplicate of sc-y: {_KEEPS}"
+        f"[rejection] {path}#/rulings/0: sc-x is active in 02-scenarios.json and the "
+        f"notice does not name it, but the part rules it duplicate of sc-y: {_RESTATES}"
     ]
     assert rejection_findings(scenarios, part, path, ["sc-x", "sc-y"]) == [
         Finding(

@@ -302,13 +302,15 @@ only the scenarios it names, so the gate also holds the newest score part,
 still has the statuses from before the dispatch, since only `propose-seal`
 rebuilds it. Each scenario it carries as `active`, `duplicate` or `rejected`,
 and that the notice does not name, must have a ruling in the part with the same
-`status`, and the same `duplicate_of` or `rejected_reason`. Each id the notice
-names must be ruled `rejected`. Each scenario that breaks the rule is one
+`status`, and the same `duplicate_of` or `rejected_reason`, except a duplicate
+of a scenario the notice names: no fold may stay on a rejected scenario, so it
+may take a new judgment, and `check-refs` holds the one it takes. Each id the
+notice names must be ruled `rejected`. Each scenario that breaks the rule is one
 finding on the part, with a pointer to its ruling, or to `/rulings` when the
 part has no ruling for it:
 
 ```
-[rejection] RUN/03-score/round-1.json#/rulings/3: scn-missing was active before this rejection and the notice does not name it; it is now duplicate of scn-empty: a rejection re-dispatch keeps every judgment the notice does not name
+[rejection] RUN/03-score/round-1.json#/rulings/3: scn-missing is active in 02-scenarios.json and the notice does not name it, but the part rules it duplicate of scn-empty: a rejection re-dispatch restates every judgment the notice does not name
 ```
 
 Without `--rejected` the score gate checks the part's schema alone: a score
