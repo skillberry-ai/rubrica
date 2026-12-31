@@ -15,6 +15,7 @@ from rubrica_console.pipeline import _GATE_LINE
 
 from rubrica.brief import FIXES_HEADER
 from rubrica.cli import CLEAN, FINDINGS, USAGE, subcommand_names
+from rubrica.fixes import OWN_FILES
 from rubrica.paths import STAGES
 from rubrica.rulings import LAST_TASK_UNSUPPORTED
 from rubrica.skills import (
@@ -1416,6 +1417,14 @@ def _not_in_order(text: str, needles: list[str]) -> list[str]:
     return missing
 
 
+def _paragraph(text: str, lead: str) -> str:
+    """-> the paragraph of `text`, a _norm string, from `lead` up to the next bold lead."""
+    start = text.find(lead)
+    assert start >= 0, f"no paragraph starts {lead!r}"
+    stop = text.find(" **", start + len(lead))
+    return text[start:] if stop < 0 else text[start:stop]
+
+
 def test_b12a_runs_fix_start_the_dispatch_and_fix_check_in_order():
     """For each task check-refs asks to fix once (its rule-6a line): fix-start, the
     rb-instantiate dispatch with RUBRICA_FIX=1, then fix-check. On a pass:
@@ -1467,10 +1476,14 @@ def test_b12a_runs_fix_start_the_dispatch_and_fix_check_in_order():
 def test_a_resumed_fix_is_dispatched_again_only_when_untouched():
     """An open fix on resume (check-refs' `the fix of <sid> is open` line) is not
     started again: fix-start refuses a task with a fix folder. Its dispatch is sent
-    again only while the instance is the copy under before/, as the console's
-    fixes.untouched reads it: a dispatch that did not run, or changed nothing.
-    Otherwise it goes straight to fix-check: a second dispatch would be a second
-    change. A passed fix still to finish resumes at the first step its line names.
+    again only while each own file (fixes.OWN_FILES, named here from the code) is
+    the copy under before/: a file, not a link, of the same bytes, or absent when
+    the copy lacks it. That is what the console's fixes.untouched reads, and no
+    other file counts: a stray file in the folder would make an untouched fix look
+    changed, and fix-check would then fail it unchanged and spend the fix. Otherwise
+    it goes straight to fix-check: a second dispatch would be a second change. A
+    passed fix still to finish resumes at the first step its line names. Section 1
+    says why the orchestrator compares those files and reads neither.
     """
     sentences = _sentences(_b12a())
     assert any("`the fix of <sid> is open" in s for s in sentences), (
@@ -1483,6 +1496,16 @@ def test_a_resumed_fix_is_dispatched_again_only_when_untouched():
     assert again, "B12a must say when an open fix is dispatched again"
     assert "`07-fixes/<sid>/before/`" in again[0] and "byte for byte" in again[0], (
         "B12a must say the instance is dispatched again only while it is the copy"
+    )
+    for name in OWN_FILES:
+        assert f"`{name}`" in again[0], f"B12a's resume check must name the own file {name}"
+    resume = _paragraph(_b12a(), "**on resume, a fix under way.**")
+    for needle in ("not a link", "nothing by that name", "no other file counts"):
+        assert needle in resume, f"B12a's resume check must say {needle!r}"
+    assert "no file the copy lacks" not in resume, "B12a counts every file in the folder"
+    inputs = _norm(section_body(load(SKILL), "1. Inputs"))
+    assert "`07-fixes/<sid>/before/`" in inputs and "`cmp -s`" in inputs, (
+        "section 1 must say B12a compares the fix's copy and reads neither file"
     )
     assert any(s.startswith("otherwise") and "`rubrica fix-check`" in s for s in sentences), (
         "B12a must send a changed open fix straight to fix-check"

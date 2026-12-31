@@ -135,7 +135,10 @@ the instance directories' `seed.json`, `expected.json` and `rationale.md`, and
 the contents of `06-suite/` and `06-dataset/`. Not because they would contaminate you -- you judge
 nothing -- but because reading them is how their content ends up pasted into a
 dispatch. You cannot leak what you have not read, and the discipline is
-cheaper than the vigilance.
+cheaper than the vigilance. The same holds for the copy that a task's one fix
+keeps under `07-fixes/<sid>/before/`: B12a's resume check compares its files
+with the instance's files of the same names under `04-instances/<sid>/`, with
+`cmp -s`, which shows you neither, and reads none of them.
 
 **What a dispatched subagent reports back to you is yours, and it is not a
 channel between stages.** Each one reports the paths it wrote and any refusal
@@ -1390,13 +1393,18 @@ present this text to the person as it is, and stop:
 `the fix of <sid> is open; dispatch rb-instantiate for <sid> with RUBRICA_FIX=1 if it has not run, then run rubrica fix-check ...`.
 Do not run `rubrica fix-start` for it again: the fix has started, and
 fix-start refuses a task that has a folder under `07-fixes/`. Dispatch step 2
-again only when the instance is still the copy: each file under
-`07-fixes/<sid>/before/` but `verdict.json` is byte for byte the file of that
-name under `04-instances/<sid>/`, and the instance has no file the copy lacks.
-Compare them with `cmp -s`, which shows you neither file. Otherwise the
-dispatch ran and changed the instance, so go straight to `rubrica fix-check`,
-step 3: a second dispatch would be a second change. A passed fix whose task is
-not scored again yet is named
+again only when the instance is still, byte for byte, the copy under
+`07-fixes/<sid>/before/`, read file by file for each file a member writes:
+`seed.json`, `expected.json`, `task.json`, `reference_a.json`,
+`reference_b.json` and `rationale.md`. When `before/` has one of them, the file
+of that name under `04-instances/<sid>/` is a file, not a link, and `cmp -s`
+finds the two the same. When `before/` lacks it, the instance has nothing by
+that name either. No other file counts, in either folder: `verdict.json` under
+`before/` is the copy of the challenge verdict, and a stray file in the
+instance, such as a `.DS_Store`, is no change. `cmp -s` shows you neither
+file. Otherwise the dispatch ran and changed the instance, so go straight to
+`rubrica fix-check`, step 3: a second dispatch would be a second change. A
+passed fix whose task is not scored again yet is named
 `the fix of <sid> passed; finish it: <steps>`: take step 4 from the first step
 it names, and dispatch `rb-challenge` only when it names it.
 
@@ -1440,7 +1448,7 @@ points at:
 | A `smoke` finding on a case under `06-dataset/` | Report it as a suite defect; do not repair it here | B11 |
 | `check-refs` prints only lines that the gate-4 brief lists as open gate-4 findings, on `07-trials.json`, `07-failures.md`, `07-rulings.json`, `07-replay.json`, `07-trials/`, `07-fixes/` or the instance of a task whose fix was checked, and none of them asks for a fix, a fix's next step, a rejection or a removal | They are gate 4's: present gate 4 and stop, with no repair spent | B12 |
 | On resume, `check-refs` says `<sid> is ruled a task defect (<cause>); fix it once: ...` | The one fix: `rubrica fix-start`, `rb-instantiate` with `RUBRICA_FIX=1`, then `rubrica fix-check`. On a pass, `rb-challenge`, calibrate, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs`; on a failure, the removal path | B12a |
-| `check-refs` says `the fix of <sid> is open; ...`, on `07-fixes/<sid>/fix.json` | No `fix-start`. Dispatch `rb-instantiate` with `RUBRICA_FIX=1` again only while the instance is still its copy under `07-fixes/<sid>/before/`; then `rubrica fix-check` | B12a |
+| `check-refs` says `the fix of <sid> is open; ...`, on `07-fixes/<sid>/fix.json` | No `fix-start`. Dispatch `rb-instantiate` with `RUBRICA_FIX=1` again only while each file a member writes is still its copy under `07-fixes/<sid>/before/`, as B12a's resume check reads it; then `rubrica fix-check` | B12a |
 | `check-refs` says `the fix of <sid> passed; finish it: ...` | Take B12a's step 4 from the first step the line names | B12a |
 | `check-refs` says `the fix of <sid> passed, but <why>; a fixed task gets no second change: reject it: ...` | Reject it, with no re-seed and no repair: B9's `reject` path for a `reject` or `re-seed` verdict, B9a's step 4 with `failed_calibration` for a calibration that fails. Then `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs` | B9, B9a, B12a |
 | `check-refs` says `the fix of <sid> failed its check (<problem>); remove it: ...` | The removal path | B12 |
