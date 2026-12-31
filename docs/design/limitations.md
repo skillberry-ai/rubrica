@@ -1056,9 +1056,9 @@ deleted, so what survives of them is a catalogue and a ruling on one disk, plus
 the numbers quoted in this file.
 
 It matters more here than it would for another stage, because triage is what
-holds **gate 0**, and gate 0 is different in kind from the other
-three. Gates 1 through 3 review a judgment made from evidence already in the
-run; a human overturning one of them corrects an inference. Gate 0 decides what
+holds **gate 0**, and gate 0 is different in kind from the gates after
+it. Each of them reviews a judgment made from evidence already in the run; a
+human overturning one of them corrects an inference. Gate 0 decides what
 the run can ever know — nothing downstream of `intake` reads the corpus again,
 so a candidate triage declines is gone as completely as if the corpus had never
 contained it. The part of the pipeline with the least recoverable authority is
@@ -1897,18 +1897,10 @@ types of the run's target pack is drivable, so its cells are now in the
 denominator, the worklist and the matrix; a system binding never is, and
 `score-seal` accounts for its cells as `unreachable` holes with a text of their
 own. "The drivable rule narrowed to tools listed in `services`" below has the
-rule and the consumers. What is still open:
+rule and the consumers. "Each output format carries one binding kind" below
+says how the emitter writes each kind, and what that leaves out. What else is
+still open:
 
-- **The emitter writes each kind in its own format, and no format carries
-  both.** `rubrica emit`, in its default `harbor` format, writes the tool
-  scenarios as Harbor packages in `06-suite/`, and `rubrica emit --format aeh`
-  writes the artifact scenarios as an agent-eval-harness dataset in
-  `06-dataset/`. "Each output format carries one binding kind" below says
-  what that leaves out. A tool scenario's `expected.json` can still name a
-  capability bound to an artifact type or a system, in a `tool_called` or
-  `tool_not_called` assertion or a trajectory operation. Each such entry is one
-  finding on that file, which names the kind and says that emit drives only
-  tool bindings.
 - **Two skills name the known refusals of exit 2, and a run halts on each.**
   `rb-emit` and `rb-orchestrate` say that exit 2 means a usage error, or a run
   directory or artifact that could not be read. Beside that, they name the
@@ -2963,6 +2955,142 @@ the gate-3 brief, which means updating `docs/reference/cli.md` and the
 accuracy test that guards it. The calibration block names what calibration
 did, which is all it was built to name.
 
+### A gate-4 approval stays passed after a later import or ruling
+
+Gate 4 is passed by its line in `decisions.md`, as gates 1 to 3 are. The
+console's **Approve** writes that line only while gate 4 is held to no finding
+(`refs.gate_4_findings`): no cause without a ruling, no trial without a score,
+no artifact task without a real run, and no ruling in force that asks for a
+fix. Once the line is written, the console reads gate 4 as done from it alone.
+A later `smoke --runs` can import runs whose causes nobody has ruled, and a
+later `rubrica rule` can put a `pack_defect` in force, and gate 4 still shows
+as done. A new `task_defect` ruling is still acted on, because the step that
+removes such tasks comes before gate 4, but gate 4 is not asked again after it.
+
+This matters because the approval records what a person ruled on the trials
+scored then, not on the ones the run holds now. `check-refs` and `gate-brief
+--gate 4` still name each new finding, so a run checked before it is handed on
+shows them.
+
+Accepted because a gate line is a person's ruling at one moment, and
+`decisions.md` is only ever appended to: gates 1 to 3 also stay passed when
+their artifacts change after approval. Re-open it if runs are often imported
+after gate 4: the approval would then have to name the report it approved
+(the digest of `07-trials.json`, say), so that a later report reopens the gate.
+
+### A hand-typed line can pass gate 4 before any real run is imported
+
+Gate 4 is passed by its line in `decisions.md`, and the console reads it as
+done from that line alone (the entry above). The console and `rb-orchestrate`
+offer gate 4 only once real runs are scored: the console's gate-4 step is not
+ready until smoke has written `07-trials.json`, and `rb-orchestrate` presents
+`gate-brief --gate 4` only after `smoke --runs` has scored the trials. But
+`rubrica decide --note "human gate 4: ..."` writes such a line on any run, at
+any time. Typed by hand before any real run is imported, it passes gate 4 in
+the console with no trial scored and no cause ruled on. The console tells a
+person's gate-4 line from an agent's only by its `human gate 4:` prefix, and
+`rb-orchestrate` writes that `decide --note` itself, with the person's words, so
+the prefix is a convention the orchestrator is trusted to keep. Its never
+running `rubrica rule` rests on the same trust: `rule` is not among the
+commands its `invokes` allows.
+
+This matters because gate 4 is where a person sees the artifact tests run by a
+real agent. Until `07-trials.json` exists, `check-refs` holds the run to none of
+gate 4's rules, so it does not object to the line, and only
+`gate-brief --gate 4` still says that no real runs are imported yet.
+
+Parked because `decide` writes the line a person asks for, which is how gates 1
+to 3 can be passed by hand too, and nothing tells a gate line typed by hand from
+one written after the gate was offered. The console could refuse to read a
+gate-4 line while `07-trials.json` is absent, which would make gate 4 the one
+gate a line cannot pass alone. Reasoned, not measured.
+
+### Gate 4 is held by a person only
+
+Gates 1 to 3 can be skipped with `--no-gate`, and gate 4 cannot. It passes only
+by a person's line in `decisions.md`. Each cause it lists is closed by a
+ruling, which only a person makes with `rubrica rule`, or by the fix the ruling
+asks for, and each artifact task with no imported trial, and each trial with no
+score, by real runs imported with `smoke --runs`. No skill invokes `rule`, and
+the console's accept action, which can mark a step done as it stands, refuses
+gate 4. So a run with an artifact scenario does not finish unattended:
+`rb-orchestrate` stops at gate 4 even with `--no-gate`, and a console chain
+stops there too.
+
+This matters because the unattended runs that `--no-gate` exists for, several
+identical pipelines for example, all stop after smoke when the run has an
+artifact scenario. Each waits for a person to rule on each cause of each failed
+trial.
+
+Accepted because a ruling says whether the agent, the task or the target pack
+is wrong, and the failed output is its only evidence. A stage that made that
+call would be grading the tests the pipeline built, so the party that built them
+would also ratify them. Reasoned, not measured.
+
+### A ruling covers a cause, not a trial
+
+A ruling in `07-rulings.json` names a scenario and a cause, not a trial, and the
+ruling in force is the last one for that pair (`rulings.in_force`). A later
+`smoke --runs` can import more trials of the task and find the same cause in
+them, and the ruling made before covers them too: `check-refs` names no cause
+without a ruling, and gate 4 asks nothing about the new trials. The failure list
+shows them under the cause, beside the trials it was ruled on.
+
+This matters because a person rules on the trials they read. An `agent_error`
+ruled on one failed trial still stands when a later import finds the same cause
+in every trial, and that can be a sign that the task is wrong after all.
+
+Accepted because a cause is what a ruling is about: the same assertion failing,
+or the same validity rule or incomplete run, whichever trial it is found in. A
+ruling per trial would ask a person the same question once for each run. A
+person who sees new trials of a cause can rule it again, and the new entry is
+the one in force. Reasoned, not measured.
+
+### The last artifact task cannot be ruled a task defect
+
+`rubrica rule` refuses a `task_defect` that would remove every active artifact
+task of the run: with it, every active artifact scenario in `02-scenarios.json`
+would have a task defect to remove in force. It exits 2, writes nothing, and
+names this entry. The tasks ruled task defects before stay ruled, and the last
+one stays in the run.
+
+This matters because a run whose artifact tasks are all wrong cannot record
+that through `rule`, and its gate 4 waits on a cause that the person thinks is
+the task's.
+
+Parked because no command can finish that removal yet. With no artifact task
+left, `emit --format aeh` writes no `06-dataset/`, and `validate --stage emit`
+exits 1 on a run with no dataset. smoke has no case to score: it exits 1 with
+"no emitted packages to run" and leaves `07-replay.json`, `07-trials.json`,
+`07-failures.md` and `07-trials/` as they were, so `check-refs` names those
+reports until a person removes them, and the console's steps never finish.
+Making smoke, `check-refs` and the console handle a run with nothing left to
+smoke is work of its own.
+
+What a person can do by hand:
+
+- Start a new run, with the policy or the target pack changed where the tasks
+  went wrong.
+- Or finish this run without its artifact tasks, from the command line, since
+  the console's steps do not finish it:
+  1. Add the refused ruling to `07-rulings.json` by hand, as `rubrica rule`
+     writes one (a new last entry of `rulings`, with `pack_sha256` null), and
+     its line to `decisions.md`.
+  2. Run the removal `check-refs` asks for: dispatch `rb-score` with
+     `RUBRICA_REJECT` set to every task still to remove, then `propose-seal`,
+     `score-seal` and `rubrica emit --format aeh`. Leave out
+     `validate --stage emit` and `smoke`, which exit 1 on a run with no
+     dataset.
+  3. Move `07-replay.json`, `07-trials.json`, `07-failures.md` and
+     `07-trials/` out of the run.
+  4. `rubrica check-refs` then holds the run to no gate-4 finding. Pass gate 4
+     with `rubrica decide --note "human gate 4: <why every artifact task was
+     removed>"`. Its brief says that no real runs are imported, since
+     `07-trials.json` is gone.
+
+Measured on the toy artifact run, with the score part written by hand in place
+of the `rb-score` dispatch.
+
 ---
 
 ## Before you file a bug against the check layers or the CLI
@@ -3215,7 +3343,10 @@ once in each format, and its tests ship as two outputs for two platforms. A
 scenario that names an artifact-bound capability beside one of another kind is
 in neither, and `check-refs` reports it. Each emit names the scenarios it does
 not carry in a note on stderr, not a finding (`docs/reference/cli.md`, under
-`rubrica emit`).
+`rubrica emit`). A tool scenario's `expected.json` can still name a capability
+bound to an artifact type or a system, in a `tool_called` or `tool_not_called`
+assertion or a trajectory operation. Each such entry is one finding on that
+file, which names the kind and says that emit drives only tool bindings.
 
 This matters because a team that runs its agent on one of the two platforms
 gets only the part of its tests that platform's format carries: the tool tests
@@ -3264,10 +3395,83 @@ as the harness hands them.
 Parked because the parser is the target's code, in its pack, and how it reads
 an agent's files is the pack's contract to keep. A test of the parser needs
 files the renderer did not write: real agents' output, or a generator that
-varies the layout. Smoke reads neither, and nobody has designed the
-generator. Closing the three gaps needs the harness itself: its YAML loader,
-which Rubrica's own code does not import, the target's base eval config, and
-the harness's Python. Smoke has none of them. Reasoned, not measured.
+varies the layout. Smoke scores real agents' output, the trials it imports,
+but with the shipped judge alone, so a parse that misreads those files gives a
+wrong score and no finding. Nobody has designed the generator. Closing the
+three gaps needs the harness itself: its YAML loader, which Rubrica's own code
+does not import, the target's base eval config, and the harness's Python.
+Smoke has none of them. Reasoned, not measured.
+
+### Smoke reads output files as UTF-8
+
+`rubrica smoke` hands the judge each stored file of a trial as text, read as
+UTF-8 with universal newlines, and a file that is not UTF-8 as the harness's
+marker for a file that is not text, which the judge scores 0
+(`docs/reference/cli.md`, under `rubrica smoke`). The harness reads a file in
+the encoding of the locale it runs in. The two agree on a UTF-8 locale only.
+
+This matters because on a harness host with another locale, the harness's
+judge can be given other text than smoke's for a file that is not ASCII, and
+score it otherwise. smoke's score of the trial is then not the score the
+harness gave.
+
+Parked because the encoding is the harness host's, and neither the run folder
+nor the trial records it, so smoke cannot read a file as that host did. A
+UTF-8 locale is the common case. Reasoned, not measured.
+
+### A replaced trial leaves no record
+
+A trial id imported again replaces the whole `07-trials/<trial_id>/` folder,
+with a note on stderr, and nothing keeps the old copy
+(`docs/reference/artifacts.md`, under `trial`). The way to repair a trial with
+no score, or one that answered an earlier input, is to remove the old harness
+run folder, run the case again under the same run id, and import it again. The
+old trial and its score are gone then.
+
+This matters because a trial that failed or scored low is gone once it is run
+again under its id, and the report shows the last run only. Nothing tells a
+reader how many runs a trial id had, or what an earlier one scored.
+
+Parked because a trial id is a harness run id, and the harness keeps one run
+folder for each id too. A history of replaced trials needs a place and a format
+of its own, and nothing would read it yet. Reasoned, not measured.
+
+### An import holds every run folder in memory
+
+`rubrica smoke --runs` reads every run folder it is given before it writes
+anything (`harness_runs.plan_import`): each file a judge would be given, of
+every case of every run folder, is held in memory until the import is written.
+Under `_modified/` it copies every regular file the harness collected, except
+the paths the harness prunes, whatever their size or number. Nothing limits
+how many run folders, cases or files an import takes, or how large a file is.
+
+This matters because an agent that wrote large files, or a great many, under a
+declared output or under `_modified/` makes the import use as much memory as
+all of them together, and all of them are copied into `07-trials/`.
+
+Parked because the import was built for the scale of a person's review at gate
+4: a few harness runs of each artifact task at a time, whose agents write small
+text files that a person reads in the failure list. Reading and checking
+everything before writing anything is what keeps a failed import from leaving
+half a trial behind, and doing that without holding the files would mean
+reading each one twice. Reasoned, not measured.
+
+### Trials are files, not transcripts
+
+smoke scores a trial on the files the agent wrote, as the harness's function
+judge is given them: the files under each declared output and under
+`_modified/`, with the case's annotations. It imports no transcript, so nothing
+in `07-trials.json` says how the agent came to write those files: the tools it
+called, what it read, or where it went wrong.
+
+This matters because a cause names what is wrong in the output, not why the
+agent wrote it. A human who rules on a cause has the output to go on, not the
+agent's steps. Telling a task that misleads the agent from an agent that
+misreads a clear task can need the transcript.
+
+Parked because the judge scores files only, as in the harness, so a score needs
+nothing else, and the harness's transcript is in a format of its own. Importing
+and showing it is work of its own. Reasoned, not measured.
 
 ### Nothing checks that an artifact instance's references differ in structure, or that its `rationale.md` exists
 
@@ -4497,6 +4701,50 @@ even if it is ever reversed: looping after instantiation makes run cost
 unbounded and the experiment much harder to read, and "87%, three cells lost to
 rejected scenarios" tells a reader more than a 100% that hides how it got there.
 
+### A task ruled a task defect is removed, and nothing fixes it
+
+A `task_defect` ruling at gate 4 removes its task, and `check-refs` names the
+ruling while the scenario is still active. `rb-score`, dispatched with the
+task_defect notice, rules the scenario rejected with `rejected_reason:
+"task_defect"`, both seals record it, and the dataset is emitted and smoked
+again without it. Nothing writes a fixed task in its place: no stage reads the
+ruling's reason, instantiates the scenario again or challenges it again with
+the ruling in hand. Each cell or goal that only this task covered becomes a
+hole whose reason is `task_defect`, and no later round closes it
+(`rounds.closable_holes` keeps it out of the worklist).
+
+This matters because a task defect can be a small fault, such as one assertion
+that the rules do not support, in a task that tests a real cell. Removing the
+task loses the cell's coverage, as a rejection does in the entry above.
+
+Parked because a fix needs a way to hand a ruling to `rb-instantiate` and
+`rb-challenge`, and neither has one: neither reads `07-rulings.json`, and the
+rejection notice reaches `rb-score` only. Until there is one, the ruling
+removes the task and does nothing more. Reasoned, not measured.
+
+### Nothing ties a `task_defect` hole to the task it removed except `rb-score`'s text
+
+When `rb-score` rules a task-defect scenario rejected, each row that only that
+scenario covered becomes a hole whose `reason` is `task_defect`. The hole names
+its row (`ref`), and its `justification` is prose that `rb-score` writes and
+`score-seal` copies. No field records which scenario the hole came from.
+`check-refs` holds the rejected scenario to `07-rulings.json`: a `task_defect`
+rejection needs a task_defect ruling in force for it. It holds no `task_defect`
+hole to a scenario or a ruling, so a hole with that reason on a row that no
+removed task covered is not a finding, and neither is one whose justification
+names another scenario.
+
+This matters because a reader of the coverage document, or of the run summary,
+where such a hole is a closed question, learns which task was removed, and why,
+from the justification alone.
+
+Parked because the link would be a new field on a hole, as `gap_id` is for a
+`blocked_by_gap` hole: a change to `coverage-0.1.json`, to `rb-score`'s Method
+and to `score-seal`, after which `rb-score` must be measured again. The
+scenario's own row in `02-scenarios.json` keeps `rejected_reason:
+"task_defect"`, and `07-rulings.json` keeps the ruling, so the facts are in
+the run; only the link from the hole is prose. Reasoned, not measured.
+
 ### A re-challenge is indistinguishable from a first challenge
 
 The repair loop for a `re-seed` is "re-dispatch `rb-instantiate`, then
@@ -4575,14 +4823,16 @@ fields from it — `uniquely_determined`, `derivable_without_guessing` and `note
 All three are the adversary's own judgment fields, and none of them encodes a
 *rejection reason*. So `rb-score` cannot choose a value from `rejected_reason`'s
 enum (`ambiguous`, `not_derivable`, `wrong_label`, `out_of_scope`,
-`blocked_by_gap`, `failed_calibration`) for a re-seed that has been escalated
-to a rejection. On the one occasion this arose, `rb-score` reported that back
-rather than guessing, which is the correct behaviour and also a stall.
+`blocked_by_gap`, `failed_calibration`, `task_defect`) for a re-seed that has
+been escalated to a rejection. On the one occasion this arose, `rb-score`
+reported that back rather than guessing, which is the correct behaviour and
+also a stall.
 
 The notice for a failed calibration does name its reason, `failed_calibration`,
-because code found that failure and no other reason describes it. That does not
-help here: an escalated re-seed is a challenge verdict, not a calibration
-failure.
+because code found that failure and no other reason describes it, and the notice
+for a task ruled a task defect at gate 4 names `task_defect`. That does not help
+here: an escalated re-seed is a challenge verdict, not a calibration failure or
+a gate-4 ruling.
 
 Parked with the entry above it, because both are the same missing concept: the
 verdict vocabulary can express what the adversary concluded and not what the

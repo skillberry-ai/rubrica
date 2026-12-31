@@ -25,9 +25,9 @@ from rubrica.calibrate import (
     TASK_FILES,
     THRESHOLDS,
     TOLERANCE,
-    _guarded,
-    _PackRaised,
+    PackRaised,
     calibrate,
+    guarded,
 )
 from rubrica.pack import PackError, input_problems, load_pack
 from rubrica.suite import verify_artifacts as va
@@ -753,13 +753,13 @@ def test_the_guard_copies_render_input_s_seed_and_result(tmp_path, capsys):
         "    print('rendering the input')\n"
         "    return _KEPT\n"
     )
-    guarded = _guarded(_with_render_input(tmp_path, source))
+    pack = guarded(_with_render_input(tmp_path, source))
     seed = copy.deepcopy(SEED)
-    out = guarded.render_input(seed)
+    out = pack.render_input(seed)
     assert out == {"fields": {"title": "kept"}, "files": {"brief.md": ""}}
     assert seed == SEED
     out["fields"]["title"] = "changed"
-    assert guarded.render_input(seed)["fields"] == {"title": "kept"}
+    assert pack.render_input(seed)["fields"] == {"title": "kept"}
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "rendering the input\n" * 2
@@ -771,8 +771,8 @@ def test_the_guard_copies_render_input_s_seed_and_result(tmp_path, capsys):
 )
 def test_a_render_input_that_raises_is_a_pack_raise(tmp_path, raised, said):
     source = f"def render_input(seed):\n    raise {raised}\n"
-    with pytest.raises(_PackRaised) as caught:
-        _guarded(_with_render_input(tmp_path, source)).render_input(SEED)
+    with pytest.raises(PackRaised) as caught:
+        guarded(_with_render_input(tmp_path, source)).render_input(SEED)
     assert str(caught.value) == f"the pack's render_input raised {said}"
 
 
@@ -792,14 +792,14 @@ def test_a_render_input_result_of_the_wrong_type_is_a_pack_error(tmp_path, retur
     """No correct pack returns one for any seed, so it is a PackError that names the module."""
     pack = _with_render_input(tmp_path, f"def render_input(seed):\n    return {returned}\n")
     with pytest.raises(PackError) as raised:
-        _guarded(pack).render_input(SEED)
+        guarded(pack).render_input(SEED)
     assert str(raised.value) == f"{pack.root / 'render_input.py'}: render_input() returned {said}"
 
 
 def test_the_guard_leaves_a_bad_path_to_input_problems(tmp_path):
     """A path can be built from the seed's data, so a bad one is the caller's finding."""
     source = "def render_input(seed):\n    return {'fields': {}, 'files': {'../x': ''}}\n"
-    out = _guarded(_with_render_input(tmp_path, source)).render_input(SEED)
+    out = guarded(_with_render_input(tmp_path, source)).render_input(SEED)
     assert out == {"fields": {}, "files": {"../x": ""}}
     assert input_problems(out, frozenset()) == [
         "render_input returned the file path '../x': it has the segment '..'"
@@ -809,7 +809,7 @@ def test_the_guard_leaves_a_bad_path_to_input_problems(tmp_path):
 def test_a_pack_without_render_input_has_none_to_guard(tmp_path):
     root = copy_toy_pack(tmp_path / "pack")
     (root / "render_input.py").unlink()
-    assert _guarded(load_pack(root)).render_input is None
+    assert guarded(load_pack(root)).render_input is None
 
 
 def test_probes_from_an_unreadable_reference_a_are_not_built(tmp_path):

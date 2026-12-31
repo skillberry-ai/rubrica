@@ -108,16 +108,28 @@ action, and each command's log.
   check that reports findings, at a step that exits 2, or at anything that needs you.
   It stops at smoke for an agents roster file only when `06-suite/` has a package,
   since only the packages run agents; a `06-suite/` that cannot be listed counts as
-  having one. On a run whose only output is `06-dataset/`, a chain that started
-  before smoke, at emit for example, runs smoke's replay with no roster. A round's
-  later steps are only known once the round before them finishes, so the
-  confirmation is a lower bound across the round loop.
-- **When smoke is the next step**, the page asks for an agents roster file on every
-  run, even one with no package. It offers no **Run to next gate** then: it says
-  that smoke needs a roster file and sends you to the step, whose **Run** will not
-  start without one. On a run with no package, give it a valid roster file anyway:
-  smoke still reads and checks it, then notes that the roster is unused and replays
-  the dataset.
+  having one. On a run whose only output is `06-dataset/`, a chain that reaches
+  smoke from emit needs no roster: it runs smoke once, with no harness runs, so the
+  replay is written and any trials already imported are scored. If none has been
+  imported, smoke is still not done, so the chain stops there with the step's
+  reason, and the step is not failed: only you can give harness runs. A chain
+  never runs smoke twice; if smoke exits clean with an output it owes still
+  missing, the chain stops and names it. A round's later steps are only known once
+  the round before them finishes, so the confirmation is a lower bound across the
+  round loop.
+- **When smoke is the next step**, the page asks for what the step still needs: an
+  agents roster file only when `06-suite/` has a package, and harness run folders
+  while `06-dataset/` has a case and no trial has been imported. It offers no
+  **Run to next gate** then: it says what smoke needs and sends you to the step.
+  There the roster field shows only when a package needs one, and **Run** will not
+  start without it. A roster given on a run with no package is not passed to
+  smoke. Whenever `06-dataset/` has a case, the step also shows a **Harness run
+  folders** box, one folder per line: run each case of `06-dataset/` with the
+  harness, then give its run folders, or a folder that holds them, and each line
+  becomes one `--runs`. With none, smoke replays the dataset and scores the trials
+  already imported. The step is done once each output due is written:
+  `07-report.json` for the packages, and `07-replay.json` and `07-trials.json` for
+  the cases, so a run with both needs all three.
 - **Model, effort and cap** in the top bar are passed to each dispatch as
   `RUBRICA_MODEL`, `RUBRICA_EFFORT` and `RUBRICA_BUDGET`, and recorded with
   `record-stage`. They are remembered per browser. One exception: once some of a
@@ -242,31 +254,78 @@ verdicts**, before gate 3. On a run with no such scenario, neither step is shown
   through score, with `RUBRICA_REJECT`. Then both seals run, and calibrate and
   `check-refs` run once more.
 
-Once `05-calibration/` exists, three earlier steps also run calibrate and
-`validate --stage calibrate` before their `check-refs`: **Build a test instance for
-each active scenario**, **Challenge each instance** and **Act on re-seed and reject
-verdicts**. Each of them can dispatch a test again (a Run or a Repair), and
-`check-refs` must never read a verdict older than the test it is about. A failing
-test does not fail **Build a test instance for each active scenario** or
-**Challenge each instance**, whatever its challenge verdict. When challenge
-accepted it, it is left to **Act on failed calibrations**. Otherwise it is left to
-**Act on re-seed and reject verdicts**, once challenge has judged it. In **Act on
-re-seed and reject verdicts** itself, only a test that challenge accepted is left.
-A failing test with another verdict that is still active after that step is one
-whose rejection did not take, so it fails the step.
+Once `05-calibration/` exists on a run with an artifact scenario, three earlier
+steps also run calibrate and `validate --stage calibrate` before their `check-refs`:
+**Build a test instance for each active scenario**, **Challenge each instance** and
+**Act on re-seed and reject verdicts**. Each of them can dispatch a test again (a
+Run or a Repair), and `check-refs` must never read a verdict older than the test it
+is about. A failing test does not fail **Build a test instance for each active
+scenario** or **Challenge each instance**, whatever its challenge verdict. When
+challenge accepted it, it is left to **Act on failed calibrations**. Otherwise it
+is left to **Act on re-seed and reject verdicts**, once challenge has judged it. In
+**Act on re-seed and reject verdicts** itself, only a test that challenge accepted
+is left. A failing test with another verdict that is still active after that step
+is one whose rejection did not take, so it fails the step.
 
-A verdict that is still out of date or missing after calibrate means that
-calibrate could not read the test's files (a missing reference, say). In these
+A verdict that is still out of date, missing or malformed after calibrate means
+that calibrate could not read the test's files (a missing reference, say). In these
 three steps and in **Calibrate each artifact instance**, `validate --stage
 calibrate` leaves that verdict to the `check-refs` after it, which names both the
 verdict and the test's files. It does so only once `05-calibration/` exists,
 because only then does `check-refs` report a verdict. When calibrate can read no
 test at all, it writes no verdict and no folder, and the step fails on the lines
-of `validate --stage calibrate`. In a Repair of **Build a test instance for each
-active scenario**, the line on the verdict goes to that test's member, with the
-lines on its files, because rebuilding the test is the fix. A verdict for no
-active artifact scenario names no member, so the repair does not start, as for
+of `validate --stage calibrate`; calibrate's own lines, which name the files it
+could not read, follow them in the findings. In a Repair of **Build a test instance
+for each active scenario**, the line on the verdict goes to that test's member,
+with the lines on its files, because rebuilding the test is the fix. A verdict for
+no active artifact scenario names no member, so the repair does not start, as for
 any such line.
+
+Two more steps come after smoke on such a run, and only on such a run:
+
+- **Remove the tasks ruled task defects** acts on each active test that has a
+  `task_defect` ruling in force (see gate 4 below). Score rules each one
+  rejected, with `RUBRICA_REJECT`, and both seals run. Then, in this order:
+  `rubrica emit --format aeh`, which writes the dataset without the test's case;
+  `validate --stage emit`; `rubrica smoke`, with no harness runs and no roster,
+  which scores the trials already imported again; and `check-refs`. A test that
+  score did not rule rejected halts the job after the seals, and the message
+  names it, so nothing is emitted or scored again for nothing. The step
+  dispatches score, so the model, effort and skill file score used before
+  apply, as for a reject on **Act on re-seed and reject verdicts**. The step is
+  done only when no test ruled a task defect is still active, and no scenario
+  that is not active in `02-scenarios.json` still has a case in
+  `06-dataset/cases/` or a task in `07-trials.json`. That second half reads no
+  ruling, and holds the step for a scenario rejected for any reason. So a job
+  that stopped after the seals and before emit or smoke had run (a halt, a
+  cancel or a restart) leaves the step ready. The test is rejected by then, and
+  `rubrica rule` refuses a ruling on a test that is not active, so the removal
+  stands. Running the step again finishes it: it sends nothing to score and
+  picks up at emit. A job that stopped after score and before the seals leaves
+  the test active while score's part already rules it rejected: `rubrica rule`
+  refuses a ruling on it then too, and running the step again sends it to
+  score again. When
+  `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
+  step is ready and its reason says so. The step cannot be accepted as it
+  stands: to keep a test that is still active, rule its cause again with
+  `rubrica rule`, since the latest ruling on a cause is the one in force.
+- **Gate 4** is last. Smoke is done only once it has written `07-trials.json`,
+  so gate 4 is never ready before that file exists: no real run has been
+  imported and scored before then.
+
+Each `check-refs` and smoke before gate 4 leaves the lines gate 4 is held to
+(the trials and the rulings, as `rubrica check-refs` lists them) to gate 4, so
+they do not fail the step that prints them. A trial with no score is one: smoke
+prints it as a `[smoke]` line and `check-refs` as a `[refs]` one, so the two are
+matched without the part in brackets. A smoke whose only findings are trials with
+no score is therefore done, and a chain stops at gate 4, which lists them. The
+paths smoke prints for the files it writes are never findings either. Any other
+smoke finding, such as a judge that could score no trial of a case, fails the
+step.
+
+Once `05-verdicts/` exists, `check-refs` names each test that has no challenge
+verdict. **Build a test instance for each active scenario** leaves that line for
+its own members, since **Challenge each instance**, the next step, judges them.
 
 ## Gates
 
@@ -288,9 +347,30 @@ to 3 you can also **waive** a finding (`rubrica waive`) or **change a limit**
 (`rubrica set-limit`). After a round's coverage is sealed you can **stop the round
 loop** there.
 
+Gate 4 shows only on a run with an artifact scenario. Its panel has a **Rule a
+cause** form in place of the waive and limit forms: pick a test and one of its
+causes, both read from `07-trials.json`, then a ruling (`agent_error`,
+`task_defect` or `pack_defect`) and a reason, and it runs `rubrica rule`. A ruling
+`rubrica rule` refuses, such as a `task_defect` on a cause that is not an assertion
+cause, halts the job with nothing recorded. A `task_defect` makes **Remove the
+tasks ruled task defects** ready again. **Approve** at gate 4 refuses while gate 4
+has an open finding (a cause with no ruling, a trial with no score, a test with no
+real run, a ruling that asks for a fix) and says to run `rubrica check-refs` to
+list them. Approve, or a `human gate 4: <note>` line in `decisions.md` written
+with `rubrica decide`, is the only way past gate 4: the console's accept action,
+which can mark a step done as it stands, refuses gate 4. Gate 4 has no waive
+form because each of its findings is closed by a ruling or a fix, never waived,
+and it has no limit to change. Once approved, gate 4 stays done, even when a
+later import or ruling opens a finding again; see
+[`docs/design/limitations.md`](../design/limitations.md).
+
 A gate counts as passed when `decisions.md` has a line starting
 `human gate N (console):` (what **Approve** writes) or `Gate N:` (the form
-hand-written decisions have used), or when a later stage has already run. The
+hand-written decisions have used), or, for gates 0 to 3, when a later stage has
+already run. Gate 4 counts as passed only on a line starting `human gate 4`:
+`human gate 4 (console):`, or a `human gate 4: <note>` line, the form
+`rb-orchestrate` records a human's word in. A `gate 4:` or `Gate 4:` line does
+not pass it, whoever wrote it, since only a human passes gate 4. The
 colon is required, so a note such as `gate 2 not approved: ...` or
 `gate 3 is still open` does not pass the gate. Nor does a hand-written
 `Gate N:` or `human gate N:` line whose text after the colon starts with

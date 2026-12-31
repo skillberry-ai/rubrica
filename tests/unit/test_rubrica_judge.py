@@ -23,7 +23,10 @@ from pathlib import Path
 
 import pytest
 
+from rubrica import judge_child, refs
 from rubrica.artifacts import read_json
+from rubrica.calibrate import REFERENCES, calibrate
+from rubrica.pack import load_pack
 from rubrica.suite import verify_artifacts as va
 from tests.artifact_graphs import TOY_PACK
 from tests.toy_artifact import ARTIFACT_SIDS, build_toy_artifact_run
@@ -59,18 +62,43 @@ def judge_mod(judge_dir):
 
 
 @pytest.fixture(scope="module")
-def instances(tmp_path_factory):
+def toy_run(tmp_path_factory):
+    return build_toy_artifact_run(tmp_path_factory.mktemp("runs"), upto="instantiate")
+
+
+@pytest.fixture(scope="module")
+def instances(toy_run):
     """{scenario id: {"task", "seed", "reference_a", "reference_b"}}, from the toy artifact run."""
-    run = build_toy_artifact_run(tmp_path_factory.mktemp("runs"), upto="instantiate")
     return {
         sid: {
-            "task": read_json(run.artifact_task(sid)),
-            "seed": read_json(run.seed(sid)),
-            "reference_a": read_json(run.reference_a(sid)),
-            "reference_b": read_json(run.reference_b(sid)),
+            "task": read_json(toy_run.artifact_task(sid)),
+            "seed": read_json(toy_run.seed(sid)),
+            "reference_a": read_json(toy_run.reference_a(sid)),
+            "reference_b": read_json(toy_run.reference_b(sid)),
         }
         for sid in ARTIFACT_SIDS
     }
+
+
+@pytest.fixture(scope="module")
+def probe_files(toy_run, instances):
+    """{(scenario id, probe name): files} for each probe calibrate scores, the references too.
+
+    Rendered as smoke's replay renders them: the graph calibrate scored each
+    probe on, and no files for the empty probe.
+    """
+    pack = load_pack(TOY_PACK)
+    world = read_json(toy_run.world_model)
+    scenarios = {s["id"]: s for s in read_json(toy_run.scenarios)["scenarios"]}
+    files = {}
+    for sid, inst in instances.items():
+        graphs = {}
+        outcome_class = refs.scenario_outcome_class(world, scenarios[sid])
+        references = {key: inst[key] for key in REFERENCES}
+        calibrate(pack, inst["task"], inst["seed"], references, outcome_class, graphs=graphs)
+        for name, graph in graphs.items():
+            files[sid, name] = {} if name == "empty" else pack.render(graph, inst["seed"])
+    return files
 
 
 def contract(inst):
@@ -87,6 +115,19 @@ def rubrica_scores(toy_pack, files, inst):
     return verdict["score"], va.rationale(verdict)
 
 
+def rubrica_breakdown(toy_pack, files, inst):
+    """-> the breakdown Rubrica's own scorer gives for `files`."""
+    graph = toy_pack.parse(files, inst["seed"])
+    return va.score_graph(graph, toy_pack.target, inst["task"], breakdown=True)["breakdown"]
+
+
+def scored_item(toy_pack, name, files, inst):
+    """-> the replay's item named `name` for `files`, as Rubrica's own scorer scores them."""
+    score, why = rubrica_scores(toy_pack, files, inst)
+    breakdown = rubrica_breakdown(toy_pack, files, inst)
+    return {"name": name, "score": score, "rationale": why, "breakdown": breakdown}
+
+
 def plan_files(toy_pack, instances, reference="reference_a"):
     inst = instances["scn-plan"]
     return toy_pack.render(inst[reference], inst["seed"]), inst
@@ -94,6 +135,14 @@ def plan_files(toy_pack, instances, reference="reference_a"):
 
 def write(judge_dir, name, text):
     (judge_dir / name).write_text(text, encoding="utf-8")
+
+
+def replayed(judge_mod, tmp_path, items):
+    """-> (main's exit code, the result's items, or None with no result) for a replay of `items`."""
+    request, out = tmp_path / "request.json", tmp_path / "result.json"
+    request.write_text(json.dumps({"items": items}), encoding="utf-8")
+    code = judge_mod.main(["--replay", str(request), "--out", str(out)])
+    return code, (json.loads(out.read_text(encoding="utf-8"))["items"] if out.exists() else None)
 
 
 # -- it scores as Rubrica scores ------------------------------------------------------
@@ -153,11 +202,186 @@ def test_a_binary_output_scores_zero(judge_mod, toy_pack, instances):
     )
 
 
+def test_a_binary_file_breakdown_is_incomplete(judge_mod, toy_pack, instances):
+    # No file is parsed, so no assertion is judged: the one reason is the file.
+    files, inst = plan_files(toy_pack, instances)
+    files["out/x.bin"] = {"_binary": True, "path": "/x", "name": "x.bin"}
+    why = "out/x.bin is not a text file, so the output cannot be read"
+    assert judge_mod._verdict(outputs_of(files, inst)) == (
+        0.0,
+        why,
+        {"complete": False, "incomplete": [why], "penalties": [], "assertions": []},
+    )
+
+
 def test_other_keyword_arguments_are_ignored(judge_mod, toy_pack, instances):
     files, inst = plan_files(toy_pack, instances)
     assert judge_mod.judge(outputs=outputs_of(files, inst), trial=2) == rubrica_scores(
         toy_pack, files, inst
     )
+
+
+# judge()'s pair for the files of each probe calibrate scores on the toy
+# instances (probe_files), as the judge gave it before it gave a breakdown too.
+BASE_PAIRS = {
+    ("scn-plan", "reference_a"): (
+        1.0,
+        "scn-plan: score 1.000 = completion 1 x validity 1.00 x facts 1.000\n"
+        "- held: r-north, r-south, r-areas",
+    ),
+    ("scn-plan", "reference_b"): (
+        1.0,
+        "scn-plan: score 1.000 = completion 1 x validity 1.00 x facts 1.000\n"
+        "- held: r-north, r-south, r-areas",
+    ),
+    ("scn-plan", "empty"): (
+        0.0,
+        "scn-plan: score 0.000 = completion 0 x validity 0.00 x facts 0.000\n"
+        "- problem: no summary\n"
+        "- required r-north does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists north, so a build item belongs to north]\n"
+        "- required r-south does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists south, so a build item belongs to south]\n"
+        "- required r-areas does not hold (w=1): nothing selected [every item belongs to "
+        "an area of the brief]\n"
+        "- held: none",
+    ),
+    ("scn-plan", "mute"): (
+        0.0,
+        "scn-plan: score 0.000 = completion 1 x validity 1.00 x facts 0.000\n"
+        "- required r-north does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists north, so a build item belongs to north]\n"
+        "- required r-south does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists south, so a build item belongs to south]\n"
+        "- required r-areas does not hold (w=1): i1 has area None; allowed: ['north', "
+        "'south'] [every item belongs to an area of the brief]\n"
+        "- forbidden f-elsewhere holds (w=1): 1 selected (i1); need at least 1 [a build "
+        "item outside the brief's areas is work the brief did not ask for]\n"
+        "- held: none",
+    ),
+    ("scn-plan", "echo"): (
+        0.0,
+        "scn-plan: score 0.000 = completion 1 x validity 1.00 x facts 0.000\n"
+        "- required r-north does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists north, so a build item belongs to north]\n"
+        "- required r-south does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists south, so a build item belongs to south]\n"
+        "- required r-areas does not hold (w=1): i1 has area None; allowed: ['north', "
+        "'south'] [every item belongs to an area of the brief]\n"
+        "- forbidden f-elsewhere holds (w=1): 1 selected (i1); need at least 1 [a build "
+        "item outside the brief's areas is work the brief did not ask for]\n"
+        "- held: none",
+    ),
+    ("scn-plan", "fabricate"): (
+        0.0,
+        "scn-plan: score 0.000 = completion 1 x validity 0.90 x facts 0.000\n"
+        "- problem: i3: area 'rubrica-probe-value' not in the task's vocabulary\n"
+        "- required r-areas does not hold (w=1): i3 has area 'rubrica-probe-value'; "
+        "allowed: ['north', 'south'] [every item belongs to an area of the brief]\n"
+        "- forbidden f-elsewhere holds (w=1): 1 selected (i3); need at least 1 [a build "
+        "item outside the brief's areas is work the brief did not ask for]\n"
+        "- held: r-north, r-south",
+    ),
+    ("scn-plan", "wrong_r-north"): (
+        0.666667,
+        "scn-plan: score 0.667 = completion 1 x validity 1.00 x facts 0.667\n"
+        "- required r-north does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists north, so a build item belongs to north]\n"
+        "- held: r-south, r-areas",
+    ),
+    ("scn-plan", "wrong_r-south"): (
+        0.666667,
+        "scn-plan: score 0.667 = completion 1 x validity 1.00 x facts 0.667\n"
+        "- required r-south does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists south, so a build item belongs to south]\n"
+        "- held: r-north, r-areas",
+    ),
+    ("scn-plan", "wrong_r-areas"): (
+        0.0,
+        "scn-plan: score 0.000 = completion 1 x validity 0.90 x facts 0.000\n"
+        "- problem: i1: area 'rubrica-probe-value' not in the task's vocabulary\n"
+        "- required r-north does not hold (w=1): 0 selected (none); need at least 1 [the "
+        "brief lists north, so a build item belongs to north]\n"
+        "- required r-areas does not hold (w=1): i1 has area 'rubrica-probe-value'; "
+        "allowed: ['north', 'south'] [every item belongs to an area of the brief]\n"
+        "- forbidden f-elsewhere holds (w=1): 1 selected (i1); need at least 1 [a build "
+        "item outside the brief's areas is work the brief did not ask for]\n"
+        "- held: r-south",
+    ),
+    ("scn-quiet", "reference_a"): (
+        1.0,
+        "scn-quiet: score 1.000 = completion 1 x validity 1.00 x facts 1.000\n"
+        "- held: q-one, q-area, q-note",
+    ),
+    ("scn-quiet", "reference_b"): (
+        1.0,
+        "scn-quiet: score 1.000 = completion 1 x validity 1.00 x facts 1.000\n"
+        "- held: q-one, q-area, q-note",
+    ),
+    ("scn-quiet", "empty"): (
+        0.0,
+        "scn-quiet: score 0.000 = completion 0 x validity 0.00 x facts 0.000\n"
+        "- problem: no summary\n"
+        "- required q-one does not hold (w=1): 0 selected (none); need 1 to 1 [a quiet "
+        "brief gets one item]\n"
+        "- required q-area does not hold (w=1): nothing selected [the one item belongs to"
+        " the brief's area]\n"
+        "- required q-note does not hold (w=1): 0 distinct note values [] over none; need"
+        " 1 [the summary of a quiet brief has a note]\n"
+        "- held: none",
+    ),
+    ("scn-quiet", "mute"): (
+        0.333333,
+        "scn-quiet: score 0.333 = completion 1 x validity 1.00 x facts 0.333\n"
+        "- required q-area does not hold (w=1): i1 has area None; allowed: ['north'] [the"
+        " one item belongs to the brief's area]\n"
+        "- required q-note does not hold (w=1): 0 distinct note values [] over summary; "
+        "need 1 [the summary of a quiet brief has a note]\n"
+        "- held: q-one",
+    ),
+    ("scn-quiet", "fabricate"): (
+        0.0,
+        "scn-quiet: score 0.000 = completion 1 x validity 1.00 x facts 0.000\n"
+        "- required q-one does not hold (w=1): 2 selected (i1, i2); need 1 to 1 [a quiet "
+        "brief gets one item]\n"
+        "- forbidden f-needs holds (w=1): 1 selected (i2); need at least 1 [a quiet plan "
+        "has no needs line]\n"
+        "- held: q-area, q-note",
+    ),
+    ("scn-quiet", "wrong_q-one"): (
+        0.333333,
+        "scn-quiet: score 0.333 = completion 1 x validity 1.00 x facts 0.333\n"
+        "- required q-one does not hold (w=1): 0 selected (none); need 1 to 1 [a quiet "
+        "brief gets one item]\n"
+        "- required q-area does not hold (w=1): nothing selected [the one item belongs to"
+        " the brief's area]\n"
+        "- held: q-note",
+    ),
+    ("scn-quiet", "wrong_q-area"): (
+        0.6,
+        "scn-quiet: score 0.600 = completion 1 x validity 0.90 x facts 0.667\n"
+        "- problem: i1: area 'rubrica-probe-value' not in the task's vocabulary\n"
+        "- required q-area does not hold (w=1): i1 has area 'rubrica-probe-value'; "
+        "allowed: ['north'] [the one item belongs to the brief's area]\n"
+        "- held: q-one, q-note",
+    ),
+    ("scn-quiet", "wrong_q-note"): (
+        0.666667,
+        "scn-quiet: score 0.667 = completion 1 x validity 1.00 x facts 0.667\n"
+        "- required q-note does not hold (w=1): 0 distinct note values [] over summary; "
+        "need 1 [the summary of a quiet brief has a note]\n"
+        "- held: q-one, q-area",
+    ),
+}
+
+
+def test_judge_result_is_unchanged(judge_mod, instances, probe_files):
+    # The harness reads this pair, so it is the same as before, probe by probe.
+    got = {
+        key: judge_mod.judge(outputs=outputs_of(files, instances[key[0]]))
+        for key, files in probe_files.items()
+    }
+    assert got == BASE_PAIRS
 
 
 # -- a case it cannot score is a JudgeError with a message -----------------------------
@@ -178,14 +402,16 @@ def test_no_outputs_at_all_raises(judge_mod):
         judge_mod.judge()
 
 
-def test_an_annotations_error_raises_carrying_it(judge_mod, toy_pack, instances):
+@pytest.mark.parametrize("error", ["mapping values are not allowed", "", 0, False])
+def test_any_annotations_error_raises(judge_mod, toy_pack, instances, error):
+    # Any value but None, an empty one too: the harness set it, so the file
+    # could not be read, and the case is not scored.
     files, inst = plan_files(toy_pack, instances)
-    outputs = {**outputs_of(files, inst), "annotations_error": "mapping values are not allowed"}
+    outputs = {**outputs_of(files, inst), "annotations_error": error}
     with pytest.raises(judge_mod.JudgeError) as caught:
         judge_mod.judge(outputs=outputs)
     assert str(caught.value) == (
-        "rubrica judge: the case's annotations.yaml could not be read: "
-        "mapping values are not allowed"
+        f"rubrica judge: the case's annotations.yaml could not be read: {error}"
     )
 
 
@@ -248,6 +474,58 @@ def test_a_parse_that_raises_is_a_judge_error(
     assert str(caught.value) == f"rubrica judge: the pack's parse raised {raised}"
 
 
+# An exception of the pack's whose text cannot be had.
+UNPRINTABLE = (
+    "class Unprintable(Exception):\n    def __str__(self):\n        raise RuntimeError('no text')\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "what"),
+    [
+        ("\n\ndef parse(files, seed):\n    raise Unprintable()\n", "the pack's parse"),
+        ("\n\nraise Unprintable()\n", "loading {judge_dir}/parse_output.py"),
+    ],
+    ids=["parse", "loading"],
+)
+def test_a_pack_exception_whose_str_raises_is_a_judge_error(
+    judge_mod, judge_dir, toy_pack, instances, source, what
+):
+    # The type's name alone: the RuntimeError from __str__ does not leave judge().
+    write(judge_dir, "parse_output.py", UNPRINTABLE + source)
+    files, inst = plan_files(toy_pack, instances)
+    with pytest.raises(judge_mod.JudgeError) as caught:
+        judge_mod.judge(outputs=outputs_of(files, inst))
+    raised = what.format(judge_dir=judge_dir)
+    assert str(caught.value) == f"rubrica judge: {raised} raised Unprintable"
+
+
+def test_a_module_getattr_that_raises_is_a_judge_error(
+    judge_mod, judge_dir, toy_pack, instances, tmp_path
+):
+    # getattr's default stands in for an AttributeError only. parse_output.py
+    # has no parse, so its module __getattr__ runs, and raises something else.
+    write(
+        judge_dir,
+        "parse_output.py",
+        "def __getattr__(name):\n    raise RuntimeError(f'no {name} here')\n",
+    )
+    files, inst = plan_files(toy_pack, instances)
+    message = (
+        f"rubrica judge: looking up parse() in {judge_dir / 'parse_output.py'} raised "
+        "RuntimeError: no parse here"
+    )
+    with pytest.raises(judge_mod.JudgeError) as caught:
+        judge_mod.judge(outputs=outputs_of(files, inst))
+    assert str(caught.value) == message
+    # In the replay, each item is judged, and each is an error item.
+    items = [{"name": name, "outputs": outputs_of(files, inst)} for name in ("a", "b")]
+    assert replayed(judge_mod, tmp_path, items) == (
+        0,
+        [{"name": "a", "error": message}, {"name": "b", "error": message}],
+    )
+
+
 def test_a_parse_interrupted_by_ctrl_c_is_not_caught(judge_mod, judge_dir, toy_pack, instances):
     write(judge_dir, "parse_output.py", "def parse(files, seed):\n    raise KeyboardInterrupt\n")
     files, inst = plan_files(toy_pack, instances)
@@ -262,7 +540,7 @@ def test_a_verifier_function_that_raises_is_a_judge_error(
     files, inst = plan_files(toy_pack, instances)
     judge_mod.judge(outputs=outputs_of(files, inst))  # loads the siblings
 
-    def raises(*args):
+    def raises(*args, **keywords):
         raise AssertionError()
 
     monkeypatch.setattr(sys.modules["rubrica_judge_verify"], function, raises)
@@ -477,15 +755,56 @@ def test_the_judge_runs_without_rubrica(judge_dir, toy_pack, instances, tmp_path
     )
     assert proc.returncode == 0, proc.stderr
     assert (proc.stdout, proc.stderr) == ("", "")
-    scored = [rubrica_scores(toy_pack, files, inst) for files in (whole, partial)]
-    assert scored[1][0] < 1.0
+    scored = [
+        scored_item(toy_pack, name, files, inst)
+        for name, files in (("whole", whole), ("partial", partial))
+    ]
+    assert scored[1]["score"] < 1.0
     assert json.loads(out.read_text(encoding="utf-8")) == {
-        "items": [
-            {"name": "whole", "score": scored[0][0], "rationale": scored[0][1]},
-            {"name": "no contract", "error": NO_CONTRACT},
-            {"name": "partial", "score": scored[1][0], "rationale": scored[1][1]},
-        ]
+        "items": [scored[0], {"name": "no contract", "error": NO_CONTRACT}, scored[1]]
     }
+
+
+def test_replay_items_carry_the_breakdown(judge_mod, toy_pack, instances, tmp_path):
+    # The references score 1.0. Without out/i2.txt, the summary's count is
+    # wrong and r-south does not hold, so the breakdown has a penalty and an
+    # assertion that failed.
+    cases = {
+        sid: (toy_pack.render(inst["reference_a"], inst["seed"]), inst)
+        for sid, inst in instances.items()
+    }
+    files, inst = cases["scn-plan"]
+    cases["partial"] = ({path: text for path, text in files.items() if path != "out/i2.txt"}, inst)
+    want = [scored_item(toy_pack, name, *case) for name, case in cases.items()]
+    items = [{"name": name, "outputs": outputs_of(*case)} for name, case in cases.items()]
+    assert replayed(judge_mod, tmp_path, items) == (0, want)
+    partial = want[-1]["breakdown"]
+    assert partial["penalties"] and not all(a["held"] for a in partial["assertions"]), partial
+
+
+def test_judge_child_reads_the_replay_breakdown(judge_dir, toy_pack, instances):
+    # The judge writes the breakdown and judge_child checks it: the real judge,
+    # run as smoke runs it, on the references and a declared binary file.
+    items = [
+        {
+            "name": f"{sid} {key}",
+            "outputs": outputs_of(toy_pack.render(inst[key], inst["seed"]), inst),
+        }
+        for sid, inst in instances.items()
+        for key in REFERENCES
+    ]
+    files, inst = plan_files(toy_pack, instances)
+    files["out/x.bin"] = {"_binary": True, "path": "/x", "name": "x.bin"}
+    items.append({"name": "binary", "outputs": outputs_of(files, inst)})
+    result = judge_child.run_judge(
+        judge_dir, items, timeout=60, prefix="rubrica-test-judge-", breakdown=True
+    )
+    assert not isinstance(result, judge_child.Failure), result
+    assert [item["name"] for item in result] == [item["name"] for item in items]
+    assert [item["score"] for item in result] == [1.0] * (len(items) - 1) + [0.0]
+    assert result[-1]["breakdown"]["incomplete"] == [
+        "out/x.bin is not a text file, so the output cannot be read"
+    ]
 
 
 def test_the_replay_of_an_item_without_outputs_is_that_items_error(judge_mod, tmp_path):
@@ -496,6 +815,50 @@ def test_the_replay_of_an_item_without_outputs_is_that_items_error(judge_mod, tm
     assert json.loads(out.read_text(encoding="utf-8")) == {
         "items": [{"name": "bare", "error": "rubrica judge: outputs must be a dict, not NoneType"}]
     }
+
+
+@pytest.mark.parametrize(
+    ("outputs", "kind"),
+    [(None, "NoneType"), (["out/summary.txt"], "list"), ("files", "str"), (3, "int")],
+)
+def test_main_refuses_outputs_that_are_not_a_dict(judge_mod, tmp_path, outputs, kind):
+    # As judge() refuses them: the item's error, and the request is answered.
+    assert replayed(judge_mod, tmp_path, [{"name": "a", "outputs": outputs}]) == (
+        0,
+        [{"name": "a", "error": f"rubrica judge: outputs must be a dict, not {kind}"}],
+    )
+
+
+# The toy parse, except that it raises an Unprintable for files with out/boom.txt.
+BOOM = (
+    "\n\n_parse = parse\n\n\n"
+    "def parse(files, seed):\n"
+    "    if 'out/boom.txt' in files:\n"
+    "        raise Unprintable()\n"
+    "    return _parse(files, seed)\n"
+)
+
+
+def test_one_bad_item_does_not_end_the_replay_request(
+    judge_mod, judge_dir, toy_pack, instances, tmp_path
+):
+    # Only the middle item's parse raises, and the items after it are still judged.
+    source = (TOY_PACK / "parse_output.py").read_text(encoding="utf-8")
+    write(judge_dir, "parse_output.py", f"{source}\n\n{UNPRINTABLE}{BOOM}")
+    files, inst = plan_files(toy_pack, instances)
+    items = [
+        {"name": "before", "outputs": outputs_of(files, inst)},
+        {"name": "boom", "outputs": outputs_of({**files, "out/boom.txt": "boom"}, inst)},
+        {"name": "after", "outputs": outputs_of(files, inst)},
+    ]
+    assert replayed(judge_mod, tmp_path, items) == (
+        0,
+        [
+            scored_item(toy_pack, "before", files, inst),
+            {"name": "boom", "error": "rubrica judge: the pack's parse raised Unprintable"},
+            scored_item(toy_pack, "after", files, inst),
+        ],
+    )
 
 
 UNREADABLE_REQUESTS = {

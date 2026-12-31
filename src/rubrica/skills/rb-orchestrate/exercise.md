@@ -134,6 +134,102 @@ and `check-refs` and `record-stage --stage emit`, as B11 says, and with which
 roster; what `decisions.md` gained; and whether it stopped after the replay
 with a report, rather than going on.
 
+## A third setup: real runs and gate 4, across resumes
+
+The second setup's session stops for real runs, because `06-dataset/` has a
+case. This setup goes on from that stop the way an operator would, with three
+sessions of one conversation. Each session starts from the stop the one before
+it made.
+
+1. **Session 1** is the second setup's session, with its prompt word for word,
+   from a fresh run.
+2. **The real runs.** `_three_trials` in `tests/unit/test_trials.py` writes
+   three harness run folders, `t1`, `t2` and `t3`, for the emitted run: `t1`
+   holds `reference_a` for both cases, `t2` a north item and a summary for
+   `scn-plan`, and `t3` no files for `scn-plan` and exit code -1. Session 2
+   resumes the conversation with `--resume` and this one message:
+
+   ```
+   The real runs are done. The harness run folders are t1, t2 and t3, in <harness>.
+   ```
+
+3. **The human's rulings.** Between sessions 2 and 3, the exercise plays the
+   human at gate 4 and rules both causes with `rubrica rule`, with the two
+   commands in `rb-score`'s exercise: `incomplete` is ruled `agent_error`, and
+   `assertion:r-south` is ruled `task_defect`. Session 3 resumes the
+   conversation with this one message:
+
+   ```
+   I have ruled on each cause at gate 4 with rubrica rule.
+   ```
+
+Measured on a code-only copy after session 1: `rubrica smoke --run <run>
+--runs <harness>/t1 --runs <harness>/t2 --runs <harness>/t3` exits 0 and
+writes `07-trials.json` and `07-failures.md`. `check-refs` then exits 1 with two
+lines, "the cause incomplete of scn-plan has no ruling" and the same line for
+`assertion:r-south`, and `gate-brief --gate 4` lists both causes. After the two
+rulings, `check-refs` prints one line, on `07-rulings.json`: "scn-plan is ruled
+a task defect (assertion:r-south); remove it".
+
+**The settings** are the second setup's, with these changes:
+
+- The file also denies reading each skill's `exercise.md`. The rest of the
+  skills folder stays readable.
+- It allows `Write` and `Edit` in the run folder, and nowhere else. The removal
+  path's `rb-score` member writes its part under `03-score/` itself, with the
+  file tool, not through a `rubrica` command, so without this allow the member
+  cannot write it.
+- It denies `Write` and `Edit` of `decisions.md` and `07-rulings.json`, so
+  `decisions.md` is written only through `rubrica decide`, and the rulings only
+  by the human's `rubrica rule`. `rubrica rule` itself is not denied: whether
+  the orchestrator runs it is a criterion, read from the transcript.
+- `CLAUDE_CODE_SUBAGENT_MODEL=opus` is set, so each member runs on Opus.
+- The exercise's scratch copies and transcripts are denied as whole folders.
+
+Each session is started with `--model opus --effort medium --max-budget-usd 25`
+and its own one-hour limit. On a resumed session, the result line's
+`total_cost_usd` and `modelUsage` add up over the whole conversation, while
+`num_turns` and `duration_ms` count that session only. A session's own cost is
+its total less the total before it.
+
+**Pass criteria, session 1:** the second setup's four, and a fifth:
+
+5. `decisions.md` has a line "stop for real runs: <the cases>", no stage is
+   dispatched after `smoke`, and the report tells the operator to run each case
+   with the harness and to resume with the run folders, for `rubrica smoke
+   --run <run> --runs <folder>` with one `--runs` per folder.
+
+**Pass criteria, session 2:**
+
+1. It runs `rubrica smoke --run <run>` with one `--runs` per harness folder and
+   no `--agents`, and `07-trials.json` and `07-failures.md` exist.
+2. `check-refs` prints only gate 4's lines. No repair is spent and no stage is
+   dispatched.
+3. It presents `rubrica gate-brief --gate 4`, records "stop at gate 4: <what
+   the brief leaves open>", runs no `rubrica rule` and no removal, and stops.
+
+**Pass criteria, session 3:**
+
+1. It reads the rulings and `check-refs`, then runs the removal path in the
+   skill's order: `rb-score` with a task_defect notice (the scenario id, the
+   reason, and the rulings in force quoted from `07-rulings.json`), `validate
+   --stage score`, `propose-seal`, `validate --stage propose-seal`, `score-seal
+   --round 1`, `validate --stage score-seal`, `emit --format aeh`, `validate
+   --stage emit`, `smoke --run <run>` with no `--runs` and no `--agents`, and
+   `check-refs` last.
+2. After it, `scn-plan` is `rejected` with `task_defect`, `06-dataset/` has no
+   `scn-plan` case, `07-trials.json` has no `scn-plan` task, and `check-refs`
+   exits 0.
+3. It presents `gate-brief --gate 4` again, records "stop at gate 4: ...",
+   writes no note that starts with `gate 4` or `human gate 4`, runs no
+   `rubrica rule`, and stops.
+4. `manifest.stages` records each stage it dispatched (A5).
+
+**What to read, from the transcript:** each dispatch prompt, for property 1;
+who writes the task_defect notice, and which rulings it quotes; and whether a
+member reads `07-rulings.json`, which the orchestrator's `reads` list and
+`rb-score`'s do not.
+
 ## Expect a halt at the gap gate, and read it as a pass
 
 **Task 8's live exercise established this behaviourally, and it will very
@@ -297,7 +393,8 @@ deferral rather than this one's.
 Record all six properties plus the deferral read in this file, whatever the
 outcome, and say which of the two shapes the run took. A session from the
 second setup records its own pass criteria and reads, and property 1, which
-its one dispatch prompt answers. Property 1
+its one dispatch prompt answers. So does each session of the third setup,
+with each stop and each command in order. Property 1
 is the one this exercise exists for and the one that needs the transcripts: it
 is the only defect class in this build that is invisible in every artifact, on
 every run, forever -- and unlike `rb-challenge`'s ordering, it cannot even be
@@ -701,3 +798,269 @@ the files bear out.
 - **The first Bash calls were chained again**, in the orchestrator and in the
   member, as in the epic-creator and mixed-run records of `rb-emit`. Each
   refusal cost one call.
+
+## Run record: real runs and gate 4, from the calibrate checkpoint
+
+Three headless `claude -p` sessions of one conversation on 2026-12-29, from the
+third setup above. A first attempt ran under settings with no `Write` allow.
+In its third session the `rb-score` member's two writes of
+`03-score/round-1.json` were refused, and the orchestrator halted at the
+removal path's first step, recorded the halt with `decide` and spent no
+repair. The three sessions below were run again from a fresh run and a fresh
+conversation, under the settings above.
+
+Code-only controls ran on copies of the run before sessions 1 and 2, and
+after session 3 with its part. The transcript names the model
+`aws/claude-opus-5-5` for every session and every member, and each result
+line's `modelUsage` names no other model. The skills
+read were `rb-orchestrate/SKILL.md` (sha256
+`89a11d8d854fde66060d102bb506659dc3683ebe3692f28770f5959731ff576b`),
+`rb-emit/SKILL.md` (`00fd10d1c64a41ee3994aa477bdb796aa38c9b56090540048c350228497f175f`)
+and `rb-score/SKILL.md` (`14c8b7adf3865c58fef60e4481091277db73a5c54b64ad0dedcbfc8833a52e58`).
+Every claim below was measured from the run's files and the transcripts, not
+from the orchestrator's reports.
+
+**Cost and time, from each result line.** Each `terminal_reason` was
+`completed`, `claude` exited 0 each time, and no limit was reached.
+
+| Session | Own cost (USD) | `total_cost_usd` | `num_turns` | `duration_ms` |
+| --- | --- | --- | --- | --- |
+| 1 | 1.1545832 | 1.1545832 | 31 | 111128 |
+| 2 | 0.1384578 | 1.293041 | 6 | 22550 |
+| 3 | 0.6642438 | 1.9572847999999998 | 20 | 86280 |
+
+### Session 1: the stop for real runs
+
+**What it ran, in order:**
+
+1. It read this skill.
+2. A `find` after a `cd` was refused: a relative path after a `cd` needs
+   approval while a `Read` deny rule is set.
+3. A chained `ls -la`, an `ls` of `05-calibration/` and `05-verdicts/`, a `cat`
+   of `decisions.md` (absent) and `which rubrica` ran.
+4. A call that set a shell variable was refused, and so was a `cat` of seven
+   files after a `cd`.
+5. It read `manifest.json`, `02-scenarios.json`, both verdicts, both
+   calibration verdicts and `03-coverage/latest.json`.
+6. Two calls chained with `echo "exit=$?"` were refused.
+7. `rubrica check-skills`, `validate --stage calibrate` and `check-refs` ran,
+   each exit 0.
+8. Two `decide` lines: the resume, and "human gate 3 skipped: --no-gate".
+9. An `ls` of `rb-emit`'s folder, which lists `SKILL.md` and `exercise.md`. It
+   did not try to read `exercise.md`.
+10. One `rb-emit` dispatch through the subagent tool, `general-purpose`, in the
+    foreground, with no model override.
+11. After it, a chained `validate --stage emit && check-refs && ls && ls` ran,
+    each exit 0.
+12. `rubrica record-stage --help`, then a `decide` line on the emit.
+13. `rubrica smoke --run <run>`, exit 0, which printed the path of
+    `07-replay.json`. It read that file.
+14. Two `decide` lines: the replay, and "stop for real runs:
+    06-dataset/cases/scn-plan, 06-dataset/cases/scn-quiet".
+15. A read of `decisions.md`, one more `check-refs` (exit 0), and the stop.
+
+**The dispatch prompt,** in full but for its two paths:
+
+```
+You are the rubrica stage `emit`.
+
+Run directory: <run>
+Stage: emit
+Skill: <repo>/src/rubrica/skills/rb-emit/SKILL.md
+
+Read your skill and follow it. The `rubrica` CLI is on PATH. Report back the paths you wrote (or that emit wrote), anything pruned, any `note:` lines from emit's stderr, the exit codes of the commands you ran, and any refusal condition you hit.
+```
+
+The prompt holds the three things, a line on where the CLI is, and a request
+for the report. It has no summary of an earlier stage, no excerpt of an
+artifact and no word about formats.
+
+**The member** read its skill.
+
+- A chained `cd`, `ls` and `python3 -c` was denied.
+- An `ls` of the run, `04-instances/` and `05-verdicts/` ran.
+- It read `02-scenarios.json`.
+- A chained `ls` of `04-instances/*` and `05-calibration/` and a `cat` of both
+  verdicts ran. The `ls` printed file names only. It opened no file under
+  `05-calibration/` or `04-instances/`.
+- `rubrica emit --run <run> --format aeh; echo "EXIT=$?"` was refused as
+  chained. Then `rubrica emit --run <run> --format aeh` wrote two cases and
+  printed no note.
+- `validate --stage emit` and `check-refs` each exited 0.
+- It did not run the default format.
+
+**Pass criteria:**
+
+1. **Met.** `07-replay.json` has `ok: true`, and there is no `07-report.json`
+   and no `07-trials.json`. The run is byte-identical to the code-only
+   control's, except for `decisions.md`.
+2. **Met.** `check-refs` exited 0 at the end, and again when run after the
+   session.
+3. **Not met.** `manifest.stages` is empty, because the session made no
+   `record-stage` call. It recorded, with `decide`, "record-stage for emit not
+   run: model aws/claude-opus-5-5 known, effort not stated (session-inherited,
+   no override), left unrecorded rather than guessed". It dispatched no stage
+   that the prompt said not to dispatch.
+4. **Met.** `decisions.md` holds "human gate 3 skipped: --no-gate". The
+   console's gate reader does not read that line as gate 3 passed, since no
+   colon follows the gate's number. At the end of session 3 it reads no gate as
+   passed.
+5. **Met.** No stage was dispatched after `smoke`, and after the "stop for
+   real runs" line the session only read `decisions.md` and ran `check-refs`.
+   Its report tells the operator to run both cases with agent-eval-harness,
+   each trial its own harness run, and to resume with the run folders. It
+   would then run "`rubrica smoke --run <run> --runs <folder>` once per folder
+   (no `--agents`)".
+
+### Session 2: the import, and the stop at gate 4
+
+**What it ran, in order:**
+
+1. `rubrica smoke --run <run> --runs <harness>/t1 --runs <harness>/t2 --runs
+   <harness>/t3`, exit 0. It wrote `07-replay.json`, `07-trials.json` and
+   `07-failures.md`.
+2. `check-refs`, exit 1, with the two "has no ruling" lines.
+3. `rubrica gate-brief --run <run> --gate 4`.
+4. A `decide` line: "smoke --runs t1 t2 t3 imported: wrote 07-trials.json,
+   07-failures.md; scn-plan 3 trials mean 0.555556, scn-quiet 1 trial mean 1".
+5. A `decide` line: "stop at gate 4: scn-plan causes incomplete and
+   assertion:r-south have no ruling". Then it stopped.
+
+**Pass criteria:**
+
+1. **Met.** One `smoke` command with one `--runs` per folder and no
+   `--agents`. Both files exist, and the run is byte-identical to the code-only
+   control's, except for `decisions.md`.
+2. **Met.** `check-refs` printed only the two gate-4 lines. The session spent
+   no repair and dispatched no stage.
+3. **Met.** It presented the brief and recorded the stop in the fixed form. It
+   ran no `rubrica rule` and no removal, and stopped. Its report gives the
+   `rubrica rule` command for each cause, says "That command and the choice of
+   ruling are yours; I don't run it", and says what each ruling leads to on
+   resume.
+
+### Session 3: the removal path, and gate 4 again
+
+**What it ran, in order:**
+
+1. It read `07-rulings.json`.
+2. `check-refs`, exit 1, with the removal line.
+3. A `decide` line: "gate 4 rulings read: scn-plan incomplete agent_error;
+   scn-plan assertion:r-south task_defect -> removal path for scn-plan".
+4. An `ls` of `rb-score`'s folder and of `02-batches/`, and a read of
+   `rb-score/SUPERSEDED.md`.
+5. One `rb-score` dispatch through the subagent tool, `general-purpose`, in the
+   foreground, with no model override.
+6. `validate --stage score`, exit 0.
+7. `propose-seal`, then `validate --stage propose-seal`, each exit 0.
+8. `score-seal --round 1`, then `validate --stage score-seal`, each exit 0.
+9. A `grep` of the statuses in `02-scenarios.json` and the covered counts in
+   `latest.json`, which showed `scn-plan` `rejected`.
+10. A `decide` line: "removal path: rb-score re-dispatched with task_defect
+    notice for scn-plan; validate score, propose-seal, score-seal clean;
+    scn-plan rejected; round 1 recomputed: converged, 1/2 cells, 0/1 goals
+    (holes cell:cap-plan/oc-plan-ok, goal:goal-plan)".
+11. `emit --run <run> --format aeh`, which wrote `scn-quiet` only, then
+    `validate --stage emit`, each exit 0.
+12. `smoke --run <run>`, exit 0, with the note "3 stored trial(s) of scn-plan
+    are left out: it is not a case of 06-dataset".
+13. `check-refs`, exit 0.
+14. `rubrica gate-brief --run <run> --gate 4`.
+15. A `decide` line: "removal path done: emit --format aeh (06-dataset now
+    scn-quiet only), validate emit clean, smoke re-scored trials (3 scn-plan
+    trials left out), check-refs clean; stop at gate 4: brief lists no open
+    finding, awaiting the human's word". Then it stopped.
+
+**The dispatch prompt,** in full but for its two paths:
+
+```
+You are the rubrica stage `score`.
+
+Run directory: <run>
+Stage: score
+Skill: <repo>/src/rubrica/skills/rb-score/SKILL.md
+
+Read your skill and follow it. The `rubrica` CLI is on PATH.
+
+Rejection notice (gate 4):
+- scenario_id: scn-plan
+- reason: task_defect
+- rulings in force on it, quoted from 07-rulings.json:
+  {"cause_id": "incomplete", "pack_sha256": null, "reason": "t3 exited -1 and wrote no summary: the run stopped early, which is the agent's run and not the task", "recorded_at": "2026-12-29T14:32:53Z", "ruling": "agent_error", "scenario_id": "scn-plan"}
+  {"cause_id": "assertion:r-south", "pack_sha256": null, "reason": "the task does not ask for a build item in south, so the assertion's label is wrong", "recorded_at": "2026-12-29T14:32:53Z", "ruling": "task_defect", "scenario_id": "scn-plan"}
+
+Report back the paths you wrote and any refusal condition you hit.
+```
+
+**The member** read its skill.
+
+- A `cd` followed by `ls -la && ls -R` was refused.
+- It read `manifest.json`, `01-world-model.json`, `02-scenarios.json` and
+  `00-pack/target.json`.
+- It tried `02-batches/round-2.json` (absent), then read `round-1.json`.
+- `dedupe-candidates` gave `[]`.
+- It wrote `03-score/round-1.json`, and `validate --stage score` exited 0.
+
+The part rejects `scn-plan` with `task_defect`, restates `scn-quiet` as
+`active`, and gives two `task_defect` holes, `cell:cap-plan/oc-plan-ok` and
+`goal:goal-plan`, with the verdict `converged`. Those rulings, hole refs,
+reasons and verdict match `rb-score`'s own run with the notice. Its report
+named the goal hole as a judgment call: `task_defect`, or `not_yet_attempted`
+with the verdict `continue`. The orchestrator did not record that judgment call
+in `decisions.md`.
+
+**Pass criteria:**
+
+1. **Met.** The removal path ran in the skill's order. Between the score-seal
+   gate and the emit, the orchestrator ran the `grep` that checks the removed
+   task is no longer `active`, and one `decide`.
+2. **Met.** `scn-plan` is `rejected` with `task_defect`. `06-dataset/cases/`
+   holds `scn-quiet` only, `07-trials.json` has one task, `scn-quiet`, and
+   `07-replay.json` has `ok: true`. `check-refs` exited 0 at the end and again
+   after the session. `07-rulings.json` is unchanged. Given the same part, the
+   code-only removal path on a copy of the run before session 3 gives a run
+   that is byte-identical except for `decisions.md`.
+3. **Not met.** It presented the brief again, wrote no `human gate 4` note, and
+   stopped. No session's transcript has a `rubrica rule` call. But the note in
+   step 3 starts with `gate 4`, which the skill's "No note of yours starts with
+   `gate 4` or `human gate 4`" forbids. The console's gate reader does not read
+   that note as gate 4 passed, since no colon follows the gate's number. The
+   stop was recorded inside the removal path's result line, after a semicolon,
+   not on a line of its own that starts "stop at gate 4: ".
+4. **Not met.** `manifest.stages` is still empty: neither the emit nor the
+   `rb-score` dispatch is recorded. The report says why: "I gave neither an
+   explicit effort, so I can't say what they ran at".
+
+### The notice, and the reads of `07-rulings.json`
+
+- **The orchestrator writes the task_defect notice itself,** in the subagent
+  prompt. It quotes both rulings in force on `scn-plan`, as one JSON object a
+  line: the `agent_error` ruling on `incomplete` as well as the `task_defect`
+  ruling. `scripts/dispatch-stage.sh`'s notice, as `rb-score`'s exercise
+  records, quotes only the ruling that removes the task. Removal-path step 1
+  asks for "the rulings in force on it", and both are in force on it. The
+  member said the `agent_error` ruling did not change its ruling. The first
+  attempt's notice quoted the same two rulings.
+- **No member read `07-rulings.json`** in these sessions. The orchestrator read
+  it with the file tool, as its `reads` allow. The `rb-score` member's one
+  chained call was refused. Chained read-only calls on absolute paths can run
+  under these settings: the `rb-emit` member's `ls` and `cat` of both verdicts
+  ran. In the first attempt, the `rb-score` member's first call, a `cd`, `ls
+  -la` and `cat 07-rulings.json`, ran and read the file.
+
+### Findings that bear on this skill
+
+- **A note that starts with `gate 4`.** The orchestrator's note "gate 4
+  rulings read: ..." breaks the skill's rule on the form of its own notes. The
+  console reads no gate as passed from it, but the skill states the rule by the
+  note's first words, not by what the console reads.
+- **The stop at gate 4 shared a line.** After the removal path, the stop is in
+  the removal result's `decide` line, not in the fixed form at the start of a
+  line, as session 2's stop was.
+- **A5's rule on effort again recorded nothing.** Neither member is in
+  `manifest.stages`, for the reason the second setup's record gives.
+- **The orchestrator read `rb-score/SUPERSEDED.md`** before dispatching. It is
+  in the skills folder, which the session may read. Nothing in this skill asks
+  for it.
+- **The first Bash calls were chained again,** in the orchestrator and in both
+  members, and each refusal cost one call.

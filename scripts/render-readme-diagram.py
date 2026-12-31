@@ -27,7 +27,7 @@ scripts/render-readme-diagram.py`, or verify with `--check`.
 
 Type sizes are chosen against the width GitHub actually renders at: the canvas is
 a little over 1000 units and README content is ~880px, so the drawing scales by
-~0.86 and the smallest label lands near 10px. Widening the canvas to fit more
+~0.83 and the smallest label lands near 10px. Widening the canvas to fit more
 text makes every label smaller, not larger -- the five columns are the budget.
 """
 
@@ -56,8 +56,8 @@ BOX_W = 120
 # with. Widening instead was the wrong lever: BOX_W feeds W, so every box would
 # grow and every label would come out smaller after the README downscale.
 BOX_H = 132
-CONN = 16  # plate to first phase, last phase to plate
-GCONN = 40  # between two phases: the gap a gate marker sits in
+CONN = 16  # plate to first phase, and last phase to plate when that phase has no gate
+GCONN = 40  # between two phases, and after the last when it has a gate: a gate's gap
 GATE_R = 10
 CAP_GAP = 28
 CAP_LINE = 20  # advance between legend rows; the legend wraps (see CAPTIONS)
@@ -158,7 +158,7 @@ PHASES: list[dict] = [
         verb="compile",
         note=["build the suite,", "then run it once"],
         stages=["emit", "smoke"],
-        gate=None,
+        gate=4,
     ),
 ]
 
@@ -166,7 +166,7 @@ PLATE_IN = dict(label="you bring", items=["specs", "traces", "source"])
 PLATE_OUT = dict(label="you get", items=["a runnable", "test suite"])
 
 # Rows, not one row. Measured: the two entries below advance to x≈929 on a canvas
-# of W=1032, leaving ~87 units before the right margin -- less than any useful
+# of W=1056, leaving ~111 units before the right margin -- less than any useful
 # third entry needs, and widening W is not available (see the module docstring:
 # the five columns are the type-size budget, and a wider canvas downscales every
 # label). So the legend wraps to a second row instead.
@@ -186,11 +186,14 @@ CAPTIONS: list[list[tuple[str, str]]] = [
 ]
 
 N = len(PHASES)
+# The gap between the last phase and the output plate: a gate's, when that phase has
+# one, so its marker sits in a gap as wide as the ones between two phases.
+LAST_GAP = GCONN if PHASES[-1]["gate"] is not None else CONN
 BOX_Y = PAD + LOOP
 MID = BOX_Y + BOX_H / 2
 CAP_Y = BOX_Y + BOX_H + CAP_GAP
 H = CAP_Y + 16  # a one-row legend; plate_h() adds the rows it wraps to
-W = 2 * PAD + 2 * PLATE_W + 2 * CONN + N * BOX_W + (N - 1) * GCONN
+W = 2 * PAD + 2 * PLATE_W + CONN + LAST_GAP + N * BOX_W + (N - 1) * GCONN
 
 
 def mono_w(text: str, size: float) -> float:
@@ -201,7 +204,7 @@ def box_x(i: int) -> float:
     return PAD + PLATE_W + CONN + i * (BOX_W + GCONN)
 
 
-PLATE_OUT_X = box_x(N - 1) + BOX_W + CONN
+PLATE_OUT_X = box_x(N - 1) + BOX_W + LAST_GAP
 
 # ---------------------------------------------------------------- palettes ---
 # Lifted from render-pipeline-diagram.py's CSS custom properties, so the two
@@ -391,16 +394,18 @@ def connector(x1: float, x2: float) -> str:
 
 
 def gate(i: int, number: int) -> str:
-    """Marker in the gap after phase i. The number lives in the disc and the word
+    """Marker in the gap after phase i, connected to the next phase, or to the
+    output plate after the last one. The number lives in the disc and the word
     below it, so the pair reads as `gate 2` without setting six characters at a
     size that would not survive the downscale."""
     cx = box_x(i) + BOX_W + GCONN / 2
+    after = PLATE_OUT_X if i == N - 1 else box_x(i + 1)
     return (
         connector(box_x(i) + BOX_W, cx - GATE_R - 3)
         + f'<circle cx="{cx}" cy="{MID}" r="{GATE_R}" class="gate"/>'
         + txt(cx, MID + 4.2, str(number), "gnum", 12, "middle")
         + txt(cx, MID + 24, "GATE", "glab", 8.5, "middle")
-        + connector(cx + GATE_R + 3, box_x(i + 1))
+        + connector(cx + GATE_R + 3, after)
     )
 
 
@@ -443,7 +448,9 @@ def svg(theme: str) -> str:
         body.append(phase(i, spec))
         if spec["gate"] is not None:
             body.append(gate(i, spec["gate"]))
-    body.append(connector(box_x(N - 1) + BOX_W, PLATE_OUT_X))
+    # A gate after the last phase draws its own connector to the plate.
+    if PHASES[-1]["gate"] is None:
+        body.append(connector(box_x(N - 1) + BOX_W, PLATE_OUT_X))
     body.append(plate(PLATE_OUT_X, PLATE_OUT))
     body.append(captions())
 
@@ -458,7 +465,7 @@ def svg(theme: str) -> str:
     )
     desc = (
         f"Left to right: the artifacts you bring, five phases -- {phases} -- and the "
-        "runnable test suite that comes out. A numbered marker between phases is a gate "
+        "runnable test suite that comes out. A numbered marker after a phase is a gate "
         "a human holds; the phase that proposes and scores scenarios loops until "
         f"coverage stops improving. Each phase lists the stages it covers.{folded}"
     )

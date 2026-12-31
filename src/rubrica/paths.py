@@ -640,6 +640,30 @@ class RunPaths:
         return self.root / "07-replay.json"
 
     @property
+    def trials_dir(self) -> Path:
+        """The trials smoke imported from harness run folders, one folder per trial id.
+
+        In the 07 band, beside 07-replay.json: smoke imports them and scores them.
+        A trial id is the name of the harness run folder it came from.
+        """
+        return self.root / "07-trials"
+
+    @property
+    def trials_report(self) -> Path:
+        """Smoke's scores of the stored trials, task by task."""
+        return self.root / "07-trials.json"
+
+    @property
+    def failures(self) -> Path:
+        """The failure list: 07-trials.json's causes, task by task, for a human to read."""
+        return self.root / "07-failures.md"
+
+    @property
+    def rulings(self) -> Path:
+        """A human's rulings on the causes in 07-trials.json, kept in the order they were made."""
+        return self.root / "07-rulings.json"
+
+    @property
     def decisions(self) -> Path:
         return self.root / "decisions.md"
 
@@ -791,6 +815,18 @@ class RunPaths:
     def dataset_case(self, scenario_id: str) -> Path:
         return self.dataset_cases_dir / safe_segment(scenario_id)
 
+    def trial_dir(self, trial_id: str, scenario_id: str) -> Path:
+        """One imported trial: the run of one dataset case in one harness run folder."""
+        return self.trials_dir / safe_segment(trial_id) / safe_segment(scenario_id)
+
+    def trial(self, trial_id: str, scenario_id: str) -> Path:
+        """The trial's record (schema/trial-0.1.json)."""
+        return self.trial_dir(trial_id, scenario_id) / "trial.json"
+
+    def trial_files(self, trial_id: str, scenario_id: str) -> Path:
+        """The files the judge is given for the trial, at their paths in the harness case folder."""
+        return self.trial_dir(trial_id, scenario_id) / "files"
+
     @property
     def measurement_dir(self) -> Path:
         """Outputs of the measurement tools, which are not pipeline stages.
@@ -888,6 +924,26 @@ class RunPaths:
         reason.
         """
         return self._safe_dir_names(self.dataset_cases_dir)
+
+    def stored_trials(self) -> list[tuple[str, str]]:
+        """Every (trial id, scenario id) under 07-trials/ that has a trial.json, sorted.
+
+        The import writes a trial's trial.json last, so a folder without one is
+        not a trial. Names that are not safe path segments are skipped, for
+        scenario_ids_with_tasks' reason, and with them the import's staging
+        folders, whose names start with a dot.
+        """
+        stored: list[tuple[str, str]] = []
+        for trial_id in self._safe_dir_names(self.trials_dir):
+            folder = self.trials_dir / trial_id
+            for scenario_id in self._safe_dir_names(folder):
+                try:
+                    if self.trial(trial_id, scenario_id).is_file():
+                        stored.append((trial_id, scenario_id))
+                except OSError as exc:
+                    # The narrow shape _safe_dir_names catches, one level down.
+                    raise UsageError(f"cannot read run directory: {folder} ({exc})") from exc
+        return stored
 
     def _safe_dir_names(self, directory: Path) -> list[str]:
         """The names of the folders in `directory` that are safe path segments, sorted."""

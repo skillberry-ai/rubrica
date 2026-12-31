@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from rubrica_console.pipeline import _GATE_LINE
+
 from rubrica.cli import CLEAN, FINDINGS, USAGE, subcommand_names
 from rubrica.paths import STAGES
 from rubrica.skills import (
@@ -219,11 +221,17 @@ def test_it_declares_every_artifact_its_branches_read():
     cannot present a file the orchestrator may not read. No branch reads its
     fields: B9a acts on the lines of calibrate and the two gates.
 
+    `report`, `replay_report`, `trials_report` and `rulings` joined it with the
+    real runs and gate 4. B11 reports what smoke wrote: `07-report.json`,
+    `07-replay.json` and `07-trials.json`. B12 acts on the rulings in force in
+    `07-rulings.json`: a removal for a task defect, a stop for a pack defect. No
+    branch reads a field of the three reports: B11 and B12 act on the lines of
+    smoke and check-refs.
+
     Set equality rather than `<=`: `check_contract` only verifies each entry is
     a public `RunPaths` attribute, so both dropping `verdict` again and quietly
     widening this list to an artifact no requirement needs would otherwise pass
-    every check in the build. `report` is deliberately absent -- smoke's
-    non-healthy verdict arrives as an exit-1 finding, so the gate covers it.
+    every check in the build.
     """
     assert set(load(SKILL).contract["reads"]) == {
         "manifest",
@@ -233,6 +241,10 @@ def test_it_declares_every_artifact_its_branches_read():
         "coverage_latest",
         "verdict",
         "calibration",
+        "report",
+        "replay_report",
+        "trials_report",
+        "rulings",
     }
 
 
@@ -933,12 +945,13 @@ def test_the_exit_2_refusal_names_the_known_refusals():
 
 
 def _b11() -> str:
-    """B11 up to the branch table, which follows it in the Method section.
+    """B11 up to the next step, B12, or up to the branch table if none follows.
 
-    step_body stops at the next step marker, and B11 is the last step, so its
-    slice runs on through every row of the table. A row such as "`smoke` verdict
-    is not `healthy`" would then satisfy a B11 predicate with the step's own
-    prose deleted.
+    step_body stops at the next step marker. Were B11 the last step, its slice
+    would run on through every row of the table, and a row such as "`smoke`
+    verdict is not `healthy`" would then satisfy a B11 predicate with the
+    step's own prose deleted. The cut at the table keeps that from coming back
+    if B12 ever moves.
     """
     return _norm(step_body(method_body(), "B11").split("### The branch table")[0])
 
@@ -1006,13 +1019,18 @@ def test_b11_reports_a_replay_finding_as_a_suite_defect():
 def test_the_whole_run_block_runs_smoke_with_the_flags_each_folder_needs():
     """The block is framed as "every `rubrica` command shown is one you actually
     run", so each smoke line carries its condition: --agents with a package in
-    06-suite/, and no --agents on a run whose only output is 06-dataset/.
+    06-suite/, and no --agents on a run whose only output is 06-dataset/. The
+    import of real runs (--runs) is the resume after B11's stop, never the
+    first smoke, and it takes no --agents on any run.
     """
     lines = [line for line in whole_run_block().splitlines() if "rubrica smoke" in line]
     assert lines, "the whole-run block no longer shows smoke"
     for line in lines:
         if "--agents" in line:
             assert re.match(r"\s*if 06-suite/ has a package", line), line
+            assert "--runs" not in line, line
+        elif "--runs" in line:
+            assert re.match(r"\s*on resume", line), line
         else:
             assert re.match(r"\s*if 06-dataset/ has a case and 06-suite/ has none", line), line
     assert any("--agents" in line for line in lines), "no smoke line runs the packages"
@@ -1059,3 +1077,263 @@ def test_the_branch_table_has_the_calibrate_rows():
     assert any("05-calibration/" in row and "Halt" in row for row in rows), (
         "no branch row for any other finding under 05-calibration/"
     )
+
+
+# ---------------------------------------------------------------------------
+# real runs, and gate 4
+# ---------------------------------------------------------------------------
+
+
+def _b12() -> str:
+    """B12, gate 4, up to the branch table, which follows it in the Method section.
+
+    The same cut as _b11's, for the same reason: B12 is the last step, so its
+    slice would run on through every row of the table, and a row would satisfy
+    a B12 predicate with the step's own prose deleted.
+    """
+    return step_body(method_body(), "B12").split("### The branch table")[0]
+
+
+def _removal_path() -> str:
+    """B12's removal path, from its bold lead to the next bold paragraph, normalised.
+
+    Read alone, so the order test below is about the list and not about a
+    command that B12's other paragraphs name for another reason.
+    """
+    hit = re.search(r"\*\*The removal path.*?(?=\n\n\*\*|\Z)", _b12(), re.S)
+    assert hit, "B12 has no paragraph that starts **The removal path"
+    return _norm(hit.group(0))
+
+
+def _refusal(lead: str) -> str:
+    """One item of the Refusal conditions section: the bullet that starts with `lead`."""
+    section = section_body(load(SKILL), "5. Refusal conditions")
+    items = [item for item in re.split(r"\n- ", section) if item.startswith(lead)]
+    assert items, f"no refusal condition starts with {lead!r}"
+    return _norm(items[0])
+
+
+def test_it_names_gate_4_and_b12():
+    """Gate 4 is B12's, and A7, the whole-run block and the description say so.
+
+    B12 presents the gate-4 brief and stops. The removal runs on the resume
+    after a human has ruled, never in the turn that presents the brief. The
+    brief is `rubrica gate-brief --gate 4`, so gate-brief is in `invokes`. The
+    gate passes only on a human's word, with a `human gate 4:` line. The
+    description names no count of the gates, since the count grows.
+    """
+    method = method_body()
+    assert "**B12. Human gate 4:" in method, "B12 must be human gate 4"
+    assert "gate 4 at **b12**" in _norm(step_body(method, "A7")), "A7 must place gate 4 at B12"
+    b12 = _norm(_b12())
+    shown = b12.find("present `rubrica gate-brief --run <run> --gate 4` and stop")
+    assert shown >= 0, "B12 must present the gate-4 brief and stop"
+    resume = b12.find("on resume", shown)
+    removal = b12.find("**the removal path", shown)
+    assert shown < resume < removal, "B12 must run the removal path on a resume, after the stop"
+    assert any("same turn" in s and "removal" in s for s in _sentences(b12)), (
+        "B12 must say the removal does not run in the turn that presents the brief"
+    )
+    assert "gate-brief" in load(SKILL).contract["invokes"], "gate-brief must be in invokes"
+    assert '`rubrica decide --run <run> --note "human gate 4: ' in b12, (
+        "B12 must record gate 4's pass with a `human gate 4:` decision line"
+    )
+    assert any("only on a human's word" in s for s in _sentences(b12)), (
+        "B12 must say gate 4 passes only on a human's word"
+    )
+    rows = whole_run_block().splitlines()
+    smoke = [i for i, row in enumerate(rows) if "rubrica smoke" in row]
+    gate_4 = [i for i, row in enumerate(rows) if "HUMAN GATE 4" in row]
+    assert smoke and gate_4 and max(smoke) < gate_4[0], "the block must show gate 4 after smoke"
+    description = re.search(r"^description: (.*)$", SKILL.read_text(encoding="utf-8"), re.M)
+    assert description, "SKILL.md has no description line"
+    assert "every human gate" in description.group(1), "the description must hold every gate"
+    assert "three human gates" not in description.group(1), "the description counts the gates"
+    phase = _refusal("**You are asked to declare, change, or reverse a phase")
+    assert "every human gate after gate 0" in phase, "the phase refusal must hold every gate"
+    assert "three gates" not in phase and "gates 1 through 3" not in phase, (
+        "the phase refusal counts the gates the orchestrator holds"
+    )
+
+
+def test_no_gate_does_not_skip_gate_4():
+    """`--no-gate` skips gates 1 to 3 only. Gate 4 passes on a human's word or not
+    at all, so A7, invariant 10 and refusal 5 each say that `--no-gate` does not
+    skip it, each in its own text.
+    """
+    a7 = _norm(step_body(method_body(), "A7"))
+    assert any(
+        "gate 4" in s and "--no-gate" in s and re.search(r"\bnot\b|\bonly\b", s)
+        for s in _sentences(a7)
+    ), "A7 must say --no-gate does not skip gate 4"
+    assert re.search(r"--no-gate.{0,40}skips gates 1 to 3 only", a7), (
+        "A7 must say --no-gate skips gates 1 to 3 only"
+    )
+    invariant_10 = _norm(_invariant(10))
+    assert "gate 4" in invariant_10 and "--no-gate" in invariant_10, (
+        "invariant 10 must say gate 4 needs a human whatever --no-gate says"
+    )
+    refusal = _refusal("**A human gate is reached")
+    assert "gate 4" in refusal and "--no-gate" in refusal, (
+        "refusal 5 must say --no-gate does not skip gate 4"
+    )
+
+
+def test_it_reads_the_smoke_outputs():
+    """B11 reports smoke's result and B12 acts on the rulings, so the four files
+    are in `reads` by their RunPaths names, and section 1 says why each is read.
+    """
+    reads = set(load(SKILL).contract["reads"])
+    assert {"report", "replay_report", "trials_report", "rulings"} <= reads
+    inputs = _norm(section_body(load(SKILL), "1. Inputs"))
+    for path, name in (
+        ("07-report.json", "report"),
+        ("07-replay.json", "replay_report"),
+        ("07-trials.json", "trials_report"),
+        ("07-rulings.json", "rulings"),
+    ):
+        assert f"`{path}` (`{name}`)" in inputs, f"section 1 must say why {path} is read"
+
+
+def test_it_never_runs_rule():
+    """A ruling is a human's, as a waiver is: `rule` is not in `invokes`, and the
+    refusal at a human gate names the command and says it is never run.
+    """
+    assert "rule" not in load(SKILL).contract["invokes"]
+    refusal = _refusal("**A human gate is reached")
+    assert "`rubrica rule`" in refusal and "never run" in refusal, (
+        "refusal 5 must name rubrica rule as a command the orchestrator never runs"
+    )
+    b12 = _norm(_b12())
+    assert "`rubrica rule`" in b12 and "not in your `invokes`" in b12, (
+        "B12 must say rubrica rule is the human's and not in invokes"
+    )
+
+
+def test_the_removal_path_runs_check_refs_after_emit():
+    """The removal path's commands, in the order the code needs.
+
+    rb-score rules the task rejected and both seals publish it, as for a
+    `reject`. Then emit writes 06-dataset/ without the case and smoke scores
+    the stored trials again. check-refs comes last: the emit writes a new
+    index.json and leaves 07-replay.json as it was, so between the two
+    check-refs reports that the replay predates the current 06-dataset. No
+    re-score command takes --agents.
+    """
+    path = _removal_path()
+    steps = [
+        "`rubrica_reject=",
+        "`rubrica validate --stage score --run <run>`",
+        "`rubrica propose-seal --run <run>`",
+        "`rubrica validate --stage propose-seal --run <run>`",
+        "`rubrica score-seal --run <run> --round <latest>`",
+        "`rubrica validate --stage score-seal --run <run>`",
+        "`rubrica emit --run <run> --format aeh`",
+        "`rubrica validate --stage emit --run <run>`",
+        "`rubrica smoke --run <run>`",
+        "`rubrica check-refs --run <run>`",
+    ]
+    for step in steps:
+        assert step in path, f"the removal path does not run {step}"
+    places = [path.index(step) for step in steps]
+    assert places == sorted(places), f"the removal path is out of order: {steps}"
+    assert "`rb-score`" in path and "`task_defect`" in path
+    assert "--agents <" not in path and "--runs <" not in path, (
+        "a re-score in the removal path takes no --agents and no --runs"
+    )
+
+
+def test_b11_stops_for_real_runs_after_the_replay():
+    """The first smoke on a dataset imports no trial, so it runs the replay only.
+    Then the run stops: the operator runs each case with the harness, outside
+    Rubrica, and on resume the orchestrator imports those runs.
+
+    `--runs` takes one path each time it is given (`action="append"`), so the
+    command shows one folder and the text says how to give more: `--runs a b`
+    is a usage error. Smoke prints the path of each file it wrote on stdout
+    before its findings, so those lines are no kind of finding, and a trial
+    with no score is the same message in check-refs, not the same line: smoke
+    tags it `[smoke]` and check-refs `[refs]`.
+    """
+    b11 = _b11()
+    assert re.search(r"runs the replay only.{0,600}\bstop\b", b11, re.S), (
+        "B11 must stop after the replay"
+    )
+    assert "each case of `06-dataset/`" in b11 and "harness" in b11, (
+        "B11 must say the operator runs each case of 06-dataset/ with the harness"
+    )
+    assert "own run id" in b11, "B11 must say each trial is a harness run with its own run id"
+    hit = b11.find("rubrica smoke --run <run> --runs <folder>")
+    assert hit >= 0, "B11 must name the import command"
+    assert "on resume, run that command" in b11[hit:], "B11 must run the import on resume"
+    assert "one `--runs` for each run folder" in b11, "B11 must say how to give several folders"
+    assert "<their folders>" not in SKILL.read_text(encoding="utf-8"), (
+        "a `--runs <their folders>` form invites `--runs a b`, which is exit 2"
+    )
+    assert "besides the path of each file it wrote" in b11, (
+        "B11 must set aside the paths smoke prints before it sorts the lines of an exit 1"
+    )
+    assert "`check-refs` prints the same message" in b11, (
+        "B11 must say check-refs prints the same message, since the tags differ"
+    )
+
+
+def test_the_branch_table_has_the_gate_4_rows():
+    """One row per branch the real runs and B12 add, each pointing at its step.
+
+    The gate-4 row counts only the lines gate 4 is held to, the lines the
+    brief lists as open gate-4 findings: a line on 07-replay.json that says
+    the replay predates 06-dataset is not one of them.
+    """
+    rows = _branch_rows()
+    assert any("B11" in row and "no trial" in row and "--runs <folder>" in row for row in rows), (
+        "no branch row for the stop for real runs"
+    )
+    assert any(
+        "B12" in row and "`06-dataset/`" in row and "removal" in row and "emit" in row
+        for row in rows
+    ), "no branch row for a check-refs finding under 06-dataset/ after a removal"
+    gate_4 = [row for row in rows if "B12" in row and "open gate-4 findings" in row]
+    assert gate_4, "no branch row for check-refs lines that are gate 4's"
+    for name in ("07-trials.json", "07-failures.md", "07-rulings.json", "07-replay.json"):
+        assert name in gate_4[0], f"the gate-4 row does not name {name}"
+    # The removal row below matches the resume after a task_defect ruling, whose
+    # `... remove it` line is an open gate-4 finding too, so this row leaves it.
+    assert "no ruling in force asks for a removal" in gate_4[0], (
+        "the gate-4 row also matches the case the removal row is for"
+    )
+    assert "07-trials/" in gate_4[0].replace("07-trials.json", "")
+    assert any("B12" in row and "`task_defect`" in row and "removal path" in row for row in rows), (
+        "no branch row for a task_defect in force"
+    )
+    assert any("B12" in row and "`pack_defect`" in row and "stop" in row for row in rows), (
+        "no branch row for a pack_defect in force"
+    )
+
+
+def test_no_stop_note_reads_as_a_gate_approval():
+    """Each stop at B11 and B12 has a fixed note, and no note form the skill gives
+    reads as a gate approval to the console, except a human's `human gate 4:`.
+
+    `_GATE_LINE` is the console's reading of a decisions.md line as a gate
+    passed (`rubrica_console/pipeline.py`). A stop note such as `gate 4: brief
+    presented` matches it, and the console would then show gate 4 as passed,
+    which only a human's word may do. `decide` writes `- <UTC stamp> <note>`.
+    """
+    text = SKILL.read_text(encoding="utf-8")
+    notes = re.findall(r'--note "([^"]*)"', text)
+    assert notes, "the skill gives no decide note form"
+    for note in notes:
+        line = f"- 2026-12-29T00:00:00Z {note}"
+        if note.startswith("human gate 4:"):
+            assert _GATE_LINE.match(line), f"the gate-4 pass no longer reads as one: {note!r}"
+        else:
+            assert not _GATE_LINE.match(line), f"this note reads as a gate passed: {note!r}"
+    assert '--note "stop for real runs: ' in _b11(), "B11's stop has no fixed note"
+    b12 = _norm(_b12())
+    assert b12.count('--note "stop at gate 4: ') >= 2, (
+        "B12's two stops, the brief presented and a pack defect, need fixed notes"
+    )
+    assert any(
+        "only" in s and '"human gate 4: ' in s and "passes gate 4" in s for s in _sentences(b12)
+    ), "B12 must say only a human's `human gate 4:` note passes gate 4"

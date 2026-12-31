@@ -26,11 +26,14 @@ The replay scores many outputs in one process, for Rubrica's smoke stage:
     python rubrica_judge.py --replay REQUEST.json --out RESULT.json
 
 REQUEST is {"items": [{"name": str, "outputs": dict}]}. RESULT is {"items":
-[...]}, in request order: {"name", "score", "rationale"} for an item that was
-scored, and {"name", "error"} for one judge() raised JudgeError on. An item's
-outputs go to judge() as they are, so outputs that are not a dict are that
-item's error. Exit 0 when RESULT is written; 2, with one line on stderr, for a
-request that cannot be read or a RESULT that cannot be written.
+[...]}, in request order: {"name", "score", "rationale", "breakdown"} for an
+item that was scored, and {"name", "error"} for one judge() would raise
+JudgeError on. The score and the rationale are judge()'s pair, and the
+breakdown is where the score came from (_verdict). An item's outputs are
+scored as judge() scores them, so outputs that are not a dict are that item's
+error, and an item that cannot be scored does not stop the others. Exit 0 when
+RESULT is written; 2, with one line on stderr, for a request that cannot be
+read or a RESULT that cannot be written.
 """
 
 import argparse
@@ -67,6 +70,17 @@ def judge(outputs: dict | None = None, **arguments) -> tuple[float, str]:
     The judge folder loads first, so a folder that cannot work raises on every
     case, even one that would score 0.
     """
+    score, why, _ = _verdict(outputs, **arguments)
+    return score, why
+
+
+def _verdict(outputs, **arguments):
+    """-> (score, rationale, breakdown) for one case, as judge() scores it.
+
+    The breakdown is verify_artifacts.score_graph's, with breakdown=True. A
+    declared file that is not text scores 0 before anything is parsed, so its
+    breakdown is incomplete for that one reason, and judges no assertion.
+    """
     verifier, parse, target = _siblings()
     if not isinstance(outputs, dict):
         raise JudgeError(f"rubrica judge: outputs must be a dict, not {type(outputs).__name__}")
@@ -80,15 +94,19 @@ def judge(outputs: dict | None = None, **arguments) -> tuple[float, str]:
     for path, text in files.items():
         if not isinstance(text, str):
             # The harness's marker for a file that is not text.
-            return 0.0, f"{path} is not a text file, so the output cannot be read"
+            why = f"{path} is not a text file, so the output cannot be read"
+            breakdown = {"complete": False, "incomplete": [why], "penalties": [], "assertions": []}
+            return 0.0, why, breakdown
     graph = _call("the pack's parse", parse, files, seed)
     problems = _call("verify_artifacts.check", verifier.check, graph, target, task)
     if problems:
         more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
         raise JudgeError(f"rubrica judge: the verifier cannot score this case: {problems[0]}{more}")
-    verdict = _call("verify_artifacts.score_graph", verifier.score_graph, graph, target, task)
+    verdict = _call(
+        "verify_artifacts.score_graph", verifier.score_graph, graph, target, task, breakdown=True
+    )
     why = _call("verify_artifacts.rationale", verifier.rationale, verdict)
-    return verdict["score"], why
+    return verdict["score"], why, verdict["breakdown"]
 
 
 def _contract(annotations):
@@ -124,21 +142,37 @@ def _declared(files):
     return declared
 
 
-def _call(what, function, *args):
-    """-> function(*args). What it raises, KeyboardInterrupt aside, is a JudgeError naming `what`.
+def _call(what, function, *args, **keywords):
+    """-> function(*args, **keywords). What it raises, KeyboardInterrupt aside, is a JudgeError.
 
-    Every BaseException is caught, not only an Exception, as Rubrica's calibrate
+    The JudgeError names `what` and the exception (_described). Every
+    BaseException is caught, not only an Exception, as Rubrica's calibrate
     guards each pack call: a pack that calls sys.exit() must not end the
     harness's process or the replay. KeyboardInterrupt goes through, so Ctrl-C
-    still stops the run. The type's name keeps the message non-empty when the
-    exception's own message is empty, as KeyError() and AssertionError() are.
+    still stops the run.
     """
     try:
-        return function(*args)
+        return function(*args, **keywords)
     except KeyboardInterrupt:
         raise
     except BaseException as exc:
-        raise JudgeError(f"rubrica judge: {what} raised {type(exc).__name__}: {exc}") from exc
+        raise JudgeError(f"rubrica judge: {what} raised {_described(exc)}") from exc
+
+
+def _described(exc):
+    """-> "{type name}: {message}" for `exc`, or the type's name alone when the message raises.
+
+    The type's name keeps the text non-empty when the exception's own message
+    is empty, as KeyError() and AssertionError() are. A pack's exception can
+    have a __str__ that raises, and what it raises, KeyboardInterrupt aside,
+    must not leave judge(): the text is then the type's name alone.
+    """
+    try:
+        return f"{type(exc).__name__}: {exc}"
+    except KeyboardInterrupt:
+        raise
+    except BaseException:
+        return type(exc).__name__
 
 
 _lock = threading.Lock()
@@ -182,9 +216,12 @@ def _import(name, path):
 
     Registered, as importlib's own recipe for a source file does, so code that
     looks its module up by name (dataclasses does) finds it. Compiled from the
-    file's bytes rather than run by importlib's loader, so no bytecode cache is
-    read or written: an edited sibling runs as edited, and the judge folder gets
-    no __pycache__. dont_inherit keeps this file's compiler flags out of it.
+    file's bytes rather than run by importlib's loader, so no bytecode cache of
+    a sibling is read or written: an edited sibling runs as edited. The judge
+    folder gets no __pycache__ only when this file runs as __main__, as the
+    replay runs it: the harness imports this file as a module, and that import
+    writes this file's own bytecode there unless Python is told not to.
+    dont_inherit keeps this file's compiler flags out of it.
     """
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -196,7 +233,9 @@ def _import(name, path):
 
 
 def _function(module, path, name):
-    function = getattr(module, name, None)
+    # Under _call: getattr's default stands in for an AttributeError only, and a
+    # module __getattr__ can raise anything else.
+    function = _call(f"looking up {name}() in {path}", getattr, module, name, None)
     if not callable(function):
         raise JudgeError(f"rubrica judge: {path} defines no function {name}()")
     return function
@@ -254,10 +293,10 @@ def _read_request(path):
 
 def _replay_item(item):
     try:
-        score, why = judge(outputs=item.get("outputs"))
+        score, why, breakdown = _verdict(item.get("outputs"))
     except JudgeError as exc:
         return {"name": item["name"], "error": str(exc)}
-    return {"name": item["name"], "score": score, "rationale": why}
+    return {"name": item["name"], "score": score, "rationale": why, "breakdown": breakdown}
 
 
 def _refuse(problem):

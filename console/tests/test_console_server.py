@@ -20,12 +20,16 @@ from html import escape
 from pathlib import Path
 
 import pytest
+from rubrica_console import pipeline
 from rubrica_console import server as console_server
 from rubrica_console.cli import main
 from rubrica_console.jobs import Console, Entry, Job, Member
 
 from rubrica import brief, summary
+from rubrica import cli as rubrica_cli
+from tests.harness_run import build_toy_trials_run
 from tests.toy import build_toy_run
+from tests.unit.test_trials import _reference_a, _three_trials, _write
 
 TOKEN = "test-token-123"
 
@@ -629,6 +633,126 @@ def test_each_gate_page_carries_gate_brief_text(console, run, gate):
     assert status == 200
     assert escape(text.splitlines()[0]) in body.decode()
     assert json.loads(api[2])["text"] == text
+
+
+def test_gate_4_page_lists_its_link(tmp_path):
+    """A run with an artifact scenario has gate 4: its page is served with its brief and
+    its own link, marked current, in the navigation. The run's steps end with it, and
+    the state lists the three rulings its rule form offers."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/runs/{name}/gate/4", token=None)
+        _, _, detail = _req(port, "GET", f"/api/runs/{name}", token=None)
+        _, _, state = _req(port, "GET", "/api/state", token=None)
+    page = body.decode()
+    assert status == 200
+    assert f'<a href="/runs/{name}/gate/4" aria-current=page>Gate 4</a>' in page
+    assert escape(brief.gate_brief(trials, 4).splitlines()[0]) in page
+    assert [s["id"] for s in json.loads(detail)["steps"]][-2:] == ["task-defects", "gate-4"]
+    assert json.loads(state)["rulings"] == ["agent_error", "task_defect", "pack_defect"]
+
+
+def test_accept_refuses_gate_4(tmp_path):
+    """Gate 4 passes only through Approve, which checks its open findings: accepting
+    the gate-4 step as it stands is a 409, and nothing is written."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    decisions = trials.decisions.read_bytes() if trials.decisions.exists() else None
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/steps/gate-4/accept", {"note": "it looks fine"}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {
+        "error": "gate 4 passes only through Approve, which checks its open findings"
+    }
+    assert console._state(name).data["accepted"] == []
+    assert console.jobs(name) == []
+    assert (trials.decisions.read_bytes() if trials.decisions.exists() else None) == decisions
+    assert pipeline.find(console.steps(name), "gate-4").status != pipeline.DONE
+
+
+def test_accept_refuses_the_task_defects_step(tmp_path):
+    """The task-defects step is done only once its removal, emit and smoke have run:
+    accepting it as it stands, with a task ruled a task defect still active, is a
+    409, and nothing is written."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(trials, harness)
+    rid = ["--run", str(trials.root)]
+    assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
+    rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
+    assert rubrica_cli.main([*rule, "--ruling", "task_defect", "--reason", "the task"]) == 0
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    defects = pipeline.find(console.steps(name), "task-defects")
+    assert (defects.done_on_disk, defects.members_todo) == (False, ["scn-plan"])
+    decisions = trials.decisions.read_bytes()
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/steps/task-defects/accept", {"note": "keep it"}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {
+        "error": "the task-defects step is done only when its removal, emit and smoke have "
+        "run; to keep a task that is still active, rule its cause again with rubrica rule"
+    }
+    assert console._state(name).data["accepted"] == []
+    assert console.jobs(name) == []
+    assert trials.decisions.read_bytes() == decisions
+    assert pipeline.find(console.steps(name), "task-defects").status != pipeline.DONE
+
+
+def test_rule_route_refuses_a_list_reason(console, run):
+    """Each field of the rule route is a string; a list reason is a 409 that names it,
+    and nothing is recorded."""
+    body = {"scenario": "scn-plan", "cause": "incomplete", "ruling": "agent_error"}
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{run.root.name}/rule", {**body, "reason": ["x"]}
+        )
+    assert status == 409, reply
+    assert json.loads(reply) == {"error": "reason is a list, not a string"}
+    assert not run.rulings.exists()
+    assert console.jobs(run.root.name) == []
+
+
+def test_rule_route_shows_the_refusal_to_remove_every_artifact_task(tmp_path):
+    """scn-plan is already ruled a task defect, and a scn-quiet trial wrote no note, so
+    scn-quiet has an assertion cause too. Ruling that cause a task defect through the
+    route would leave no artifact task: rubrica rule refuses it, the job halts, its log
+    holds the refusal, and nothing is recorded."""
+    trials = build_toy_trials_run(tmp_path / "trials")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(trials, harness)
+    quiet = {**_reference_a(trials, "scn-quiet"), "out/summary.txt": "count: 1\n"}
+    _write(trials, harness, "t4", {"scn-quiet": quiet})
+    rid = ["--run", str(trials.root)]
+    assert rubrica_cli.main(["smoke", *rid, "--runs", str(harness)]) == 0
+    rule = ["rule", *rid, "--scenario", "scn-plan", "--cause", "assertion:r-south"]
+    assert rubrica_cli.main([*rule, "--ruling", "task_defect", "--reason", "the task"]) == 0
+    before = (trials.rulings.read_bytes(), trials.decisions.read_bytes())
+    name = trials.root.name
+    console = Console(trials.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "none.sh")
+    body = {"scenario": "scn-quiet", "cause": "assertion:q-note", "ruling": "task_defect"}
+    with _serving(console) as port:
+        status, _, reply = _req(
+            port, "POST", f"/api/runs/{name}/rule", {**body, "reason": "a quiet brief"}
+        )
+    assert status == 200, reply
+    job = json.loads(reply)
+    assert job["status"] == "halted" and job["message"].startswith("rule exited 2"), job
+    log = Path(job["entries"][-1]["log"]).read_text(encoding="utf-8")
+    assert (
+        "error: a task_defect ruling on scn-quiet assertion:q-note would remove every "
+        "artifact task of the run, and removing every artifact task is not supported yet"
+    ) in log
+    assert (trials.rulings.read_bytes(), trials.decisions.read_bytes()) == before
 
 
 def test_a_run_file_is_served_as_is(console, run):
@@ -1621,12 +1745,18 @@ def test_trimmed_good_options_reach_the_dispatch(console, run, monkeypatch, rout
 
     monkeypatch.setattr(Console, "run_step", record)
     monkeypatch.setattr(Console, "run_to_gate", record)
-    body = {"model": "  some-model  ", "effort": " high ", "agents": " roster.json "}
+    body = {
+        "model": "  some-model  ",
+        "effort": " high ",
+        "agents": " roster.json ",
+        "runs": [" runs/a ", "runs/b"],
+    }
     with _serving(console) as port:
         status, _, _ = _req(port, "POST", f"/api/runs/{run.root.name}/{route}", body)
     assert status == 409
     [opts] = seen
     assert (opts.model, opts.effort, opts.agents) == ("some-model", "high", "roster.json")
+    assert opts.runs == ("runs/a", "runs/b")
 
 
 @pytest.mark.parametrize("body", [{}, {"model": None}, {"model": ""}, {"model": "   "}])
@@ -1634,6 +1764,61 @@ def test_a_blank_model_is_the_default_and_blank_agents_is_none(bare_console, bod
     opts = console_server._opts(bare_console, {**body, "agents": "  "})
     assert opts.model == bare_console.defaults.model.strip()
     assert opts.agents is None
+
+
+@pytest.mark.parametrize(
+    ("runs", "read"),
+    [
+        (None, ()),
+        ("", ()),
+        ("  ", ()),
+        (" runs/a ", ("runs/a",)),
+        ([], ()),
+        (["runs/a", " runs/b "], ("runs/a", "runs/b")),
+    ],
+    ids=repr,
+)
+def test_opts_reads_runs_as_folder_paths(bare_console, runs, read):
+    """`runs` is a list of folder paths, or one; a missing key, null or blank text is none."""
+    body = {} if runs is None else {"runs": runs}
+    assert console_server._opts(bare_console, body).runs == read
+
+
+@pytest.mark.parametrize(
+    "runs", [5, 0, False, True, {}, {"a": "b"}, [1], [""], ["  "], ["runs/a", None], [["a"]]]
+)
+def test_opts_refuses_runs_that_are_not_strings(bare_console, runs):
+    with pytest.raises(console_server.ConsoleError) as refused:
+        console_server._opts(bare_console, {"runs": runs})
+    assert str(refused.value) == "runs must be a list of folder paths"
+
+
+@pytest.mark.parametrize("route", ["steps/extract/run", "run-to-gate"])
+def test_runs_that_are_not_folder_paths_are_a_409_and_dispatch_nothing(
+    console, run, monkeypatch, route
+):
+    seen = _no_dispatch(monkeypatch)
+    with _serving(console) as port:
+        path = f"/api/runs/{run.root.name}/{route}"
+        status, _, body = _req(port, "POST", path, {"runs": [3]})
+    assert status == 409, body
+    assert b"runs must be a list of folder paths" in body
+    assert seen == []
+
+
+def test_smoke_needs_no_roster_on_a_dataset_only_run(tmp_path):
+    """The page reads smoke's step from this payload: on a run whose only output is
+    06-dataset/ it carries no roster reason and an op that takes no --agents, so
+    no roster is asked for. It asks for harness runs instead."""
+    trials_run = build_toy_trials_run(tmp_path / "runs")
+    console = Console(trials_run.root.parent, tmp_path / "lab", dispatch_script=tmp_path / "x.sh")
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{trials_run.root.name}", token=None)
+    assert status == 200, body
+    smoke = next(s for s in json.loads(body)["steps"] if s["id"] == "smoke")
+    assert pipeline.ROSTER_DUE not in smoke["reason"]
+    assert smoke["reason"] == pipeline.RUNS_DUE
+    assert smoke["recipe"] == [{"op": "smoke", "agents": False, "runs": True}]
 
 
 @pytest.mark.parametrize("value", _WRONG_TYPES, ids=repr)
@@ -1674,12 +1859,16 @@ def test_the_credentials_test_trims_a_good_model(cred_console, monkeypatch):
         ("waive", "remedy"),
         ("waive", "reason"),
         ("set-limit", "reason"),
+        ("rule", "scenario"),
+        ("rule", "cause"),
+        ("rule", "ruling"),
         ("delete", "confirm"),
     ],
 )
 @pytest.mark.parametrize("value", [["x"], 5, {}], ids=repr)
 def test_a_wrong_typed_text_field_is_a_409_naming_it(console, run, route, field, value):
     good = {"note": "n", "check": "c", "subject": "s", "remedy": "r", "reason": "r"}
+    good |= {"scenario": "scn-plan", "cause": "incomplete", "ruling": "agent_error"}
     good["limits"] = {"max_scenarios": 4}
     with _serving(console) as port:
         status, _, body = _req(

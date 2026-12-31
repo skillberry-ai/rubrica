@@ -835,6 +835,153 @@ def test_a_calibration_verdict_check_refs_holds_to_nothing_is_exit_2(tmp_path):
     )
 
 
+# --- the task_defect rejection notice --------------------------------------------
+#
+# A task ruled a task defect at gate 4 is removed through rb-score, with
+# `task_defect`. Its challenge verdict is `accept` and its calibration passes, so
+# neither of the two notices above has anything to say. The task_defect notice
+# quotes the entries of 07-rulings.json in force for the scenario that remove its
+# task, which the script's one Python call reads through rulings.load,
+# rulings.in_force and rulings.removes_its_task: a task_defect on an assertion
+# cause. Any other ruling, an overruled entry, and a task_defect on a cause that
+# is not an assertion cause leave the "would invent one" exit 2 as it was.
+#
+# These tests build the toy artifact run with calibrate run over it, both
+# verdicts passing, and write 07-rulings.json by hand: the script reads only the
+# file, so the trials a ruling was made on are not needed here.
+
+_RULED_AT = "2026-12-28T09:00:00Z"
+
+TASK_DEFECT_HEADING = (
+    "The following scenarios were ruled task defects at gate 4. The reason to\n"
+    "record for each is `task_defect`. For each, the rulings in force:\n"
+)
+
+
+def _ruling(cause, ruling="task_defect", sid=PLAN):
+    return {
+        "scenario_id": sid,
+        "cause_id": cause,
+        "ruling": ruling,
+        "reason": f"CANARY {ruling} on {sid} {cause}",
+        "recorded_at": _RULED_AT,
+        "pack_sha256": "a" * 64 if ruling == "pack_defect" else None,
+    }
+
+
+def _write_rulings(run, *entries):
+    """-> 07-rulings.json, written by hand with `entries`, in the order given."""
+    run_id = json.loads((run / "manifest.json").read_text())["run_id"]
+    path = run / "07-rulings.json"
+    payload = {"schema_version": "0.1", "run_id": run_id, "rulings": list(entries)}
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path
+
+
+def _would_invent_one(sid=PLAN):
+    return f"{sid}'s verdict is 'accept'; a rejection notice for it would invent one\n"
+
+
+def test_a_task_defect_notice_quotes_the_rulings_in_force(tmp_path):
+    """The entries in force for scn-plan that remove its task, in the file's order.
+
+    An agent_error, an entry overruled since, a task_defect on a validity cause,
+    and scn-quiet's task_defect stay out. Neither the challenge notice nor the
+    calibration notice is built.
+    """
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    north, south = "assertion:r-north", "assertion:r-south"
+    entries = [
+        _ruling("incomplete", "agent_error"),
+        _ruling(north, "agent_error"),
+        _ruling(south),
+        _ruling("validity:dangling"),
+        _ruling(north),
+        _ruling(south, sid=QUIET),
+    ]
+    path = _write_rulings(run, *entries)
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    _, _, prompt_file = _paths(proc)
+    prompt = Path(prompt_file).read_text()
+    quoted = json.dumps([entries[2], entries[4]], indent=2, ensure_ascii=False)
+    assert prompt.endswith(
+        f"\n\n{TASK_DEFECT_HEADING}\n{PLAN}, quoted verbatim from {path}:\n\n{quoted}\n\n"
+    ), prompt
+    for entry in (entries[0], entries[1], entries[3], entries[5]):
+        assert entry["reason"] not in prompt, entry
+    assert "uniquely_determined" not in prompt, "the challenge notice was built as well"
+    assert "failed_calibration" not in prompt, "the calibration notice was built as well"
+    assert proc.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        None,
+        [_ruling("incomplete", "agent_error"), _ruling("assertion:r-south", "pack_defect")],
+        [_ruling("assertion:r-south", sid=QUIET)],
+    ],
+    ids=["no-rulings-file", "no-task-defect", "another-scenario"],
+)
+def test_a_reject_of_an_accepted_scenario_with_no_ruling_is_still_exit_2(tmp_path, entries):
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    if entries is not None:
+        _write_rulings(run, *entries)
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", _would_invent_one())
+
+
+def test_a_task_defect_notice_ignores_an_overruled_entry(tmp_path):
+    """The last entry for a cause is the one in force: here an agent_error."""
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    _write_rulings(run, _ruling("assertion:r-south"), _ruling("assertion:r-south", "agent_error"))
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", _would_invent_one())
+
+
+def test_a_task_defect_on_a_validity_cause_gets_no_notice(tmp_path):
+    """`rubrica rule` refuses it, so only a hand edit writes one, and it removes nothing."""
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    _write_rulings(run, _ruling("validity:dangling"))
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (2, "", _would_invent_one())
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [("[]", "[] is not of type 'object'"), ("{", None)],
+    ids=["a-json-array", "not-json"],
+)
+def test_a_rulings_file_that_is_not_a_rulings_document_is_exit_2(tmp_path, text, why):
+    """One stderr line from the script, as rulings.load words it, not a traceback."""
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    path = run / "07-rulings.json"
+    path.write_text(text, encoding="utf-8")
+    proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    start = f"cannot tell whether {PLAN} is ruled a task defect: {path} is not a rulings document: "
+    [line] = proc.stderr.splitlines()
+    assert line.startswith(start), line
+    if why is not None:
+        assert line == f"{start}{why}"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_a_rulings_file_that_cannot_be_opened_is_exit_2(tmp_path):
+    run = _calibrated_artifact_run(tmp_path, failing=False)
+    path = _write_rulings(run, _ruling("assertion:r-south"))
+    path.chmod(0o000)
+    try:
+        proc = _dispatch(tmp_path, "score", str(run), run=run, RUBRICA_REJECT=PLAN)
+    finally:
+        path.chmod(0o644)
+    assert proc.returncode == 2, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    [line] = proc.stderr.splitlines()
+    assert line.startswith(f"cannot tell whether {PLAN} is ruled a task defect: "), line
+    assert str(path) in line
+    assert "Traceback" not in proc.stderr
+
+
 # --- the repair append --------------------------------------------------------
 #
 # The first of the two appends the design sanctions, and the one this script did
@@ -2107,6 +2254,30 @@ def test_without_the_override_the_dispatch_names_the_shipped_skill(tmp_path, mon
     assert _summary_field(proc, "skill ") == str(SHIPPED_SKILLS / "rb-propose" / "SKILL.md")
 
 
+def test_the_stage_cannot_read_its_exercise(tmp_path, monkeypatch):
+    """The stage reads its own skill folder, but not the exercise.md in it.
+
+    exercise.md records a measured dispatch of the stage and its pass criteria, so
+    it is the stage's own answer key. Both scopes deny it, and the grant of the
+    folder stays, so the stage still reads its SKILL.md. Under RUBRICA_SKILLS_DIR
+    the denied file is the copy's.
+    """
+    monkeypatch.delenv("RUBRICA_SKILLS_DIR", raising=False)
+    run = tmp_path / "run"
+    run.mkdir()
+    copy = _candidate(tmp_path)
+    for skill, env in (
+        (SHIPPED_SKILLS.resolve() / "rb-propose", {}),
+        (copy / "rb-propose", {"RUBRICA_SKILLS_DIR": str(copy)}),
+    ):
+        perms, sandbox, _ = _paths(_dispatch(tmp_path, "propose", str(run), run=run, **env))
+        assert f"Read(/{skill}/exercise.md)" in perms["permissions"]["deny"]
+        assert f"Read(/{skill}/**)" in perms["permissions"]["allow"]
+        fs = sandbox["sandbox"]["filesystem"]
+        assert f"{skill}/exercise.md" in fs["denyRead"]
+        assert str(skill) in fs["allowRead"]
+
+
 # ---------------------------------------------------------------------------
 # A checkout reached through a symlink.
 #
@@ -2144,7 +2315,9 @@ def test_a_symlinked_checkout_never_denies_the_stages_own_skill_folder(tmp_path,
     perms, sandbox, _ = _paths(proc)
     deny = perms["permissions"]["deny"]
     own = [rule for rule in deny if "/rb-score/" in rule or rule.rstrip(")").endswith("/rb-score")]
-    assert not own, own
+    # The one rule inside the folder is its exercise.md, under the resolved
+    # spelling (test_the_stage_cannot_read_its_exercise).
+    assert own == [f"Read(/{SHIPPED_SKILLS}/rb-score/exercise.md)"], own
     assert f"Read(/{SHIPPED_SKILLS}/rb-score/**)" in perms["permissions"]["allow"]
     assert f"{SHIPPED_SKILLS}/rb-score" not in sandbox["sandbox"]["filesystem"]["denyRead"]
     # One spelling throughout: the symlinked path appears in no rule at all.
@@ -2158,7 +2331,10 @@ def test_without_the_override_the_extra_repository_deny_loop_does_not_fire(tmp_p
     # Each denied folder yields two rules (the folder and its `/**`), so count
     # the rules each folder got rather than the rules overall.
     marker = f"/{SHIPPED_SKILLS.name}/rb-"
-    skill_rules = [r for r in perms["permissions"]["deny"] if marker in r]
+    # Less the stage's own exercise.md, the one file denied inside its folder
+    # (test_the_stage_cannot_read_its_exercise).
+    exercise = f"Read(/{SHIPPED_SKILLS}/rb-score/exercise.md)"
+    skill_rules = [r for r in perms["permissions"]["deny"] if marker in r and r != exercise]
     per_folder = {}
     for rule in skill_rules:
         folder = rule.removeprefix("Read(/").removesuffix(")").removesuffix("/**")

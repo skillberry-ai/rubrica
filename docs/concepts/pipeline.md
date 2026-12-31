@@ -50,8 +50,8 @@ contract, not a diagram convention.
 | `04` | `instantiate` | `rb-instantiate` — fan-out, one per active scenario | `01-world-model.json`, `02-scenarios.json`, and `00-pack/target.json` for an artifact scenario | `04-instances/<sid>/{seed.json,expected.json,rationale.md}` for a tool scenario. An artifact scenario's instance holds `seed.json`, `task.json`, `reference_a.json`, `reference_b.json` and `rationale.md` instead | validate · check-refs |
 | `05a` | `challenge` | `rb-challenge` — fan-out, one per instance | the scenario and the seed — then `expected.json` last. For an artifact instance: the scenario, the seed, `task.json` and `00-pack/target.json` — then `reference_a.json` and `reference_b.json` | `05-verdicts/<sid>.json` | validate · check-refs |
 | `05b` | `calibrate` | code — `rubrica calibrate --run`, runs the target pack's gate on each active artifact instance | `01-world-model.json`, `02-scenarios.json`, each artifact instance's four files, `00-pack/` | `05-calibration/<sid>.json`, or **nothing at all** on a run with no artifact scenario | validate · check-refs · human gate 3 |
-| `06` | `emit` | `rb-emit` — wraps code, `rubrica emit` once for each format the run needs | `02-scenarios.json`, `05-verdicts/` and `01-world-model.json`; for `--format harbor`, `04-instances/*/expected.json`; for `--format aeh`, each artifact instance's `task.json` and `seed.json`, `05-calibration/`, `00-pack/` and `manifest.json` | `06-suite/<sid>/` task packages for the tool scenarios (`--format harbor`, the default); `06-dataset/`, an agent-eval-harness dataset, for the artifact scenarios (`--format aeh`) | validate · check-refs |
-| `07` | `smoke` | code — runs the suite against the roster, and replays the dataset's probes through its judge | the emitted suite and the agent roster; for the replay, `06-dataset/`, `05-calibration/` and what `calibrate` reads | `07-report.json` when `06-suite/` has a package; `07-replay.json` when `06-dataset/` has a case | validate · check-refs |
+| `06` | `emit` | `rb-emit` — wraps code, `rubrica emit` once for each format the run needs | `02-scenarios.json`, `05-verdicts/` and `01-world-model.json`; for `--format harbor`, `04-instances/*/seed.json` and `expected.json`; for `--format aeh`, each artifact instance's `task.json` and `seed.json`, `05-calibration/`, `00-pack/` and `manifest.json` | `06-suite/<sid>/` task packages for the tool scenarios (`--format harbor`, the default); `06-dataset/`, an agent-eval-harness dataset, for the artifact scenarios (`--format aeh`) | validate · check-refs |
+| `07` | `smoke` | code — runs the suite against the roster, replays the dataset's probes through its judge, and imports and scores the real runs | the emitted suite, and the agent roster only when `06-suite/` has a package; for the replay, `06-dataset/`, `05-calibration/` and what `calibrate` reads; for the real runs, the harness run folders `--runs` names, `07-trials/` and `06-dataset/` | `07-report.json` when `06-suite/` has a package; `07-replay.json` when `06-dataset/` has a case; `07-trials/` for the runs `--runs` imports, and `07-trials.json` and `07-failures.md` whenever a trial is stored | validate · check-refs · human gate 4 |
 
 `survey` and every stage of the `triage-*` family carry no `0N` prefix of
 their own. They write `00-catalogue.json`, `00-slices.json` (plus its
@@ -153,20 +153,28 @@ written in one dispatch.
 - **Gate 3, after challenge and calibrate** — skim rejects and re-seeds, and
   on an artifact run each instance's calibration verdict; mostly
   informational.
+- **Gate 4, after smoke** — on a run whose `06-dataset/` has a case, once the
+  real runs of its cases are imported: a person rules on each cause of a
+  failed trial with `rubrica rule`. A task ruled a task defect is removed, and
+  a pack defect stops gate 4 until the pack is fixed.
 
-**Gate 0 is different in kind from gates 1 through 3.** Gates 1–3 review a
-judgment made from evidence already in the run, so a human overturning one of
-them corrects an inference about the target. Gate 0 decides what the run can
-ever know: nothing downstream of `intake` reads the corpus again, so a
-candidate the triage family declines is gone as completely as if the corpus
-never contained it. That is why triage cannot also hold its own gate — the same
-party selecting the inputs and ratifying the selection would make the whole
-run unfalsifiable.
+**Gate 0 is different in kind from every gate after it.** Each later gate
+reviews a judgment made from evidence already in the run, so a human
+overturning one corrects what the run inferred or built from that evidence: the
+world model, the scenarios, the instances, or a task its real runs failed.
+Gate 0 decides what the run can ever know: nothing downstream of `intake` reads
+the corpus again, so a candidate the triage family declines is gone as
+completely as if the corpus never contained it. That is why triage cannot also
+hold its own gate — the same party selecting the inputs and ratifying the
+selection would make the whole run unfalsifiable.
 
 Gates 1 through 3 are skippable with `--no-gate`, and have to be: five
 identical pipelines cannot be run if a human intervenes in each. Gate 0 is not
 the orchestrator's to skip, because the orchestrator never holds it — `--no-gate`
 is an argument to the *orchestrator skill's invocation*, not a `rubrica` flag.
+Gate 4 is not skippable either: it passes only on a person's word, since each
+of its findings is closed by a ruling or a fix, so a run with `--no-gate`
+still stops there.
 The gates live in the prompt and no code enforces them. A prompt-level flag
 can be forgotten in a way a CLI flag cannot; that is a known cost, accepted
 because enforcing the gates in code would mean the orchestrator stops being a
@@ -252,7 +260,7 @@ artifacts.
 | `rb-instantiate` | Builds one scenario's seed world — **distractors first**, so no agent can pass by reading back the only matching record — then derives the oracle from that seed rather than the other way round, and records which near-misses exist so a reviewer can judge fairness. |
 | `rb-challenge` | The adversary. Verifies one instance is a fair, discriminating test, reading the oracle *last* — an adversary who sees the answer first confirms almost anything. |
 | `rb-emit` | A deliberately thin entry point over `rubrica emit`; writes nothing itself. `emit` is code, not a prompt, because two runs with identical stage-4 and stage-5 artifacts must produce identical suites — otherwise variance can no longer be attributed to a stage. |
-| `rb-orchestrate` | The loop itself: dispatch each stage, validate, allow one bounded repair, hold gates 1 through 3, record each stage's model and skill hash, append every decision to the run's lab notebook. **Not a stage** — it declares no `stage` and no `schemas`. It dispatches `extract` through `emit` only: it never runs `survey`, never dispatches any pass of the triage family, and never holds gate 0. |
+| `rb-orchestrate` | The loop itself: dispatch each stage, validate, allow one bounded repair, hold every human gate after gate 0, record each stage's model and skill hash, append every decision to the run's lab notebook. **Not a stage** — it declares no `stage` and no `schemas`. It dispatches `extract` through `emit` only: it never runs `survey`, never dispatches any pass of the triage family, and never holds gate 0. |
 
 `intake`, `smoke`, `survey`, `triage-slices`, `triage-seal`, `reconcile-seal`,
 `synthesise-interfaces`, `propose-batches`, `propose-seal`, `score-seal` and

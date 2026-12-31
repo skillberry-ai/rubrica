@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rulings-0.1.json",
+  "title": "A human's rulings on the causes of the trials' scores",
+  "description": "07-rulings.json, which `rubrica rule` writes. Human-authored, not a stage output: each entry is a person's ruling on one cause of one task in 07-trials.json. agent_error: the agent was wrong. task_defect: the task is wrong, and the task is removed. pack_defect: the target pack is wrong, and the ruling records the pack digest it was made with. The entries are kept in the order they were made, so a ruling made again is a new entry: the last entry for a (scenario_id, cause_id) is the ruling in force. Because a person wrote this file, a schema failure here is a usage error (exit 2) rather than a finding.",
+  "type": "object",
+  "required": ["schema_version", "run_id", "rulings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "run_id": { "$ref": "manifest-0.1.json#/properties/run_id" },
+    "rulings": {
+      "description": "Every ruling, in the order it was made.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/ruling" }
+    }
+  },
+  "$defs": {
+    "ruling": {
+      "type": "object",
+      "required": ["scenario_id", "cause_id", "ruling", "reason", "recorded_at", "pack_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "scenario_id": { "$ref": "scenarios-0.1.json#/$defs/id" },
+        "cause_id": {
+          "description": "The id of a cause of the scenario's task in 07-trials.json: incomplete, validity:<rule> or assertion:<assertion id>.",
+          "$ref": "trials-0.1.json#/$defs/cause_id"
+        },
+        "ruling": { "enum": ["agent_error", "task_defect", "pack_defect"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "recorded_at": { "$ref": "manifest-0.1.json#/properties/created_utc" },
+        "pack_sha256": {
+          "description": "For a pack_defect, the pack digest when it was ruled: the sha256 of the canonical JSON bytes of the manifest's pack.files. Null for the other rulings.",
+          "oneOf": [{ "$ref": "calibration-0.1.json#/$defs/sha256" }, { "type": "null" }]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "ruling": { "const": "pack_defect" },
+            "pack_sha256": { "$ref": "calibration-0.1.json#/$defs/sha256" }
+          }
+        },
+        {
+          "properties": {
+            "ruling": { "enum": ["agent_error", "task_defect"] },
+            "pack_sha256": { "type": "null" }
+          }
+        }
+      ]
+    }
+  }
+}

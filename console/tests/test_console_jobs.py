@@ -19,6 +19,7 @@ import textwrap
 import threading
 import time
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -37,15 +38,25 @@ from rubrica_console.jobs import (
     _Stop,
 )
 
-from rubrica import skills
+from rubrica import cli as rubrica_cli
+from rubrica import refs, rulings, skills, trials
+from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
+from tests.harness_run import (
+    build_toy_trials_run,
+    render_toy_files,
+    write_harness_run,
+    write_reference_harness_run,
+)
 from tests.toy import build_toy_run
 from tests.toy_artifact import (
     ARTIFACT_SIDS,
     build_toy_artifact_run,
     reference_b_below_1,
     render_raises_over_two_lines,
+    ship_judge_copy,
 )
+from tests.unit.test_trials import _three_trials
 
 _SKILLS = Path(__file__).resolve().parents[2] / "src" / "rubrica" / "skills"
 
@@ -98,6 +109,8 @@ _FAKE = textwrap.dedent(
         "reconcile-services": "01-services.json",
         "triage-objective": "00-objective.json",
         "triage-audit": "00-audit.json",
+        # A folder: copied from a reference run that was emitted with --format aeh.
+        "emit": "06-dataset",
     }
     fanned = {
         "extract": "01-claims/{}.json",
@@ -2925,6 +2938,29 @@ def test_an_instance_calibrate_cannot_read_is_repaired_with_its_verdict_line(
     assert pipeline.find(console.steps(name), "calibrate-followup").status == pipeline.DONE
 
 
+def test_a_malformed_old_verdict_names_its_member(tmp_path, fake, monkeypatch, artifact_reference):
+    """Carry 40: scn-plan's old verdict does not parse, and calibrate cannot read its
+    instance, so it does not write the verdict again. Like an out-of-date or missing
+    one, it is a verdict calibrate could not write, so in the instantiate step's
+    repair its line goes to scn-plan with the line on the instance's file. The
+    repair starts rather than stopping on a line that names no member."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, fail=False
+    )
+    run.reference_b("scn-plan").unlink()
+    run.calibration("scn-plan").write_text("{not json", encoding="utf-8")
+    first = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=60)
+    assert first.status == FAILED, first.message
+    job = console.wait(console.run_step(name, "instantiate", OPTS, repair=True).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.status) for e in job.entries])
+    [inst] = [c for c in _calls(fake) if c["stage"] == "instantiate"]
+    assert inst["member"] == "scn-plan"
+    sent = inst["findings_text"]
+    assert f"[refs] {run.reference_b('scn-plan')}: " in sent
+    assert f"[refs] {run.calibration('scn-plan')}: malformed JSON" in sent
+    assert pipeline.find(console.steps(name), "calibrate").status == pipeline.DONE
+
+
 def test_a_stray_verdict_stops_an_instantiate_repair_unspent(
     tmp_path, fake, monkeypatch, artifact_reference
 ):
@@ -2987,6 +3023,35 @@ def test_a_calibrate_step_that_can_read_no_instance_fails_on_each_verdict(
     for sid in ARTIFACT_SIDS:
         assert str(run.calibration(sid)) in findings
     assert pipeline.find(console.steps(name), "calibrate").status == pipeline.FAILED
+
+
+def test_calibrate_failure_cause_reaches_the_findings_file(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """Carry 41: calibrate could read no instance, so validate's lines on the verdicts
+    it owes fail the step. calibrate's own lines name the cause, each instance file
+    it could not read. They go into the findings file after validate's lines, not
+    only into calibrate's log, and the count in the message stays validate's."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, artifact_reference, upto="challenge", fail=False
+    )
+    for sid in ARTIFACT_SIDS:
+        run.reference_b(sid).unlink()
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
+    assert [(e.label, e.exit) for e in job.entries] == [
+        ("calibrate", 1),
+        ("validate calibrate", 1),
+    ]
+    assert job.message == "validate calibrate reported 2 finding(s)"
+    log = Path(job.entries[0].log).read_text(encoding="utf-8").splitlines()
+    cause = [line for line in log if line.startswith("[calibrate] ")]
+    for sid, line in zip(ARTIFACT_SIDS, cause, strict=True):
+        assert line.startswith(f"[calibrate] {run.reference_b(sid)}: missing artifact")
+    findings = Path(job.findings_file).read_text(encoding="utf-8").splitlines()
+    assert findings[2:] == cause
+    for sid, line in zip(ARTIFACT_SIDS, findings[:2], strict=True):
+        assert line.startswith(f"[schema] {run.calibration(sid)}: missing artifact")
 
 
 # -- the console's own credentials ---------------------------------------------------
@@ -3560,13 +3625,8 @@ def _emitted_artifact_console(tmp_path, fake, monkeypatch, ref: Path):
     return run, console, name
 
 
-def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
-    tmp_path, fake, monkeypatch, artifact_reference
-):
-    """smoke replays the dataset, which needs no agents, so the console does not
-    refuse the step and its command has no --agents. The replay's report marks
-    the step done, so "Run to next gate" does not run it again."""
-    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+def _record_commands(console, monkeypatch) -> list[list[str]]:
+    """The argv of each `rubrica` command a job runs, in the order they start."""
     commands: list[list[str]] = []
     cli = console._cli
 
@@ -3575,11 +3635,125 @@ def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
         return cli(job, args, label)
 
     monkeypatch.setattr(console, "_cli", record)
+    return commands
+
+
+def test_smoke_on_a_dataset_only_run_runs_with_no_roster(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """smoke replays the dataset, which needs no agents, so the console does not
+    refuse the step and its command has no --agents. The replay's report alone
+    does not make the step done: 07-trials.json is due too, so the step asks for
+    harness runs, and it is not failed."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    commands = _record_commands(console, monkeypatch)
     job = console.wait(console.run_step(name, "smoke", OPTS).id, timeout=120)
     assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
     assert commands == [["smoke", "--run", str(run.root)]]
     assert run.replay_report.is_file() and not run.report.exists()
-    assert pipeline.find(console.steps(name), "smoke").status == pipeline.DONE
+    smoke = pipeline.find(console.steps(name), "smoke")
+    assert (smoke.status, smoke.reason) == (pipeline.READY, pipeline.RUNS_DUE)
+
+
+def test_smoke_op_passes_each_runs_folder(tmp_path, fake, monkeypatch, artifact_reference):
+    """One --runs for each harness run folder given, in order; the trials they hold
+    are scored into 07-trials.json, and the step is done."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    folders = [str(write_reference_harness_run(run, tmp_path / "h", tid)) for tid in ("t1", "t2")]
+    commands = _record_commands(console, monkeypatch)
+    opts = replace(OPTS, runs=tuple(folders))
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    runs = ["--runs", folders[0], "--runs", folders[1]]
+    assert commands == [["smoke", "--run", str(run.root), *runs]]
+    assert run.trials_report.is_file()
+    assert run.stored_trials() == [(tid, sid) for tid in ("t1", "t2") for sid in ARTIFACT_SIDS]
+    smoke = pipeline.find(console.steps(name), "smoke")
+    assert (smoke.status, smoke.reason) == (pipeline.DONE, "")
+
+
+def test_smoke_op_passes_agents_only_when_a_roster_is_due(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A roster given on a run whose only output is 06-dataset/ is not passed: it
+    has no package to run. With a package in 06-suite/ it is, and smoke reads it:
+    this roster does not exist, so that smoke exits 2."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    commands = _record_commands(console, monkeypatch)
+    opts = replace(OPTS, agents=str(tmp_path / "missing-roster.json"))
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == HALTED and "smoke exited 2" in job.message
+    assert commands == [
+        ["smoke", "--run", str(run.root)],
+        ["smoke", "--run", str(run.root), "--agents", opts.agents],
+    ]
+
+
+@pytest.fixture(scope="module")
+def emitted_reference(tmp_path_factory) -> Path:
+    """The toy artifact run, emitted with --format aeh: what the fake copies for emit."""
+    from rubrica.emit_aeh import emit_dataset
+
+    run = build_toy_artifact_run(tmp_path_factory.mktemp("emitted-ref"))
+    assert emit_dataset(run) == (list(ARTIFACT_SIDS), [])
+    return run.root
+
+
+def test_run_to_gate_on_a_dataset_only_run_runs_the_replay_and_stops_for_runs(
+    tmp_path, fake, monkeypatch, emitted_reference
+):
+    """A chain reaches smoke from emit. It needs no roster, so it runs smoke once,
+    with no --runs, and the replay is written. smoke is then still not done, for
+    07-trials.json alone, so the chain stops with the step's reason instead of
+    running it again, and the step is not failed."""
+    run, console, name = _artifact_console(
+        tmp_path, fake, monkeypatch, emitted_reference, fail=False
+    )
+    assert console.approve_gate(name, 3, "the instances read right").status == SUCCEEDED
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_to_gate(name, OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert job.message == f"ran 2 step(s); smoke {pipeline.RUNS_DUE}"
+    assert order == [
+        "check-skills",
+        "dispatch emit",
+        "validate emit",
+        "check-refs",
+        "record-stage emit",
+        "smoke",
+    ]
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    smoke = pipeline.find(console.steps(name), "smoke")
+    assert (smoke.status, smoke.reason) == (pipeline.READY, pipeline.RUNS_DUE)
+    assert "smoke" not in console._state(name).data["failed"]
+
+
+def test_a_chain_runs_smoke_once_when_it_exits_clean_and_writes_nothing(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """A smoke that exits 0 but leaves the outputs it owes unwritten stops the
+    chain, which names them, instead of being run again and again."""
+    from rubrica_console.jobs import Entry
+
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    labels: list[str] = []
+    cli = console._cli
+
+    def clean_smoke(job, args, label):
+        labels.append(label)
+        if label != "smoke":
+            return cli(job, args, label)
+        job.entries.append(Entry(label, log=str(tmp_path / "smoke.log")))
+        return 0, ""
+
+    monkeypatch.setattr(console, "_cli", clean_smoke)
+    job = console.wait(console.run_to_gate(name, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, job.message
+    assert job.message == "ran 1 step(s); smoke did not write 07-replay.json, 07-trials.json"
+    assert labels.count("smoke") == 1
 
 
 def test_smoke_still_needs_a_roster_when_the_suite_has_packages(
@@ -3592,3 +3766,500 @@ def test_smoke_still_needs_a_roster_when_the_suite_has_packages(
         with pytest.raises(ConsoleError, match="smoke needs an agents roster file"):
             start(*args)
     assert not run.replay_report.exists()
+
+
+# -- gate 4: its lines, its rulings, and the removal of the tasks ruled task defects --
+
+_PLAN, _QUIET = ARTIFACT_SIDS
+_SOUTH = "assertion:r-south"
+# The two rows that scn-plan covers and no other scenario does: its cell, and the
+# goal, whose row needs a scenario of hop depth 2.
+_PLAN_ROWS = ("cell:cap-plan/oc-plan-ok", "goal:goal-plan")
+_CRASHED = "the harness recorded an error for this case: the agent crashed"
+
+
+def _rubrica(*argv: object) -> int:
+    return rubrica_cli.main([str(arg) for arg in argv])
+
+
+def _trials_console(tmp_path, fake, *, three: bool = True):
+    """The toy trials run (tests/harness_run.py), and a console over it.
+
+    With `three`, test_trials' three trials are imported and scored: scn-plan's two
+    causes, `incomplete` and `assertion:r-south`, have no ruling yet, and
+    scn-quiet's one trial scores 1.0. Without, only the replay has run, and smoke
+    asks for harness runs. instantiate, challenge and score are saved as
+    dispatched with OPTS.
+    """
+    run = build_toy_trials_run(tmp_path / "runs")
+    if three:
+        harness = tmp_path / "harness"
+        harness.mkdir()
+        _three_trials(run, harness)
+        assert _rubrica("smoke", "--run", run.root, "--runs", harness) == 0
+    console = _console(tmp_path, run.root.parent, fake)
+    name = run.root.name
+    state = console._state(name)
+    with console._lock:
+        state.data["accepted"] = list(_ARTIFACT_RUN_SKIPS)
+        state.save()
+    for stage in _THREE:
+        _record_as(console, run, name, stage, OPTS)
+    return run, console, name
+
+
+def _crashed_trial(run, parent: Path) -> Path:
+    """A harness run folder whose scn-plan case recorded a harness error, so smoke gives
+    its trial no score, and whose scn-quiet case wrote reference_a, scoring 1.0."""
+    cases = {
+        sid: render_toy_files(run, sid, read_json(run.reference_a(sid))) for sid in ARTIFACT_SIDS
+    }
+    extra = {_PLAN: {"exit_code": 1, "error": "the agent crashed"}}
+    return write_harness_run(parent, "t1", run.dataset_cases_dir, cases, per_case_extra=extra)
+
+
+_GATE_4_OPEN = "gate 4 has open findings: run rubrica check-refs to list them"
+
+
+def test_approve_gate_4_refuses_with_open_findings(tmp_path, fake):
+    """C14: while gate 4 is held to a finding, Approve refuses and writes nothing. A run
+    with no artifact scenario has no gate 4."""
+    run, console, name = _trials_console(tmp_path, fake)
+    assert pipeline.find(console.steps(name), "gate-4").status == pipeline.READY
+    assert len(refs.gate_4_findings(run)) == 2
+    with pytest.raises(ConsoleError) as refused:
+        console.approve_gate(name, 4, "the rulings can wait")
+    assert str(refused.value) == _GATE_4_OPEN
+    assert 4 not in pipeline.approved_gates(run)
+    tool = build_toy_run(tmp_path / "tool" / "runs")
+    other = _console(tmp_path / "tool", tool.root.parent, fake)
+    with pytest.raises(ConsoleError, match=r"^this run has no gate 4$"):
+        other.approve_gate(tool.root.name, 4, "no such gate")
+
+
+def test_approve_gate_4_writes_the_decision_line(tmp_path, fake):
+    """Every cause ruled agent_error: gate 4 has no finding, and Approve records it."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause in ("incomplete", _SOUTH):
+        job = console.rule(name, _PLAN, cause, "agent_error", "the agent got it wrong")
+        assert job.status == SUCCEEDED, job.message
+    assert refs.gate_4_findings(run) == []
+    job = console.approve_gate(name, 4, "both causes are the agent's")
+    assert (job.status, job.title) == (SUCCEEDED, "Approve gate 4"), job.message
+    assert pipeline.decision_lines(run)[-1].endswith(
+        " human gate 4 (console): both causes are the agent's"
+    )
+    assert pipeline.find(console.steps(name), "gate-4").status == pipeline.DONE
+
+
+def test_rule_records_through_the_cli(tmp_path, fake, monkeypatch):
+    """`Console.rule` runs `rubrica rule`, with the reason on one line. A ruling rule
+    refuses (a task_defect on a cause that is not an assertion cause) is a halt,
+    and nothing is added."""
+    run, console, name = _trials_console(tmp_path, fake)
+    commands = _record_commands(console, monkeypatch)
+    job = console.rule(name, _PLAN, _SOUTH, "task_defect", " the brief never\n names south ")
+    assert (job.status, job.title, job.message) == (
+        SUCCEEDED,
+        f"Rule {_PLAN} {_SOUTH}",
+        f"Rule {_PLAN} {_SOUTH}",
+    )
+    rid = ["--run", str(run.root), "--scenario", _PLAN, "--cause", _SOUTH]
+    assert commands == [
+        ["rule", *rid, "--ruling", "task_defect", "--reason", "the brief never names south"]
+    ]
+    [entry] = rulings.load(run)
+    assert (entry["scenario_id"], entry["cause_id"], entry["ruling"], entry["reason"]) == (
+        _PLAN,
+        _SOUTH,
+        "task_defect",
+        "the brief never names south",
+    )
+    job = console.rule(name, _PLAN, "incomplete", "task_defect", "it is the task")
+    assert job.status == HALTED and job.message.startswith("rule exited 2"), job.message
+    assert len(rulings.load(run)) == 1
+    with pytest.raises(ConsoleError, match="a note is required"):
+        console.rule(name, _PLAN, "incomplete", "agent_error", "  ")
+
+
+def _task_defect_ref(tmp_path) -> Path:
+    """What the fake copies for score: the part a dispatch with the task_defect notice
+    writes, scn-plan rejected as `task_defect` and a hole for each row only it covered."""
+    ref = tmp_path / "score-ref"
+    (ref / "03-score").mkdir(parents=True)
+    holes = [
+        {
+            "ref": row,
+            "reason": "task_defect",
+            "justification": f"{_PLAN}, the row's only task, was ruled a task defect at gate 4",
+        }
+        for row in _PLAN_ROWS
+    ]
+    rulings_ = [
+        {"scenario_id": _PLAN, "status": "rejected", "rejected_reason": "task_defect"},
+        {"scenario_id": _QUIET, "status": "active"},
+    ]
+    part = {"schema_version": "0.1", "round": 1, "rulings": rulings_, "holes": holes}
+    write_json(ref / "03-score" / "round-1.json", {**part, "verdict": "converged"})
+    return ref
+
+
+def test_remove_task_defects_runs_score_seals_emit_and_smoke(tmp_path, fake, monkeypatch):
+    """P27: score rules each active task ruled a task defect rejected, from
+    RUBRICA_REJECT's notice, and both seals publish it. Then emit --format aeh writes
+    the dataset without its case, validate --stage emit, smoke scores the stored
+    trials again (no --runs, no --agents), and check-refs runs last."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
+        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
+    defects = pipeline.find(console.steps(name), "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [_PLAN])
+    commands = _record_commands(console, monkeypatch)
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == ["check-skills", *_REJECTION, "emit", "validate emit", "smoke", "check-refs"]
+    rid = ["--run", str(run.root)]
+    assert commands[1:] == [
+        ["validate", "--stage", "score", *rid],
+        ["propose-seal", *rid],
+        ["validate", "--stage", "propose-seal", *rid],
+        ["score-seal", *rid, "--round", "1"],
+        ["validate", "--stage", "score-seal", *rid],
+        ["emit", *rid, "--format", "aeh"],
+        ["validate", "--stage", "emit", *rid],
+        ["smoke", *rid],
+        ["check-refs", *rid],
+    ]
+    [score] = [c for c in _calls(fake) if c["stage"] == "score"]
+    assert (score["reject"], score["model"]) == (_PLAN, "test-model")
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    assert [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]] == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+
+
+def _halt_once_at(console, monkeypatch, label: str) -> None:
+    """The first command labelled `label` halts before it runs, as an exit 2, a cancel
+    or an interrupt there would leave the run; every later command runs."""
+    cli = console._cli
+    left = [label]
+
+    def halt(job, args, at):
+        if at in left:
+            left.remove(at)
+            raise jobs_mod._Stop(HALTED, f"halted at {at} for the test")
+        return cli(job, args, at)
+
+    monkeypatch.setattr(console, "_cli", halt)
+
+
+@pytest.mark.parametrize(
+    ("halt_at", "cases"),
+    [("emit", sorted(ARTIFACT_SIDS)), ("smoke", [_QUIET])],
+)
+def test_a_task_defects_halt_after_the_seals_resumes_at_emit(
+    tmp_path, fake, monkeypatch, halt_at, cases
+):
+    """A halt after both seals leaves the task rejected while 06-dataset/ still has its
+    case (a halt before emit) or 07-trials.json still lists its task (before smoke).
+    The step stays ready and gate 4 waits. Run again, it dispatches no second score,
+    since no ruled task is active, and does not halt for that: it runs emit,
+    validate, smoke and check-refs, and is done."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
+        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
+    _halt_once_at(console, monkeypatch, halt_at)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert (job.status, job.message) == (HALTED, f"halted at {halt_at} for the test")
+    statuses = {s["id"]: s["status"] for s in read_json(run.scenarios)["scenarios"]}
+    assert statuses[_PLAN] == "rejected"
+    assert run.scenario_ids_with_cases() == cases
+    assert _PLAN in [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]]
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    # check-skills ran once for this server, before the first job's score.
+    assert order == ["emit", "validate emit", "smoke", "check-refs"]
+    assert len([c for c in _calls(fake) if c["stage"] == "score"]) == 1
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    assert [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]] == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+
+
+_NOT_ACTIVE = (
+    f"{_PLAN} is not active in 02-scenarios.json (status rejected); a ruling applies to "
+    "an active task only"
+)
+
+
+def test_a_ruling_again_after_a_halt_is_refused_and_the_step_finishes(tmp_path, fake, monkeypatch):
+    """After a halt between the seals and emit, the task is rejected and its case is
+    still in 06-dataset/: the step stays ready, gate 4 is not ready and Approve
+    refuses. The task cannot be kept: rubrica rule refuses a ruling on it, and writes
+    nothing. A Run sends nothing to score, runs emit, validate, smoke and check-refs,
+    and then the step is done and gate 4 ready."""
+    run, console, name = _trials_console(tmp_path, fake)
+    for cause, ruling in (("incomplete", "agent_error"), (_SOUTH, "task_defect")):
+        assert console.rule(name, _PLAN, cause, ruling, f"ruled {ruling}").status == SUCCEEDED
+    monkeypatch.setenv("FAKE_REF", str(_task_defect_ref(tmp_path)))
+    _halt_once_at(console, monkeypatch, "emit")
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert (job.status, job.message) == (HALTED, "halted at emit for the test")
+    before = (run.rulings.read_bytes(), run.decisions.read_bytes())
+    job = console.rule(name, _PLAN, _SOUTH, "agent_error", "keep it after all")
+    assert job.status == HALTED and job.message.startswith("rule exited 2"), job.message
+    assert _NOT_ACTIVE in Path(job.entries[-1].log).read_text(encoding="utf-8")
+    assert (run.rulings.read_bytes(), run.decisions.read_bytes()) == before
+    assert rulings.task_defect_ids(run) == [_PLAN]
+    assert run.scenario_ids_with_cases() == sorted(ARTIFACT_SIDS)
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+    with pytest.raises(ConsoleError, match=r"^gate 4 is not the next thing to do in this run$"):
+        console.approve_gate(name, 4, "every cause is ruled")
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert order == ["emit", "validate emit", "smoke", "check-refs"]
+    assert len([c for c in _calls(fake) if c["stage"] == "score"]) == 1
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+    assert 4 not in pipeline.approved_gates(run)
+
+
+def test_a_scenario_rejected_for_another_reason_holds_the_step(tmp_path, fake):
+    """A scenario score rejected for a reason other than task_defect, with its case
+    still in 06-dataset/ and its task in 07-trials.json, holds the step too, with no
+    ruling at all: the dataset is out of date. A Run sends nothing to score, emits and
+    smokes again, and clears it."""
+    run, console, name = _trials_console(tmp_path, fake)
+    part = read_json(_task_defect_ref(tmp_path) / "03-score" / "round-1.json")
+    for ruling in part["rulings"]:
+        if ruling["scenario_id"] == _PLAN:
+            ruling["rejected_reason"] = "out_of_scope"
+    for hole in part["holes"]:
+        hole.update(reason="out_of_scope", justification=f"{_PLAN} is out of scope")
+    write_json(run.root / "03-score" / "round-1.json", part)
+    assert _rubrica("propose-seal", "--run", run.root) == 0
+    assert _rubrica("score-seal", "--run", run.root, "--round", "1") == 0
+    statuses = {s["id"]: s for s in read_json(run.scenarios)["scenarios"]}
+    assert (statuses[_PLAN]["status"], statuses[_PLAN]["rejected_reason"]) == (
+        "rejected",
+        "out_of_scope",
+    )
+    assert not run.rulings.exists()
+    assert run.scenario_ids_with_cases() == sorted(ARTIFACT_SIDS)
+    steps = console.steps(name)
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (pipeline.READY, [])
+    assert pipeline.find(steps, "gate-4").status == pipeline.WAITING
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    labels = [e.label for e in job.entries]
+    assert labels == ["check-skills", "emit", "validate emit", "smoke", "check-refs"]
+    assert [c for c in _calls(fake) if c["stage"] == "score"] == []
+    assert run.scenario_ids_with_cases() == [_QUIET]
+    assert [task["scenario_id"] for task in read_json(run.trials_report)["tasks"]] == [_QUIET]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "task-defects").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+
+
+def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, monkeypatch):
+    """A task score did not rule rejected is still active after both seals, so emitting
+    and smoking again would remove nothing, and a chain would pay for score again.
+    The job halts there and names it."""
+    run, console, name = _trials_console(tmp_path, fake)
+    assert console.rule(name, _PLAN, _SOUTH, "task_defect", "the task").status == SUCCEEDED
+    ref = tmp_path / "unchanged-ref"
+    shutil.copytree(run.root / "03-score", ref / "03-score")
+    monkeypatch.setenv("FAKE_REF", str(ref))
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_to_gate(name, OPTS).id, timeout=180)
+    assert job.status == HALTED, job.message
+    assert job.message == (
+        "stopped: Remove the tasks ruled task defects ended halted: score did not rule "
+        f"{_PLAN} rejected, so it is still active and nothing was emitted or smoked; see "
+        "the score dispatch's log, then run this step again"
+    )
+    assert order == ["check-skills", *_REJECTION]
+    assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
+
+
+@pytest.mark.parametrize(
+    ("step_id", "labels"),
+    [
+        ("calibrate", [*_CALIBRATE, "check-refs"]),
+        (
+            "round-1/score-seal",
+            ["score-seal 1", "validate score-seal", "check-refs", "decide"],
+        ),
+    ],
+)
+def test_check_refs_leaves_gate_4_lines(tmp_path, fake, step_id, labels):
+    """P26: a check-refs before gate 4 leaves the lines gate 4 is held to, here the two
+    causes with no ruling: the step does not fail, and its log still shows them."""
+    run, console, name = _trials_console(tmp_path, fake)
+    assert len(refs.gate_4_findings(run)) == 2
+    job = console.wait(console.run_step(name, step_id, OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    assert [e.label for e in job.entries] == labels
+    [check] = [e for e in job.entries if e.label == "check-refs"]
+    assert check.exit == 1
+    log = Path(check.log).read_text(encoding="utf-8").splitlines()
+    assert {str(f) for f in refs.gate_4_findings(run)} <= set(log)
+    assert pipeline.find(console.steps(name), step_id).status == pipeline.DONE
+
+
+def test_smoke_step_with_a_null_trial_is_done_and_gate_4_refuses(tmp_path, fake):
+    """A trial with no score is smoke's line `[smoke]`, and check-refs' `[refs]`: one
+    finding, matched without its layer. So the smoke step leaves it, and the paths
+    smoke prints, and is done; gate 4 shows the trial, and Approve refuses on it."""
+    run, console, name = _trials_console(tmp_path, fake, three=False)
+    opts = replace(OPTS, runs=(str(_crashed_trial(run, tmp_path / "h")),))
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    [smoke] = job.entries
+    null = trials.null_trial_finding(run, "t1", _PLAN, _CRASHED)
+    paths = [str(run.replay_report), str(run.trials_report), str(run.failures)]
+    stdout = Path(smoke.log).read_text(encoding="utf-8").splitlines()[1:]
+    assert (smoke.exit, stdout) == (1, [*paths, str(null)])
+    assert refs.gate_4_findings(run) == [
+        trials.null_trial_finding(run, "t1", _PLAN, _CRASHED, layer="refs")
+    ]
+    steps = console.steps(name)
+    assert pipeline.find(steps, "smoke").status == pipeline.DONE
+    assert pipeline.find(steps, "gate-4").status == pipeline.READY
+    with pytest.raises(ConsoleError, match=f"^{_GATE_4_OPEN}$"):
+        console.approve_gate(name, 4, "the crash is the agent's")
+
+
+def test_smoke_step_with_a_whole_case_judge_failure_fails(tmp_path, fake, monkeypatch):
+    """A judge that exits 3 judges nothing: smoke's lines on each case's folder are not
+    gate 4's, so they fail the step. The trial with no score is gate 4's, and the
+    paths smoke prints are no findings: neither is in the step's findings."""
+    run, console, name = _trials_console(tmp_path, fake, three=False)
+    judge = run.dataset_judge_dir / "rubrica_judge.py"
+    judge.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    # The judge this Rubrica ships, from RUBRICA_SUITE_DIR, so 06-dataset stays current.
+    ship_judge_copy(run, "rubrica_judge.py", tmp_path / "suite", monkeypatch)
+    harness = tmp_path / "h"
+    opts = replace(OPTS, runs=(str(write_reference_harness_run(run, harness, "t1")),))
+    job = console.wait(console.run_step(name, "smoke", opts).id, timeout=120)
+    assert job.status == FAILED, job.message
+    assert job.message == "smoke reported 4 finding(s) (a report, not repairable by re-dispatch)"
+    exited = "the shipped judge exited 3, so no"
+    assert Path(job.findings_file).read_text(encoding="utf-8").splitlines() == [
+        f"[smoke] {run.dataset_case(sid)}: {exited} {what} of {sid} was judged"
+        for sid in ARTIFACT_SIDS
+        for what in ("probe", "trial")
+    ]
+    assert pipeline.find(console.steps(name), "smoke").status == pipeline.FAILED
+
+
+def test_a_chain_whose_smoke_finds_only_null_trials_stops_at_gate_4(
+    tmp_path, fake, monkeypatch, artifact_reference
+):
+    """smoke exits 1 with only a null-trial line and the paths it wrote. Those are left,
+    so the smoke step is done, the chain does not stop after it as for a smoke that
+    left an output unwritten, and it stops at gate 4, whose Approve refuses."""
+    run, console, name = _emitted_artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    opts = replace(OPTS, runs=(str(_crashed_trial(run, tmp_path / "h")),))
+    job = console.wait(console.run_to_gate(name, opts).id, timeout=180)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    gate = pipeline.find(console.steps(name), "gate-4")
+    assert job.message == f"ran 1 step(s); stopped at {gate.title}"
+    assert [(e.label, e.exit) for e in job.entries] == [
+        ("step: Smoke-test the suite against agents", None),
+        ("smoke", 1),
+    ]
+    steps = console.steps(name)
+    assert [pipeline.find(steps, s).status for s in ("smoke", "task-defects", "gate-4")] == [
+        pipeline.DONE,
+        pipeline.DONE,
+        pipeline.READY,
+    ]
+    with pytest.raises(ConsoleError, match=f"^{_GATE_4_OPEN}$"):
+        console.approve_gate(name, 4, "the crash is the agent's")
+
+
+@pytest.mark.parametrize("calibrated", [False, True], ids=["before-calibrate", "calibrated"])
+def test_instantiate_step_leaves_no_verdict_lines_for_its_own_members(
+    tmp_path, fake, monkeypatch, artifact_reference, failing_reference, calibrated
+):
+    """Carry 29: once 05-verdicts/ exists, check-refs names each instance with no
+    challenge verdict. A member the instantiate step has just built has none until
+    challenge runs, the next step, so the step leaves that line, through its plain
+    check-refs or, once 05-calibration/ exists, the calibrate op's. Calibrated, the
+    rebuilt scn-plan still fails calibrate (carry 43): with no challenge verdict it is
+    the unaccepted half, which the step leaves too."""
+    sid = _PLAN if calibrated else _QUIET
+    run, console, name = _artifact_console(
+        tmp_path,
+        fake,
+        monkeypatch,
+        failing_reference if calibrated else artifact_reference,
+        upto=None if calibrated else "challenge",
+        fail=calibrated,
+    )
+    shutil.rmtree(run.instance_dir(sid))
+    run.verdict(sid).unlink()
+    instantiate = pipeline.find(console.steps(name), "instantiate")
+    assert (instantiate.status, instantiate.members_todo) == (pipeline.READY, [sid])
+    assert instantiate.recipe[2] == ({"op": "calibrate"} if calibrated else {"op": "check-refs"})
+    job = console.wait(console.run_step(name, "instantiate", OPTS).id, timeout=120)
+    assert job.status == SUCCEEDED, (job.message, [(e.label, e.exit) for e in job.entries])
+    [check] = [e for e in job.entries if e.label == "check-refs"]
+    log = Path(check.log).read_text(encoding="utf-8").splitlines()
+    assert check.exit == 1
+    assert f"[refs] {run.instance_dir(sid)}: instance {sid} has no verdict" in log
+    challenge = pipeline.find(console.steps(name), "challenge")
+    assert (challenge.status, challenge.members_todo) == (pipeline.READY, [sid])
+
+
+@pytest.mark.parametrize("verdict", ["re-seed", "reject"])
+def test_calibrate_step_leaves_the_unaccepted_half(
+    tmp_path, fake, monkeypatch, artifact_reference, verdict
+):
+    """Carry 43: a failing instance that challenge did not accept is B9's follow-up's,
+    so calibrate's own step leaves its lines too, as it leaves the accepted half's."""
+    run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
+    _verdicts_to(run, {_PLAN: verdict})
+    steps = console.steps(name)
+    assert pipeline.find(steps, "calibrate").status == pipeline.DONE
+    assert _PLAN in pipeline.find(steps, "followup").members_todo
+    job = console.wait(console.run_step(name, "calibrate", OPTS).id, timeout=60)
+    assert job.status == SUCCEEDED, job.message
+    assert [(e.label, e.exit) for e in job.entries] == [
+        ("calibrate", 1),
+        ("validate calibrate", 0),
+        ("check-refs", 1),
+    ]
+    log = Path(job.entries[-1].log).read_text(encoding="utf-8")
+    assert str(run.reference_b(_PLAN)) in log
+    assert _calls(fake) == []
+
+
+def test_gate_feedback_accepts_gate_4(tmp_path, fake):
+    run, console, name = _trials_console(tmp_path, fake)
+    job = console.gate_feedback(name, 4, "rule south as a task defect first")
+    assert job.status == SUCCEEDED, job.message
+    assert pipeline.decision_lines(run)[-1].endswith(
+        " console: feedback on gate 4, not approved: rule south as a task defect first"
+    )
+    assert 4 not in pipeline.approved_gates(run)
+    with pytest.raises(ConsoleError, match=r"^a gate is 0, 1, 2, 3 or 4$"):
+        console.gate_feedback(name, 5, "no such gate")

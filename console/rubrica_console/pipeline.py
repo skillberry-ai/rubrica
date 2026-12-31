@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rubrica import refs, summary
+from rubrica import refs, rulings, summary
 from rubrica.artifacts import read_json_or_none
 from rubrica.paths import RunPaths, is_safe_segment
 
@@ -58,8 +58,13 @@ _RECONCILE_PASSES = (
 # from going on into paid dispatches. Anchored after the timestamp so a gate
 # mentioned mid-sentence ("... Gate 2 passed without review ...") is not read as
 # that gate's approval -- a later stage having run is what proves that one, and
-# `inferred` says so.
-_GATE_LINE = re.compile(r"^- \S+ (?:human )?gate ([0-3])( \(console\))?:\s*(.*)", re.IGNORECASE)
+# `inferred` says so. Gate 4 has no later stage, so only its line passes it, and
+# only a line that starts `human gate 4`: only a human passes gate 4, and a
+# `gate 4:` or `Gate 4:` line is what an agent could write in passing.
+_GATE_LINE = re.compile(
+    r"^- \S+ (?P<human>human )?gate (?P<gate>[0-4])(?P<console> \(console\))?:\s*(?P<note>.*)",
+    re.IGNORECASE,
+)
 # A hand-written line in an approving form can still say no: "Gate 1: changes
 # requested ...". The text right after the colon starting with one of these means
 # the gate is not passed. Kept short on purpose -- it catches the plain refusals a
@@ -132,6 +137,14 @@ SUMMARIES = {
     "gate-3": "You review which tests were redone or rejected before the suite is built.",
     "emit": "Builds the final test suite from the approved tests.",
     "smoke": "Runs the suite against a few agents to make sure it works end to end.",
+    "task-defects": (
+        "Removes each test you ruled a task defect, then builds the dataset and scores "
+        "the agents' runs again."
+    ),
+    "gate-4": (
+        "You rule on each cause of a failed run: the agent's error, a defect in the test, "
+        "or a defect in the target's pack."
+    ),
 }
 
 
@@ -258,9 +271,11 @@ def approved_gates(run: RunPaths) -> set[int]:
         match = _GATE_LINE.match(line)
         if not match:
             continue
-        by_console, note = match.group(2), match.group(3)
-        if by_console or not note.lower().startswith(_GATE_REFUSALS):
-            gates.add(int(match.group(1)))
+        gate = int(match["gate"])
+        if gate == 4 and not match["human"]:
+            continue
+        if match["console"] or not match["note"].lower().startswith(_GATE_REFUSALS):
+            gates.add(gate)
     return gates
 
 
@@ -298,17 +313,74 @@ def _emitted(run: RunPaths) -> bool:
     return False
 
 
+# What the smoke step needs from a human, as its reason says. app.js reads the
+# reason with these same words.
+ROSTER_DUE = "needs an agents roster file"
+RUNS_DUE = (
+    "needs harness runs: run each case of 06-dataset/ with the harness, then give their "
+    "folders here"
+)
+
+
 def smoke_needs_roster(run: RunPaths) -> bool:
     """True when 06-suite/ has a Harbor package, the only part of smoke that runs agents.
 
-    smoke's replay of 06-dataset/ runs no agent, so a run whose only output is
-    the dataset needs no roster. A 06-suite/ that cannot be listed counts as
-    having a package, so the console asks for a roster as it always did.
+    smoke's replay of 06-dataset/ and its trials run no agent, so a run whose only
+    output is the dataset needs no roster. A 06-suite/ that cannot be listed counts
+    as having a package, so the console asks for a roster as it always did.
     """
     try:
         return bool(run.scenario_ids_with_tasks())
     except Exception:
         return True
+
+
+def _has_a_case(run: RunPaths) -> bool:
+    """True when 06-dataset/ has a case, which smoke replays and scores the trials of.
+
+    A 06-dataset/ that cannot be listed counts as having one, as smoke_needs_roster
+    counts a 06-suite/ it cannot list: the step is not read as done on a folder
+    that could not be read.
+    """
+    try:
+        return bool(run.scenario_ids_with_cases())
+    except Exception:
+        return True
+
+
+def smoke_needs_runs(run: RunPaths) -> bool:
+    """True when 06-dataset/ has a case and 07-trials/ holds no trial.
+
+    smoke scores only stored trials, and only `smoke --runs` stores them, so until
+    the harness has run the cases and its run folders are given, 07-trials.json
+    cannot be written. A 07-trials/ that cannot be listed counts as holding none,
+    so the console asks for runs, as it asks for a roster on a 06-suite/ it cannot
+    list.
+    """
+    if not _has_a_case(run):
+        return False
+    try:
+        return not run.stored_trials()
+    except Exception:
+        return True
+
+
+def smoke_outputs(run: RunPaths) -> list[Path]:
+    """The outputs smoke owes for what emit wrote: the smoke step is done when each exists.
+
+    07-report.json when 06-suite/ has a package (smoke_needs_roster), and
+    07-replay.json and 07-trials.json when 06-dataset/ has a case. A run with both
+    owes all three; a run with neither owes nothing, and its smoke is never done.
+    """
+    due = [run.report] if smoke_needs_roster(run) else []
+    if _has_a_case(run):
+        due += [run.replay_report, run.trials_report]
+    return due
+
+
+def smoke_unwritten(run: RunPaths) -> list[Path]:
+    """The outputs in smoke_outputs that are not on disk, in the same order."""
+    return [path for path in smoke_outputs(run) if not _exists(path)]
 
 
 def _scenarios_by_status(run: RunPaths) -> dict[str, str]:
@@ -375,11 +447,17 @@ def _calibration_states(run: RunPaths, world, listed) -> list[refs.CalibrationSt
 
 
 def calibration_ran(run: RunPaths) -> bool:
-    """True when 05-calibration/ exists: check-refs holds each verdict from then on."""
+    """True when 05-calibration/ exists on a run with an artifact scenario.
+
+    check-refs holds each verdict from then on. calibrate writes the folder only
+    for an artifact instance (_has_artifact_scenario), so on a tool run the folder
+    is hand-made and holds no verdict to keep current: no step calibrates there.
+    """
     try:
-        return run.calibration_dir.is_dir()
+        made = run.calibration_dir.is_dir()
     except OSError:
         return False
+    return made and _has_artifact_scenario(_quietly(run.world_model), _quietly(run.scenarios))
 
 
 def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str]:
@@ -409,27 +487,28 @@ def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str
 
 
 def unwritten_calibrations(run: RunPaths) -> frozenset[str]:
-    """The active artifact instances whose calibration verdict is out of date or missing.
+    """The active artifact instances whose calibration verdict is out of date, missing or malformed.
 
     Read after calibrate has run, each one is an instance calibrate could not
-    read. It writes a verdict for every instance whose files it can read, and its
-    own lines name the file it could not. So the instance is what needs repair,
-    and a re-dispatch of instantiate for it is the fix (B9a). Only an active
-    artifact instance has a state (refs.calibration_states), so a stray verdict,
-    for an unknown or a tool scenario's id, is never one of these. Empty when the
-    states cannot be read.
+    read. It writes a verdict for every instance whose files it can read, even
+    over an old verdict that does not parse, and its own lines name the file it
+    could not read. So the instance is what needs repair, and a re-dispatch of
+    instantiate for it is the fix (B9a). Only an active artifact instance has a
+    state (refs.calibration_states), so a stray verdict, for an unknown or a tool
+    scenario's id, is never one of these. Empty when the states cannot be read.
 
     Empty, too, while 05-calibration/ does not exist. check-refs reports a verdict
     only from then on (refs.check_calibration), and both callers lean on that
     report: _VerdictLines leaves validate's line on such a verdict to check-refs,
     and an instantiate repair takes check-refs' line. A calibrate that could read
     no instance writes no verdict and so no directory, and then validate's lines
-    are the only report of the verdicts it owes.
+    are the only report of the verdicts it owes. calibrate's own lines go into
+    the findings file beside them (Jobs._calibrate).
     """
     if not calibration_ran(run):
         return frozenset()
     states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
-    unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING)
+    unwritten = (refs.CALIBRATION_OUT_OF_DATE, refs.CALIBRATION_MISSING, refs.CALIBRATION_MALFORMED)
     return frozenset(state.scenario_id for state in states if state.state in unwritten)
 
 
@@ -442,6 +521,141 @@ def passing_calibrations(run: RunPaths) -> frozenset[str]:
     """
     states = _calibration_states(run, _quietly(run.world_model), _quietly(run.scenarios)) or []
     return frozenset(s.scenario_id for s in states if s.state == refs.CALIBRATION_PASS)
+
+
+def unjudged_lines(run: RunPaths, ids: list[str]) -> frozenset[str]:
+    """check-refs' line for each of `ids` that has an instance and no challenge verdict.
+
+    Once 05-verdicts/ exists, refs.check_verdicts names each such instance, on
+    its folder; that is the one line it gives there. A member the instantiate
+    step has just built has no verdict until challenge, the step after it,
+    judges it, so the line is challenge's, not the instantiate step's. Empty
+    when the verdicts cannot be read.
+    """
+    folders = {run.instance_dir(sid) for sid in ids}
+    try:
+        found = refs.check_verdicts(run)
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        return frozenset()
+    return frozenset(str(finding) for finding in found if finding.artifact in folders)
+
+
+# The task-defects step's reason when 07-rulings.json cannot be read. A Run of the
+# step halts with what rulings.load says about the file.
+RULINGS_UNREAD = (
+    "07-rulings.json cannot be read, so the tasks ruled task defects are not known; "
+    "running this step says why"
+)
+# Its reason when 06-dataset/cases/ or 07-trials.json cannot be read, so whether a
+# scenario that is not active is still in them is not known. check-refs names the file.
+LEFT_UNREAD = (
+    "06-dataset/cases/ or 07-trials.json cannot be read, so whether a scenario that is "
+    "not active is still in them is not known; run rubrica check-refs"
+)
+
+
+def task_defects_to_remove(run: RunPaths) -> list[str]:
+    """-> the active scenarios with a task defect to remove in force, sorted.
+
+    rulings.task_defect_ids, the one removal set, which check-refs' gate-4 rule
+    and dispatch-stage.sh's notice read too, narrowed to the scenarios that
+    02-scenarios.json still has active: the ones score must still rule rejected.
+    The task-defects step's op sends these to score; the step is done when this
+    and removed_but_still_emitted are both empty. Raises what rulings.load raises
+    for a 07-rulings.json that is not a rulings document (UsageError) or cannot be
+    read (OSError).
+    """
+    active = {
+        sid
+        for sid, status in _scenarios_by_status(run).items()
+        if status == "active" and is_safe_segment(sid)
+    }
+    return sorted(set(rulings.task_defect_ids(run)) & active)
+
+
+def removed_but_still_emitted(run: RunPaths) -> list[str]:
+    """-> each scenario that is not active and still has a case or a trials task, sorted.
+
+    Not active by 02-scenarios.json, as task_defects_to_remove reads it: a status
+    other than `active`, or no row there. Still emitted: 06-dataset/cases/ has its
+    case, or 07-trials.json lists its task. The task-defects step removes a task
+    and then emits and smokes again, so it is not done while this is not
+    empty. It reads no ruling on purpose: after a halt between the seals and emit,
+    the task is rejected for good, and ruling its cause again takes it out of the
+    task defects in force while its case is still in the dataset. Any scenario
+    rejected for another reason holds the step the same way, since its case is out
+    of date too, and none of gate 4's findings names a case of a rejected
+    scenario. A 07-trials.json that is absent or not JSON lists nothing (a
+    malformed one is check-refs' finding, and keeps gate 4 shut). Raises a
+    UsageError for a 06-dataset/cases/ the OS will not list, and an OSError for a
+    07-trials.json it will not read.
+    """
+    statuses = _scenarios_by_status(run)
+    report = read_json_or_none(run.trials_report)
+    tasks = report.get("tasks") if isinstance(report, dict) else None
+    listed = {
+        task["scenario_id"]
+        for task in (tasks if isinstance(tasks, list) else [])
+        if isinstance(task, dict) and isinstance(task.get("scenario_id"), str)
+    }
+    emitted = set(run.scenario_ids_with_cases()) | listed
+    return sorted(sid for sid in emitted if statuses.get(sid) != "active")
+
+
+# findings.Finding.__str__ starts with `[<layer>] `, then the path, any `#pointer`,
+# and the message.
+_LAYER = re.compile(r"^\[[^\]\s]*\] ")
+
+
+def _without_layer(line: str) -> str | None:
+    """`line` with its `[<layer>] ` cut off, or None for a line with none: no finding."""
+    head = _LAYER.match(line)
+    return line[head.end() :] if head else None
+
+
+class Gate4Lines:
+    """A `leave` for jobs._gate: each line of a finding gate 4 is held to, which no
+    check-refs or smoke before gate 4 halts on, since gate 4 shows it.
+
+    The findings are refs.gate_4_findings, read the first time a line is asked
+    about. jobs._gate asks only after its command has run, so they are of the
+    files that command just wrote. A line matches on its path, pointer and
+    message, whatever its layer: smoke prints a trial with no score as a
+    `[smoke]` line and check-refs the same finding as a `[refs]` one
+    (trials.null_trial_finding). Findings that cannot be read leave no line, so
+    the lines stay the step's findings; the command that could not read them
+    exits 2 anyway.
+    """
+
+    def __init__(self, run: RunPaths) -> None:
+        self._run = run
+        self._keys: frozenset[str] | None = None
+
+    def __contains__(self, line: object) -> bool:
+        if not isinstance(line, str):
+            return False
+        if self._keys is None:
+            try:
+                found = refs.gate_4_findings(self._run)
+            except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+                found = []
+            keys = (_without_layer(str(finding)) for finding in found)
+            self._keys = frozenset(key for key in keys if key is not None)
+        key = _without_layer(line)
+        return key is not None and key in self._keys
+
+
+def gate_4_open(run: RunPaths) -> bool:
+    """True while gate 4 is held to a finding (refs.gate_4_findings), or they cannot be read.
+
+    Approve's guard at gate 4, on the findings whose lines Gate4Lines leaves
+    through every check-refs and smoke before it. A file the findings cannot be
+    read from keeps the gate shut, and check-refs names it.
+    """
+    try:
+        return bool(refs.gate_4_findings(run))
+    except Exception:  # deliberate: a file that cannot be read passes no gate
+        return True
 
 
 # -- recipes -----------------------------------------------------------------
@@ -461,10 +675,11 @@ def _fanout(
     """A fan-out's recipe. With `calibrate`, the calibrate op takes check-refs' place.
 
     The calibrate op runs calibrate, `validate --stage calibrate` and then
-    check-refs. instantiate and challenge pass `calibrate` once 05-calibration/
-    exists: from then on check-refs holds each calibration verdict to its
-    instance's files, so a re-dispatch is calibrated before check-refs reads it
-    (B9a). With no 05-calibration/, as on every tool run, the recipe is as before.
+    check-refs. instantiate and challenge pass `calibrate` once calibrate has run
+    (calibration_ran): from then on check-refs holds each calibration verdict to
+    its instance's files, so a re-dispatch is calibrated before check-refs reads it
+    (B9a). With no 05-calibration/, and on every tool run, even one with a
+    hand-made 05-calibration/, the recipe is as before.
     """
     recipe: list[dict] = [
         {"op": "fanout", "stage": stage, "ids": list(todo)},
@@ -876,8 +1091,11 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         follow.notes.append(f"{len(reseed_todo)} re-seed(s) to re-instantiate once")
     if reject_todo:
         follow.notes.append(f"{len(reject_todo)} scenario(s) to rule rejected via score")
-    # A re-dispatch of either fan-out is calibrated before its check-refs (B9a).
+    # A re-dispatch of either fan-out is calibrated before its check-refs (B9a),
+    # once calibrate has run: never on a tool run, hand-made 05-calibration/ or not.
     calibrated = calibration_ran(run)
+    roster, runs = smoke_needs_roster(run), smoke_needs_runs(run)
+    smoked = smoke_outputs(run)
     steps = [
         Step(
             "gate-2",
@@ -914,7 +1132,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     world, listed = _quietly(run.world_model), _quietly(run.scenarios)
     if _has_artifact_scenario(world, listed):
         states = _calibration_states(run, world, listed)
-        steps += _calibrate_steps(states, ledger, instances, verdicts, latest_round)
+        steps += _calibrate_steps(states, ledger, instances, verdicts, latest_round, phase=phase)
     steps += [
         Step(
             "gate-3",
@@ -939,13 +1157,75 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             CODE,
             "smoke",
             phase=phase,
-            # Done from either of smoke's outputs, as emit is from either of its own.
-            done_on_disk=_exists(run.report) or _exists(run.replay_report),
-            reason="needs an agents roster file" if smoke_needs_roster(run) else "",
-            recipe=[{"op": "smoke"}],
+            done_on_disk=bool(smoked) and all(_exists(path) for path in smoked),
+            reason="; ".join(why for due, why in ((roster, ROSTER_DUE), (runs, RUNS_DUE)) if due),
+            # The flags its command takes, which the page shows and asks for:
+            # --agents when 06-suite/ has a package, --runs when 06-dataset/ has a case.
+            recipe=[{"op": "smoke", "agents": roster, "runs": _has_a_case(run)}],
         ),
     ]
+    # Gate 4 exists only on a run with an artifact scenario, by the rule
+    # `gate-brief --gate 4` uses.
+    if refs.has_artifact_scenario(world, listed):
+        steps += _gate_4_steps(run, latest_round)
     return steps
+
+
+def _gate_4_steps(run: RunPaths, latest_round: int) -> list[Step]:
+    """After smoke: remove the tasks ruled task defects, then gate 4.
+
+    The removal is a follow-up: score rules each such task rejected, and the
+    dataset is emitted and smoked again. Its members are the tasks score must
+    still rule rejected (task_defects_to_remove). It is done only when there is
+    none, and no scenario that is not active still has a case in 06-dataset/ or
+    a task in 07-trials.json (removed_but_still_emitted), which reads no ruling.
+    It is not done when those cannot be read. Approve at gate 4 needs this step
+    done, so holding it holds gate 4. Gate 4 is passed by a human's approval line
+    alone (steps). It is ready only once the steps before it are done, and smoke
+    is done only once 07-trials.json exists, so gate 4 is never ready before
+    real runs are scored.
+    """
+    phase = "Suite"
+    remove: list[str] | None = None
+    stale: list[str] | None = None
+    reason = RULINGS_UNREAD
+    try:
+        remove = task_defects_to_remove(run)
+        reason = LEFT_UNREAD
+        stale = removed_but_still_emitted(run)
+        reason = ""
+    except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
+        stale = None
+    defects = Step(
+        "task-defects",
+        "Remove the tasks ruled task defects",
+        FOLLOWUP,
+        phase=phase,
+        members_todo=remove or [],
+        done_on_disk=remove == [] and stale == [],
+        reason=reason,
+        recipe=[{"op": "remove-task-defects", "round": latest_round}],
+    )
+    if remove:
+        defects.notes.append(
+            f"{len(remove)} task(s) ruled a task defect, to rule rejected via score"
+        )
+    if stale:
+        defects.notes.append(
+            f"{len(stale)} scenario(s) not active still have a case in 06-dataset/ or a "
+            "task in 07-trials.json, to emit and smoke again"
+        )
+    return [
+        defects,
+        Step(
+            "gate-4",
+            "Gate 4: rule on each cause of the failed runs",
+            GATE,
+            phase=phase,
+            gate=4,
+            recipe=[{"op": "approve-gate"}],
+        ),
+    ]
 
 
 def _calibrate_steps(
@@ -954,12 +1234,15 @@ def _calibrate_steps(
     instances: list[str],
     verdicts: dict[str, str],
     latest_round: int,
+    *,
+    phase: str,
 ) -> list[Step]:
     """B9a: calibrate, then its repair, between B9's follow-up and gate 3.
 
-    `states` is `_calibration_states`'s answer. `calibrate` is code. It is done
-    when every active artifact instance has a verdict that is current, passing or
-    failing: a verdict that is out of date or missing is fixed by running it
+    `phase` is the one _late_steps gives the steps around them. `states` is
+    `_calibration_states`'s answer. `calibrate` is code. It is done when every
+    active artifact instance has a verdict that is current, passing or failing: a
+    verdict that is out of date, missing or malformed is fixed by running it
     again. A failure is not its finding; the follow-up acts on it.
 
     The follow-up lists each instance whose verdict is current and failing and
@@ -972,7 +1255,6 @@ def _calibrate_steps(
     (a stray one) is listed nowhere: no re-dispatch or rejection clears it, so
     check-refs shows it as a finding.
     """
-    phase = "Suite"
     current = states is not None and all(
         state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL) for state in states
     )
@@ -1063,6 +1345,11 @@ def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:
                 step.reason = "passed: a later stage already ran (no approval line recorded)"
         if step.kind == GATE and step.gate == 0 and step.done_on_disk and 0 not in approved:
             step.reason = "passed: intake has admitted the inputs"
+        # Gate 4: a human's approval line alone passes it (approved_gates), since no
+        # stage comes after it. Once passed it stays passed, whatever a later import
+        # or ruling finds: docs/design/limitations.md says so.
+        if step.kind == GATE and step.gate == 4:
+            step.done_on_disk = 4 in approved
 
     first_open = True
     for step in out:

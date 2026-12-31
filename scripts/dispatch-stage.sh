@@ -506,7 +506,9 @@ else
   # The resolved skills root is denied beside the repository's: under
   # RUBRICA_SKILLS_DIR it may sit outside the repo, and its siblings are this
   # dispatch's answer key exactly as the repository's are. allowRead names this
-  # stage's own directory, and the more specific path wins in this scope.
+  # stage's own directory, and the more specific path wins in this scope. So
+  # the stage's own exercise.md, inside that directory, is denied by name (see
+  # the answer key below).
   jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
     --arg skillsroot "$SKILLS_ROOT" \
     --argjson rundeny "$(printf '%s\n' "${RUN_DENY[@]}" | jq -R . | jq -s .)" \
@@ -520,6 +522,7 @@ else
           denyRead: ([$repo + "/docs", $repo + "/tests", $repo + "/src/rubrica/skills"]
                      + (if $skillsroot == $repo + "/src/rubrica/skills" then []
                         else [$skillsroot] end)
+                     + [$skilldir + "/exercise.md"]
                      + $rundeny + $harnessdeny),
           allowWrite: [$run]
         },
@@ -530,6 +533,13 @@ fi
 # The answer key: the design spec under docs/, the golden fixture under tests/
 # that a skill is supposed to imitate, this repository's own CLAUDE.md and
 # README.md, and every sibling skill.
+#
+# And the stage's own exercise.md: the record of a measured dispatch of this
+# stage, with what it had to do to pass. The settings below deny that one file,
+# Read(/$SKILL_DIR/exercise.md), and still grant Read(/$SKILL_DIR/**), so the
+# stage reads its SKILL.md and nothing else of its folder is lost. No rubrica
+# command reads an exercise.md, so the deny takes nothing from the stage's
+# check-refs.
 #
 # permissions.deny beats permissions.allow unconditionally, so the skills root
 # cannot be denied wholesale and this stage's own directory re-allowed inside it
@@ -636,7 +646,7 @@ jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
   --argjson writes "$(printf '%s\n' "${WRITE_PATHS[@]}" \
       | jq -R '"Write(/" + . + ")", "Edit(/" + . + ")"' | jq -s .)" \
   '{permissions: {
-      deny: $deny,
+      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"]),
       allow: (["Read(/" + $skilldir + "/**)", "Read(/" + $run + "/**)",
                "Bash(rubrica *)", "Bash(" + $repo + "/.venv/bin/rubrica *)"] + $writes)
     }}' > "$SETTINGS_FILE"
@@ -716,8 +726,8 @@ fi
 # "exactly two things" summary omits. rb-score's Inputs section names it as "a
 # whole kind of dispatch rather than an edge case": score may be re-dispatched
 # after rb-challenge has judged, to record a rejection and recompute against it.
-# Each rejected scenario gets one of two notices: a challenge notice or a
-# calibration notice.
+# Each rejected scenario gets one of three notices: a challenge notice, a
+# calibration notice or a task_defect notice.
 #
 # The challenge notice. Its payload is fixed at three fields per rejected
 # scenario -- uniquely_determined, derivable_without_guessing, and notes --
@@ -776,9 +786,36 @@ fi
 # gate repair of rb-instantiate has a budget of its own and this script cannot
 # tell the two apart. So "after its one re-dispatch" is the caller's ruling, and
 # it is announced on stderr, as an escalated re-seed is.
+#
+# The task_defect notice. A task that a person ruled a task defect at gate 4 is
+# removed with `task_defect`: check-refs names a task defect to remove in force
+# on a scenario still active, and says to dispatch this stage with
+# RUBRICA_REJECT (refs.check_rulings, rule 6). Such a task's challenge verdict
+# is `accept` and its calibration passes, so this notice comes after the
+# calibration check:
+#
+#   - `accept`, calibration "pass" or nothing at all, and a task defect to remove
+#     in force for the scenario in 07-rulings.json: the task_defect notice. Its
+#     payload is those entries of the file, in the file's order.
+#   - `accept`, and no such entry: "would invent one", as above. An entry
+#     overruled since is no such entry, nor is a task_defect on a cause that is
+#     not an assertion cause.
+#   - A 07-rulings.json that rulings.load refuses, or that cannot be read: exit 2,
+#     one stderr line, and nothing is dispatched.
+#
+# The entries come from the same Python call as the calibration state, through
+# rulings.load, rulings.in_force and rulings.removes_its_task, the definition
+# that rule 6 and rulings.task_defect_ids use. So this script and check-refs
+# cannot disagree about which task is to be removed, and no "in force" rule is
+# written a second time here. The path comes from RunPaths.rulings.
+#
+# This notice names its reason too. A person made the ruling, not a judging
+# stage, `task_defect` is the one reason in the enum that records it, and
+# check-refs holds that reason to a ruling in force (refs._task_defect_findings).
 # ---------------------------------------------------------------------------
 REJECT_BLOCK=""
 CALIBRATION_BLOCK=""
+TASK_DEFECT_BLOCK=""
 if [ -n "${RUBRICA_REJECT:-}" ]; then
   if [ "$STAGE" != "score" ]; then
     echo "RUBRICA_REJECT applies only to score; $STAGE takes no rejection notice" >&2
@@ -798,13 +835,16 @@ if [ -n "${RUBRICA_REJECT:-}" ]; then
         echo "      rb-orchestrate section 3 (re-seed, second time -> treat as a rejection)." >&2
         ;;
       accept)
-        # Two lines: the calibration state of this scenario ("none" when
-        # calibration_states has no entry for it), then its verdict's path. Any
-        # failure is one stderr line from Python, not a traceback, and exit 2.
+        # Three lines: the calibration state of this scenario ("none" when
+        # calibration_states has no entry for it), its verdict's path, and the
+        # path of 07-rulings.json. Then, only when there are any, the entries
+        # in force for it that remove its task, as one JSON array. Any failure
+        # is one stderr line from Python, not a traceback, and exit 2.
         CAL_OUT=$("$REPO/.venv/bin/python" -c '
+import json
 import sys
 try:
-    from rubrica import refs
+    from rubrica import refs, rulings
     from rubrica.artifacts import read_json_or_none
     from rubrica.paths import RunPaths
     run, sid = RunPaths(sys.argv[1]), sys.argv[2]
@@ -815,12 +855,30 @@ try:
 except Exception as exc:
     print(f"cannot tell whether {sys.argv[2]} failed calibration: {exc}", file=sys.stderr)
     sys.exit(2)
+try:
+    entries = rulings.load(run)
+except Exception as exc:
+    print(f"cannot tell whether {sid} is ruled a task defect: {exc}", file=sys.stderr)
+    sys.exit(2)
+force = rulings.in_force(entries)
+defects = [
+    entry
+    for entry in entries
+    if entry["scenario_id"] == sid
+    and force[(sid, entry["cause_id"])] is entry
+    and rulings.removes_its_task(entry)
+]
 print(next((s.state for s in states if s.scenario_id == sid), "none"))
 print(path)
+print(run.rulings)
+if defects:
+    print(json.dumps(defects, indent=2, ensure_ascii=False))
 ' "$RUN" "$sid") || exit 2
         mapfile -t CAL_LINES <<<"$CAL_OUT"
         cal_state=${CAL_LINES[0]:-}
         CAL=${CAL_LINES[1]:-}
+        RULINGS=${CAL_LINES[2]:-}
+        TASK_DEFECTS=$(tail -n +4 <<<"$CAL_OUT")
         case "$cal_state" in
           fail)
             echo "note: $sid's calibration verdict is current and has ok false; carrying it" >&2
@@ -848,7 +906,17 @@ $(jq '.findings' "$CAL")
             fi
             ;;
         esac
-        # "pass", or no calibration verdict at all: as for any other verdict.
+        # "pass", or no calibration verdict at all: the task_defect notice when
+        # a task defect to remove is in force for it.
+        if [ -n "$TASK_DEFECTS" ]; then
+          TASK_DEFECT_BLOCK="$TASK_DEFECT_BLOCK
+$sid, quoted verbatim from $RULINGS:
+
+$TASK_DEFECTS
+"
+          continue
+        fi
+        # Neither: as for any other verdict.
         echo "$sid's verdict is '$actual'; a rejection notice for it would invent one" >&2
         exit 2
         ;;
@@ -923,6 +991,16 @@ The following scenarios of this round failed calibration after their one
 re-dispatch. The reason to record for each is \`failed_calibration\`. For each,
 the \`findings\` of its calibration verdict:
 $CALIBRATION_BLOCK"
+fi
+
+# Its own heading too: a person ruled these at gate 4, after the round, and the
+# block names the reason, as the calibration block does.
+if [ -n "$TASK_DEFECT_BLOCK" ]; then
+  PROMPT="$PROMPT
+
+The following scenarios were ruled task defects at gate 4. The reason to
+record for each is \`task_defect\`. For each, the rulings in force:
+$TASK_DEFECT_BLOCK"
 fi
 
 # Written out every run, not only in print-settings mode: the prompt is the one

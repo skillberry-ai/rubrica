@@ -31,7 +31,9 @@ sha256, so a reader can check the dataset. Its `built_from` records what the
 dataset was built from: the manifest's pack.files as emit read them, and the
 sha256 of each written case's calibration verdict. check-refs compares both
 with the run as it is now (refs.check_dataset), so a dataset that a repack or
-a new calibration made stale is named.
+a new calibration made stale is named. It holds the judge's two template files
+to the ones this Rubrica ships (judge_template), so a dataset that another
+version of Rubrica emitted is named too.
 
 The exit-code split follows who can repair what, as in emit_harbor.py and the
 calibrate stage. A case defect is a finding (exit 1) on the instance file a
@@ -70,7 +72,7 @@ from rubrica.artifacts import (
     temp_affixes,
     write_json,
 )
-from rubrica.calibrate import _CopyFailed, _guarded, _PackRaised
+from rubrica.calibrate import CopyFailed, PackRaised, guarded
 from rubrica.emit_harbor import (
     accepted_verdict,
     artifact_capabilities,
@@ -96,7 +98,7 @@ FORMATS: tuple[str, ...] = ("harbor", "aeh")
 # The contract name a case's annotations.yaml carries under `rubrica`.
 CONTRACT = "rubrica-aeh/v1"
 SCHEMA_VERSION = "0.1"
-# The files emit copies from suite_template_dir() into 06-dataset/judge/.
+# The files emit copies from suite_template_dir() into 06-dataset/judge/ (judge_template).
 JUDGE_TEMPLATE_FILES: tuple[str, ...] = ("rubrica_judge.py", "verify_artifacts.py")
 # The pack files the judge reads beside them, copied byte for byte from 00-pack/.
 JUDGE_PACK_FILES: tuple[str, ...] = ("parse_output.py", "target.json")
@@ -171,7 +173,7 @@ class _Source:
     """What every case is built from: read once, before any case, and before any write."""
 
     run_id: str
-    pack: Pack  # guarded, so what a pack function raises is a _PackRaised
+    pack: Pack  # guarded, so what a pack function raises is a PackRaised
     # The manifest's pack.files as read: each pack file's name -> its sha256.
     # index.json's built_from records it as the pack the dataset was built from.
     pack_files: dict[str, Any]
@@ -242,8 +244,8 @@ def _read_source(run: RunPaths, world: Any) -> _Source:
     of them to the sha256 the manifest records, and each name to
     pack.context_name_problem, so a name joined into a path stays in context/.
     """
-    refs.refuse_an_unusable_pack(run, world, writer="emit")
-    pack = _guarded(load_pack(run.pack_dir))
+    refs.refuse_an_unusable_pack(run, world, writer="emit", scores=True)
+    pack = guarded(load_pack(run.pack_dir))
     if pack.render_input is None:
         raise UsageError(
             f"{run.pack_dir} has no render_input.py; --format aeh needs it to write each case's "
@@ -261,6 +263,17 @@ def _read_source(run: RunPaths, world: Any) -> _Source:
     return _Source(run_id=run_id, pack=pack, pack_files=files, context=context, judge=judge)
 
 
+def judge_template(name: str) -> Path:
+    """-> the file this Rubrica ships as judge/<name>, for `name` in JUDGE_TEMPLATE_FILES.
+
+    It is in suite_template_dir(): the folder RUBRICA_SUITE_DIR names, or the
+    installed package data when it is unset. emit copies it from here, and
+    check-refs holds the copy in 06-dataset/judge/ to it (refs.check_dataset),
+    so the two never disagree about which file that is.
+    """
+    return suite_template_dir() / name
+
+
 def _read_templates() -> dict[str, bytes]:
     """-> the bytes of each of JUDGE_TEMPLATE_FILES, or a UsageError naming the first gap.
 
@@ -272,7 +285,7 @@ def _read_templates() -> dict[str, bytes]:
     contents: dict[str, bytes] = {}
     for name in JUDGE_TEMPLATE_FILES:
         try:
-            contents[name] = (folder / name).read_bytes()
+            contents[name] = judge_template(name).read_bytes()
         except OSError as exc:
             raise UsageError(
                 f"suite template folder {folder} has no readable {name} "
@@ -363,7 +376,7 @@ def _case(
 
     try:
         result = source.pack.render_input(seed)
-    except (_PackRaised, _CopyFailed) as exc:
+    except (PackRaised, CopyFailed) as exc:
         # render_input's one input is the seed, so the finding is the seed's, as
         # calibrate files what the echo probe raises against seed.json. The pack's
         # message can hold a newline, and the contract is one finding per line.
@@ -519,8 +532,11 @@ def _write(
 
     The staging folder is named by artifacts.temp_affixes, as a temp file
     write_json leaves is, so one that a killed emit leaves is a stray temp entry
-    to the readers that look for one. Any error removes it and leaves
-    06-dataset/ as it was: _move_in puts the staging folder in place.
+    to the readers that look for one. _move_in puts the staging folder in
+    place. Any error removes the staging folder and leaves 06-dataset/ as it
+    was, with one exception: when _move_in's second rename fails and its rename
+    back fails too, the old dataset stays at the aside path, which _move_in's
+    UsageError names.
 
     index.json's built_from records source.pack_files as the pack, and the
     calibration verdict's sha256 of each case written.

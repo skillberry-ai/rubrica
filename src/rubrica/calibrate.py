@@ -174,7 +174,7 @@ class _Gate:
         outcome_class: str,
         graphs: dict[str, dict] | None = None,
     ) -> None:
-        self.ctx = probes.Context(target=pack.target, task=task, seed=seed, pack=_guarded(pack))
+        self.ctx = probes.Context(target=pack.target, task=task, seed=seed, pack=guarded(pack))
         self.task = task
         self.outcome_class = outcome_class
         self.probes: list[dict] = []
@@ -308,11 +308,11 @@ class _Gate:
         built_from = SEED if entry["role"] == "echo" else TASK
         try:
             parsed = make()
-        except (_PackRaised, probes.ProbeError) as exc:
+        except (PackRaised, probes.ProbeError) as exc:
             entry["reason"] = str(exc)
             self.findings.append((built_from, f"{name}: {exc}"))
             return None
-        except _CopyFailed as exc:
+        except CopyFailed as exc:
             entry["reason"] = str(exc)
             self.findings.append((SEED if exc.argument == "seed" else blame, f"{name}: {exc}"))
             return None
@@ -433,7 +433,7 @@ class _Gate:
             raise probes.ProbeError(f"{a['id']} cannot be made false: {exc}") from exc
 
 
-class _PackRaised(Exception):
+class PackRaised(Exception):
     """A function of the pack raised, or returned a value nested too deeply to copy.
 
     The message names the function and the exception, and it says which of
@@ -441,7 +441,7 @@ class _PackRaised(Exception):
     """
 
 
-class _CopyFailed(Exception):
+class CopyFailed(Exception):
     """An argument of a pack call could not be copied, so the pack function did not run.
 
     The message names the argument, the function it was for, and where the
@@ -467,8 +467,8 @@ class _EchoRefused(Exception):
         self.problems = problems
 
 
-def _guarded(pack: Pack) -> Pack:
-    """-> `pack` with each function wrapped, so what one raises comes out as _PackRaised.
+def guarded(pack: Pack) -> Pack:
+    """-> `pack` with each function wrapped, so what one raises comes out as PackRaised.
 
     render_input is wrapped too, by the same rules, when the pack has one,
     though no probe calls it. Its guard checks only the type of what it
@@ -482,7 +482,7 @@ def _guarded(pack: Pack) -> Pack:
     the caller's seed was changed.
 
     Each argument is copied on its own, before the function runs, so a copy
-    that fails is a _CopyFailed that names the argument, and never a finding
+    that fails is a CopyFailed that names the argument, and never a finding
     that says the function raised: no pack code ran. A seed nested so deep
     that the copy reaches Python's recursion limit, though json.loads reads
     it, is a finding against seed.json. A value one pack call made can also
@@ -520,7 +520,7 @@ def _guarded(pack: Pack) -> Pack:
     - The result is copied, so later code that copies a pack's result, such
       as mute's copy and round_trip's, copies only what this copy made. A
       copy that reaches the recursion limit is a finding on the function (a
-      _PackRaised), since a task file can cause it too: near the first seed
+      PackRaised), since a task file can cause it too: near the first seed
       depth the copies refuse, echo copies the seed's deep area name into
       its graph, and the copy of what echo returned is the first to fail
       (measured). Any other failed copy, of a value of a JSON type whose own
@@ -536,13 +536,13 @@ def _guarded(pack: Pack) -> Pack:
     That is not caught here: _Gate.probe catches it, and it is a finding on
     the probe.
 
-    The probes catch only ProbeError, so a _PackRaised or a _CopyFailed goes
+    The probes catch only ProbeError, so a PackRaised or a CopyFailed goes
     through them to the probe that called the function. A pack function that
     raises ProbeError itself is a pack bug too, and it is reported as one, not
     as a probe that cannot be built.
 
     A ModuleNotFoundError from the function, for yaml or for a module the pack
-    itself imports, is no _PackRaised but a PackError that names the function's
+    itself imports, is no PackRaised but a PackError that names the function's
     module and the missing module, with the `packs` extra for yaml
     (pack.packs_extra_advice, the same text load_pack gives for a module that
     imports yaml at its top). A pack that imports a library only inside a
@@ -551,13 +551,13 @@ def _guarded(pack: Pack) -> Pack:
     and one finding per probe, against task.json and seed.json. A module the
     pack itself imports is one an import statement in its modules names
     (Pack.imports). yaml is checked apart, however it is imported. Any other
-    missing module stays a _PackRaised. A repair of the task can clear one that
+    missing module stays a PackRaised. A repair of the task can clear one that
     importlib.import_module looks up by a name built from a task's data, but not
     a library imported only through import_module with a fixed name, or a module
     that a library the pack imports needs: those are findings on every task.
     Measured before: a name built from a task's data was a PackError, exit 2 for
     the whole run. An ImportError that is not a ModuleNotFoundError, such as a
-    name the module lacks, stays a _PackRaised, as every other raise does.
+    name the module lacks, stays a PackRaised, as every other raise does.
 
     Each call runs with stdout sent to stderr, so what the pack's code prints
     does not mix with the findings or the verdict path on stdout. Measured
@@ -594,7 +594,7 @@ def _guarded(pack: Pack) -> Pack:
                 except KeyboardInterrupt:
                     raise
                 except BaseException as exc:
-                    raise _CopyFailed(name, argument, exc) from exc
+                    raise CopyFailed(name, argument, exc) from exc
             try:
                 result = function(*own)
             except KeyboardInterrupt:
@@ -603,7 +603,7 @@ def _guarded(pack: Pack) -> Pack:
                 if exc.name not in pack.imports and exc.name != PACKS_EXTRA_MODULE:
                     # No import statement of the pack names it, so a task's data may
                     # have chosen it: a finding, as any other raise is.
-                    raise _PackRaised(
+                    raise PackRaised(
                         f"the pack's {name} raised {type(exc).__name__}: {exc}"
                     ) from exc
                 # A library the pack needs is missing here: a PackError, not a
@@ -613,14 +613,14 @@ def _guarded(pack: Pack) -> Pack:
                     + packs_extra_advice(exc)
                 ) from exc
             except BaseException as exc:
-                raise _PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
+                raise PackRaised(f"the pack's {name} raised {type(exc).__name__}: {exc}") from exc
             wrong = _not_json(result) or _wrong_type(name, result)
             if wrong is not None:
                 raise PackError(f"{pack.root / MODULES[name]}: {name}() returned {wrong}")
             try:
                 return copy.deepcopy(result)
             except RecursionError as exc:
-                raise _PackRaised(
+                raise PackRaised(
                     f"the pack's {name} {RETURNED_UNCOPYABLE}: {type(exc).__name__}: {exc}"
                 ) from exc
             except KeyboardInterrupt:

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "trial-0.1.json",
+  "title": "One imported trial",
+  "description": "07-trials/<trial_id>/<scenario_id>/trial.json, which smoke writes when it imports a harness run folder. A trial is one case of 06-dataset/ as one harness run folder ran it. The files the judge is given are stored beside this record, under files/, each at its path in the harness case folder; this record lists each with its sha256. The fields the harness writes for the case come from the run folder's run_result.json, and each is null when the harness wrote none.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "trial_id",
+    "scenario_id",
+    "source",
+    "exit_code",
+    "error",
+    "error_class",
+    "duration_s",
+    "cost_usd",
+    "token_usage",
+    "input_sha256",
+    "files",
+    "unscorable"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "trial_id": {
+      "description": "The name of the harness run folder, which is the harness's run id. It names the folder under 07-trials/, so it is a safe path segment.",
+      "type": "string",
+      "pattern": "\\A[A-Za-z0-9][A-Za-z0-9._-]*\\Z"
+    },
+    "scenario_id": { "$ref": "scenarios-0.1.json#/$defs/id" },
+    "source": {
+      "description": "The absolute path of the harness run folder when smoke imported it.",
+      "type": "string",
+      "minLength": 1
+    },
+    "exit_code": {
+      "description": "The case's exit_code in run_result.json: 0, the agent's own code, or -1 for a timeout.",
+      "type": "integer"
+    },
+    "error": { "type": ["string", "null"] },
+    "error_class": { "type": ["string", "null"] },
+    "duration_s": { "type": ["number", "null"] },
+    "cost_usd": { "type": ["number", "null"] },
+    "token_usage": { "type": ["object", "null"] },
+    "input_sha256": {
+      "description": "The sha256 of the harness case folder's input.yaml, which the import found equal to the dataset case's.",
+      "$ref": "calibration-0.1.json#/$defs/sha256"
+    },
+    "files": {
+      "description": "Each file stored under files/, in the order the harness puts them in the judge's record: each declared output's files, then those under _modified/.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/file" }
+    },
+    "unscorable": {
+      "description": "Why the judge would not run on this trial, as the import found it, or null when it would.",
+      "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "The file's path relative to the harness case folder, cases/<scenario_id>/, and so to files/ beside this record, where smoke reads it. A relative POSIX path that stays inside files/: no leading '/', and no '.' or '..' segment. No control character (U+0000 to U+001F, U+007F), and no segment longer than 255 characters. A segment is counted in characters, and a disk counts a name in its own units, 255 bytes on Linux and 255 UTF-16 units on macOS: a shorter segment can still be too long for the disk, and then names a file smoke and check-refs cannot read, so they report the trial's stored files as changed. A backslash is an ordinary character of a file name, as on macOS and Linux.",
+          "type": "string",
+          "pattern": "\\A(?!/)(?!(?:[\\s\\S]*/)?\\.\\.?(?:/|\\Z))(?![\\s\\S]*[^/]{256})[^\\x00-\\x1f\\x7f]+\\Z"
+        },
+        "sha256": { "$ref": "calibration-0.1.json#/$defs/sha256" }
+      }
+    }
+  }
+}

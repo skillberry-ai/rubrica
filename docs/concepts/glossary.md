@@ -49,6 +49,16 @@ file whose elements were exploded into candidates of their own is recorded
 it and saying why is what tells a reader at gate 0 that its elements are the
 real candidates.
 
+## cause
+
+What cost a scored **trial** score, read from the breakdown of the score that
+the judge `06-dataset/` ships gives (`trials.causes_of`): `incomplete`, a
+run that is incomplete and so scores 0; `validity:<rule>`, a validity rule
+whose penalty is above 0; or `assertion:<id>`, a required assertion that did
+not hold, or a forbidden one that held. `07-trials.json` groups the causes by
+task, one for each cause id, with each trial it is found in. A score below 1
+is not a finding: its causes are what a person gives a **ruling** at gate 4.
+
 ## cell
 
 One capability × outcome-class pair, and the unit coverage is counted in. Each
@@ -209,6 +219,16 @@ names is exempt, so a scenario that names an exempt cell and a cell that is not
 exempt is a finding. `calibrate` takes `exempt` as a task's outcome class. It
 then does not run the `echo` probe, since one main record can be the correct
 output.
+
+## failure list
+
+`07-failures.md`: the trials of each task and the **causes** of their scores,
+for a person to read at gate 4. smoke renders it from `07-trials.json`
+(`trials.render_failures`) whenever a **trial** is stored: a section for each
+case, with each trial's exit code and score, then each cause, with each trial
+it is found in and what that trial shows. The same report always gives the
+same file, and `check-refs` reports one that does not match, so it is never
+edited by hand.
 
 ## gap
 
@@ -472,6 +492,20 @@ that verdict and stops there; only the orchestrator acts on it, so the stage
 that measures progress is never the stage that decides whether to spend another
 round.
 
+## ruling
+
+A person's ruling on one **cause** of a task's trial scores, at gate 4, which
+`rubrica rule` records in `07-rulings.json` (`src/rubrica/rulings.py`):
+`agent_error`, the agent was wrong; `task_defect`, the task is wrong, and it
+is removed; or `pack_defect`, the target pack is wrong. Only an assertion cause
+can be a task defect. `rb-score` removes the task: it rejects the scenario with
+the reason `task_defect`, and each row only that scenario covered becomes a
+`task_defect` **hole**, which no later round closes. A cause can be ruled
+again, and its last ruling is the one in force. Elsewhere in these documents
+the word keeps its plain sense, as for a **disposition** (`rb-triage-rule`'s
+ruling on a candidate) or a **verdict** (`rb-challenge`'s ruling on a
+scenario).
+
 ## run
 
 One directory holding the entire state of one pipeline execution — every
@@ -681,6 +715,17 @@ an output type (what the target writes) or an **input type** (what a seed
 holds). A pack is code that a person reviews, and it runs in-process with the
 caller's rights. Its files and their rules are under "The target pack" in
 `docs/reference/artifacts.md`.
+
+## trial
+
+One run of one dataset case by an agent: a (harness run folder, case) pair.
+An operator runs agents on `06-dataset/` with agent-eval-harness, and
+`rubrica smoke --runs PATH` imports each case a run folder ran as one trial,
+under `07-trials/<trial_id>/<scenario_id>/` with its `trial.json`. The trial
+id is the run folder's name. smoke scores each stored trial with the judge the
+dataset ships, as the harness scores a case, and lists the **causes** of each
+score in `07-trials.json`. A trial that cannot be judged has no score, which
+is a smoke finding.
 
 ## verdict
 

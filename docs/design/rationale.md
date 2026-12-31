@@ -238,7 +238,7 @@ and reviews it, `values` included.
 
 ## Why gate 0 cannot be triage's own gate
 
-Rubrica has four human gates. Gates 1 through 3 all share a shape: each
+Of Rubrica's human gates, gates 1 through 3 share a shape: each
 reviews a judgment made *from* evidence that is already sitting in the run —
 a world model, a scenario list, a set of verdicts. A human overturning one of
 them is correcting an inference about the target system, using the same
@@ -261,9 +261,9 @@ corpus that simply never contained the excluded fact. A separate human at
 gate 0 is what keeps "we decided not to look at this" a decision someone
 else can see and overturn, rather than a foregone conclusion the run
 rubber-stamps on its own input selection. `rb-orchestrate` — the skill that
-holds gates 1 through 3 — dispatches no pass of the triage family and never
-holds gate 0; by the time it is ever dispatched, triage and gate 0 are both
-already finished.
+holds every human gate after gate 0 — dispatches no pass of the triage family
+and never holds gate 0; by the time it is ever dispatched, triage and gate 0
+are both already finished.
 
 ## Why refusal conditions are the most important prompt-level decision
 
@@ -304,6 +304,49 @@ decorative in exactly the third sense, so it is written into `triage-seal`
 instead — the one layer that reads the union of every part. That is the
 usual remedy: a condition a stage cannot detect moves to the layer that can,
 rather than being dropped.
+
+## Why a pack defect stops gate 4
+
+Gate 4 is where a person reads the failed trials of real agent runs and rules
+on each cause of a lost score with
+[`rubrica rule`](../reference/cli.md#rubrica-rule): the agent was wrong
+(`agent_error`), the task was wrong (`task_defect`), or the target pack was
+wrong (`pack_defect`). The three rulings do three different things. An agent
+error leaves the task as it is: a task that agents fail is what a benchmark is
+for. A task ruled a task defect is removed. A pack defect stops gate 4 until
+the pack is fixed with `rubrica repack` and every stored trial is scored again
+with it.
+
+The difference is where the error sits. A task defect is in one task: an
+assertion that asks for something the brief does not support is wrong for
+that task and for no other. A pack defect is in what every task is scored
+with. The pack's parser turns every output into records, and its
+`target.json` sets every validity rule. A parser that drops a field, or a rule
+that charges for a valid output, takes score from every trial whose output
+passes through it, the trials that no one has ruled on yet among them.
+
+So one task's fix cannot correct a pack defect: the task is not where the
+error is, and a fixed task would still be scored by the same pack. Removing
+tasks one by one would hide it. Each task that showed the defect would leave
+the run, the tasks left would still be scored by the same pack, and the
+benchmark would look clean because its evidence had gone, not because its
+scorer was right. The cases it lost would follow the pack's errors, not the
+target's. So gate 4 holds: `check-refs` names the ruling until the trials are
+scored with a pack that has changed since the ruling. After that re-score, a
+cause that the new pack no longer finds is history. A cause that it still
+finds must be ruled again, because the ruling was made on a pack that is gone,
+and a person must look at the cause as the new pack gives it.
+
+A task defect is removed for now, not repaired. A repair would have to keep
+the task's input exactly as it was, since the stored runs answered that
+input, and change only the assertions that the ruling names, and a code check
+would have to hold the fix to that, against the task as it was. Rubrica has
+no such check yet. Without one, a fixed task could drift from the runs that
+score it, and the scores would be wrong in a way that no finding shows.
+Removal cannot make a score wrong: the case leaves the dataset, and each row
+that only the task covered becomes a `task_defect` hole, which no later round
+closes, so the gap is reported and not hidden. What it costs is the task: a
+task with one wrong assertion goes, with the assertions in it that were right.
 
 ## What has actually been observed
 

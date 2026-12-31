@@ -238,9 +238,13 @@ def test_an_unusable_pack_is_exit_2(tmp_path):
     target["note"] = "edited after intake"
     write_json(run.pack_target, target)
     before = _tree(run.root)
-    with pytest.raises(UsageError, match="calibrate cannot tell") as raised:
+    with pytest.raises(UsageError) as raised:
         calibrate_run(run)
-    assert str(run.pack_dir) in str(raised.value)
+    assert str(raised.value) == (
+        f"{run.pack_dir}: the run's target pack is not usable, so calibrate cannot score the "
+        "tasks of artifact-bound capability cap-plan, and writes nothing; "
+        f"`rubrica check-refs --run {run.root}` names why, against the manifest or 00-pack/"
+    )
     assert not run.calibration_dir.exists()
     assert _tree(run.root) == before
 

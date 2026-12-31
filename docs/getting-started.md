@@ -589,12 +589,12 @@ Your skill:    <absolute path>/src/rubrica/skills/rb-orchestrate/SKILL.md
 ```
 
 It dispatches the prompt stages from `extract` through `emit`, gates every
-artifact before the next stage sees it, holds the round loop, holds gates 1
-through 3, spends at most one repair attempt per stage failure, and writes
-`decisions.md` so the run explains itself afterwards. It never runs `survey`,
-never dispatches a pass of the triage family, and never holds gate 0 — all
-three are finished before it is handed a run at all. `rb-orchestrate` is a
-skill and not a stage: it declares no `stage` and no `schemas`, so it has no
+artifact before the next stage sees it, holds the round loop, holds every
+human gate after gate 0, spends at most one repair attempt per stage failure,
+and writes `decisions.md` so the run explains itself afterwards. It never runs
+`survey`, never dispatches a pass of the triage family, and never holds gate 0
+— all three are finished before it is handed a run at all. `rb-orchestrate` is
+a skill and not a stage: it declares no `stage` and no `schemas`, so it has no
 artifact of its own and no `validate --stage` to pass.
 
 `--no-gate` goes in that prompt's text, not on any command line. It is
