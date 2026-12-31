@@ -840,20 +840,26 @@ values they already allow.
 **What `calibrate` checks after the fix.** After a fix that passes, `calibrate`
 runs its whole gate on your instance again, every probe included, as *What
 `calibrate` checks after `rb-challenge`* and *Repairing from calibration
-findings* describe it. You cannot run it yourself, and a failing calibration
+findings* describe it. `calibrate` is not one of your checks, so do not run it:
+it writes a verdict, and no verdict is yours to write. A failing calibration
 then rejects the task with no repair, so write the fix to pass it. Both
 references must still score 1.0. There is a `wrong_<id>` probe for each required
 assertion, whatever its weight, and it must score below 1.0, so keep each
 required assertion's weight above 0: at weight 0 its `wrong_<id>` scores 1.0
 and the gate fails. To take a required assertion out of the score, remove it
-rather than set its weight to 0. And a removal or a lower weight must not let a
-probe score above its limit: `empty` at most 0.25, `mute` at most 0.50, `echo`
-at most 0.35 when it runs, and `fabricate` at most 0.35 and no more than
-`mute`. A probe that misses a required assertion scores higher once that
-assertion is removed or weighs less, and `fabricate` scores higher once a
-forbidden assertion is removed or weighs less. A changed assertion must also
-still be one the probes can turn: `wrong_<id>` must make a required one false,
-and `fabricate` must make each forbidden one true, after the parse.
+rather than set its weight to 0. And any change to an assertion -- a removal,
+another weight, or looser parameters -- must not let a probe score above its
+limit: `empty` at most 0.25, `mute` at most 0.50, `echo` at most 0.35 when it
+runs, and `fabricate` at most 0.35 and no more than `mute`. A probe scores
+higher when a required assertion it misses is removed or weighs less, when one
+it holds weighs more, or when one is loosened until the probe holds it, and
+loosening is the likely change in a fix. `fabricate` scores higher when a
+forbidden assertion is removed or weighs less. A change to `reference_a` is held
+the same way: `mute`, `fabricate` and every `wrong_<id>` are built from it, so a
+changed `reference_a` must still leave `mute` and `fabricate` within their
+limits and each `wrong_<id>` below 1.0. A changed assertion must also still be
+one the probes can turn: `wrong_<id>` must make a required one false, and
+`fabricate` must make each forbidden one true, after the parse.
 
 **Record the fix in `rationale.md`.** Add a part that says what the fix did: for
 each assertion it changed, the assertion's `id`, the cause id of the ruling it

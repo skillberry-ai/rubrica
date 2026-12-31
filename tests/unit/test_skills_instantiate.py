@@ -1394,13 +1394,21 @@ def test_the_fix_section_holds_the_change_to_calibrate():
     """After a fix that passes, calibrate runs its whole gate again: both
     references, and every probe (calibrate.py). There is a `wrong_<id>` for each
     required assertion, whatever its weight, so a required assertion set to weight
-    0 makes its probe score 1.0 and calibrate fail. A removal or a lower weight can
-    also let `empty`, `mute`, `echo` or `fabricate` score above its limit. The
-    member cannot run calibrate, and a failing calibration rejects the fixed task
-    with no repair. So the fix section needs:
+    0 makes its probe score 1.0 and calibrate fail. Any other change to an
+    assertion can also let `empty`, `mute`, `echo` or `fabricate` score above its
+    limit: a removal, another weight (a higher one on an assertion a probe holds
+    raises that probe), or looser parameters that let a probe hold it, which is the
+    likely direction of a task_defect fix. calibrate is not one of the member's
+    checks, and a failing calibration rejects the fixed task with no repair. So the
+    fix section needs:
 
     - a sentence that says calibrate runs every probe again. Its "runs" turned to
       "does not run" turns this red;
+    - a sentence that says not to run calibrate, and none that says the member
+      cannot run it: the dispatch grants `rubrica *` and denies only fix-check,
+      fix-start and rule, so "cannot" is a claim, not a rule. "do not run it"
+      turned to "run it", or the old "You cannot run it yourself" put back, turns
+      this red;
     - a sentence that keeps each required assertion's weight above 0. "above 0"
       turned to "at 0", or "keep" turned to "do not keep", turns this red. The
       weight's words are those of _POSITIVE_WEIGHT, which the calibration-repair
@@ -1408,10 +1416,11 @@ def test_the_fix_section_holds_the_change_to_calibrate():
     - a sentence that removes an assertion rather than set its weight to 0. The
       two turned around ("set its weight to 0 rather than remove it") turns this
       red;
-    - a sentence that does not let a removal or a lower weight push a probe above
-      its limit, naming each of `empty`, `mute`, `echo` and `fabricate` with its
-      limit from calibrate.THRESHOLDS. "must not let" turned to "may let", or one
-      limit changed, turns this red.
+    - a sentence that does not let any change -- a removal, another weight, or
+      looser parameters -- push a probe above its limit, naming each of `empty`,
+      `mute`, `echo` and `fabricate` with its limit from calibrate.THRESHOLDS.
+      "must not let" turned to "may let", "looser parameters" deleted, the weight
+      deleted, or one limit changed, turns this red.
 
     Green with "runs all of its probes on your instance again" and "give each
     required assertion a weight above 0".
@@ -1454,12 +1463,58 @@ def test_the_fix_section_holds_the_change_to_calibrate():
     assert any(
         all(names_its_limit(s, probe, limit) for probe, limit in _PROBE_LIMITS.items())
         and re.search(r"\b(?:removal|remove|removing)\b", s)
-        and re.search(r"\blower\b", s)
+        and re.search(r"\bweights?\b", s)
+        and re.search(r"\b(?:looser|loosen\w*)\s+(?:\S+\s+)?param", s)
         and _negated(r"let\b|push\b|allow\b", 1).search(s)
         for s in sentences
     ), (
-        "the fix section does not say that a removal or a lower weight must not let a probe "
-        f"score above its limit, naming {_PROBE_LIMITS}"
+        "the fix section does not say that a removal, another weight or looser parameters "
+        f"must not let a probe score above its limit, naming {_PROBE_LIMITS}"
+    )
+    assert any(
+        "`calibrate`" in s and _negated(r"run\b", 0).search(s) and re.search(r"\bchecks?\b", s)
+        for s in sentences
+    ), "the fix section does not say that calibrate is not the member's to run"
+    assert not any(re.search(r"\bcannot\s+run\b", s) for s in sentences), (
+        "the fix section says the member cannot run a command; say it is not to run it"
+    )
+
+
+def test_the_fix_section_holds_a_changed_reference_a_to_the_probes():
+    """`mute`, `fabricate` and each `wrong_<id>` start from reference_a's round trip
+    (calibrate.py), so a fix that changes reference_a changes those probes too. The
+    fix section needs one sentence that names the three as built from
+    `reference_a` and holds a changed `reference_a` to their limits: `mute` and
+    `fabricate` within theirs, each `wrong_<id>` below 1.0.
+
+    Red with "are built from it" turned to "are not built from it", with "must
+    still leave" turned to "need not leave", with `fabricate` deleted from the
+    list of what is built from it (measured: a looser version stayed green, since
+    the sentence names `fabricate` again after it), and with `reference_a`
+    swapped for `reference_b`. Green with "`mute`,
+    `fabricate` and every `wrong_<id>` start from it, so ... must keep".
+    """
+    # The probes name the reference by its contract name, `reference_a`, not its file.
+    reference = Path(REFERENCE_A).stem
+    held = re.compile(r"\b(?:leave|keep)\b[^.;]*\blimits?\b[^.;]*\bbelow 1\.0\b")
+
+    def built_from(s: str) -> bool:
+        # The three probes are named in the clause that says what they are built from,
+        # not elsewhere in the sentence.
+        clause = re.search(r"([^:;.]*?)\b(?:built|start|starts|made)\s+from\b", s)
+        return bool(clause) and all(
+            probe in clause.group(1) for probe in ("`mute`", "`fabricate`", "`wrong_<id>`")
+        )
+
+    assert any(
+        f"`{reference}`" in s
+        and built_from(s)
+        and held.search(s)
+        and not _negated(r"built\b|start\b|made\b|leave\b|keep\b", 1).search(s)
+        for s in _sentences(fix_section())
+    ), (
+        "the fix section does not say that mute, fabricate and every wrong_<id> are built from "
+        "reference_a, and that a changed reference_a must keep them within their limits"
     )
 
 
