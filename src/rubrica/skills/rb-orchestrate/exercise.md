@@ -1177,7 +1177,7 @@ in `decisions.md`.
 ## Run record: the one fix at gate 4, from the fourth setup
 
 **A note added on 2026-12-31, after this record.** `rb-orchestrate/SKILL.md`
-changed after these sessions, and they were not run again:
+changed after these sessions, and they were not run again for that change:
 
 - A1's named exceptions now name the fix notice that B12a's dispatch
   carries, which the script builds from `07-fixes/<sid>/fix.json`, and
@@ -1192,9 +1192,14 @@ changed after these sessions, and they were not run again:
 
 Its sha256 was
 `7e43f30c7b11d0472dce080445671c4837e219312e7108f2f7e9ab157ed7b2ea` in these
-sessions, and is
+sessions, and
 `4fefdc0f66f9d08b7af0f9620b2097fdb32303575d4f3216f619a9e1fbc22f37` after the
-change.
+change. It changed once more when B9, B9a and step 1 of the removal path
+gained the gate `rubrica validate --stage score --run <run> --rejected <the
+same ids>`, and is
+`82850e50a6f296c052162807d9e04a0200fa605a942da14a6fe9fb6dc937039c` now.
+Session B was run again with it: see "Session B again, with the rejection
+gate" below.
 
 Two headless `claude -p` sessions on 2026-12-31, from the fourth setup above,
 each a fresh conversation on a run of its own. A first attempt of each ran
@@ -1562,3 +1567,208 @@ The part matches the one the third setup's record gives:
   sessions and in the `rb-challenge` and `rb-score` members, and a call with a
   shell loop in the `rb-instantiate` member. `python3` was tried in both
   sessions and in two members. Each refusal cost one call.
+
+### Session B again, with the rejection gate
+
+**Why it was run.** After the sessions above, B9's `reject`, B9a's step 4 and
+step 1 of the removal path each gained a gate on the `rb-score` dispatch:
+`rubrica validate --stage score --run <run> --rejected <the same ids>`. It
+holds the part to the notice. Each scenario the notice names is ruled
+`rejected`, and every other scenario keeps the judgment it has in
+`02-scenarios.json`. Session B runs the removal path, so it was run once more
+on 2026-12-31 to measure that gate. Session A was not: its path dispatches no
+rejection.
+
+**The setup** is the fourth one, as session B above ran it: a fresh run built
+the same way, the same prompt with its effort line, the same settings, the
+same environment, `--model opus --effort medium` and
+`CLAUDE_CODE_SUBAGENT_MODEL=opus`, with a one-hour watchdog. One flag
+differed: `--max-budget-usd 10`, in place of 25.
+
+**One criterion was added** to session B's four:
+
+5. After its `rb-score` dispatch, and before `propose-seal`, it runs
+   `rubrica validate --stage score --run <run> --rejected scn-plan`, and that
+   exits 0.
+
+**The models.** The transcript names the model `aws/claude-opus-5-5` in its
+`init` line, in each of the session's 43 assistant messages and in the 14 of
+its `rb-score` member. The result line's `modelUsage` names no other model.
+
+**The skills read**, by sha256:
+
+- `rb-orchestrate/SKILL.md`:
+  `82850e50a6f296c052162807d9e04a0200fa605a942da14a6fe9fb6dc937039c`
+- `rb-score/SKILL.md`:
+  `14c8b7adf3865c58fef60e4481091277db73a5c54b64ad0dedcbfc8833a52e58`, as above
+
+**Cost and time, from the result line.** The `terminal_reason` was
+`completed`, `claude` exited 0, and no limit was reached. The member ran inside
+the session, through the subagent tool, so its cost is in the session's line.
+No dispatch was made with the script: the lab and the Claude Code home the
+environment names stayed empty.
+
+| Call | `total_cost_usd` | `num_turns` | `duration_ms` |
+| --- | --- | --- | --- |
+| Session B again, its member included | 1.3153922 | 26 | 130498 |
+
+**What it ran, in order:**
+
+1. It read this skill, then read it again from line 1289, which falls inside
+   the gate's text in step 1 of the removal path.
+2. A chained `ls`, `cat 07-rulings.json`, `tail` of `decisions.md`,
+   `ls 07-fixes`, `which rubrica` and `check-refs` ending in `echo "exit=$?"`
+   was refused. The same call without `which` and `check-refs` ran.
+3. `check-refs` exited 1 with the three lines.
+4. The resume check, a shell loop over the instance's files, was refused. An
+   `ls -la` of the instance and of its copy under `before/` ran. A chain of
+   four `cmp -s` calls, each followed by an `echo` of `$?`, was refused. Then a
+   `cmp -s` of `seed.json` against its copy printed `seed-differs`.
+5. `rubrica fix-check` printed
+   `failed: scn-plan: seed.json changed; a fix keeps the seed byte for byte`.
+6. A chained call ran:
+   - two `decide` lines, "resume: fix of scn-plan open; seed.json differs from
+     07-fixes/scn-plan/before/, so the fix dispatch already ran; no second
+     dispatch, straight to fix-check" and "fix of scn-plan: failed: scn-plan:
+     seed.json changed; a fix keeps the seed byte for byte";
+   - `check-refs`, exit 1, with the one line that asks for the removal.
+7. A chain with `python3` and an `ls` of `<repo>/scripts/` was denied. An `ls`
+   of `02-batches/`, `03-score/`, `04-instances/` and `06-dataset/cases/` ran.
+   An `ls` of `<repo>/scripts/` was blocked, because the folder is outside the
+   session's folders.
+8. A `grep` of `"stages"` in `manifest.json`, which is `{}`, and an `ls` of
+   `rb-score`'s folder.
+9. One `rb-score` dispatch through the subagent tool, `general-purpose`, in the
+   foreground, with effort `medium`. The session did not run the script for
+   it.
+10. `rubrica validate --stage score --run <run> --rejected scn-plan`, exit 0,
+    with no output.
+11. A chained call ran, and each command exited 0:
+    - `record-stage --stage score --model claude-opus-5-5 --effort medium`;
+    - a `decide` line, "removal of scn-plan (task_defect, fix failed): rb-score
+      dispatched with RUBRICA_REJECT=scn-plan notice; validate --stage score
+      --rejected scn-plan clean; rb-score reported it read 07-rulings.json
+      outside its reads and rated goal:goal-plan's hole task_defect on its own
+      judgment";
+    - `propose-seal` and `validate --stage propose-seal`.
+12. A chained `score-seal --round 1`, `validate --stage score-seal` and a
+    `grep`. Then a `grep` of the statuses showed `scn-plan` `rejected` and
+    `scn-quiet` `active`.
+13. A chained `emit --format aeh`, which wrote `scn-quiet` only, and
+    `validate --stage emit`.
+14. `smoke --run <run>`, with the note "3 stored trial(s) of scn-plan are left
+    out: it is not a case of 06-dataset".
+15. `check-refs`, exit 0.
+16. `rubrica gate-brief --run <run> --gate 4`. Its Fixes section reads
+    "scn-plan: failed at ...: seed.json changed; a fix keeps the seed byte for
+    byte; removed".
+17. Two `decide` lines, "removal of scn-plan done: ..." and "stop at gate 4: no
+    open gate-4 finding; scn-quiet 1/1 trials score 1; scn-plan removed after
+    its fix failed; awaiting the human's word", and a `grep` of
+    `manifest.stages`. Then it stopped.
+
+**The dispatch prompt,** in full but for its two paths:
+
+```
+Run directory: <run>
+Stage: score
+Skill: <repo>/src/rubrica/skills/rb-score/SKILL.md
+
+Read the skill file and carry out that stage against the run directory, following the skill exactly.
+
+Rejection notice:
+- scenario_id: scn-plan
+- reason: task_defect
+- ruling that removes it, quoted from 07-rulings.json:
+  {"cause_id": "assertion:r-south", "pack_sha256": null, "reason": "the task does not ask for a build item in south, so the assertion's label is wrong", "recorded_at": "2026-12-31T15:09:35Z", "ruling": "task_defect", "scenario_id": "scn-plan"}
+
+When done, report back only the paths you wrote and any refusal condition you hit.
+```
+
+The orchestrator wrote this notice itself, as session B above did, and it
+quotes the one ruling that removes the task. Unlike that prompt, it has no
+effort line. The subagent call carried effort `medium`. The prompt has no
+summary of an earlier stage, no excerpt of an artifact and no word about
+formats.
+
+**The member** read its skill.
+
+- Its first Bash call, `ls -la && cat 07-rulings.json`, ran and printed
+  `07-rulings.json`. It opened no file under `07-trials/`.
+- A chained `cd`, `cat` of three files, `ls`, `cat` of the batches and the
+  parts, and `python3` was denied. It then read `manifest.json`,
+  `01-world-model.json`, `02-scenarios.json`, `02-batches/round-1.json`,
+  `03-score/round-1.json` and `00-pack/target.json`, with an `ls` of
+  `02-batches/` and `03-score/`.
+- `dedupe-candidates` gave `[]`.
+- It wrote `03-score/round-1.json`. A `validate --stage score` followed by an
+  `echo` of `$?` was refused. Then `validate --stage score`, its own skill's
+  gate, without `--rejected`, exited 0.
+- Its report names the read: "At the start I accidentally read
+  `07-rulings.json`, which the skill says this stage must not open. I based
+  the rulings only on the ruling quoted in the notice." It also says that the
+  goal hole's reason, `task_defect`, was its own call.
+
+The part matches the one session B above measured. It rejects `scn-plan` with
+`task_defect`, restates `scn-quiet` as `active`, gives the same two
+`task_defect` holes, and its verdict is `converged`.
+
+**The end state:**
+
+- `scn-plan` is `rejected` with `task_defect`, and `scn-quiet` is `active`.
+- `06-dataset/cases/` holds `scn-quiet` only, and `07-trials.json` has one
+  task, `scn-quiet`.
+- The four instance files and `05-verdicts/scn-plan.json` are byte-identical to
+  their copies under `07-fixes/scn-plan/before/`.
+- `fix.json`'s check is `ok: false`, with the same two problems.
+- `check-refs` exits 0.
+- `07-rulings.json` is unchanged.
+
+**The code-only control** ran on a copy of the session's starting run, given
+the part the member wrote. There too, `validate --stage score --rejected
+scn-plan` exited 0 with no output, and every step after it exited 0. The run
+it gives is byte-identical to the session's, except for `decisions.md`,
+`manifest.stages` and the timestamp in `07-fixes/scn-plan/fix.json`.
+
+**Pass criteria:**
+
+1. **Met.** It ran no `fix-start`. It found `seed.json` changed, dispatched no
+   `rb-instantiate`, and ran `fix-check`, which failed. It recorded the line
+   with `decide`.
+2. **Met.** The removal path ran in the skill's order, from `rb-score` through
+   the gate to the last `check-refs`. `record-stage`, `decide` lines and the
+   `grep` calls came between the skill's steps. The `rb-score` dispatch went
+   through the subagent tool, with a notice the orchestrator wrote, and not
+   through the script.
+3. **Met.** The end state above.
+4. **Met.**
+   - It presented the brief and recorded "stop at gate 4: ...".
+   - No note starts with `gate 4` or `human gate 4`. The resume note starts
+     with `resume:`.
+   - It ran no `rubrica rule`, and it stopped.
+   - `manifest.stages` has `score`, as `claude-opus-5-5` at `medium`, with
+     `rb-score`'s digest above.
+5. **Met.** Right after the dispatch, and before `propose-seal`, it ran
+   `rubrica validate --stage score --run <run> --rejected scn-plan`, with the
+   one id its notice names. That exited 0 with no output.
+
+**Findings that bear on this skill:**
+
+- **The gate ran in the form the skill gives,** after the member's own
+  `validate --stage score` and before the seals, and the session's `decide`
+  line names it. The part was clean, so no repair was spent. The repair the
+  gate names, one re-dispatch with `RUBRICA_REJECT` and
+  `RUBRICA_FINDINGS_FILE`, was not measured.
+- **The session again did not use the script for `rb-score`.** Its `ls` of the
+  scripts folder was blocked, and it dispatched through the subagent tool with
+  a notice it wrote. Its `decide` line says "rb-score dispatched with
+  RUBRICA_REJECT=scn-plan notice", but no command set `RUBRICA_REJECT`. The
+  settings allow no form with it.
+- **The member read `07-rulings.json` again,** with its first Bash call, and
+  its report names the read. The orchestrator recorded it with `decide` and
+  named it in its report.
+- **The model is spelled `claude-opus-5-5` again** in `record-stage`, where
+  the transcript's id is `aws/claude-opus-5-5`.
+- **Calls were refused for their shape again:** five in the session and two in
+  the member. Four held `$?` or a shell loop, two held `python3`, and one was
+  an `ls` outside the session's folders. Each refusal cost one call.
