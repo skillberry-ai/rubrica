@@ -364,6 +364,11 @@ def _followup_ids(step: pipeline.Step, key: str) -> list[str]:
     return [sid for op in step.recipe if op["op"] in _FOLLOWUP_OPS for sid in op.get(key) or []]
 
 
+def _held(step: pipeline.Step) -> str:
+    """-> the refusal of a Run, a Repair or an Accept of a held step (Step.held)."""
+    return f"{step.title} is held: {step.reason}"
+
+
 def _sends_members(step: pipeline.Step) -> bool:
     """True when `step` will dispatch members: a fan-out with members left, a
     round's score (T-234), a follow-up's re-seed, calibration repair or reject, or
@@ -1247,6 +1252,8 @@ class Console:
             raise ConsoleError("this run already has a job running; wait or cancel it")
         if step.kind == pipeline.GATE:
             raise ConsoleError("a gate is held by a human: use Approve, with a note")
+        if step.held:
+            raise ConsoleError(_held(step))
         if step.status not in (pipeline.READY, pipeline.FAILED, pipeline.DONE):
             raise ConsoleError(f"{step.title} is not ready: an earlier step is not done")
         if step.calls_model and not self.prompt_ready():
@@ -2829,6 +2836,10 @@ class Console:
         step = pipeline.find(self.steps(name), step_id)
         if step is None:
             raise ConsoleError(f"no step {step_id} in this run")
+        # Accepted, a held step would read as done once its reason is cleared,
+        # whatever it then has to do.
+        if step.held:
+            raise ConsoleError(_held(step))
         # An accepted step reads as done, and gate 4 has no later stage to prove it
         # passed: only a human's line does, Approve's after its open-findings guard,
         # or one a person writes with rubrica decide (pipeline.approved_gates).

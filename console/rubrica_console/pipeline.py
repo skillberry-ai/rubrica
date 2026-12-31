@@ -180,6 +180,11 @@ class Step:
     # the fix step's op reads its tasks when it runs (_fix_dispatches). None for
     # every other step, whose count the page reads off its recipe.
     dispatches: int | None = None
+    # True when the step cannot tell what it has to do, and `reason` says why: it
+    # waits, whatever the ledger says, and a Run, a Repair or an Accept of it is
+    # refused. It holds no later step, so the next one not done is ready. Only the
+    # two follow-ups are held, while the fix records cannot be read (FIXES_UNREAD).
+    held: bool = False
 
     @property
     def summary(self) -> str:
@@ -207,6 +212,7 @@ class Step:
             "recipe": self.recipe,
             "notes": self.notes,
             "dispatches": self.dispatches,
+            "held": self.held,
             "calls_model": self.calls_model,
         }
 
@@ -559,7 +565,9 @@ def unjudged_lines(run: RunPaths, ids: list[str]) -> frozenset[str]:
 # The reason of both gate-4 follow-ups, the fix step and the task-defects step, when
 # 07-fixes/ cannot be listed, or a fix.json in it cannot be read or is not a fix record
 # (rulings.fix_records). Whether a task has had its one fix is then not known, so
-# neither which task to fix nor which to remove is. check-refs names the file.
+# neither which task to fix nor which to remove is. Nor can B9's and B9a's
+# follow-ups tell a task with its one change left from a fixed one, so both are
+# held then too (Step.held). check-refs names the file.
 FIXES_UNREAD = (
     "07-fixes/ or a fix record in it cannot be read, so which tasks ruled task defects "
     "have had their one fix is not known; run rubrica check-refs"
@@ -797,7 +805,8 @@ class _FixWork(NamedTuple):
     over the lists that were read. `passed` holds the active tasks whose fix
     passed (_passed_fixes). Each gets no second change: the follow-ups reject
     it, and never re-seed or repair it. It is empty when the fix records cannot
-    be read, and both gate-4 follow-ups are held then (FIXES_UNREAD).
+    be read (`fixes_unread`). Both gate-4 follow-ups are held then, and so are
+    B9's and B9a's, which cannot tell a fixed task without them (FIXES_UNREAD).
     """
 
     fix: list[str] | None
@@ -810,6 +819,11 @@ class _FixWork(NamedTuple):
     def tasks(self) -> frozenset[str]:
         """The tasks the fix step has work on: the earlier steps leave them to it."""
         return frozenset(self.fix or ()) | frozenset(self.unfinished or ())
+
+    @property
+    def fixes_unread(self) -> bool:
+        """The fix records cannot be read, so whether a task was fixed is not known."""
+        return self.reason == FIXES_UNREAD
 
 
 def _fix_work(run: RunPaths) -> _FixWork:
@@ -1359,6 +1373,9 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
     # The tasks with no change left: one re-dispatch spent (Ledger.reseeded), or a
     # passed fix, whose fix was the task's one change and spent no re-dispatch.
     spent = ledger.reseeded | work.passed
+    # With the fix records unread, no task can be told to have a change left, so
+    # both follow-ups are held and list nothing (Step.held).
+    held = work.fixes_unread
     reseed_todo = sorted(
         s
         for s, v in verdicts.items()
@@ -1371,14 +1388,18 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
         for s, v in verdicts.items()
         if status.get(s) == "active" and (v == "reject" or (v == "re-seed" and s in spent))
     )
+    if held:
+        reseed_todo, reject_todo = [], []
+    acted = bool(verdicts) and not chal_todo and not reseed_todo and not reject_todo
     follow = Step(
         "followup",
         "Act on re-seed and reject verdicts",
         FOLLOWUP,
+        reason=FIXES_UNREAD if held else "",
         phase=phase,
         members_done=[],
         members_todo=reseed_todo + reject_todo,
-        done_on_disk=bool(verdicts) and not chal_todo and not reseed_todo and not reject_todo,
+        done_on_disk=acted and not held,
         recipe=[
             {
                 "op": "followup",
@@ -1387,6 +1408,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
                 "round": latest_round,
             },
         ],
+        held=held,
     )
     if reseed_todo:
         follow.notes.append(f"{len(reseed_todo)} re-seed(s) to re-instantiate once")
@@ -1441,6 +1463,7 @@ def _late_steps(run: RunPaths, ledger: Ledger, latest_round: int) -> list[Step]:
             phase=phase,
             fixing=fixing,
             fixed=work.passed,
+            held=held,
         )
     steps += [
         Step(
@@ -1578,6 +1601,7 @@ def _calibrate_steps(
     phase: str,
     fixing: frozenset[str] = frozenset(),
     fixed: frozenset[str] = frozenset(),
+    held: bool = False,
 ) -> list[Step]:
     """B9a: calibrate, then its repair, between B9's follow-up and gate 3.
 
@@ -1603,6 +1627,10 @@ def _calibrate_steps(
     `fixed` are the tasks whose fix passed (_FixWork.passed). The fix was the
     task's one change, so one that fails is under `reject`, whatever
     `Ledger.reseeded` says: a fixed task gets no calibration repair.
+
+    `held` when the fix records cannot be read (_FixWork.fixes_unread): which
+    tasks are fixed is not known, so the follow-up lists nothing, is not done,
+    and waits with FIXES_UNREAD as its reason (Step.held). calibrate is not held.
     """
     current = states is not None and all(
         state.state in (refs.CALIBRATION_PASS, refs.CALIBRATION_FAIL)
@@ -1617,17 +1645,18 @@ def _calibrate_steps(
         and state.scenario_id not in fixing
     )
     spent = ledger.reseeded | fixed
-    recalibrate = [sid for sid in failing if sid not in spent]
-    reject = [sid for sid in failing if sid in spent]
+    recalibrate = [] if held else [sid for sid in failing if sid not in spent]
+    reject = [] if held else [sid for sid in failing if sid in spent]
     calibrated = bool(instances) and current
     follow = Step(
         "calibrate-followup",
         "Act on failed calibrations",
         FOLLOWUP,
+        reason=FIXES_UNREAD if held else "",
         phase=phase,
         members_done=[],
         members_todo=recalibrate + reject,
-        done_on_disk=calibrated and not failing,
+        done_on_disk=not held and calibrated and not failing,
         recipe=[
             {
                 "op": "calibrate-followup",
@@ -1636,6 +1665,7 @@ def _calibrate_steps(
                 "round": latest_round,
             },
         ],
+        held=held,
     )
     if recalibrate:
         follow.notes.append(f"{len(recalibrate)} failed instance(s) to re-instantiate once")
@@ -1707,6 +1737,10 @@ def steps(run: RunPaths, ledger: Ledger | None = None) -> list[Step]:
 
     first_open = True
     for step in out:
+        # Step.held: it waits whatever the ledger says, and leaves the next step ready.
+        if step.held:
+            step.status = WAITING
+            continue
         effective_done = (step.done_on_disk or step.id in ledger.accepted) and (
             step.id not in ledger.failed
         )

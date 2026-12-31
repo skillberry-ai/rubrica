@@ -1072,6 +1072,64 @@ def test_the_fix_step_is_held_when_a_fix_record_cannot_be_read(tmp_path, broken)
     assert "rubrica check-refs" in pipeline.FIXES_UNREAD
 
 
+def _break_the_fix_record(run) -> list[pipeline.Step]:
+    """Make scn-plan's fix.json not a fix record, and -> the steps with it so."""
+    run.fix(_PLAN).write_text("{}\n", encoding="utf-8")
+    return pipeline.steps(run, _artifact_ledger())
+
+
+def _assert_held(step: pipeline.Step, **lists: list[str]) -> None:
+    """`step` waits with FIXES_UNREAD as its reason, is not done, and lists no task."""
+    assert (step.status, step.reason) == (WAITING, pipeline.FIXES_UNREAD), step.id
+    assert (step.done_on_disk, step.members_todo, step.notes) == (False, [], []), step.id
+    assert step.recipe[0] == {"op": step.id, **lists, "round": step.recipe[0]["round"]}
+    assert step.as_dict()["held"] is True
+
+
+def test_the_followup_is_held_when_a_fix_record_cannot_be_read(tmp_path):
+    """Whether scn-plan was fixed is not known while its fix.json is not a fix record, so
+    B9's follow-up cannot tell whether its re-seed verdict is on a fixed task: re-seeding
+    it would give the fixed task a second change. The follow-up waits with FIXES_UNREAD,
+    lists nothing, and holds no later step: the fix step is next, with the same reason.
+    With no 07-fixes/ the follow-up is as it was (test_the_challenge_verdict_decides_first
+    and test_calibrate_step_follows_challenge_on_an_artifact_run)."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _judge_the_fix(run, "re-seed")
+    assert _followup_lists(run, set()) == ([], [_PLAN]), "fixture-cannot-reach: a reject"
+    steps = _break_the_fix_record(run)
+    _assert_held(pipeline.find(steps, "followup"), reseed=[], reject=[])
+    assert pipeline.next_step(steps) is pipeline.find(steps, "fix-task-defects")
+    assert pipeline.next_step(steps).reason == pipeline.FIXES_UNREAD
+    # The page says it is held, not that an earlier step is not done.
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'step.held ? "Held until its reason is cleared."' in app
+
+
+def test_the_calibration_followup_is_held_when_a_fix_record_cannot_be_read(tmp_path):
+    """The same for B9a's follow-up: scn-plan's fixed task fails calibration, and while its
+    fix.json is not a fix record a calibration repair cannot be told from a second change.
+    The follow-up waits with FIXES_UNREAD and lists nothing; calibrate itself is done.
+    With no 07-fixes/ the follow-up is as it was
+    (test_a_failing_instance_is_recalibrated_once_then_rejected)."""
+    run = _ruled_for_a_fix(tmp_path)
+    rid = ("--run", run.root)
+    _cli_ok("fix-start", *rid, "--scenario", _PLAN)
+    task = read_json(run.artifact_task(_PLAN))
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+    write_json(run.artifact_task(_PLAN), task)
+    reference_b_below_1(run)
+    _cli_ok("fix-check", *rid, "--scenario", _PLAN)
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN))
+    assert calibrate_run(run), "fixture-cannot-reach: the fixed task must fail calibrate"
+    follow = _calibration_followup(run, _artifact_ledger())
+    assert (follow["recalibrate"], follow["reject"]) == ([], [_PLAN])
+    steps = _break_the_fix_record(run)
+    _assert_held(pipeline.find(steps, "calibrate-followup"), recalibrate=[], reject=[])
+    assert pipeline.find(steps, "calibrate").status == DONE
+    assert pipeline.next_step(steps) is pipeline.find(steps, "fix-task-defects")
+
+
 def test_app_js_shows_waive_and_limit_only_for_gates_1_to_3():
     """C14: gate 4 has no waive and no limit panel: its findings are rulings to make,
     not checks to waive. Its panel has the rule form, which posts to the rule route."""

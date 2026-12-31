@@ -4551,6 +4551,30 @@ def test_the_fix_step_is_held_to_the_earlier_instantiate_model(tmp_path, fake, m
         assert not run.fix_dir(_PLAN).exists()
 
 
+def test_a_held_followup_refuses_a_run_a_repair_and_an_accept(tmp_path, fake, monkeypatch):
+    """While scn-plan's fix.json is not a fix record, both follow-ups are held with
+    FIXES_UNREAD (pipeline.Step.held). A Run, a Repair and an Accept of either is refused
+    with that reason: nothing is dispatched, and decisions.md gets no line."""
+    run, console, name = _fix_console(tmp_path, fake, monkeypatch)
+    assert _rubrica("fix-start", "--run", run.root, "--scenario", _PLAN) == 0
+    run.fix(_PLAN).write_text("{}\n", encoding="utf-8")
+    decided = run.decisions.read_text(encoding="utf-8")
+    for step_id in ("followup", "calibrate-followup"):
+        step = pipeline.find(console.steps(name), step_id)
+        assert (step.status, step.held) == (pipeline.WAITING, True)
+        held = f"{step.title} is held: {pipeline.FIXES_UNREAD}"
+        with pytest.raises(ConsoleError) as run_refused:
+            console.run_step(name, step_id, OPTS)
+        with pytest.raises(ConsoleError) as repair_refused:
+            console.run_step(name, step_id, OPTS, repair=True)
+        with pytest.raises(ConsoleError) as accept_refused:
+            console.accept(name, step_id, "keep it as it stands")
+        for refused in (run_refused, repair_refused, accept_refused):
+            assert str(refused.value) == held
+    assert _calls(fake) == []
+    assert run.decisions.read_text(encoding="utf-8") == decided
+
+
 def test_the_fix_steps_check_refs_leaves_only_lines_on_the_dataset_and_the_replay(tmp_path):
     """The fix step's check-refs before emit leaves the lines on 06-dataset/ and
     07-replay.json, or on a file in either, since emit and smoke rewrite them next. A path

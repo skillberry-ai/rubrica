@@ -88,7 +88,7 @@ triage, world model, each round, suite. Each step is one of:
 | ready | the next thing to do — or, for a gate, waiting for you |
 | running | a job is running it now |
 | failed | a check reported findings you have not repaired or accepted |
-| waiting | an earlier step is not done |
+| waiting | an earlier step is not done, or the step cannot yet tell what it has to do (its reason says why) |
 
 Status comes from the run's files, not from the console's memory, so a run you
 drove by hand, or with `rb-orchestrate`, shows up correctly too. A fan-out step
@@ -356,7 +356,12 @@ After smoke, on such a run and only on such a run, come these steps:
   `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
   step is not done and its reason says so. When `07-fixes/` or a fix record in it
   cannot be read, both this step and the fix step are held, and their reason says
-  to run `rubrica check-refs`, which names the file. The step cannot be accepted
+  to run `rubrica check-refs`, which names the file. Whether a test has had its one
+  fix is not known then, so **Act on re-seed and reject verdicts** and **Act on
+  failed calibrations** cannot tell a fixed test from one with its re-dispatch
+  left. Both are held too: each is waiting with the same reason and lists no test,
+  and a Run, a Repair or an Accept of either is refused. A run with no `07-fixes/`
+  holds neither. The step cannot be accepted
   as it stands: to keep a test that is still active, rule its cause again with
   `rubrica rule`, since the latest ruling on a cause is the one in force.
 - **Gate 4** is last. Smoke is done only once it has written `07-trials.json`,

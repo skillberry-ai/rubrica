@@ -1040,7 +1040,8 @@ function staticDetail(step) {
       actions.append(h("button", { class: "primary", disabled: busy || !step.calls_model || attempts >= 2, title: attempts >= 2 ? "already repaired once" : step.calls_model ? "re-dispatch with the findings attached" : "a code step's findings name an upstream artifact", onclick: () => runStep(step, true) }, "Repair (one attempt)"));
     }
     actions.append(h("span", { class: "hint" }, noModel ? STATE.prompt_reason
-      : busy ? "A job is running in this run." : step.status === "waiting" ? "An earlier step is not done yet."
+      : busy ? "A job is running in this run." : step.held ? "Held until its reason is cleared."
+      : step.status === "waiting" ? "An earlier step is not done yet."
       : step.calls_model ? `${dispatchCount(step) || "Some"} dispatch(es) · ${RUN.settings.model}` + (locked && step.members_todo.length ? ` · ${locked}` : "") : "Code only — no model, no cost."));
     out.push(actions);
     // Only once some members ran and the rest did not: a step that never ran
