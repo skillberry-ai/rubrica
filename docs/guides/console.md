@@ -352,7 +352,12 @@ After smoke, on such a run and only on such a run, come these steps:
   reason gives the text `check-refs` gives, that removing the last artifact task
   is not supported yet, and names the entry in
   [`docs/design/limitations.md`](../design/limitations.md) that says what to do
-  by hand. A Run halts with that text, and nothing is sent to score. When
+  by hand. A Run halts with that text, and nothing is sent to score. The same
+  holds once a follow-up has ruled the last active artifact test rejected: a
+  fixed test that challenge did not accept or that fails calibration, or a test
+  that fails calibration after its one re-dispatch. Its case is still in
+  `06-dataset/` then, and emitting again would write no `06-dataset/`, so the
+  step's reason is that text too, and a Run halts with it before emit. When
   `07-rulings.json`, `06-dataset/cases/` or `07-trials.json` cannot be read, the
   step is not done and its reason says so. When `07-fixes/` or a fix record in it
   cannot be read, both this step and the fix step are held, and their reason says

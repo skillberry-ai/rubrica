@@ -649,6 +649,29 @@ def removal_empties_the_run(run: RunPaths) -> bool:
     return rulings.removal_empties_the_run(run, rulings.load(run))
 
 
+def removal_is_unsupported(run: RunPaths, remove: list[str]) -> bool:
+    """-> whether the task-defects step would leave the run with no artifact task.
+
+    No command supports that yet, so the step shows rulings.LAST_TASK_UNSUPPORTED
+    and its op halts before score and emit. `remove` is task_defects_to_remove's
+    list. With tasks to remove, it is removal_empties_the_run: a failed fix of
+    the last artifact task asks for that. With none, it is whether the run has
+    an artifact scenario and none of them is active, which a follow-up leaves
+    when it rules the last one rejected: a fixed task that challenge did not
+    accept or that fails calibration (fixes_to_reject), or a task that fails
+    calibration after its one re-dispatch. The step's emit would then write no
+    06-dataset/, and `validate --stage emit` and smoke exit 1. A world model or
+    scenario list that cannot be parsed has no artifact scenario, so it gives
+    False there. Raises what removal_empties_the_run raises.
+    """
+    if remove:
+        return removal_empties_the_run(run)
+    world, listed = _quietly(run.world_model), _quietly(run.scenarios)
+    return refs.has_artifact_scenario(world, listed) and not refs.active_artifact_scenarios(
+        world, listed
+    )
+
+
 def _passed_fixes(run: RunPaths) -> list[str]:
     """-> the active scenarios whose fix passed its check (fixes.valid_records), sorted.
 
@@ -1517,8 +1540,8 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
     rejected (task_defects_to_remove). It is done only when there is none, and
     no scenario that is not active still has a case in 06-dataset/ or a task in
     07-trials.json (removed_but_still_emitted), which reads no ruling. When the
-    removal would remove every active artifact task (removal_empties_the_run),
-    its reason is rulings.LAST_TASK_UNSUPPORTED, and its op refuses.
+    step would leave the run with no artifact task (removal_is_unsupported), its
+    reason is rulings.LAST_TASK_UNSUPPORTED, and its op refuses.
 
     Neither is done when what it reads cannot be read, and a fix record that
     cannot be read holds both (FIXES_UNREAD). Approve at gate 4 needs both
@@ -1552,10 +1575,11 @@ def _gate_4_steps(run: RunPaths, latest_round: int, work: _FixWork) -> list[Step
     if reason != FIXES_UNREAD:
         try:
             remove = task_defects_to_remove(run)
-            last = bool(remove) and removal_empties_the_run(run)
+            last = removal_is_unsupported(run, remove)
             reason = LEFT_UNREAD
             stale = removed_but_still_emitted(run)
-            reason = rulings.LAST_TASK_UNSUPPORTED if last else ""
+            # A step with nothing to remove and nothing to emit again is done.
+            reason = rulings.LAST_TASK_UNSUPPORTED if last and (remove or stale) else ""
         except Exception:  # deliberate: the console is a report, not a gate (see `_quietly`)
             stale = None
     defects = Step(

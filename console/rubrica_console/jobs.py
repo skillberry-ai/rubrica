@@ -2025,14 +2025,16 @@ class Console:
         emit and smoke run again (pipeline.removed_but_still_emitted keeps the
         step not done until they have).
 
-        A removal that would remove every active artifact task
-        (pipeline.removal_empties_the_run) is refused before score: the job
-        halts with rulings.LAST_TASK_UNSUPPORTED, the step's reason.
+        A step that would leave the run with no artifact task
+        (pipeline.removal_is_unsupported) is refused before score and emit: the
+        job halts with rulings.LAST_TASK_UNSUPPORTED, the step's reason. Either the
+        removal would remove every active artifact task, or a follow-up has ruled
+        the last one rejected already, and emit would write no 06-dataset/.
         """
         rid = ["--run", str(run.root)]
         try:
             remove = pipeline.task_defects_to_remove(run)
-            last = bool(remove) and pipeline.removal_empties_the_run(run)
+            last = pipeline.removal_is_unsupported(run, remove)
         except (UsageError, OSError) as exc:
             raise _Stop(HALTED, f"the tasks ruled task defects cannot be read: {exc}") from exc
         if last:

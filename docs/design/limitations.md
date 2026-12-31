@@ -3060,6 +3060,14 @@ is. When the fix of the last artifact task fails its check, the task is to be
 removed, and `check-refs` says at its fix record that this removal is not
 supported yet and names this entry.
 
+A follow-up can also rule the last active artifact task rejected, through
+score and both seals, at gate 4: when the task's fix passed and challenge then
+judges the fixed task `reject` or `re-seed`, or it fails calibration; or when a
+task fails calibration after its one re-dispatch. Its case is still in
+`06-dataset/` then. The console's removal step, which would emit and smoke
+again, says that removing the last artifact task is not supported yet and
+names this entry, and a Run of it halts before emit.
+
 This matters because a run whose artifact tasks are all wrong cannot record
 their removal through `rule`, and its gate 4 waits on a cause that the person
 thinks is the task's.
@@ -3093,6 +3101,10 @@ What a person can do by hand:
      with `rubrica decide --note "human gate 4: <why every artifact task was
      removed>"`. Its brief says that no real runs are imported, since
      `07-trials.json` is gone.
+
+  After a follow-up ruled the last task rejected, score and both seals have
+  run already: skip step 1, and run only `rubrica emit --format aeh` of step 2,
+  then steps 3 and 4.
 
 Measured on the toy artifact run, with the score part written by hand in place
 of the `rb-score` dispatch.
