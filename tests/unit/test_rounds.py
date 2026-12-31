@@ -130,10 +130,11 @@ def test_closable_holes_still_refuses_a_capability_with_no_outcome_classes(tmp_p
 
 
 def test_later_rounds_take_only_the_not_yet_attempted_holes(tmp_path):
-    # The other three reasons are not closable by proposing, whatever the
+    # The other four reasons are not closable by proposing, whatever the
     # scenario: unreachable and out_of_scope are outside the suite's surface,
-    # and blocked_by_gap needs an earlier stage's gap resolved first.
-    run = _run_with_world(tmp_path, _world())
+    # blocked_by_gap needs an earlier stage's gap resolved first, and task_defect
+    # is a cell whose only task was ruled a task defect at gate 4 and removed.
+    run = _run_with_world(tmp_path, _world(caps=3))
     write_json(
         run.coverage_latest,
         {
@@ -159,6 +160,7 @@ def test_later_rounds_take_only_the_not_yet_attempted_holes(tmp_path):
                     "gap_id": "gap-1",
                     "justification": "x",
                 },
+                {"ref": "cell:cap-2/cap-2-oc-0", "reason": "task_defect", "justification": "x"},
             ],
         },
     )
@@ -2388,9 +2390,9 @@ def test_the_two_copied_enums_are_the_ones_the_coverage_schema_declares():
     """`_VERDICTS` and `_HOLE_REASONS` restate coverage-0.1.json, so couple them.
 
     `_RULING_STATUSES` is deliberately a *subtraction* from the schema it mirrors
-    and cannot be coupled this way; these two are copies, so a sixth verdict or a
-    fifth hole reason added to the schema alone would make score-seal refuse a
-    value its own schema admits. Uncoupled restatements are how the `status`
+    and cannot be coupled this way; these two are copies, so a verdict or a hole
+    reason added to the schema alone would make score-seal refuse a value its
+    own schema admits. Uncoupled restatements are how the `status`
     subtraction ended up asserted in two places that could drift apart.
     """
     coverage = read_json(schema_dir() / ARTIFACT_SCHEMAS["coverage"])
@@ -2464,7 +2466,9 @@ def test_a_hole_reason_outside_the_coverage_enum_is_a_finding_and_writes_nothing
         assert [(f.layer, f.pointer) for f in findings] == [("rounds", "/holes/0/reason")], reason
         assert cell in findings[0].message, reason
         assert not run.coverage_round(1).exists(), reason
-    # The other direction: every reason the schema admits reaches the document.
+    # The other direction: every reason the schema admits reaches the document,
+    # task_defect, the newest, among them.
+    assert "task_defect" in rounds._HOLE_REASONS
     for reason in sorted(rounds._HOLE_REASONS):
         hole = {"ref": cell, "reason": reason, "justification": "x"}
         if reason == "blocked_by_gap":

@@ -54,7 +54,7 @@
         "rejected_reason": {
           "enum": [
             "ambiguous", "not_derivable", "wrong_label", "out_of_scope", "blocked_by_gap",
-            "failed_calibration"
+            "failed_calibration", "task_defect"
           ]
         },
         "provenance": {

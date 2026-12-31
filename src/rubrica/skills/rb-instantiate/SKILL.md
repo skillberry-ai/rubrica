@@ -26,7 +26,10 @@ yours to invent and nobody downstream can supply it for you.
 
 ```toml
 stage = "instantiate"
-reads = ["world_model", "scenarios", "pack_target"]
+reads = [
+  "world_model", "scenarios", "pack_target",
+  "seed", "artifact_task", "reference_a", "reference_b", "rationale",
+]
 writes = ["seed", "expected", "rationale", "artifact_task", "reference_a", "reference_b"]
 schemas = ["seed", "expected"]
 invokes = ["validate", "check-refs"]
@@ -37,15 +40,20 @@ invokes = ["validate", "check-refs"]
 You read exactly the artifacts this skill's contract declares under `reads`:
 `01-world-model.json` (`world_model`), `02-scenarios.json` (`scenarios`), and,
 only when your scenario is an artifact scenario, `00-pack/target.json`
-(`pack_target`). The world model is frozen input -- its `entities` with their
-`collection` names, `fields`, field `type`s and `invariants`, and its
-`capabilities` with their ids, `params` and `outcome_classes`, are the entire
-universe your seed may be built out of, and you never amend any of it.
-Nothing else on disk is yours to read: not a claims file under `01-claims/`,
-not a coverage report under `03-coverage/`, not a verdict under `05-verdicts/`
-or `05-calibration/`, and -- this one
-matters most, see below -- not another scenario's instance directory under
-`04-instances/`.
+(`pack_target`). The other names in `reads` are your own instance's files, and
+you read them as input only in a fix, the one fix of your task after gate 4
+(section 3, *The one fix after gate 4*): `seed.json` (`seed`), `task.json`
+(`artifact_task`), `reference_a.json` (`reference_a`), `reference_b.json`
+(`reference_b`) and `rationale.md` (`rationale`). On any other dispatch there is
+no earlier instance on disk for you to read (below). The world model is frozen
+input -- its `entities` with their `collection` names, `fields`, field `type`s
+and `invariants`, and its `capabilities` with their ids, `params` and
+`outcome_classes`, are the entire universe your seed may be built out of, and
+you never amend any of it. Nothing else on disk is yours to read: not a claims
+file under `01-claims/`, not a coverage report under `03-coverage/`, not a
+verdict under `05-verdicts/` or `05-calibration/`, not `07-trials.json`, a file
+under `07-trials/` or anything under `07-fixes/`, and -- this one matters most,
+see below -- not another scenario's instance directory under `04-instances/`.
 
 Your slice is one scenario and the one directory you write into. Locate your
 entry in `02-scenarios.json`'s `scenarios` array by matching `id` against the
@@ -102,12 +110,18 @@ files you just read, or in a notice the orchestrator appended to *this*
 dispatch. If it is not in one of those places, you do not have it, and inventing
 it is confabulation, not recollection.
 
-More than one kind of notice can arrive, and they are not alternatives to each
-other: a bounded repair appends a gate's findings verbatim -- `validate`'s,
-`check-refs`', or, for an artifact scenario, `calibrate`'s -- and a `re-seed`
-re-dispatch appends the adversary's reading of the instance you wrote. Read
-whatever is there; nothing obliges the orchestrator to send exactly one thing,
-and nothing licenses you to act on a notice that did not arrive.
+More than one kind of notice can arrive. A bounded repair appends a gate's
+findings verbatim -- `validate`'s, `check-refs`', or, for an artifact scenario,
+`calibrate`'s -- and a `re-seed` re-dispatch appends the adversary's reading of
+the instance you wrote, and those two are not alternatives to each other. The
+fix notice is the third kind: the dispatch for the one fix of your task after
+gate 4 appends the `task_defect` rulings the fix answers, with each cause's
+evidence from `07-trials.json` (section 3, *The one fix after gate 4*). The fix
+notice comes alone, and section 5 says what to do when another notice comes
+beside it. Read
+whatever is there; outside a fix nothing obliges the orchestrator to send
+exactly one thing, and nothing licenses you to act on a notice that did not
+arrive.
 
 **A `re-seed` re-dispatch.** If `rb-challenge` judged your scenario `re-seed`,
 the orchestrator dispatches you again for that same scenario, once, with the
@@ -126,16 +140,19 @@ all: a call it needed that your scenario never declared, an oracle it believes i
 wrong, or its own self-reported anchoring. In those the `notes` carry the entire
 reason, and the reason is what you act on.
 
-**Your earlier instance is not on disk, and it is not yours to read.** Before a
-`re-seed` re-dispatch, or a calibration repair, the dispatcher moves the files
-you wrote last time out of your instance directory and keeps them aside,
-somewhere your dispatch cannot open: `seed.json`, `expected.json` and
-`rationale.md`, or for an artifact scenario `seed.json`, `task.json`,
-`reference_a.json`, `reference_b.json` and `rationale.md`. So your directory is
-empty, as it was on your first dispatch. Do not go looking for the earlier files,
-and do not try to remember them -- you have no memory of writing them. What you
-build the new instance from, and how, is the last part of section 3,
-*Re-seeding* and *Repairing from calibration findings*.
+**Your earlier instance is not on disk, except in a fix, and outside a fix it
+is not yours to read.** Before a `re-seed` re-dispatch, or a calibration repair,
+the dispatcher moves the files you wrote last time out of your instance
+directory and keeps them aside, somewhere your dispatch cannot open:
+`seed.json`, `expected.json` and `rationale.md`, or for an artifact scenario
+`seed.json`, `task.json`, `reference_a.json`, `reference_b.json` and
+`rationale.md`. So your directory is empty, as it was on your first dispatch. Do
+not go looking for the earlier files, and do not try to remember them -- you
+have no memory of writing them. What you build the new instance from, and how,
+is the last part of section 3, *Re-seeding* and *Repairing from calibration
+findings*. In a fix, nothing is moved aside: your instance is on disk as it was
+when the fix started, and you read it and change it where it is (section 3,
+*The one fix after gate 4*).
 
 **The fan-out boundary, and why the file boundary alone cannot hold it
 here.** In an earlier fan-out stage, isolation is mostly a matter of which
@@ -211,8 +228,9 @@ files under that same directory, and no file anywhere else: `seed.json`,
 of this section describes the three that only an artifact instance has.
 
 **Neither `04-instances/` nor your own `04-instances/<scenario_id>/` exists
-when you are dispatched, and creating either is not your job.** Nothing in
-`src/rubrica/` mkdirs them -- your `Write` creates both, parents and all.
+when you are dispatched, except in a fix, and creating either is not your
+job.** Nothing in `src/rubrica/` mkdirs them -- your `Write` creates both,
+parents and all.
 **Do not reach for `mkdir`.** This project's dispatch allows `rubrica *`
 through Bash and nothing else, so the command lands on an approval prompt
 that `claude -p` cannot answer.
@@ -744,16 +762,145 @@ too, the scenario is rejected with `failed_calibration`.
 
 The same notice can also hold `check-refs` lines on
 `05-calibration/<scenario_id>.json`, which say that your calibration verdict is
-out of date or missing. That file is outside your instance directory and is not
-yours: `calibrate` writes it, and it runs again after you. Such a line is about
-the verdict, not about a file you write, so a fresh and complete instance is the
-whole repair, and the next run of `calibrate` writes a current verdict for it. Do
-not open, edit or delete that file.
+out of date, missing or malformed. That file is outside your instance directory
+and is not yours: `calibrate` writes it, and it runs again after you. Such a line
+is about the verdict, not about a file you write, so a fresh and complete
+instance is the whole repair, and the next run of `calibrate` writes a current
+verdict for it. Do not open, edit or delete that file.
+
+**The one fix after gate 4.** This is for an artifact scenario only. At gate 4 a
+person rules on each cause of your task's failed real runs, and a `task_defect`
+ruling on one of its assertions says that the task, not the target, is wrong
+there. A task ruled so gets one fix, and you are dispatched for it once, with the
+fix notice appended to this prompt. Its first line begins "This is the one fix
+of", names your task, and says what a fix may change. Under it, quoted verbatim,
+is each ruling the fix answers: its `cause_id`, which is `assertion:<id>` for the
+assertion of your `task.json` whose `id` is `<id>`; its `reason`, the person's
+words for what is wrong; and its `cause`, that cause's entry in `07-trials.json`
+when the fix started, with the assertion's polarity, weight and rationale and
+each trial's `detail` line. That `cause` is the ruling's evidence. When it is
+null, a line after the quote says that `07-trials.json` did not list the cause
+when the fix started. A fix is not a re-seed and not a calibration repair: you do
+not build a fresh instance, you change the one you have.
+
+**Read your instance as it is.** Nothing was moved aside. Your `seed.json`,
+`task.json`, `reference_a.json`, `reference_b.json` and `rationale.md` are as
+they were when the fix started, and in a fix they are yours to read (section 1).
+Read all five before you change anything, and read the world model, your
+scenario and `00-pack/target.json` as on any dispatch.
+
+**Keep `seed.json` byte for byte, and do not write it**, not even with the same
+records. The check that follows your dispatch compares its bytes with a copy
+taken when the fix started, so a seed written again with equal JSON and other
+spacing fails the fix. The seed is the brief the target read in the runs the
+rulings judged, and keeping it is what keeps those runs the evidence. The
+dispatch's settings deny writing it anyway. Write no `expected.json` either: an
+artifact instance has none.
+
+**Change or remove each assertion the rulings name, and touch nothing else in
+`task.json`.**
+
+- For each answer whose `cause` holds evidence, change the assertion it names,
+  or remove it, so that the ruling's reason no longer holds: its parameters, its
+  selectors, its `rationale` or its `weight` may change, or the whole assertion
+  may go when no change can make it right. A named assertion left as it was does
+  not answer its ruling, and the fix fails.
+- An answer the notice marks as not listed in `07-trials.json` when the fix
+  started, whose `cause` is null, names an assertion you may change or remove in
+  the same way. You may also leave it as it is, if the ruling's reason no longer
+  applies to it; `rationale.md` then says why.
+- A `cause_id` whose `<id>` is not the `id` of an assertion in your `task.json`
+  needs no change: there is nothing there to change, and the check passes over
+  it. Section 5 says what to do when no answer names an assertion your task has.
+- Never touch any other assertion. Each assertion that no ruling names stays in
+  its list, in its order, exactly as it is, and every key of `task.json` other
+  than `required` and `forbidden` -- `contract`, `task_id` and `vocabulary` --
+  stays as it is too.
+
+**Add nothing.** No new assertion goes into `required` or `forbidden`, no second
+assertion takes a named one's `id`, and no assertion moves from one list to the
+other: the check counts each of these as added, and a fix that adds anything
+fails. So a named assertion that you change keeps its `id` and stays in the
+list it is in: the check reads a new `id` as the old assertion removed and a new
+one added. When a ruling's reason asks for something the task does not assert
+yet, a fix cannot give it: change or remove the named assertion as far as that
+answers the reason, and say in `rationale.md` what the fix could not add.
+
+**The references and `rationale.md` may change to fit.** Each reference must
+still score 1.0 (below), so a changed assertion must still hold in both
+references if it is required, and in neither if it is forbidden. When the
+changed task no longer fits a reference, change the reference -- a record, a
+field, an edge -- and not another assertion. Every rule of this section for an
+artifact instance still holds: the two references differ in structure, every
+record carries its type's required fields, every literal of the task is grounded
+in the seed or the pack, and every `vocabulary` value is one the seed holds. The
+seed and the `vocabulary` stay as they are, so a changed assertion uses only
+values they already allow.
+
+**What `calibrate` checks after the fix.** After a fix that passes, `calibrate`
+runs its whole gate on your instance again, every probe included, as *What
+`calibrate` checks after `rb-challenge`* and *Repairing from calibration
+findings* describe it. `calibrate` is not one of your checks, so do not run it:
+it writes a calibration verdict, and no verdict is yours to write. A failing
+calibration then rejects the task with no repair, so write the fix to pass it.
+Both references must still score 1.0. There is a `wrong_<id>` probe for each
+required assertion, whatever its weight, and it must score below 1.0, so keep
+each required assertion's weight above 0: at weight 0 its `wrong_<id>` scores
+1.0 and the gate fails. To take a required assertion out of the score, remove it
+rather than set its weight to 0. And any change to an assertion -- a removal,
+another weight, or looser parameters -- must not let a probe score above its
+limit: `empty` at most 0.25, `mute` at most 0.50, `echo` at most 0.35 when it
+runs, and `fabricate` at most 0.35 and no more than `mute`. A probe scores
+higher when a required assertion it misses is removed or weighs less, when one
+it holds weighs more, or when one is loosened until the probe holds it.
+Loosening is the likely change in a fix. `fabricate` scores higher when a
+forbidden assertion is removed or weighs less. A change to `reference_a` is held
+the same way: `mute`, `fabricate` and every `wrong_<id>` are built from it, so a
+changed `reference_a` must still leave `mute` and `fabricate` within their
+limits and each `wrong_<id>` below 1.0. A changed assertion, or any assertion
+after a change to `reference_a`, must also still be one the probes can turn:
+`wrong_<id>` must make a required one false, and `fabricate` must make each
+forbidden one true, after the parse.
+
+**Record the fix in `rationale.md`.** Add a part that says what the fix did: for
+each assertion it changed, the assertion's `id`, the cause id of the ruling it
+answers, and what changed, its weight included; for each it removed, its `id`,
+the cause id, and why no change could make it right; and for each named
+assertion left as it is, its `id`, the cause id, and why the ruling's reason no
+longer applies. Then change any other sentence of `rationale.md` that the fix
+made untrue, such as one about a reference you changed. What it says about the
+seed and its near-misses stays true, since the seed has not changed.
+
+**The rulings, not the runs.** The notice quotes each cause's evidence as it was
+when the fix started, and that is all of the runs a fix reads. Do not read
+`07-trials.json` or any file under `07-trials/`, which holds the target's stored
+runs, and do not open the fix record the notice names or the copy of your
+instance beside it: none of them is in your `reads`. Change an assertion so that
+the ruling's reason no longer holds, not so that the stored runs score higher. A
+task bent to pass the runs it was judged on has measured nothing.
+
+**Then run your own checks, and only those.** Run `validate --stage instantiate`
+and `check-refs` as section 4 says: a finding on a file of your instance fails
+the fix, as a change outside the named assertions does. The check of the fix
+itself -- the seed's bytes, only the named assertions changed, nothing added --
+is `rubrica fix-check`, and it is not yours: the orchestrator, or the console,
+runs it after your dispatch ends. Do not run `rubrica fix-check`,
+`rubrica fix-start` or `rubrica rule`, even when a `check-refs` line names one of
+them as the next step (section 4). A check run before you are done checks a
+half-made fix, and a failing check puts the copy back and spends the fix. The
+dispatch's settings deny all three.
+
+**You get this one fix and no second.** If the fix fails its check, the copy is
+put back and the task is removed. If it passes, `rb-challenge` judges the task
+again and `calibrate` scores it again, with no re-seed and no calibration repair
+after them: a `re-seed` or `reject` verdict, or a failing calibration, rejects the
+task. A `task_defect` ruled on the task again after its fix removes it. So make
+the one change answer every ruling the notice quotes.
 
 ## 4. Invariants
 
 Invariants 1 to 8 are for a tool scenario's instance. An artifact scenario's
-instance is held to Invariant 9 instead.
+instance is held to Invariant 9 instead, and in a fix to Invariant 10 as well.
 
 1. `expected.discriminating_fact` is the scenario's, **copied verbatim** --
    the same string, not a tidied or clarified version of it.
@@ -799,6 +946,13 @@ instance is held to Invariant 9 instead.
    reference record's `type`, is an output type. The two references differ in
    structure, and the task scores each of them 1.0.
 
+10. In a fix, `seed.json` is not written: its bytes are the ones it had when the
+    fix started. In `task.json`, each assertion that an answer with evidence
+    names is changed or removed; one that only an answer with a null `cause`
+    names is changed, removed or left as it was; each assertion that no ruling
+    names is in its list and its order as it was; each key other than
+    `required` and `forbidden` is as it was; and no assertion is added.
+
 Before you report done, run `rubrica validate --stage instantiate --run <run>`
 and then `rubrica check-refs --run <run>`, where `<run>` is the run directory
 you were dispatched with. `--run` is required on both: without it the command
@@ -830,10 +984,20 @@ instance has made out of date. The stages that write those files run again
 after you. Do not open, edit or delete either file, and do not wait for those
 findings to clear.
 
+In a fix, `check-refs` can name two more places outside your instance
+directory, and a finding on either is not yours: your task's case under
+`06-dataset/`, which `emit` writes again after the fix, and your task's fix
+record under `07-fixes/`, which says the fix is open and names
+`rubrica fix-check` as the next step. That step is the orchestrator's, after
+your dispatch ends (section 3, *The one fix after gate 4*). Do not run it, do
+not open, edit or delete a file in either place, and do not wait for those
+findings to clear.
+
 So the bar for reporting success is: no finding anywhere in either command's
 output names a path inside **your own** instance directory. If findings
-naming other scenarios' directories, `05-verdicts/` or `05-calibration/`
-remain, you are still done -- say so in what you report, and name those paths,
+naming other scenarios' directories, `05-verdicts/` or `05-calibration/`, or in
+a fix `06-dataset/` or `07-fixes/`, remain, you are still done -- say so in
+what you report, and name those paths,
 because the orchestrator is the one that can act on them and it is the only
 party entitled to look at all four slices at once.
 
@@ -903,6 +1067,20 @@ label costs the whole suite its credibility.
   artifact scenario nor a tool scenario, `check-refs` reports it against
   `02-scenarios.json`, and which files its instance would hold is not known.
   `rb-propose` owns the scenario, so the fix is not yours.
+
+- **A fix notice names no assertion of your task.** A fix changes only the
+  assertions its rulings name, so a notice with no `cause_id` of the form
+  `assertion:<id>` for an assertion your `task.json` has leaves nothing that you
+  may change. Do not write anything. Report that the notice names no assertion
+  of your task. Do not pick an assertion to change yourself: which assertion is
+  wrong is the ruling's to say.
+
+- **A fix notice comes beside a `re-seed` notice, or beside a gate's
+  findings.** Do not write anything. Report that both came. A fix keeps
+  `seed.json` byte for byte and changes only the named assertions, while a
+  re-seed builds a new world and a repair changes whatever its findings name, so
+  no one instance can answer both notices. The dispatcher never sends a fix
+  notice with another one, so the pair is a dispatch mistake.
 
 - **You are tempted to write the answer first and then build a world that
   fits it.** Do not. This is Method step 4's whole point, and it is the most

@@ -114,9 +114,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     text-align: center; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 .mono { font-family: ui-monospace, monospace; font-size: 12px; }
-/* An unreachable hole is a closed question; every other reason is an open one a
-   human at gate 2 may still act on. Weight and a rule carry it, never colour
-   alone -- each row also says which in words. */
+/* An unreachable or task_defect hole is a closed question; every other reason is
+   an open one a human at gate 2 may still act on. Weight and a rule carry it,
+   never colour alone -- each row also says which in words. */
 .hole-reason.open { font-weight: 600; border-left: 3px solid var(--attn-line); }
 .hole-reason.closed { opacity: .6; }
 .hole-reason .qkind { font-size: 11px; opacity: .7; font-weight: 400; }
@@ -259,13 +259,15 @@ def _pct(value) -> str:
 
 
 def _hole_reason(reason: str) -> str:
-    """A hole's reason, with `unreachable` set apart from every other one.
+    """A hole's reason, with the closed reasons set apart from every other one.
 
     Spec 3.4's requirement and its reasoning: an `unreachable` hole is a *closed*
     question -- the cell has no natural instance, so no projection and no later
     round will fill it -- while every other reason names an open one that a human
     at gate 2 may still act on. Rendered flat, the two read alike, and a reader
-    counting open holes counts the closed ones with them.
+    counting open holes counts the closed ones with them. A `task_defect` hole is
+    closed too: the row's only task was ruled a task defect at gate 4 and
+    removed, and no later round closes the row.
 
     Distinguished by a word as well as a class. The class is what carries it in a
     browser; the word is what survives the page being printed, piped through a
@@ -276,7 +278,7 @@ def _hole_reason(reason: str) -> str:
     the cell in front of a human rather than filing it away, and an unrecorded
     reason is a score-stage defect for `validate` to name.
     """
-    closed = reason == "unreachable"
+    closed = reason in {"unreachable", "task_defect"}
     kind = "closed" if closed else "open"
     label = "closed question" if closed else "open question"
     return (
@@ -1131,6 +1133,9 @@ def _scenarios(run: RunPaths):
             # that none of them put a task on disk.
             else '<span class="absent">no package</span>'
         )
+        # A task whose one fix was checked says so beside its status: "active
+        # (fixed)", or "rejected (fix failed)" once its removal is done.
+        fix = f" ({esc(row.fix)})" if row.fix else ""
         rows.append(
             "<tr>"
             f'<td class="mono">{ident}</td>'
@@ -1140,7 +1145,7 @@ def _scenarios(run: RunPaths):
             f'<td class="mono">{_val(row.actor_id)}</td>'
             f"<td>{_val(row.hop_depth)}</td>"
             f'<td class="mono">{_val(", ".join(row.cells))}</td>'
-            f"<td>{_val(row.status)}</td>"
+            f"<td>{_val(row.status)}{fix}</td>"
             f'<td title="{esc(row.notes)}">{_val(row.verdict)}</td>'
             f"<td>{_val(row.uniquely_determined)}</td>"
             f"<td>{_val(row.derivable)}</td>"
@@ -1200,6 +1205,27 @@ def _replay_line(rp: summary.Replay) -> str:
         f"<b>replay not ok</b> &mdash; {replayed}: for at least one probe, the shipped judge "
         "or the pack's round trip gave another score; 07-replay.json names each such probe"
     )
+
+
+def _trials_line(tr: summary.Trials | Marker, rp: summary.Replay | Marker) -> str:
+    """The at-a-glance line for the real runs smoke scored (07-trials.json), or "".
+
+    The absent marker shows only once smoke has replayed the dataset (`rp` is not
+    `Absent`): then the run has a dataset and no real run is imported yet. On a
+    run with no dataset, or one smoke has not reached, it would say nothing a
+    reader can act on.
+    """
+    if isinstance(tr, summary.Trials):
+        return (
+            f"{esc(tr.trials)} trials of {esc(tr.tasks)} tasks; {esc(tr.unscored)} not scored; "
+            f"{esc(tr.causes)} causes, {esc(tr.unruled)} with no ruling"
+        )
+    if isinstance(tr, Malformed):
+        why = f" ({esc(tr.why)})" if tr.why else ""
+        return f'<span class="malformed">{esc(tr.what)} is present but unreadable{why}</span>'
+    if isinstance(rp, summary.Absent):
+        return ""
+    return '<span class="absent">no real runs imported yet (no 07-trials.json)</span>'
 
 
 def _neither(ch: summary.Challenge) -> str:
@@ -1414,9 +1440,10 @@ def _glance(run: RunPaths) -> str:
 
     sm = summary.smoke(run)
     ch = summary.challenge(run)
-    # One line for each of smoke's two outputs that the run has: the Harbor
-    # suite's report, then the dataset's replay. A run with no dataset has no
-    # replay, so a tool-only run's line is the report's alone.
+    # One line for each of smoke's outputs that the run has: the Harbor suite's
+    # report, then the dataset's replay, then its real runs (_trials_line). A run
+    # with no dataset has neither of the last two, so a tool-only run's line is
+    # the report's alone.
     works = []
     if isinstance(sm, summary.Smoke):
         meaning = summary.SMOKE_VERDICT_MEANINGS.get(sm.verdict, "")
@@ -1439,6 +1466,9 @@ def _glance(run: RunPaths) -> str:
         works.append(_replay_line(rp))
     elif isinstance(rp, Malformed):
         works.append('<span class="malformed">replay report unreadable</span>')
+    trials = _trials_line(summary.trials(run), rp)
+    if trials:
+        works.append(trials)
     items.append(
         (
             "Suite works?",
@@ -1521,7 +1551,7 @@ _GLOSSARY = (
     (
         "hole",
         "A cell or goal no scenario covers yet. An open hole could still be filled; "
-        "a closed one (unreachable) never can.",
+        "a closed one (unreachable, or task_defect) never can.",
     ),
     ("round", "One pass of propose then score. A run repeats rounds up to max_rounds."),
     (

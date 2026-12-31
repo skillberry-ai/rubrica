@@ -15,7 +15,7 @@ class Finding:
     tell a shape error from a reference error without parsing the message.
     The layers: "schema" | "refs" | "invariant" | "emit" | "reconcile" |
     "internal" | "recall" | "review" | "skill" | "seal" | "rounds" |
-    "interfaces" | "calibrate".
+    "interfaces" | "calibrate" | "rejection".
 
     "internal" is the layer cli.py uses when a checking layer raised instead of
     returning: the artifact is malformed in a way layer 1 must reject first, and
@@ -67,6 +67,13 @@ class Finding:
     or that one of those files is missing, is not JSON, or is not an object. A
     seed.json that fails the seed schema keeps the "schema" layer that
     validate_artifact gives it.
+
+    "rejection" is `validate --stage score --rejected`'s layer
+    (validate.rejection_findings): the artifact is the newest score part, and the
+    failure is that a re-dispatch with a rejection notice changed a judgment the
+    notice does not name (a fold onto a scenario it names aside), or did not rule
+    rejected a scenario it names. Distinct
+    from "schema" because the part can match its schema and still break the rule.
     """
 
     artifact: Path

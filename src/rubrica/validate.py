@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import functools
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -104,15 +105,16 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # `validate --stage X` must never look for them.
     "agents": "agents-0.1.json",
     "gold": "gold-0.1.json",
-    # A fourth category, and deliberately in neither set below. Human-authored
-    # like the config kinds, but it *does* live in a run directory, which is what
-    # CONFIG_KINDS' "never joined into a run path" excludes. No stage produces it,
-    # so it stays out of STAGE_ARTIFACTS and `validate --stage X` never hunts for
-    # it. Registered here so `validate_artifact(path, "waivers")` can check a
-    # hand-edited file. If a second kind ever lands in this category, give it a
-    # named constant -- the comment above CONFIG_KINDS records what restating the
-    # literal cost the last time.
+    # A fourth category, HUMAN_RUN_KINDS below, and deliberately in neither of
+    # the two sets beside it. Human-authored like the config kinds, but each
+    # *does* live in a run directory, which is what CONFIG_KINDS' "never joined
+    # into a run path" excludes. No stage produces either, so both stay out of
+    # STAGE_ARTIFACTS and `validate --stage X` never hunts for them. Registered
+    # here so `validate_artifact(path, kind)` can check a hand-edited file:
+    # waivers.json, which `rubrica waive` writes, and 07-rulings.json, which
+    # `rubrica rule` writes.
     "waivers": "waivers-0.1.json",
+    "rulings": "rulings-0.1.json",
     # calibrate's verdict for one artifact task: 05-calibration/<id>.json, which the
     # calibrate stage writes for each active artifact instance.
     "calibration": "calibration-0.1.json",
@@ -133,6 +135,18 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
     # smoke's second output: 07-replay.json, its replay of each calibrated probe
     # through the judge 06-dataset ships.
     "replay": "replay-0.1.json",
+    # The record of one trial smoke imported from a harness run folder:
+    # 07-trials/<trial_id>/<scenario_id>/trial.json. smoke's, though a run has
+    # trials only once an operator has run agents on its dataset (_owes_none).
+    "trial": "trial-0.1.json",
+    # smoke's scores of the stored trials: 07-trials.json, which a run owes
+    # only once a trial is stored (_owes_none).
+    "trials": "trials-0.1.json",
+    # The record of a task's one fix at gate 4: 07-fixes/<scenario_id>/fix.json.
+    # Two commands write it, `rubrica fix-start` and `rubrica fix-check`, not a
+    # stage and not a person, so it is in no STAGE_ARTIFACTS row and not in
+    # HUMAN_RUN_KINDS. fixes.load holds it to this schema on every read.
+    "fix": "fix-0.1.json",
 }
 
 # Config artifact kinds: human-authored, never joined into a run path, never
@@ -141,6 +155,13 @@ ARTIFACT_SCHEMAS: dict[str, str] = {
 # restating the literal, which is how {"agents", "gold"} drifted out of sync
 # with ARTIFACT_SCHEMAS before this constant existed.
 CONFIG_KINDS: frozenset[str] = frozenset({"agents", "gold"})
+
+# Human run kinds: human-authored like the config kinds, and kept inside a run
+# like the stage outputs, so in neither CONFIG_KINDS nor STAGE_ARTIFACTS. A
+# person writes each through a command (`rubrica waive`, `rubrica rule`), and the
+# module that reads it validates it there, since no `validate --stage X` does. The
+# one definition of this set, for the reason CONFIG_KINDS gives.
+HUMAN_RUN_KINDS: frozenset[str] = frozenset({"waivers", "rulings"})
 
 # Which artifact kinds each stage must produce. Every stage now has a real
 # gate: a stage that produced none of its required kinds fails layer 1
@@ -188,9 +209,10 @@ STAGE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # each dataset case's annotations.yaml. A run that has one owes none of the
     # other (_owes_none), since each format carries one binding kind.
     "emit": ("suite-expected", "dataset-annotations"),
-    # smoke's two outputs, by the same rule: the report on the Harbor packages,
-    # and the replay of the dataset. A run that has one owes none of the other.
-    "smoke": ("report", "replay"),
+    # smoke's outputs, each owed by what the run has (_owes_none): the report on
+    # the Harbor packages, the replay of the dataset, and the scores of the
+    # stored trials with each stored trial's record.
+    "smoke": ("report", "replay", "trials", "trial"),
 }
 
 
@@ -596,6 +618,11 @@ def _artifact_paths(run: RunPaths, kind: str) -> list[Path]:
         return [run.report] if run.report.is_file() else []
     if kind == "replay":
         return [run.replay_report] if run.replay_report.is_file() else []
+    if kind == "trials":
+        return [run.trials_report] if run.trials_report.is_file() else []
+    if kind == "trial":
+        # Every stored trial's trial.json, which is what makes it a stored trial.
+        return [run.trial(trial_id, sid) for trial_id, sid in run.stored_trials()]
     if kind == "subjects":
         # Returned even when absent, like catalogue: read_json's ArtifactError
         # names the path, so a pass that wrote nothing fails its own gate by name
@@ -732,15 +759,18 @@ def _every_instance_is_an_artifact_one(run: RunPaths) -> bool:
 def _owes_none(run: RunPaths, kind: str) -> bool:
     """True when the run owes no artifact of `kind`, so an empty list of them is clean.
 
-    Six kinds can be owed by none. The calibration verdicts: a run with no
+    Eight kinds can be owed by none. The calibration verdicts: a run with no
     active artifact instance, as every tool run is, gets no verdict from
     calibrate and needs none. The expected.json files: a run whose every
     instance belongs to an artifact scenario has none by design. emit's two
     outputs: each format carries one binding kind, so a run that has Harbor
     packages owes no dataset case, and a run that has dataset cases owes no
-    package. And smoke's two outputs, by the same rule: a run that has
-    07-report.json owes no 07-replay.json, and the other way round. A run with
-    neither of a stage's two owes both, so it gets a finding for each. Every
+    package. smoke's report and replay are owed by what emit wrote:
+    07-report.json when 06-suite/ has a package, and 07-replay.json when
+    06-dataset/ has a case, so a run with both owes both. A run with neither of
+    emit's outputs owes both of emit's kinds and both of these, so it gets a
+    finding for each. And smoke's trials: 07-trials.json and each trial.json
+    are owed once a trial is stored under 07-trials/, and not before. Every
     other kind keeps the rule that a stage which produced none of its kind has
     failed.
     """
@@ -752,22 +782,36 @@ def _owes_none(run: RunPaths, kind: str) -> bool:
         return bool(run.scenario_ids_with_cases())
     if kind == "dataset-annotations":
         return bool(run.scenario_ids_with_tasks())
-    if kind == "report":
-        return run.replay_report.is_file()
-    if kind == "replay":
-        return run.report.is_file()
+    if kind in ("report", "replay"):
+        packages, cases = bool(run.scenario_ids_with_tasks()), bool(run.scenario_ids_with_cases())
+        if not (packages or cases):
+            return False
+        return not (packages if kind == "report" else cases)
+    if kind in ("trials", "trial"):
+        return not run.stored_trials()
     return False
 
 
-def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
+def validate_stage(
+    run: RunPaths, stage: str, *, rejected: Sequence[str] | None = None
+) -> list[Finding]:
     """Validate every artifact the named stage is responsible for.
 
     An expected-but-absent artifact is itself a finding. A stage that
     produced nothing has failed, and passing silently would let the
     orchestrator dispatch the next stage against a missing input.
+
+    `rejected` is for score alone: the scenario ids that a re-dispatch's
+    rejection notice names (RUBRICA_REJECT). With it, the newest score part is
+    held to the notice as well (check_rejection). With another stage, it is a
+    usage error.
     """
     if stage not in STAGES:
         raise UnknownStage(f"unknown stage {stage!r}; expected one of {', '.join(STAGES)}")
+    if rejected is not None and stage != "score":
+        raise UsageError(f"--rejected applies only to --stage score, not {stage!r}")
+    # First, so that a named id that is no scenario is exit 2 whatever the part holds.
+    drift = check_rejection(run, rejected) if rejected is not None else []
     findings: list[Finding] = []
     for kind in STAGE_ARTIFACTS[stage]:
         paths = _artifact_paths(run, kind)
@@ -777,4 +821,141 @@ def validate_stage(run: RunPaths, stage: str) -> list[Finding]:
             )
         for path in paths:
             findings.extend(validate_artifact(path, kind))
+    return findings + drift
+
+
+# The rule that each finding of rejection_findings ends with, one for each half.
+REJECTION_RESTATES = "a rejection re-dispatch restates every judgment the notice does not name"
+REJECTION_RULES = "a rejection re-dispatch rules every scenario its notice names rejected"
+# The statuses that a dispatch ruled on: no ruling gives `proposed`.
+_JUDGED = frozenset({"active", "duplicate", "rejected"})
+
+
+def _judgment(entry: dict) -> str:
+    """A scenario's or a ruling's judgment, in words: its status, with the
+    `duplicate_of` of a duplicate and the `rejected_reason` of a rejected one.
+
+    Two judgments are the same when their words are, since these are the fields
+    the rule compares.
+    """
+    status = entry.get("status")
+    if status == "duplicate":
+        target = entry.get("duplicate_of")
+        return f"duplicate of {target}" if isinstance(target, str) else "duplicate of no scenario"
+    if status == "rejected":
+        reason = entry.get("rejected_reason")
+        return f"rejected as {reason}" if isinstance(reason, str) else "rejected with no reason"
+    return status if isinstance(status, str) else "a ruling with no status"
+
+
+def _scenarios_named(
+    scenarios: object, rejected: Sequence[str], source: object = "02-scenarios.json"
+) -> tuple[dict, list[str]]:
+    """-> (each scenario of 02-scenarios.json by id, the ids `rejected` names, once each).
+
+    A UsageError when the document has no scenarios list, naming it as `source`,
+    or when `rejected` names an id that is no scenario in it: 02-scenarios.json
+    is code output and the ids are the caller's, so no re-dispatch of score can
+    repair either.
+    """
+    listed = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
+    if not isinstance(listed, list):
+        raise UsageError(f"{source} has no scenarios list to hold a rejection to")
+    before: dict[str, dict] = {}
+    for scenario in listed:
+        sid = scenario.get("id") if isinstance(scenario, dict) else None
+        if isinstance(sid, str):
+            before.setdefault(sid, scenario)
+    named = list(dict.fromkeys(rejected))
+    unknown = [sid for sid in named if sid not in before]
+    if unknown:
+        which = "which is not a scenario" if len(unknown) == 1 else "which are not scenarios"
+        raise UsageError(f"--rejected names {', '.join(unknown)}, {which} in 02-scenarios.json")
+    return before, named
+
+
+def rejection_findings(
+    scenarios: object, part: object, part_path: Path, rejected: Sequence[str]
+) -> list[Finding]:
+    """-> the findings on a rejection re-dispatch's score part, held to its notice.
+
+    `scenarios` is 02-scenarios.json as it was before the dispatch: a score
+    dispatch does not write it, and only propose-seal rebuilds it. `part` is the
+    score part that the dispatch wrote, read from `part_path`, and `rejected`
+    holds the ids its notice names. rb-score restates, in the part it writes,
+    every judgment the notice leaves alone. So:
+
+    - each scenario that 02-scenarios.json carries as `active`, `duplicate` or
+      `rejected`, and that `rejected` does not name, has a ruling in the part
+      with the same judgment (_judgment). A duplicate of a named id is exempt:
+      rb-score folds nothing onto a rejected scenario, so it may take a new
+      judgment, and check-refs holds the shape of the one it takes;
+    - each id that `rejected` names has a ruling in the part that rules it
+      `rejected`.
+
+    One finding for each scenario that does not, in the order of
+    02-scenarios.json: on the ruling's entry, or on `/rulings` when the part has
+    no ruling for it. A part that is not an object with a `rulings` list gives
+    none: the score gate's schema check names it, and the next gate compares the
+    part that replaces it. The UsageErrors are _scenarios_named's.
+    """
+    before, named = _scenarios_named(scenarios, rejected)
+    rulings = part.get("rulings") if isinstance(part, dict) else None
+    if not isinstance(rulings, list):
+        return []
+    # Where an id comes first: propose-seal refuses a part that rules on one twice.
+    ruled: dict[str, int] = {}
+    for i, ruling in enumerate(rulings):
+        sid = ruling.get("scenario_id") if isinstance(ruling, dict) else None
+        if isinstance(sid, str):
+            ruled.setdefault(sid, i)
+    findings: list[Finding] = []
+    missing = "the part has no ruling for it"
+    for sid, scenario in before.items():
+        i = ruled.get(sid)
+        ruling = rulings[i] if i is not None else None
+        if sid in named:
+            if ruling is not None and ruling.get("status") == "rejected":
+                continue
+            now = missing if ruling is None else f"the part rules it {_judgment(ruling)}"
+            message = f"{sid} is named by the rejection notice, and {now}: {REJECTION_RULES}"
+        elif scenario.get("status") in _JUDGED:
+            if ruling is not None and _judgment(ruling) == _judgment(scenario):
+                continue
+            if (
+                ruling is not None
+                and scenario.get("status") == "duplicate"
+                and scenario.get("duplicate_of") in named
+            ):
+                continue
+            now = missing if ruling is None else f"the part rules it {_judgment(ruling)}"
+            message = (
+                f"{sid} is {_judgment(scenario)} in 02-scenarios.json and the notice does not "
+                f"name it, but {now}: {REJECTION_RESTATES}"
+            )
+        else:
+            continue
+        pointer = f"/rulings/{i}" if i is not None else "/rulings"
+        findings.append(Finding(part_path, "rejection", pointer, message))
     return findings
+
+
+def check_rejection(run: RunPaths, rejected: Sequence[str]) -> list[Finding]:
+    """-> rejection_findings for this run: 02-scenarios.json and the newest score part.
+
+    The newest part, `03-score/round-<N>.json` for the highest N, is the one a
+    rejection re-dispatch rewrites, for the round being scored again. A
+    02-scenarios.json that is absent or does not parse raises ArtifactError, and
+    one that cannot be read raises OSError, as a part that cannot be read does:
+    each is cli.py's exit 2, and so is one with no scenarios list, a UsageError
+    that names it, or a named id that is no scenario. A run with no score part,
+    or a part that is absent or does not parse, gets no finding here: the score
+    gate names it.
+    """
+    scenarios = read_json(run.scenarios)
+    _scenarios_named(scenarios, rejected, run.scenarios)
+    rounds = run.score_part_rounds()
+    if not rounds:
+        return []
+    path = run.score_part(rounds[-1])
+    return rejection_findings(scenarios, read_json_or_none(path), path, rejected)

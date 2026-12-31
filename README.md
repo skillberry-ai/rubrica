@@ -21,7 +21,7 @@ happens until you do.
     <img src="docs/assets/how-it-works.svg" width="100%"
          alt="Left to right: the artifacts you bring, then five phases — select,
               understand, cover, build, compile — then the runnable test suite that
-              comes out. A numbered marker between two phases is a gate a human
+              comes out. A numbered marker after a phase is a gate a human
               holds, and each phase lists the stages it covers; a starred line
               collapses the stages behind it into one.">
   </picture>

@@ -42,6 +42,12 @@
 #                        losing the layer silently is worse than not running.
 #   RUBRICA_RESEED       set to 1 to carry a re-seed verdict's alternative_answers
 #                        and notes into an instantiate re-dispatch, verbatim
+#   RUBRICA_FIX          set to 1 to dispatch instantiate for a task's one fix,
+#                        once `rubrica fix-start` has started it: the prompt quotes
+#                        the rulings the fix answers from 07-fixes/<sid>/fix.json,
+#                        nothing is moved aside, the seed cannot be written, and,
+#                        as in every dispatch, `rubrica fix-check`, `fix-start`
+#                        and `rule` are denied
 #   RUBRICA_REJECT       space-separated scenario ids whose rejection is being
 #                        carried into a score re-dispatch, verbatim: from the
 #                        challenge verdict when it is reject or re-seed, and from
@@ -403,12 +409,16 @@ export CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-64000}"
 #                   would anchor the new judgment on the old one, which is the
 #                   whole reason it is moved rather than left in place.
 #
-# Derived, not guessed: the union of every skill's `reads` is capabilities_part,
-# claims_dir, contradictions_dir, coverage_latest, entities_part,
-# expected, goals_part, input_file, manifest, outcomes_part, scenarios, seed,
-# subjects, verdict and world_model. None of these three is in it -- and, per
-# the block below, neither is read by check-refs, which is the constraint that
-# actually bounds this list. Re-derive rather than trust this line:
+# Derived, not guessed: the union of every skill's `reads` is artifact_task,
+# batches, calibration, capabilities_part, claims_dir, contradictions_dir,
+# coverage_latest, dispositions_dir, entities_part, expected, goals_part,
+# input_file, manifest, objective, outcomes_part, pack_target, rationale,
+# reference_a, reference_b, replay_report, report, rulings, scenarios, seed,
+# slice_shard, slices, subjects, trials_report, verdict and world_model. It
+# holds rb-instantiate's own instance files, which it reads in a fix. None of
+# these three is in it -- and, per the block below, neither is read by
+# check-refs, which is the constraint that actually bounds this list.
+# Re-derive rather than trust this line:
 #   uv run python -c "from rubrica.skills import discover; print(sorted(
 #     {n for s in discover() for n in s.contract.get('reads', [])}))"
 RUN_DENY=("$RUN/decisions.md" "$RUN/measurement" "$RUN/superseded")
@@ -506,7 +516,9 @@ else
   # The resolved skills root is denied beside the repository's: under
   # RUBRICA_SKILLS_DIR it may sit outside the repo, and its siblings are this
   # dispatch's answer key exactly as the repository's are. allowRead names this
-  # stage's own directory, and the more specific path wins in this scope.
+  # stage's own directory, and the more specific path wins in this scope. So
+  # the stage's own exercise.md, inside that directory, is denied by name (see
+  # the answer key below).
   jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
     --arg skillsroot "$SKILLS_ROOT" \
     --argjson rundeny "$(printf '%s\n' "${RUN_DENY[@]}" | jq -R . | jq -s .)" \
@@ -520,6 +532,7 @@ else
           denyRead: ([$repo + "/docs", $repo + "/tests", $repo + "/src/rubrica/skills"]
                      + (if $skillsroot == $repo + "/src/rubrica/skills" then []
                         else [$skillsroot] end)
+                     + [$skilldir + "/exercise.md"]
                      + $rundeny + $harnessdeny),
           allowWrite: [$run]
         },
@@ -530,6 +543,13 @@ fi
 # The answer key: the design spec under docs/, the golden fixture under tests/
 # that a skill is supposed to imitate, this repository's own CLAUDE.md and
 # README.md, and every sibling skill.
+#
+# And the stage's own exercise.md: the record of a measured dispatch of this
+# stage, with what it had to do to pass. The settings below deny that one file,
+# Read(/$SKILL_DIR/exercise.md), and still grant Read(/$SKILL_DIR/**), so the
+# stage reads its SKILL.md and nothing else of its folder is lost. No rubrica
+# command reads an exercise.md, so the deny takes nothing from the stage's
+# check-refs.
 #
 # permissions.deny beats permissions.allow unconditionally, so the skills root
 # cannot be denied wholesale and this stage's own directory re-allowed inside it
@@ -568,6 +588,115 @@ if [ "$SKILLS_ROOT" != "$REPO_SKILLS" ]; then
   done
 fi
 
+# ---------------------------------------------------------------------------
+# A task's one fix at gate 4: RUBRICA_FIX=1. Read here, before the write scope,
+# because the scope and the settings below both depend on it. Its refusals have
+# the re-seed block's shape (below), one stderr line each and exit 2.
+#
+# A first task_defect on a task's assertion cause asks for one fix of the task
+# (rulings.task_defects). `rubrica fix-start` starts it: it writes
+# 07-fixes/<sid>/fix.json, the record, and a byte copy of the instance under
+# 07-fixes/<sid>/before/. This dispatch is then rb-instantiate for that one task,
+# and `rubrica fix-check` holds what it wrote to the copy afterwards. So the
+# switch is for instantiate only, with the scenario id, and needs an open fix: a
+# record with no check yet.
+#
+# Three things differ from any other instantiate dispatch, and a fourth holds
+# for every dispatch:
+#
+#   - The prompt carries the fix notice (FIX_BLOCK): fix.json's `answered`,
+#     quoted with jq. That is each task_defect ruling the fix answers, with its
+#     cause's 07-trials.json entry when the fix started, which holds each trial's
+#     detail line. An answer whose `cause` is null names a cause that report did
+#     not list then. It is quoted all the same, and the notice says there is no
+#     evidence to quote for it.
+#   - The write scope leaves out seed.json and expected.json
+#     (stage-write-scope.py --fix), and the settings deny Write and Edit on the
+#     seed by name. A fix keeps the seed byte for byte.
+#   - Nothing is moved aside (the block before the dispatch line). The member
+#     changes the instance where it is, and the copy that fix-check holds it to
+#     is already under before/.
+#   - As in every dispatch, the settings deny `rubrica fix-check`, `rubrica
+#     fix-start` and `rubrica rule`, by both spellings the allow list grants
+#     (COMMAND_DENY below). A fix member could otherwise check its own fix
+#     part-way: a failing check puts before/ back and spends the fix, and a
+#     passing one closes it before the member is done. Starting a fix and
+#     ruling a cause are the driver's and the person's.
+#
+# Not with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE: a fix answers its rulings,
+# and a second notice beside them would ask for a second change. RUBRICA_REJECT
+# is for score only, so its own refusal covers it.
+#
+# The record is read by rubrica's own code (fixes.load and fixes.state), so this
+# script and fix-check agree on what an open fix is. A record that is missing,
+# does not parse or fails its schema is refused in the words fix-start and rule
+# use (rulings.not_a_fix_record). A record checked already, passed or failed,
+# has a refusal of its own: fix-start would refuse it too, so "run fix-start"
+# is the next step only when there is no record. jq then reads only a record
+# that code has accepted, and a jq that still cannot read it is refused too, so
+# a notice is never sent without its quote.
+# The paths come from RunPaths, and an id that is not a safe path segment has no
+# fix folder, as fix-check reads it.
+# ---------------------------------------------------------------------------
+FIX=""
+FIX_RECORD=""
+FIX_SEED=""
+FIX_BLOCK=""
+FIX_UNLISTED=""
+if [ "${RUBRICA_FIX:-0}" = "1" ]; then
+  if [ "$STAGE" != "instantiate" ]; then
+    echo "RUBRICA_FIX applies only to instantiate; $STAGE takes no fix notice" >&2
+    exit 2
+  fi
+  if [ -z "$SLICE" ]; then
+    echo "RUBRICA_FIX needs the scenario_id of the task whose fix is dispatched" >&2
+    exit 2
+  fi
+  if [ "${RUBRICA_RESEED:-0}" = "1" ] || [ -n "${RUBRICA_FINDINGS_FILE:-}" ]; then
+    echo "RUBRICA_FIX cannot be set with RUBRICA_RESEED or RUBRICA_FINDINGS_FILE;" \
+      "a fix dispatch carries its own notice and no other" >&2
+    exit 2
+  fi
+  # Two lines: the record's path, then the seed's. Any failure is one stderr line
+  # from Python, not a traceback, and exit 2.
+  FIX_OUT=$("$REPO/.venv/bin/python" -c '
+import sys
+try:
+    from rubrica import fixes, rulings
+    from rubrica.paths import RunPaths, is_safe_segment
+    run, sid = RunPaths(sys.argv[1]), sys.argv[2]
+    try:
+        record = fixes.load(run, sid) if is_safe_segment(sid) else None
+    except fixes.FixUnreadable as exc:
+        print(rulings.not_a_fix_record(run, sid, exc.why), file=sys.stderr)
+        sys.exit(2)
+except Exception as exc:
+    print(f"cannot read the fix of {sys.argv[2]}: {exc}", file=sys.stderr)
+    sys.exit(2)
+if record is None:
+    print(f"{sid} has no open fix; run rubrica fix-start first", file=sys.stderr)
+    sys.exit(2)
+state = fixes.state(record)
+if state != fixes.OPEN:
+    print(f"{sid}\x27s one fix was checked already ({state}); there is no open fix to dispatch", file=sys.stderr)
+    sys.exit(2)
+print(run.fix(sid))
+print(run.seed(sid))
+' "$RUN" "$SLICE") || exit 2
+  mapfile -t FIX_LINES <<<"$FIX_OUT"
+  FIX_RECORD=${FIX_LINES[0]:-}
+  FIX_SEED=${FIX_LINES[1]:-}
+  # The second call lists the cause id of each answer whose `cause` is null. The
+  # schema holds a cause id to one line, so each is one line here.
+  { FIX_BLOCK=$(jq '.answered' "$FIX_RECORD" 2>/dev/null) &&
+    FIX_UNLISTED=$(jq -r '.answered[] | select(.cause == null) | .cause_id' \
+      "$FIX_RECORD" 2>/dev/null); } || {
+    echo "jq cannot read $FIX_RECORD; there is no fix notice to quote" >&2
+    exit 2
+  }
+  FIX=1
+fi
+
 # `Write` is scoped to the run, and was a bare "Write" until 2026-08-14. MEASURED
 # on the parsec run: the `rb-emit` dispatch wrote /home/.../rubrica/check_prune.py
 # into the *repository root*, ran it, and deleted it. Harmless in content -- a
@@ -603,6 +732,9 @@ fi
 # so the contract read here is the SKILL.md the prompt names -- the same file,
 # not a second resolution that happens to agree.
 #
+# In a fix, `--fix` leaves seed.json and expected.json out of the scope (the fix
+# block above says why).
+#
 # The output and exit status are captured first, and only then split into lines.
 # `mapfile < <(...)` returns 0 whatever the command did, so an `||` on it never
 # fired: a failing lookup fell through to the empty-scope message below, which
@@ -611,7 +743,7 @@ fi
 scope_err=$(mktemp)
 scope_out=$(RUBRICA_SKILLS_DIR="$SKILLS_ROOT" \
   "$REPO/.venv/bin/python" "$REPO/scripts/stage-write-scope.py" \
-  "$RUN" "$STAGE" ${SLICE:+"$SLICE"} 2>"$scope_err") || {
+  "$RUN" "$STAGE" ${SLICE:+"$SLICE"} ${FIX:+--fix} 2>"$scope_err") || {
   echo "error: could not resolve the write scope for stage '$STAGE':" \
     "$(tr '\n' ' ' <"$scope_err" | sed 's/ *$//')" >&2
   rm -f "$scope_err"
@@ -627,6 +759,26 @@ WRITE_PATHS=()
   exit 2
 }
 
+# Every dispatch is denied three rubrica commands, by both spellings `allow`
+# grants below: `rule` is a person's, and `fix-start` and `fix-check` are the
+# driver's (the console's or rb-orchestrate's, in its own session). No skill a
+# member runs invokes them, and a member that ran one could rule a cause, start
+# a fix or check one part-way (the fix block above says what that costs).
+# Claude Code matches a Bash rule against the command's text, so a spelling it
+# does not match, such as `rubrica -- fix-check`, is not denied.
+COMMAND_DENY=$(jq -n --arg repo "$REPO" \
+  '[("fix-check", "fix-start", "rule") as $command
+    | "Bash(rubrica " + $command + " *)",
+      "Bash(" + $repo + "/.venv/bin/rubrica " + $command + " *)"]')
+
+# In a fix the seed is denied by name too, not only left out of the write scope:
+# permissions.deny holds whatever the allow list grants.
+FIX_DENY='[]'
+if [ -n "$FIX" ]; then
+  FIX_DENY=$(jq -n --arg seed "$FIX_SEED" \
+    '["Write(/" + $seed + ")", "Edit(/" + $seed + ")"]')
+fi
+
 # A "//abs" rule is "/" prepended to a path that already starts with "/".
 SETTINGS_FILE="$LAB/settings-$STAGE${SLICE:+-$SLICE}.json"
 jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
@@ -635,8 +787,9 @@ jq -n --arg repo "$REPO" --arg run "$RUN" --arg skilldir "$SKILL_DIR" \
       printf '%s\n' "${WS_DENY[@]}" | jq -R .; } | jq -s .)" \
   --argjson writes "$(printf '%s\n' "${WRITE_PATHS[@]}" \
       | jq -R '"Write(/" + . + ")", "Edit(/" + . + ")"' | jq -s .)" \
+  --argjson fixdeny "$FIX_DENY" --argjson commanddeny "$COMMAND_DENY" \
   '{permissions: {
-      deny: $deny,
+      deny: ($deny + ["Read(/" + $skilldir + "/exercise.md)"] + $fixdeny + $commanddeny),
       allow: (["Read(/" + $skilldir + "/**)", "Read(/" + $run + "/**)",
                "Bash(rubrica *)", "Bash(" + $repo + "/.venv/bin/rubrica *)"] + $writes)
     }}' > "$SETTINGS_FILE"
@@ -716,8 +869,8 @@ fi
 # "exactly two things" summary omits. rb-score's Inputs section names it as "a
 # whole kind of dispatch rather than an edge case": score may be re-dispatched
 # after rb-challenge has judged, to record a rejection and recompute against it.
-# Each rejected scenario gets one of two notices: a challenge notice or a
-# calibration notice.
+# Each rejected scenario gets one of three notices: a challenge notice, a
+# calibration notice or a task_defect notice.
 #
 # The challenge notice. Its payload is fixed at three fields per rejected
 # scenario -- uniquely_determined, derivable_without_guessing, and notes --
@@ -776,9 +929,43 @@ fi
 # gate repair of rb-instantiate has a budget of its own and this script cannot
 # tell the two apart. So "after its one re-dispatch" is the caller's ruling, and
 # it is announced on stderr, as an escalated re-seed is.
+#
+# The task_defect notice. A task that a person ruled a task defect at gate 4,
+# and whose task_defects ask for its removal, is removed with `task_defect`:
+# check-refs names each such ruling on a scenario still active, and says to
+# dispatch this stage with RUBRICA_REJECT (refs.check_rulings, rule 6). Such a
+# task's challenge verdict is `accept` and its calibration passes, so this
+# notice comes after the calibration check:
+#
+#   - `accept`, calibration "pass" or nothing at all, and the scenario one of
+#     rulings.task_defect_ids, the tasks to remove (a task whose fix failed its
+#     check, one ruled a task defect again after its fix passed, and one with a
+#     task_defect ruled with --remove): the task_defect notice. Its payload is
+#     that task's rulings (TaskDefect.rulings of rulings.task_defects): each
+#     task_defect on an assertion cause that stands for it (rulings.standing),
+#     in the file's order.
+#   - `accept`, and no such task: "would invent one", as above. A task_defect
+#     that asks for a fix, or whose fix is open, is no removal; an entry
+#     overruled since is none, and so is one a passed fix answered, and a
+#     task_defect on a cause that is not an assertion cause.
+#   - A 07-rulings.json that rulings.load refuses, a fix record that
+#     rulings.fix_records refuses, or either one that cannot be read: exit 2,
+#     one stderr line, and nothing is dispatched.
+#
+# The entries come from the same Python call as the calibration state, through
+# one call of rulings.task_defects: the scenario's TaskDefect whose action is
+# REMOVE, which is what puts it in rulings.task_defect_ids, the set rule 6 uses.
+# So this script and check-refs cannot disagree about which task is to be
+# removed, and no rule of which rulings stand is written a second time here.
+# The path comes from RunPaths.rulings.
+#
+# This notice names its reason too. A person made the ruling, not a judging
+# stage, `task_defect` is the one reason in the enum that records it, and
+# check-refs holds that reason to a ruling that stands (refs._task_defect_findings).
 # ---------------------------------------------------------------------------
 REJECT_BLOCK=""
 CALIBRATION_BLOCK=""
+TASK_DEFECT_BLOCK=""
 if [ -n "${RUBRICA_REJECT:-}" ]; then
   if [ "$STAGE" != "score" ]; then
     echo "RUBRICA_REJECT applies only to score; $STAGE takes no rejection notice" >&2
@@ -798,13 +985,16 @@ if [ -n "${RUBRICA_REJECT:-}" ]; then
         echo "      rb-orchestrate section 3 (re-seed, second time -> treat as a rejection)." >&2
         ;;
       accept)
-        # Two lines: the calibration state of this scenario ("none" when
-        # calibration_states has no entry for it), then its verdict's path. Any
-        # failure is one stderr line from Python, not a traceback, and exit 2.
+        # Three lines: the calibration state of this scenario ("none" when
+        # calibration_states has no entry for it), its verdict's path, and the
+        # path of 07-rulings.json. Then, only when it is a task to remove, its
+        # task_defects that stand, as one JSON array. Any failure is one stderr
+        # line from Python, not a traceback, and exit 2.
         CAL_OUT=$("$REPO/.venv/bin/python" -c '
+import json
 import sys
 try:
-    from rubrica import refs
+    from rubrica import refs, rulings
     from rubrica.artifacts import read_json_or_none
     from rubrica.paths import RunPaths
     run, sid = RunPaths(sys.argv[1]), sys.argv[2]
@@ -815,12 +1005,29 @@ try:
 except Exception as exc:
     print(f"cannot tell whether {sys.argv[2]} failed calibration: {exc}", file=sys.stderr)
     sys.exit(2)
+try:
+    defect = next(
+        (
+            d
+            for d in rulings.task_defects(run)
+            if d.scenario_id == sid and d.action == rulings.REMOVE
+        ),
+        None,
+    )
+except Exception as exc:
+    print(f"cannot tell whether {sid} is ruled a task defect: {exc}", file=sys.stderr)
+    sys.exit(2)
 print(next((s.state for s in states if s.scenario_id == sid), "none"))
 print(path)
+print(run.rulings)
+if defect is not None:
+    print(json.dumps([entry for _, entry in defect.rulings], indent=2, ensure_ascii=False))
 ' "$RUN" "$sid") || exit 2
         mapfile -t CAL_LINES <<<"$CAL_OUT"
         cal_state=${CAL_LINES[0]:-}
         CAL=${CAL_LINES[1]:-}
+        RULINGS=${CAL_LINES[2]:-}
+        TASK_DEFECTS=$(tail -n +4 <<<"$CAL_OUT")
         case "$cal_state" in
           fail)
             echo "note: $sid's calibration verdict is current and has ok false; carrying it" >&2
@@ -848,7 +1055,17 @@ $(jq '.findings' "$CAL")
             fi
             ;;
         esac
-        # "pass", or no calibration verdict at all: as for any other verdict.
+        # "pass", or no calibration verdict at all: the task_defect notice when
+        # it is a task to remove.
+        if [ -n "$TASK_DEFECTS" ]; then
+          TASK_DEFECT_BLOCK="$TASK_DEFECT_BLOCK
+$sid, quoted verbatim from $RULINGS:
+
+$TASK_DEFECTS
+"
+          continue
+        fi
+        # Neither: as for any other verdict.
         echo "$sid's verdict is '$actual'; a rejection notice for it would invent one" >&2
         exit 2
         ;;
@@ -895,6 +1112,23 @@ rb-challenge judged this scenario \`re-seed\`. Its verdict's
 $RESEED_BLOCK"
 fi
 
+# The fix notice names its provenance and quotes, as the re-seed block does. Its
+# heading says what a fix may change, which is what fix-check holds the instance
+# to. One line follows the quote for each answer whose cause is null.
+if [ -n "$FIX_BLOCK" ]; then
+  PROMPT="$PROMPT
+
+This is the one fix of $SLICE's task, after gate 4. Keep seed.json byte for byte and do not write it. Change or remove only the assertions these rulings name, with their weights. Add nothing. The references and rationale.md may change. The rulings it answers, and each cause's evidence from 07-trials.json when the fix started, quoted verbatim from $FIX_RECORD:
+
+$FIX_BLOCK"
+  while IFS= read -r cause; do
+    [ -n "$cause" ] || continue
+    PROMPT="$PROMPT
+
+07-trials.json did not list the cause \`$cause\` when the fix started, so its \`cause\` above is null and there is no evidence to quote for it. Its ruling still names that assertion, and its reason is above."
+  done <<<"$FIX_UNLISTED"
+fi
+
 if [ -n "$FINDINGS_BLOCK" ]; then
   PROMPT="$PROMPT
 
@@ -923,6 +1157,16 @@ The following scenarios of this round failed calibration after their one
 re-dispatch. The reason to record for each is \`failed_calibration\`. For each,
 the \`findings\` of its calibration verdict:
 $CALIBRATION_BLOCK"
+fi
+
+# Its own heading too: a person ruled these at gate 4, after the round, and the
+# block names the reason, as the calibration block does.
+if [ -n "$TASK_DEFECT_BLOCK" ]; then
+  PROMPT="$PROMPT
+
+The following scenarios were ruled task defects at gate 4. The reason to
+record for each is \`task_defect\`. For each, the rulings in force:
+$TASK_DEFECT_BLOCK"
 fi
 
 # Written out every run, not only in print-settings mode: the prompt is the one
@@ -992,11 +1236,16 @@ fi
 # either until calibrate runs again. And a rejected scenario's last verdict is
 # what a `failed_calibration` rejection cites.
 #
+# Not in a fix (RUBRICA_FIX): the member changes its instance where it is, so
+# moving the files would leave it nothing to change. The copy that fix-check
+# holds it to is under 07-fixes/<sid>/before/, not in superseded/.
+#
 # After the two print-only modes on purpose: a mode that dispatches nothing must
 # not change the run. Every failure here is a `2` before anything is dispatched,
 # because no prompt re-dispatch fixes a directory permission.
 # ---------------------------------------------------------------------------
-if [ -n "$SLICE" ] && { [ "$STAGE" = "challenge" ] || [ "$STAGE" = "instantiate" ]; }; then
+if [ -n "$SLICE" ] && [ -z "$FIX" ] &&
+  { [ "$STAGE" = "challenge" ] || [ "$STAGE" = "instantiate" ]; }; then
   # First line: this member's superseded folder. Then one line per own output.
   # From RunPaths, so the folder and the output paths have one definition each.
   # Captured into a variable first, then split: `mapfile ... || {}` never takes

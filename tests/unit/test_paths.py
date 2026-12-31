@@ -180,6 +180,54 @@ def test_run_paths_name_the_dataset(tmp_path):
     assert run.dataset_groups == tmp_path / "06-dataset" / "groups.json"
 
 
+def test_run_paths_name_the_trials(tmp_path):
+    run = RunPaths(tmp_path)
+    assert run.trials_dir == tmp_path / "07-trials"
+    assert run.trial_dir("t1", "scn-plan") == tmp_path / "07-trials" / "t1" / "scn-plan"
+    assert run.trial("t1", "scn-plan") == run.trial_dir("t1", "scn-plan") / "trial.json"
+    assert run.trial_files("t1", "scn-plan") == run.trial_dir("t1", "scn-plan") / "files"
+    assert run.trials_report == tmp_path / "07-trials.json"
+    assert run.failures == tmp_path / "07-failures.md"
+    assert run.rulings == tmp_path / "07-rulings.json"
+    for call in (run.trial_dir, run.trial, run.trial_files):
+        with pytest.raises(UnsafeSegment):
+            call("../t1", "scn-plan")
+        with pytest.raises(UnsafeSegment):
+            call("t1", "../scn-plan")
+
+
+def test_run_paths_name_the_fixes(tmp_path):
+    """A task's one fix at gate 4: its record and the copy of the instance before it."""
+    run = RunPaths(tmp_path)
+    assert run.fixes_dir == tmp_path / "07-fixes"
+    assert run.fix_dir("scn-plan") == tmp_path / "07-fixes" / "scn-plan"
+    assert run.fix("scn-plan") == run.fix_dir("scn-plan") / "fix.json"
+    assert run.fix_before("scn-plan") == run.fix_dir("scn-plan") / "before"
+    for call in (run.fix_dir, run.fix, run.fix_before):
+        with pytest.raises(UnsafeSegment):
+            call("../scn-plan")
+
+
+def test_stored_trials_lists_each_trial_with_a_record_sorted(tmp_path):
+    """A trial is stored once its trial.json is: a folder without one, an import's
+    staging folder and an unsafe name are not trials."""
+    run = RunPaths(tmp_path)
+    for tid, sid in (("t2", "scn-plan"), ("t1", "scn-quiet"), ("t1", "scn-plan")):
+        run.trial(tid, sid).parent.mkdir(parents=True)
+        run.trial(tid, sid).write_text("{}", encoding="utf-8")
+    (run.trials_dir / "t3" / "scn-plan").mkdir(parents=True)
+    staging = run.trials_dir / ".t4.import.0123.tmp" / "scn-plan"
+    staging.mkdir(parents=True)
+    (staging / "trial.json").write_text("{}", encoding="utf-8")
+    (run.trials_dir / "t1" / "scn 1").mkdir()
+    (run.trials_dir / "t1" / "scn 1" / "trial.json").write_text("{}", encoding="utf-8")
+    assert run.stored_trials() == [("t1", "scn-plan"), ("t1", "scn-quiet"), ("t2", "scn-plan")]
+
+
+def test_stored_trials_is_empty_before_any_import(tmp_path):
+    assert RunPaths(tmp_path).stored_trials() == []
+
+
 def test_scenario_ids_with_cases_lists_safe_case_folders_sorted(tmp_path):
     """Like scenario_ids_with_tasks: folders only, unsafe names left out."""
     run = RunPaths(tmp_path)

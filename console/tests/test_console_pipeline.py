@@ -16,9 +16,21 @@ import pytest
 from rubrica_console import pipeline
 from rubrica_console.pipeline import DONE, FAILED, READY, WAITING, Ledger
 
+from rubrica import cli as rubrica_cli
+from rubrica import refs
+from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
+from rubrica.paths import RunPaths
+from tests.harness_run import build_toy_trials_run, write_reference_harness_run
 from tests.toy import build_toy_run
-from tests.toy_artifact import build_toy_artifact_run, reference_b_below_1
+from tests.toy_artifact import (
+    ARTIFACT_SIDS,
+    build_toy_artifact_run,
+    reference_b_below_1,
+    toy_artifact_answers,
+    toy_artifact_verdict,
+)
+from tests.unit.test_trials import _three_trials
 
 # The step a run stopped after each checkpoint should offer next. The toy run's
 # own checkpoints, so a stage added to the walk without a checkpoint here is the
@@ -394,6 +406,83 @@ def test_emit_is_done_on_a_run_whose_only_output_is_the_dataset(tmp_path):
     assert gate.reason == "passed: a later stage already ran (no approval line recorded)"
 
 
+# -- smoke: the outputs due, and what it needs from a human ------------------------
+
+
+def _smoke(run, ledger: Ledger | None = None) -> pipeline.Step:
+    return pipeline.find(pipeline.steps(run, ledger or _artifact_ledger()), "smoke")
+
+
+def _smoke_with_runs(run, harness: Path) -> None:
+    """`smoke --run RUN --runs FOLDER` with one harness run whose trials all score 1.0."""
+    folder = write_reference_harness_run(run, harness, "t1")
+    code = rubrica_cli.main(["smoke", "--run", str(run.root), "--runs", str(folder)])
+    assert code == 0, "fixture-cannot-reach: smoke --runs must exit 0"
+
+
+def test_smoke_step_needs_trials_on_a_dataset_run(tmp_path, capsys):
+    """On a run whose only output is 06-dataset/, smoke is done once it has written
+    07-replay.json and 07-trials.json. After the replay alone it is not: its reason
+    asks for harness runs, and for no roster, since only 06-suite/'s packages run
+    agents. Once trials are scored the step is done, and its op still takes --runs,
+    so more runs can be imported."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    assert pipeline.smoke_needs_runs(run) and not pipeline.smoke_needs_roster(run)
+    smoke = _smoke(run)
+    assert (smoke.status, smoke.reason) == (READY, pipeline.RUNS_DUE)
+    assert smoke.recipe == [{"op": "smoke", "agents": False, "runs": True}]
+    _smoke_with_runs(run, tmp_path / "harness")
+    assert not pipeline.smoke_needs_runs(run)
+    smoke = _smoke(run)
+    assert (smoke.status, smoke.reason) == (DONE, "")
+    assert smoke.recipe == [{"op": "smoke", "agents": False, "runs": True}]
+
+
+@pytest.mark.parametrize("missing", ["07-report.json", "07-replay.json", "07-trials.json"])
+def test_a_mixed_run_is_smoked_only_when_each_output_due_exists(tmp_path, capsys, missing):
+    """With packages in 06-suite/ and cases in 06-dataset/, all three outputs are due.
+    The reason asks for a roster and, until a trial is stored, for harness runs."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    smoke = _smoke(run)
+    assert smoke.reason == f"{pipeline.ROSTER_DUE}; {pipeline.RUNS_DUE}"
+    assert smoke.recipe == [{"op": "smoke", "agents": True, "runs": True}]
+    # Without --agents smoke scores the dataset only; the packages' report stands in.
+    _smoke_with_runs(run, tmp_path / "harness")
+    run.report.write_text("{}\n", encoding="utf-8")
+    assert (_smoke(run).status, _smoke(run).reason) == (DONE, pipeline.ROSTER_DUE)
+    (run.root / missing).unlink()
+    assert (_smoke(run).status, _smoke(run).reason) == (READY, pipeline.ROSTER_DUE)
+
+
+def test_a_run_with_only_packages_is_smoked_once_07_report_exists(tmp_path):
+    run = build_toy_run(tmp_path)
+    (run.suite_dir / "scn-tool").mkdir(parents=True)
+    smoke = _smoke(run, Ledger())
+    assert (smoke.status, smoke.reason) == (READY, pipeline.ROSTER_DUE)
+    assert smoke.recipe == [{"op": "smoke", "agents": True, "runs": False}]
+    run.report.write_text("{}\n", encoding="utf-8")
+    assert _smoke(run, Ledger()).status == DONE
+
+
+def test_app_js_asks_for_a_roster_only_when_one_is_due():
+    """The page asks for what smoke's reason says is due, in pipeline's own words,
+    never because the step is smoke: a run whose only output is 06-dataset/ needs
+    no roster. The roster and runs inputs follow the op's flags, which an accepted
+    step's reason no longer shows."""
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert f'const ROSTER_DUE = "{pipeline.ROSTER_DUE}";' in app
+    runs = re.search(r'^const RUNS_DUE = "([^"]+)";$', app, re.M)
+    assert runs and pipeline.RUNS_DUE.startswith(runs.group(1))
+    needs = re.search(r"^  const needs = (.*);\n  const needsInput = needs.length > 0;$", app, re.M)
+    assert needs, "needsInput must come from `needs`, which reads the step's reason"
+    assert "nxt.reason.includes(ROSTER_DUE)" in needs.group(1)
+    assert "nxt.reason.includes(RUNS_DUE)" in needs.group(1)
+    assert '.id === "smoke"' not in app
+    assert app.count("smoke.agents") >= 2 and app.count("smoke.runs") >= 2
+
+
 def test_the_instance_fanouts_calibrate_before_check_refs_once_calibrate_has_run(tmp_path):
     """Once 05-calibration/ exists, check-refs holds each verdict to its instance's
     files, so a re-dispatch of instantiate or challenge is calibrated before
@@ -446,6 +535,32 @@ def test_no_verdict_is_unwritten_while_there_is_no_calibration_directory(tmp_pat
     assert pipeline.unwritten_calibrations(run) == frozenset()
 
 
+def test_calibrate_steps_take_the_late_phase(tmp_path):
+    """Carry 39: the calibrate steps sit between B9's follow-up and gate 3, so they
+    take the phase _late_steps gives the steps around them, not one of their own."""
+    made = pipeline._calibrate_steps(None, Ledger(), [], {}, 1, phase="Late")
+    assert [(s.id, s.phase) for s in made] == [
+        ("calibrate", "Late"),
+        ("calibrate-followup", "Late"),
+    ]
+    steps = pipeline.steps(build_toy_artifact_run(tmp_path, upto="challenge"), _artifact_ledger())
+    ids = [s.id for s in steps]
+    assert {s.phase for s in steps[ids.index("followup") : ids.index("gate-3") + 1]} == {"Suite"}
+
+
+def test_a_hand_made_calibration_folder_on_a_tool_run_adds_no_op(tmp_path):
+    """Carry 42: calibrate writes 05-calibration/ only for an artifact instance, so on
+    a tool run the folder is hand-made and holds no verdict to keep current. The
+    instance fan-outs keep their plain check-refs, and no step runs calibrate. B9's
+    follow-up asks calibration_ran too (Jobs._calibrated_check_refs)."""
+    run = build_toy_run(tmp_path)
+    run.calibration_dir.mkdir()
+    steps = pipeline.steps(run)
+    assert [s.id for s in steps if s.phase == "Suite"] == _TOOL_SUITE
+    assert not [op for s in steps for op in s.recipe if op["op"].startswith("calibrate")]
+    assert not pipeline.calibration_ran(run)
+
+
 def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     """app.js shows each op as the commands it runs (OP_TEXT), before anything runs.
 
@@ -461,3 +576,566 @@ def test_every_recipe_op_has_a_line_in_the_ui(tmp_path):
     assert block, "fixture-cannot-reach: no OP_TEXT block in app.js"
     keys = set(re.findall(r'^  "?([\w-]+)"?:', block.group(1), re.M))
     assert ops <= keys, sorted(ops - keys)
+
+
+# -- gate 4, and the tasks ruled task defects ---------------------------------------
+
+_PLAN, _QUIET = ARTIFACT_SIDS
+_SOUTH = "assertion:r-south"
+
+
+def _trials(tmp_path) -> RunPaths:
+    """The toy trials run with test_trials' three trials imported and scored.
+
+    scn-plan's two causes, `incomplete` and `assertion:r-south`, have no ruling
+    yet; scn-quiet's one trial scores 1.0 and has no cause.
+    """
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    code = rubrica_cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)])
+    assert code == 0, "fixture-cannot-reach: smoke --runs must exit 0"
+    return run
+
+
+def _rule(run, cause: str, ruling: str, *flags: str) -> None:
+    argv = ["rule", "--run", str(run.root), "--scenario", _PLAN, "--cause", cause]
+    argv += ["--ruling", ruling, "--reason", f"ruled {ruling} by a test", *flags]
+    assert rubrica_cli.main(argv) == 0, f"fixture-cannot-reach: rule {cause} {ruling}"
+
+
+def _step(run, step_id: str) -> pipeline.Step:
+    return pipeline.find(pipeline.steps(run, _artifact_ledger()), step_id)
+
+
+@pytest.mark.parametrize(
+    ("line", "passes"),
+    [
+        # What Approve writes, and what rb-orchestrate records of a human's word.
+        ("- 2026-12-29T00:00:00Z human gate 4 (console): every cause is ruled", True),
+        ("- 2026-12-29T00:00:00Z human gate 4: the rulings read right", True),
+        # Any writer's note: a model's included. Only a human passes gate 4.
+        ("- 2026-12-29T00:00:00Z gate 4: rulings read", False),
+        ("- 2026-12-29T00:00:00Z Gate 4: the rulings read right", False),
+        ("- 2026-12-29T00:00:00Z gate 4 (console): every cause is ruled", False),
+    ],
+)
+def test_only_a_human_gate_4_line_passes_gate_4(tmp_path, line, passes):
+    """Gate 4 passes only on a line that starts `human gate 4`. Gates 0 to 3 keep their
+    forms: `gate 3: ...` still passes gate 3 beside it."""
+    run = build_toy_run(tmp_path, upto="reconcile-seal")
+    run.decisions.write_text(
+        f"{line}\n- 2026-12-29T00:00:01Z Gate 5: no such gate\n"
+        "- 2026-12-29T00:00:02Z gate 3: verdicts read\n"
+    )
+    assert pipeline.approved_gates(run) == ({3, 4} if passes else {3})
+
+
+def test_gate_4_step_only_on_an_artifact_run(tmp_path):
+    """A run with an artifact scenario has gate 4, after smoke and the steps that
+    fix and remove the tasks ruled task defects. A tool run has none of them."""
+    tool = pipeline.steps(build_toy_run(tmp_path / "tool"))
+    assert [s.id for s in tool if s.phase == "Suite"] == _TOOL_SUITE
+    steps = pipeline.steps(build_toy_artifact_run(tmp_path / "artifact"), _artifact_ledger())
+    ids = [s.id for s in steps]
+    assert ids[ids.index("smoke") :] == ["smoke", "fix-task-defects", "task-defects", "gate-4"]
+    defects, gate = pipeline.find(steps, "task-defects"), pipeline.find(steps, "gate-4")
+    assert (defects.kind, defects.title, defects.phase) == (
+        pipeline.FOLLOWUP,
+        "Remove the tasks ruled task defects",
+        "Suite",
+    )
+    assert defects.recipe == [{"op": "remove-task-defects", "round": 1}]
+    assert (gate.kind, gate.gate, gate.phase) == (pipeline.GATE, 4, "Suite")
+    assert gate.recipe == [{"op": "approve-gate"}]
+
+
+def test_gate_4_is_ready_only_with_a_trials_report(tmp_path):
+    """C14: smoke is done only once 07-trials.json exists, and gate 4 comes after it,
+    so gate 4 is ready only with a trials report. With nothing ruled a task defect,
+    the step that removes them has nothing to do."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.replay_report.is_file() and not run.trials_report.exists()
+    assert _step(run, "smoke").status == READY
+    assert _step(run, "task-defects").status == DONE
+    assert _step(run, "gate-4").status == WAITING
+    _smoke_with_runs(run, tmp_path / "harness")
+    steps = pipeline.steps(run, _artifact_ledger())
+    assert pipeline.next_step(steps) is pipeline.find(steps, "gate-4")
+    assert pipeline.find(steps, "gate-4").status == READY
+
+
+def test_gate_4_is_never_inferred(tmp_path):
+    """C14: only an approval line passes gate 4; no later stage stands in for one, and
+    a hand-written refusal does not pass it. P28: once passed, it stays passed when
+    a later ruling gives gate 4 a finding again."""
+    run = _trials(tmp_path)
+    _rule(run, "incomplete", "agent_error")
+    _rule(run, _SOUTH, "agent_error")
+    assert refs.gate_4_findings(run) == []
+    assert (_step(run, "gate-4").status, _step(run, "gate-4").reason) == (READY, "")
+    with run.decisions.open("a", encoding="utf-8") as fh:
+        fh.write("- 2026-12-29T00:00:00Z Gate 4: changes requested, rule south again\n")
+    assert _step(run, "gate-4").status == READY
+    with run.decisions.open("a", encoding="utf-8") as fh:
+        fh.write("- 2026-12-29T00:00:01Z human gate 4 (console): the agent missed both\n")
+    assert (_step(run, "gate-4").status, _step(run, "gate-4").reason) == (DONE, "")
+    _rule(run, "incomplete", "pack_defect")
+    assert refs.gate_4_findings(run)
+    assert _step(run, "gate-4").status == DONE
+
+
+def test_task_defects_step_is_ready_when_a_ruled_task_is_active(tmp_path):
+    """A task_defect in force on an assertion cause of an active task, ruled with
+    --remove, makes the step ready, with that task as its member, and gate 4 waits for
+    it. Once score has ruled the task rejected the step is still ready while
+    06-dataset/ has its case or 07-trials.json lists its task: emit and smoke must run
+    again. It is done once neither does. A 07-rulings.json that is not a rulings
+    document is not read as nothing to remove, nor as nothing to fix: it holds the
+    fix step, which comes first, and this one."""
+    run = _trials(tmp_path)
+    _rule(run, "incomplete", "agent_error")
+    _rule(run, _SOUTH, "task_defect", "--remove")
+    steps = pipeline.steps(run, _artifact_ledger())
+    assert pipeline.find(steps, "fix-task-defects").status == DONE
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.status, defects.members_todo) == (READY, [_PLAN])
+    assert defects.notes == ["1 task(s) ruled a task defect, to rule rejected via score"]
+    assert defects.recipe == [{"op": "remove-task-defects", "round": 1}]
+    assert pipeline.find(steps, "gate-4").status == WAITING
+    listed = read_json(run.scenarios)
+    for scenario in listed["scenarios"]:
+        if scenario["id"] == _PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, listed)
+    again = "1 scenario(s) not active still have a case in 06-dataset/ or a task in "
+    again += "07-trials.json, to emit and smoke again"
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo, defects.notes) == (READY, [], [again])
+    assert _step(run, "gate-4").status == WAITING
+    shutil.rmtree(run.dataset_case(_PLAN))
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo, defects.notes) == (READY, [], [again])
+    report = read_json(run.trials_report)
+    report["tasks"] = [task for task in report["tasks"] if task["scenario_id"] != _PLAN]
+    write_json(run.trials_report, report)
+    defects = _step(run, "task-defects")
+    assert (defects.status, defects.members_todo, defects.notes) == (DONE, [], [])
+    run.rulings.write_text("[]\n", encoding="utf-8")
+    steps = pipeline.steps(run, _artifact_ledger())
+    for step_id, status in (("fix-task-defects", READY), ("task-defects", WAITING)):
+        step = pipeline.find(steps, step_id)
+        assert (step.status, step.done_on_disk, step.members_todo) == (status, False, [])
+        assert step.reason == pipeline.RULINGS_UNREAD
+
+
+# -- the fix step ------------------------------------------------------------------
+
+_FIX_NOTE = "1 task(s) ruled a task defect, to fix once"
+_UNFINISHED_NOTE = "1 passed fix(es) whose task is not scored again yet"
+
+
+def _cli_ok(*argv: object) -> None:
+    code = rubrica_cli.main([str(arg) for arg in argv])
+    assert code == 0, f"fixture-cannot-reach: rubrica {argv[0]} must exit 0"
+
+
+def _ruled_for_a_fix(tmp_path) -> RunPaths:
+    """The toy trials run with `incomplete` ruled an agent error and r-south a task
+    defect, with no --remove: a first task_defect, which asks for the task's one fix."""
+    run = _trials(tmp_path)
+    _rule(run, "incomplete", "agent_error")
+    _rule(run, _SOUTH, "task_defect")
+    return run
+
+
+def _without_south(run) -> None:
+    """Remove r-south from scn-plan's task.json, as the fix dispatch's model would."""
+    task = read_json(run.artifact_task(_PLAN))
+    task["required"] = [a for a in task["required"] if a["id"] != "r-south"]
+    write_json(run.artifact_task(_PLAN), task)
+
+
+def _pass_the_fix(run) -> None:
+    """Open scn-plan's fix, remove r-south as the fix dispatch would, and pass the check."""
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    _without_south(run)
+    _cli_ok("fix-check", "--run", run.root, "--scenario", _PLAN)
+
+
+def _finish_the_fix(run) -> None:
+    """After _pass_the_fix: judge the fixed task, then calibrate, emit and smoke again."""
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN, artifact_answers=answers))
+    for command in (("calibrate",), ("emit", "--format", "aeh"), ("smoke",)):
+        _cli_ok(command[0], "--run", run.root, *command[1:])
+
+
+def test_the_fix_step_comes_before_the_removal_step(tmp_path):
+    """The fix step comes after smoke and before the step that removes the tasks ruled
+    task defects: a first task_defect asks for one fix, and only a task whose fix failed,
+    or whose ruling asks for no fix, is removed. It is a follow-up with no stage, and its
+    op lists no ids: the tasks are read when it runs."""
+    steps = pipeline.steps(build_toy_artifact_run(tmp_path), _artifact_ledger())
+    ids = [s.id for s in steps]
+    assert ids.index("fix-task-defects") == ids.index("smoke") + 1
+    assert ids.index("task-defects") == ids.index("fix-task-defects") + 1
+    fixing = pipeline.find(steps, "fix-task-defects")
+    assert (fixing.kind, fixing.title, fixing.phase, fixing.stage) == (
+        pipeline.FOLLOWUP,
+        "Fix the tasks ruled task defects",
+        "Suite",
+        None,
+    )
+    assert fixing.recipe == [{"op": "fix-task-defects", "round": 1}]
+    assert (fixing.done_on_disk, fixing.members_todo, fixing.notes) == (True, [], [])
+
+
+def test_the_fix_step_is_ready_when_a_task_defect_asks_for_a_fix(tmp_path):
+    """A first task_defect asks for the task's one fix: the fix step is ready with the
+    task as its member, the removal step has nothing to remove, and gate 4 waits. Once
+    fix-start has opened the fix, the task is still its member: its fix is to check."""
+    run = _ruled_for_a_fix(tmp_path)
+    steps = pipeline.steps(run, _artifact_ledger())
+    fixing = pipeline.find(steps, "fix-task-defects")
+    assert (fixing.status, fixing.members_todo, fixing.notes, fixing.reason) == (
+        READY,
+        [_PLAN],
+        [_FIX_NOTE],
+        "",
+    )
+    defects = pipeline.find(steps, "task-defects")
+    assert (defects.done_on_disk, defects.members_todo) == (True, [])
+    assert pipeline.find(steps, "gate-4").status == WAITING
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    fixing = _step(run, "fix-task-defects")
+    assert (fixing.status, fixing.members_todo, fixing.notes) == (READY, [_PLAN], [_FIX_NOTE])
+
+
+def test_a_fix_under_way_is_left_to_the_fix_step(tmp_path):
+    """While a task's fix is open or not finished, the fix step owns its challenge and its
+    calibration. An open fix whose instance changed leaves calibrate done, though its
+    calibration verdict is out of date. A passed fix, whose verdict fix-check removed,
+    leaves challenge done. So the fix step is the next step, and its Run finishes the fix."""
+    run = _ruled_for_a_fix(tmp_path)
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    _without_south(run)
+    steps = pipeline.steps(run, _artifact_ledger())
+    statuses = [pipeline.find(steps, s).status for s in ("challenge", "calibrate")]
+    assert statuses == [DONE, DONE]
+    assert pipeline.next_step(steps) is pipeline.find(steps, "fix-task-defects")
+    _cli_ok("fix-check", "--run", run.root, "--scenario", _PLAN)
+    assert not run.verdict(_PLAN).exists()
+    steps = pipeline.steps(run, _artifact_ledger())
+    statuses = [pipeline.find(steps, s).status for s in ("challenge", "followup", "calibrate")]
+    assert statuses == [DONE, DONE, DONE]
+    fixing = pipeline.find(steps, "fix-task-defects")
+    assert (fixing.status, fixing.members_todo, fixing.notes) == (READY, [], [_UNFINISHED_NOTE])
+
+
+def test_the_fix_step_is_done_only_after_smoke_ran_again(tmp_path):
+    """After a passed fix the step is not done until the task is scored again: not before
+    challenge has judged it, nor before calibrate and emit have run, nor after emit and
+    before smoke, when check-refs names the report as a whole and not the task. Once
+    smoke has run, it is done and gate 4 is ready."""
+    run = _ruled_for_a_fix(tmp_path)
+    rid = ("--run", run.root)
+    _cli_ok("fix-start", *rid, "--scenario", _PLAN)
+    _without_south(run)
+    _cli_ok("fix-check", *rid, "--scenario", _PLAN)
+
+    def unfinished() -> None:
+        assert pipeline.fixes_unfinished(run) == [_PLAN]
+        fixing = _step(run, "fix-task-defects")
+        assert (fixing.status, fixing.members_todo) == (READY, [])
+
+    unfinished()
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN, artifact_answers=answers))
+    unfinished()
+    _cli_ok("calibrate", *rid)
+    unfinished()
+    _cli_ok("emit", *rid, "--format", "aeh")
+    unfinished()
+    _cli_ok("smoke", *rid)
+    assert pipeline.fixes_unfinished(run) == []
+    assert _step(run, "fix-task-defects").status == DONE
+    assert _step(run, "gate-4").status == READY
+
+
+def test_a_removal_in_progress_keeps_its_own_resume_beside_a_finished_fix(tmp_path):
+    """scn-plan's fix is finished. Then scn-quiet is removed, and the job stops after the
+    seals and emit, before smoke: 07-trials.json scored an older 06-dataset, which
+    check-refs names on the report as a whole. That finding is the removal step's, whose
+    smoke scores the fixed task too, so the fix step stays done. The removal step is ready
+    and is the next step, and once smoke has run both are done."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _finish_the_fix(run)
+    assert _step(run, "fix-task-defects").status == DONE
+    listed = read_json(run.scenarios)
+    for scenario in listed["scenarios"]:
+        if scenario["id"] == _QUIET:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, listed)
+    _cli_ok("emit", "--run", run.root, "--format", "aeh")
+    assert pipeline.removed_but_still_emitted(run) == [_QUIET]
+    found = [(f.artifact, f.pointer) for f in refs.check_trials(run)]
+    assert (run.trials_report, "/dataset_index_sha256") in found, found
+    assert pipeline.fixes_unfinished(run) == []
+    steps = pipeline.steps(run, _artifact_ledger())
+    fixing, defects = (pipeline.find(steps, s) for s in ("fix-task-defects", "task-defects"))
+    assert (fixing.status, fixing.notes) == (DONE, [])
+    assert (defects.status, defects.members_todo) == (READY, [])
+    assert pipeline.next_step(steps) is defects
+    _cli_ok("smoke", "--run", run.root)
+    steps = pipeline.steps(run, _artifact_ledger())
+    assert [pipeline.find(steps, s).status for s in ("fix-task-defects", "task-defects")] == [
+        DONE,
+        DONE,
+    ]
+
+
+def test_the_fix_step_counts_the_dispatches_its_run_sends(tmp_path):
+    """The Run dialog shows how many model dispatches a Run sends. For the fix step that
+    is two (instantiate, then challenge) for a task with no fix yet and for an open fix
+    whose instance is still the copy, one (challenge) for an open fix whose instance
+    changed, one for a passed fix whose task has no verdict, and none once it has. Other
+    steps leave the count to their recipe. app.js reads the step's count."""
+    run = _ruled_for_a_fix(tmp_path)
+    assert _step(run, "fix-task-defects").dispatches == 2
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    assert _step(run, "fix-task-defects").dispatches == 2
+    _without_south(run)
+    assert _step(run, "fix-task-defects").dispatches == 1
+    _cli_ok("fix-check", "--run", run.root, "--scenario", _PLAN)
+    fixing = _step(run, "fix-task-defects")
+    assert (fixing.members_todo, fixing.dispatches) == ([], 1)
+    assert fixing.as_dict()["dispatches"] == 1
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN, artifact_answers=answers))
+    assert _step(run, "fix-task-defects").dispatches == 0
+    assert _step(run, "task-defects").dispatches is None
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert ': op.op === "fix-task-defects" ? (step.dispatches || 0)' in app
+
+
+def test_a_passed_fix_is_still_read_when_the_rulings_cannot_be_read(tmp_path):
+    """Whether a passed fix is finished reads no ruling. A 07-rulings.json that is not a
+    rulings document holds the fix step with its reason, and the step still has the
+    passed fix's work: its note, and challenge still leaves the task to it."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    run.rulings.write_text("[]\n", encoding="utf-8")
+    steps = pipeline.steps(run, _artifact_ledger())
+    fixing = pipeline.find(steps, "fix-task-defects")
+    assert (fixing.done_on_disk, fixing.members_todo) == (False, [])
+    assert (fixing.reason, fixing.notes) == (pipeline.RULINGS_UNREAD, [_UNFINISHED_NOTE])
+    assert pipeline.find(steps, "challenge").status == DONE
+
+
+# -- after a passed fix: no second change -------------------------------------------
+
+
+def _judge_the_fix(run, verdict: str) -> None:
+    """After _pass_the_fix: rb-challenge's `verdict` on the fixed task, then calibrate."""
+    answers = [a for a in toy_artifact_answers(_PLAN) if a["assertion_id"] != "r-south"]
+    graded = toy_artifact_verdict(_PLAN, artifact_answers=answers, verdict=verdict)
+    write_json(run.verdict(_PLAN), graded)
+    _cli_ok("calibrate", "--run", run.root)
+
+
+def _followup_lists(run, reseeded: set[str]) -> tuple[list[str], list[str]]:
+    """-> B9's follow-up's (reseed, reject), with `reseeded` as the spent re-dispatches."""
+    op = pipeline.find(pipeline.steps(run, _artifact_ledger(reseeded=reseeded)), "followup")
+    return op.recipe[0]["reseed"], op.recipe[0]["reject"]
+
+
+def test_a_fixed_task_with_a_reseed_verdict_is_rejected_not_reseeded(tmp_path):
+    """A fixed task gets no second change. When rb-challenge judges the fixed task
+    re-seed, B9's follow-up lists it under reject, not re-seed, whether its one
+    re-dispatch is spent or not: the fix step never spends it. The fix step has
+    nothing left to do, and the follow-up is the next step."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _judge_the_fix(run, "re-seed")
+    assert pipeline.fixes_to_reject(run) == {_PLAN: "re-seed"}
+    for reseeded in (set(), {_PLAN}):
+        assert _followup_lists(run, reseeded) == ([], [_PLAN])
+    steps = pipeline.steps(run, _artifact_ledger())
+    follow = pipeline.find(steps, "followup")
+    assert follow.notes == ["1 scenario(s) to rule rejected via score"]
+    assert pipeline.find(steps, "fix-task-defects").status == DONE
+    assert pipeline.next_step(steps) is follow
+
+
+def test_an_unfixed_task_still_gets_its_reseed(tmp_path):
+    """Only a fixed task loses its re-seed. Beside scn-plan's fixed task, judged re-seed,
+    scn-quiet has no fix and is judged re-seed too: it gets its one re-seed while that is
+    unspent, and is rejected once it is spent, as before."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _judge_the_fix(run, "re-seed")
+    _set_verdict(run, _QUIET, "re-seed")
+    assert _followup_lists(run, set()) == ([_QUIET], [_PLAN])
+    assert _followup_lists(run, {_QUIET}) == ([], [_PLAN, _QUIET])
+
+
+def test_a_fixed_task_that_fails_calibration_is_rejected_not_repaired(tmp_path):
+    """A fixed task that challenge accepts and that fails calibration gets no calibration
+    repair: B9a's follow-up lists it under reject, not recalibrate, whether its one
+    re-dispatch is spent or not. check-refs gives calibration's lines on the file it
+    blamed beside the line that says to reject the task, and neither makes it a repair."""
+    run = _ruled_for_a_fix(tmp_path)
+    rid = ("--run", run.root)
+    _cli_ok("fix-start", *rid, "--scenario", _PLAN)
+    task = read_json(run.artifact_task(_PLAN))
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+    write_json(run.artifact_task(_PLAN), task)
+    reference_b_below_1(run)
+    _cli_ok("fix-check", *rid, "--scenario", _PLAN)
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN))
+    assert calibrate_run(run), "fixture-cannot-reach: the fixed task must fail calibrate"
+    assert pipeline.fixes_to_reject(run) == {_PLAN: "failed_calibration"}
+    for reseeded in (set(), {_PLAN}):
+        follow = _calibration_followup(run, _artifact_ledger(reseeded=reseeded))
+        assert (follow["recalibrate"], follow["reject"]) == ([], [_PLAN])
+    steps = pipeline.steps(run, _artifact_ledger())
+    follow = pipeline.find(steps, "calibrate-followup")
+    assert follow.notes == [
+        "1 failed instance(s), re-dispatched or fixed once already, to rule rejected via score"
+    ]
+    assert pipeline.next_step(steps) is follow
+    found = refs.check_all(run)
+    blamed = [f.message for f in found if f.artifact == run.reference_b(_PLAN)]
+    assert blamed and all(m.startswith("calibration failed on this file") for m in blamed)
+    fixed = [f.message for f in found if f.artifact == run.fix(_PLAN)]
+    assert [m.split(";")[0] for m in fixed] == [
+        f"the fix of {_PLAN} passed, but its calibration does not pass"
+    ]
+    assert "reject it" in fixed[0]
+
+
+_UNREADABLE = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+
+
+@_UNREADABLE
+def test_the_fix_step_is_held_when_whether_a_fix_is_finished_cannot_be_read(tmp_path):
+    """With a passed fix, a 07-trials.json that cannot be read leaves whether its task is
+    scored again not known. The fix step is held, not done, and its reason names the two
+    files and says to run rubrica check-refs, which names the one."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    run.trials_report.chmod(0)
+    try:
+        fixing = _step(run, "fix-task-defects")
+    finally:
+        run.trials_report.chmod(0o644)
+    assert (fixing.done_on_disk, fixing.members_todo) == (False, [])
+    assert fixing.reason == pipeline.UNFINISHED_UNREAD
+    for named in ("06-dataset/", "07-trials.json", "rubrica check-refs"):
+        assert named in pipeline.UNFINISHED_UNREAD
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "not a record",
+        pytest.param("record", marks=_UNREADABLE),
+        pytest.param("folder", marks=_UNREADABLE),
+    ],
+)
+def test_the_fix_step_is_held_when_a_fix_record_cannot_be_read(tmp_path, broken):
+    """A fix.json that is not a fix record, one that cannot be read, and a 07-fixes/ that
+    cannot be listed: whether a task has had its one fix is not known. Both the fix step
+    and the removal step are held, not done and with no member, and each reason names
+    07-fixes/, not 07-rulings.json. check-refs names the file."""
+    run = _ruled_for_a_fix(tmp_path)
+    _cli_ok("fix-start", "--run", run.root, "--scenario", _PLAN)
+    path = {"record": run.fix(_PLAN), "folder": run.fixes_dir}.get(broken)
+    if path is None:
+        run.fix(_PLAN).write_text("{}\n", encoding="utf-8")
+    else:
+        path.chmod(0)
+    try:
+        steps = pipeline.steps(run, _artifact_ledger())
+    finally:
+        if path is not None:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+    for step_id in ("fix-task-defects", "task-defects"):
+        step = pipeline.find(steps, step_id)
+        assert (step.done_on_disk, step.members_todo) == (False, []), step_id
+        assert step.reason == pipeline.FIXES_UNREAD, step_id
+    assert pipeline.find(steps, "gate-4").status == WAITING
+    assert "07-fixes/" in pipeline.FIXES_UNREAD
+    assert "rubrica check-refs" in pipeline.FIXES_UNREAD
+
+
+def _break_the_fix_record(run) -> list[pipeline.Step]:
+    """Make scn-plan's fix.json not a fix record, and -> the steps with it so."""
+    run.fix(_PLAN).write_text("{}\n", encoding="utf-8")
+    return pipeline.steps(run, _artifact_ledger())
+
+
+def _assert_held(step: pipeline.Step, **lists: list[str]) -> None:
+    """`step` waits with FIXES_UNREAD as its reason, is not done, and lists no task."""
+    assert (step.status, step.reason) == (WAITING, pipeline.FIXES_UNREAD), step.id
+    assert (step.done_on_disk, step.members_todo, step.notes) == (False, [], []), step.id
+    assert step.recipe[0] == {"op": step.id, **lists, "round": step.recipe[0]["round"]}
+    assert step.as_dict()["held"] is True
+
+
+def test_the_followup_is_held_when_a_fix_record_cannot_be_read(tmp_path):
+    """Whether scn-plan was fixed is not known while its fix.json is not a fix record, so
+    B9's follow-up cannot tell whether its re-seed verdict is on a fixed task: re-seeding
+    it would give the fixed task a second change. The follow-up waits with FIXES_UNREAD,
+    lists nothing, and holds no later step: the fix step is next, with the same reason.
+    With no 07-fixes/ the follow-up is as it was (test_the_challenge_verdict_decides_first
+    and test_calibrate_step_follows_challenge_on_an_artifact_run)."""
+    run = _ruled_for_a_fix(tmp_path)
+    _pass_the_fix(run)
+    _judge_the_fix(run, "re-seed")
+    assert _followup_lists(run, set()) == ([], [_PLAN]), "fixture-cannot-reach: a reject"
+    steps = _break_the_fix_record(run)
+    _assert_held(pipeline.find(steps, "followup"), reseed=[], reject=[])
+    assert pipeline.next_step(steps) is pipeline.find(steps, "fix-task-defects")
+    assert pipeline.next_step(steps).reason == pipeline.FIXES_UNREAD
+    # The page says it is held, not that an earlier step is not done.
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'step.held ? "Held until its reason is cleared."' in app
+
+
+def test_the_calibration_followup_is_held_when_a_fix_record_cannot_be_read(tmp_path):
+    """The same for B9a's follow-up: scn-plan's fixed task fails calibration, and while its
+    fix.json is not a fix record a calibration repair cannot be told from a second change.
+    The follow-up waits with FIXES_UNREAD and lists nothing; calibrate itself is done.
+    With no 07-fixes/ the follow-up is as it was
+    (test_a_failing_instance_is_recalibrated_once_then_rejected)."""
+    run = _ruled_for_a_fix(tmp_path)
+    rid = ("--run", run.root)
+    _cli_ok("fix-start", *rid, "--scenario", _PLAN)
+    task = read_json(run.artifact_task(_PLAN))
+    next(a for a in task["required"] if a["id"] == "r-south")["weight"] = 0.5
+    write_json(run.artifact_task(_PLAN), task)
+    reference_b_below_1(run)
+    _cli_ok("fix-check", *rid, "--scenario", _PLAN)
+    write_json(run.verdict(_PLAN), toy_artifact_verdict(_PLAN))
+    assert calibrate_run(run), "fixture-cannot-reach: the fixed task must fail calibrate"
+    follow = _calibration_followup(run, _artifact_ledger())
+    assert (follow["recalibrate"], follow["reject"]) == ([], [_PLAN])
+    steps = _break_the_fix_record(run)
+    _assert_held(pipeline.find(steps, "calibrate-followup"), recalibrate=[], reject=[])
+    assert pipeline.find(steps, "calibrate").status == DONE
+    assert pipeline.next_step(steps) is pipeline.find(steps, "fix-task-defects")
+
+
+def test_app_js_shows_waive_and_limit_only_for_gates_1_to_3():
+    """C14: gate 4 has no waive and no limit panel: its findings are rulings to make,
+    not checks to waive. Its panel has the rule form, which posts to the rule route."""
+    app = (Path(pipeline.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert app.count("  if (g >= 1 && g <= 3) {\n") == 1
+    assert "if (g >= 1) {" not in app
+    assert app.count("  if (g === 4) out.push(ruleForm(busy));\n") == 1
+    assert 'h("summary", {}, "Rule a cause (rubrica rule)")' in app
+    assert 'postAction("rule", { scenario: ' in app

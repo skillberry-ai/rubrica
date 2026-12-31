@@ -47,6 +47,13 @@ def test_rejected_reason_is_a_closed_set(tmp_path):
     assert _findings(tmp_path, "scenarios", payload)
 
 
+def test_task_defect_is_a_rejected_reason(tmp_path):
+    """A task ruled a task defect at gate 4 is rejected with this reason."""
+    payload = minimal_scenarios()
+    payload["scenarios"][0].update(status="rejected", rejected_reason="task_defect")
+    assert _findings(tmp_path, "scenarios", payload) == []
+
+
 def test_scenario_must_target_at_least_one_hole(tmp_path):
     payload = minimal_scenarios()
     payload["scenarios"][0]["provenance"]["hole_refs"] = []
@@ -88,6 +95,13 @@ def test_blocked_by_gap_hole_with_a_gap_id_is_valid(tmp_path):
     payload = minimal_coverage()
     payload["holes"][0]["reason"] = "blocked_by_gap"
     payload["holes"][0]["gap_id"] = "gap-1"
+    assert _findings(tmp_path, "coverage", payload) == []
+
+
+def test_a_task_defect_hole_needs_no_gap_id(tmp_path):
+    """The cell's only task was removed at gate 4: no gap is what blocks it."""
+    payload = minimal_coverage()
+    payload["holes"][0]["reason"] = "task_defect"
     assert _findings(tmp_path, "coverage", payload) == []
 
 

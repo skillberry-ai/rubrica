@@ -5,9 +5,12 @@ from pathlib import Path
 import pytest
 
 from rubrica.artifacts import write_json
+from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from rubrica.validate import (
     ARTIFACT_SCHEMAS,
+    CONFIG_KINDS,
+    HUMAN_RUN_KINDS,
     STAGE_ARTIFACTS,
     UnknownStage,
     schema_dir,
@@ -30,6 +33,7 @@ from tests.builders import (
     minimal_dispositions_part,
     minimal_entities_part,
     minimal_expected,
+    minimal_fix,
     minimal_gaps_part,
     minimal_goals_part,
     minimal_gold,
@@ -41,6 +45,7 @@ from tests.builders import (
     minimal_replay,
     minimal_report,
     minimal_rules_verdict,
+    minimal_rulings,
     minimal_scenarios,
     minimal_scenarios_part,
     minimal_score_part,
@@ -50,6 +55,8 @@ from tests.builders import (
     minimal_subjects,
     minimal_suite_expected,
     minimal_triage,
+    minimal_trial,
+    minimal_trials,
     minimal_verdict,
     minimal_waivers,
     minimal_world_model,
@@ -65,6 +72,16 @@ def test_every_stage_has_an_artifact_mapping():
 def test_every_mapped_kind_has_a_registered_schema():
     mapped = {k for kinds in STAGE_ARTIFACTS.values() for k in kinds}
     assert mapped <= set(ARTIFACT_SCHEMAS)
+
+
+def test_the_human_run_kinds_are_registered_and_belong_to_no_stage():
+    """waivers.json and 07-rulings.json: a person writes each, through a command,
+    inside a run. So no `validate --stage X` may hunt for one, and neither is a
+    config kind, which is never joined into a run path."""
+    mapped = {k for kinds in STAGE_ARTIFACTS.values() for k in kinds}
+    assert {"waivers", "rulings"} == HUMAN_RUN_KINDS
+    assert HUMAN_RUN_KINDS.issubset(ARTIFACT_SCHEMAS)
+    assert HUMAN_RUN_KINDS.isdisjoint(mapped | CONFIG_KINDS)
 
 
 def test_this_tasks_schemas_exist_on_disk():
@@ -137,6 +154,10 @@ MINIMAL_BUILDERS = {
     "reference": minimal_record_graph,
     "dataset-annotations": minimal_dataset_annotations,
     "replay": minimal_replay,
+    "trial": minimal_trial,
+    "trials": minimal_trials,
+    "rulings": minimal_rulings,
+    "fix": minimal_fix,
 }
 
 
@@ -663,18 +684,127 @@ def test_the_smoke_stage_reports_a_run_with_no_report(tmp_path):
     ]
 
 
+def test_the_smoke_stage_gates_its_four_kinds():
+    assert STAGE_ARTIFACTS["smoke"] == ("report", "replay", "trials", "trial")
+
+
+def _smoke_inputs(run: RunPaths, *, packages: bool, cases: bool) -> None:
+    """Give the run a Harbor package under 06-suite/, a case under 06-dataset/, or both."""
+    if packages:
+        (run.suite_dir / "scn-001").mkdir(parents=True)
+    if cases:
+        (run.dataset_cases_dir / "scn-002").mkdir(parents=True)
+
+
 @pytest.mark.parametrize("present", ["report", "replay"])
-def test_a_run_with_one_smoke_output_owes_none_of_the_other(tmp_path, present):
-    from rubrica.paths import RunPaths
+def test_a_run_with_one_kind_of_output_owes_only_its_smoke_artifact(tmp_path, present):
+    """A tool run has only packages, and owes no replay; an artifact run has only cases,
+    and owes no report."""
     from rubrica.validate import _owes_none
+    from tests.builders import minimal_replay, minimal_report
 
     run = RunPaths(tmp_path)
-    run.root.mkdir(parents=True, exist_ok=True)
-    path = run.report if present == "report" else run.replay_report
-    path.write_text("{}", encoding="utf-8")
+    _smoke_inputs(run, packages=present == "report", cases=present == "replay")
+    if present == "report":
+        write_json(run.report, minimal_report())
+    else:
+        write_json(run.replay_report, minimal_replay())
     other = "replay" if present == "report" else "report"
     assert _owes_none(run, other) is True
     assert _owes_none(run, present) is False
+    assert validate_stage(run, "smoke") == []
+
+
+def test_validate_owes_the_replay_on_a_mixed_run_that_has_only_a_report(tmp_path):
+    """A run with both packages and cases owes both smoke outputs. Measured before: a
+    report alone made the run owe no replay, so the gate was clean."""
+    from tests.builders import minimal_report
+
+    run = RunPaths(tmp_path)
+    _smoke_inputs(run, packages=True, cases=True)
+    write_json(run.report, minimal_report())
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no replay artifact")
+    ]
+
+
+def test_validate_owes_the_report_on_a_mixed_run_that_has_only_a_replay(tmp_path):
+    """The other half: smoke ran the dataset only, as it does without --agents."""
+    from tests.builders import minimal_replay
+
+    run = RunPaths(tmp_path)
+    _smoke_inputs(run, packages=True, cases=True)
+    write_json(run.replay_report, minimal_replay())
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no report artifact")
+    ]
+
+
+def _scored_trials_run(tmp_path) -> RunPaths:
+    """The toy trials run with the three trials of test_trials, imported and scored."""
+    from rubrica.cli import main
+    from tests.harness_run import build_toy_trials_run
+    from tests.unit.test_trials import _three_trials
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    assert main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    return run
+
+
+def test_validate_stage_smoke_on_a_dataset_only_run_with_trials_is_clean(tmp_path, capsys):
+    from rubrica.cli import main
+    from rubrica.validate import _artifact_paths
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    plan, quiet = ARTIFACT_SIDS
+    run = _scored_trials_run(tmp_path)
+    assert _artifact_paths(run, "trials") == [run.trials_report]
+    assert _artifact_paths(run, "trial") == [
+        run.trial("t1", plan),
+        run.trial("t1", quiet),
+        run.trial("t2", plan),
+        run.trial("t3", plan),
+    ]
+    assert validate_stage(run, "smoke") == []
+    capsys.readouterr()
+    assert main(["validate", "--run", str(run.root), "--stage", "smoke"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_validate_stage_smoke_holds_each_trial_json_to_its_schema(tmp_path):
+    from tests.toy_artifact import ARTIFACT_SIDS
+
+    run = _scored_trials_run(tmp_path)
+    path = run.trial("t2", ARTIFACT_SIDS[0])
+    write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "exit_code": "zero"})
+    assert [(f.artifact, f.pointer) for f in validate_stage(run, "smoke")] == [(path, "/exit_code")]
+
+
+def test_validate_owes_trials_only_when_a_trial_is_stored(tmp_path):
+    """A run owes 07-trials.json once a trial is stored under 07-trials/, and not before."""
+    from rubrica.harness_runs import plan_import, write_import
+    from rubrica.validate import _owes_none
+    from tests.harness_run import build_toy_trials_run
+    from tests.toy_artifact import ARTIFACT_SIDS
+    from tests.unit.test_trials import _reference_a, _write
+
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert run.stored_trials() == []
+    assert (_owes_none(run, "trials"), _owes_none(run, "trial")) == (True, True)
+    assert validate_stage(run, "smoke") == []
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _write(run, harness, "t1", {ARTIFACT_SIDS[0]: _reference_a(run)})
+    # Imported, and not scored: no 07-trials.json yet.
+    write_import(run, plan_import(run, [harness]))
+    assert not run.trials_report.exists()
+    assert (_owes_none(run, "trials"), _owes_none(run, "trial")) == (False, False)
+    assert [(f.artifact, f.message) for f in validate_stage(run, "smoke")] == [
+        (run.root, "stage 'smoke' produced no trials artifact")
+    ]
 
 
 def test_an_emitted_contract_validates(tmp_path):
@@ -1235,7 +1365,12 @@ def test_the_schema_holds_each_answer_to_a_boolean_and_an_id(tmp_path, change, p
 
 @pytest.mark.parametrize(
     "reason,expected_findings",
-    [("out_of_scope", False), ("failed_calibration", False), ("because_i_said_so", True)],
+    [
+        ("out_of_scope", False),
+        ("failed_calibration", False),
+        ("task_defect", False),
+        ("because_i_said_so", True),
+    ],
 )
 def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, expected_findings):
     """score-part's rejected_reason $refs the sealed scenario's own enum.
@@ -1246,8 +1381,9 @@ def test_a_score_part_rejected_reason_is_the_scenario_enum(tmp_path, reason, exp
     it constrains. Before this predicate existed nothing reached the enum at all
     -- every other score-part case here rules `active`, and minimal_score_part
     carries no rejected_reason -- so the values could have been a copy that
-    had silently fallen behind scenarios-0.1.json. `failed_calibration` is the
-    newest value, so it shows the part follows an edit to the scenario's enum.
+    had silently fallen behind scenarios-0.1.json. `failed_calibration` and
+    `task_defect` are the newest values, so they show the part follows an edit to
+    the scenario's enum.
 
     The drift this closes is concrete: score-seal writes a ruling's
     rejected_reason straight onto the scenario it names, so a new value on one
@@ -1811,3 +1947,387 @@ def test_validate_emit_on_an_unreadable_dataset_is_2(tmp_path, capsys):
     assert code == 2, captured.out
     assert captured.out == ""
     assert str(run.dataset_cases_dir) in captured.err
+
+
+# -- a rejection re-dispatch of score: --rejected ------------------------------------
+# A score dispatch with a rejection notice rewrites the round's part. It must rule
+# each scenario the notice names rejected, and restate every other judgment that
+# 02-scenarios.json holds, which is still the one before the dispatch: only
+# propose-seal rebuilds that file. The toy run, sealed through score-seal, has four
+# active scenarios and scn-open-dup, a duplicate of scn-open.
+
+_RESTATES = "a rejection re-dispatch restates every judgment the notice does not name"
+_NAMED = "a rejection re-dispatch rules every scenario its notice names rejected"
+
+
+def _scored_toy_run(tmp_path) -> RunPaths:
+    from tests.toy import build_toy_run
+
+    return build_toy_run(tmp_path / "runs", upto="score-seal")
+
+
+def _rejection_part(run: RunPaths, edit=None, *, reject=("scn-blocked",)) -> Path:
+    """-> the round's part as a rejection re-dispatch writes it: each id in `reject`
+    ruled rejected as ambiguous and every other judgment restated, then `edit` applied
+    to the rulings, a list."""
+    from tests.toy import toy_score_part
+
+    part = toy_score_part()
+    for ruling in part["rulings"]:
+        if ruling["scenario_id"] in reject:
+            ruling.update(status="rejected", rejected_reason="ambiguous")
+    if edit is not None:
+        edit(part["rulings"])
+    write_json(run.score_part(1), part)
+    return run.score_part(1)
+
+
+def _ruling_of(rulings: list, sid: str) -> dict:
+    (ruling,) = (r for r in rulings if r["scenario_id"] == sid)
+    return ruling
+
+
+def _validate_cli(run: RunPaths, *extra: str, stage: str = "score"):
+    from rubrica.cli import main
+
+    return main(["validate", "--run", str(run.root), "--stage", stage, *extra])
+
+
+def test_a_rejection_part_that_keeps_every_other_judgment_is_clean(tmp_path, capsys):
+    run = _scored_toy_run(tmp_path)
+    _rejection_part(run)
+    assert validate_stage(run, "score", rejected=["scn-blocked"]) == []
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_an_unnamed_active_scenario_turned_duplicate_is_one_finding(tmp_path, capsys):
+    """The case the acceptance run met: the notice named other tasks, and score folded
+    an active scenario it did not name into another."""
+    run = _scored_toy_run(tmp_path)
+
+    def fold(rulings):
+        _ruling_of(rulings, "scn-missing").update(status="duplicate", duplicate_of="scn-empty")
+
+    path = _rejection_part(run, fold)
+    message = (
+        "scn-missing is active in 02-scenarios.json and the notice does not name it, "
+        f"but the part rules it duplicate of scn-empty: {_RESTATES}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings/3", message)]
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 1
+    out = capsys.readouterr().out
+    assert out.splitlines() == [f"[rejection] {path}#/rulings/3: {message}"]
+
+
+@pytest.mark.parametrize(
+    ("sid", "before"),
+    [("scn-empty", "active"), ("scn-open-dup", "duplicate of scn-open")],
+)
+def test_an_unnamed_scenario_missing_from_the_part_is_one_finding(tmp_path, capsys, sid, before):
+    """A re-dispatch restates each judgment the notice leaves alone, so a part with no
+    ruling for one is a finding, whatever an earlier round's part holds for it."""
+    run = _scored_toy_run(tmp_path)
+
+    def drop(rulings):
+        rulings.remove(_ruling_of(rulings, sid))
+
+    path = _rejection_part(run, drop)
+    message = (
+        f"{sid} is {before} in 02-scenarios.json and the notice does not name it, "
+        f"but the part has no ruling for it: {_RESTATES}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings", message)]
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 1
+    assert capsys.readouterr().out.splitlines() == [f"[rejection] {path}#/rulings: {message}"]
+
+
+def test_an_unnamed_rejected_scenario_with_another_reason_is_one_finding(tmp_path):
+    """A scenario rejected before keeps its rejected_reason, not only its status."""
+    run = _scored_toy_run(tmp_path)
+    doc = json.loads(run.scenarios.read_text(encoding="utf-8"))
+    for scenario in doc["scenarios"]:
+        if scenario["id"] == "scn-missing":
+            scenario.update(status="rejected", rejected_reason="out_of_scope")
+    write_json(run.scenarios, doc)
+
+    def reason(rulings):
+        _ruling_of(rulings, "scn-missing").update(status="rejected", rejected_reason="ambiguous")
+
+    path = _rejection_part(run, reason)
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [
+        (
+            path,
+            "/rulings/3",
+            "scn-missing is rejected as out_of_scope in 02-scenarios.json and the notice "
+            f"does not name it, but the part rules it rejected as ambiguous: {_RESTATES}",
+        )
+    ]
+
+
+def test_an_unnamed_rejected_scenario_with_the_same_reason_is_clean(tmp_path):
+    run = _scored_toy_run(tmp_path)
+    doc = json.loads(run.scenarios.read_text(encoding="utf-8"))
+    for scenario in doc["scenarios"]:
+        if scenario["id"] == "scn-missing":
+            scenario.update(status="rejected", rejected_reason="out_of_scope")
+    write_json(run.scenarios, doc)
+
+    def same(rulings):
+        _ruling_of(rulings, "scn-missing").update(status="rejected", rejected_reason="out_of_scope")
+
+    _rejection_part(run, same)
+    assert validate_stage(run, "score", rejected=["scn-blocked"]) == []
+
+
+def test_a_named_scenario_still_active_in_the_part_is_one_finding(tmp_path, capsys):
+    run = _scored_toy_run(tmp_path)
+    path = _rejection_part(run, reject=())
+    message = (
+        f"scn-blocked is named by the rejection notice, and the part rules it active: {_NAMED}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings/2", message)]
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 1
+    assert capsys.readouterr().out.splitlines() == [f"[rejection] {path}#/rulings/2: {message}"]
+
+
+def test_a_named_scenario_missing_from_the_part_is_one_finding(tmp_path):
+    run = _scored_toy_run(tmp_path)
+
+    def drop(rulings):
+        rulings.remove(_ruling_of(rulings, "scn-blocked"))
+
+    path = _rejection_part(run, drop)
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [
+        (
+            path,
+            "/rulings",
+            f"scn-blocked is named by the rejection notice, and the part has no ruling for "
+            f"it: {_NAMED}",
+        )
+    ]
+
+
+def test_a_duplicate_of_a_named_scenario_may_be_promoted(tmp_path, capsys):
+    """rb-score folds nothing onto a rejected scenario, and check-refs reports a fold
+    that is left on one. So when the notice names scn-open, scn-open-dup, its
+    duplicate, may take a new judgment: here it is promoted to active."""
+    run = _scored_toy_run(tmp_path)
+
+    def promote(rulings):
+        dup = _ruling_of(rulings, "scn-open-dup")
+        del dup["duplicate_of"]
+        dup["status"] = "active"
+
+    _rejection_part(run, promote, reject=("scn-open",))
+    assert validate_stage(run, "score", rejected=["scn-open"]) == []
+    assert _validate_cli(run, "--rejected", "scn-open") == 0
+    assert capsys.readouterr().out == ""
+    # The part passes check-refs' hold on folds too, once propose-seal has sealed it.
+    assert _seal_and_check_folds(run) == []
+
+
+def _seal_and_check_folds(run: RunPaths) -> list[str]:
+    from rubrica.cli import main
+    from rubrica.refs import check_score_parts
+
+    assert main(["propose-seal", "--run", str(run.root)]) == 0
+    return [str(f) for f in check_score_parts(run)]
+
+
+def test_a_fold_kept_on_a_named_scenario_is_a_check_refs_finding(tmp_path):
+    """The gate leaves the duplicate's new judgment to the stage, and check-refs still
+    holds its shape: a part that restates scn-open-dup's fold onto the rejected scn-open
+    passes the gate, and check_score_parts names the fold once it is sealed."""
+    run = _scored_toy_run(tmp_path)
+    path = _rejection_part(run, reject=("scn-open",))
+    assert validate_stage(run, "score", rejected=["scn-open"]) == []
+    (line,) = _seal_and_check_folds(run)
+    assert line.startswith(f"[refs] {path}#/rulings/4/duplicate_of: folds scn-open-dup onto "), line
+
+
+def test_a_duplicate_of_a_named_scenario_may_fold_onto_an_unnamed_one(tmp_path, capsys):
+    run = _scored_toy_run(tmp_path)
+
+    def refold(rulings):
+        _ruling_of(rulings, "scn-open-dup").update(duplicate_of="scn-empty")
+
+    _rejection_part(run, refold, reject=("scn-open",))
+    assert validate_stage(run, "score", rejected=["scn-open"]) == []
+    assert _validate_cli(run, "--rejected", "scn-open") == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_a_duplicate_of_a_named_scenario_with_no_ruling_is_one_finding(tmp_path, capsys):
+    """The exemption is for a new judgment, and a dropped ruling is none: the seal
+    would leave scn-open-dup proposed, which coverage counts as live with no test."""
+    run = _scored_toy_run(tmp_path)
+
+    def drop(rulings):
+        rulings.remove(_ruling_of(rulings, "scn-open-dup"))
+
+    path = _rejection_part(run, drop, reject=("scn-open",))
+    message = (
+        "scn-open-dup is duplicate of scn-open in 02-scenarios.json and the notice does not "
+        f"name it, but the part has no ruling for it: {_RESTATES}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-open"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings", message)]
+    assert _validate_cli(run, "--rejected", "scn-open") == 1
+    assert capsys.readouterr().out.splitlines() == [f"[rejection] {path}#/rulings: {message}"]
+
+
+def test_a_duplicate_of_an_unnamed_scenario_that_changes_is_one_finding(tmp_path, capsys):
+    """The exemption is for a fold onto a scenario the notice names, and no other:
+    scn-open-dup's duplicate_of, scn-open, is not named here, so it keeps its fold."""
+    run = _scored_toy_run(tmp_path)
+
+    def promote(rulings):
+        dup = _ruling_of(rulings, "scn-open-dup")
+        del dup["duplicate_of"]
+        dup["status"] = "active"
+
+    path = _rejection_part(run, promote)
+    message = (
+        "scn-open-dup is duplicate of scn-open in 02-scenarios.json and the notice does not "
+        f"name it, but the part rules it active: {_RESTATES}"
+    )
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer, f.message) for f in findings] == [(path, "/rulings/4", message)]
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 1
+    assert capsys.readouterr().out.splitlines() == [f"[rejection] {path}#/rulings/4: {message}"]
+
+
+def test_the_rejection_check_reads_the_newest_score_part(tmp_path):
+    """A round-2 part is the one a re-dispatch of round 2 rewrote; round 1's is older."""
+    from tests.toy import toy_score_part
+
+    run = _scored_toy_run(tmp_path)
+    write_json(run.score_part(2), toy_score_part(round=2))
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.pointer) for f in findings] == [(run.score_part(2), "/rulings/2")]
+
+
+def test_the_rejection_check_is_a_function_of_the_two_documents(tmp_path):
+    """One pure function holds the rule, for the CLI, the console and these tests."""
+    from rubrica.validate import rejection_findings
+
+    scenarios = {
+        "scenarios": [
+            {"id": "sc-x", "status": "active"},
+            {"id": "sc-y", "status": "active"},
+            {"id": "sc-z", "status": "proposed"},
+        ]
+    }
+    part = {
+        "rulings": [
+            {"scenario_id": "sc-x", "status": "duplicate", "duplicate_of": "sc-y"},
+            {"scenario_id": "sc-y", "status": "rejected", "rejected_reason": "task_defect"},
+        ]
+    }
+    path = tmp_path / "round-1.json"
+    findings = rejection_findings(scenarios, part, path, ["sc-y"])
+    assert [str(f) for f in findings] == [
+        f"[rejection] {path}#/rulings/0: sc-x is active in 02-scenarios.json and the "
+        f"notice does not name it, but the part rules it duplicate of sc-y: {_RESTATES}"
+    ]
+    assert rejection_findings(scenarios, part, path, ["sc-x", "sc-y"]) == [
+        Finding(
+            path,
+            "rejection",
+            "/rulings/0",
+            "sc-x is named by the rejection notice, and the part rules it duplicate of "
+            f"sc-y: {_NAMED}",
+        )
+    ]
+
+
+def test_without_rejected_a_drift_is_not_reported(tmp_path, capsys):
+    """The option is the whole check: a score round with no notice may re-judge a
+    scenario that something new bears on, so the default gate stays as it was."""
+    run = _scored_toy_run(tmp_path)
+
+    def fold(rulings):
+        _ruling_of(rulings, "scn-missing").update(status="duplicate", duplicate_of="scn-empty")
+
+    _rejection_part(run, fold, reject=())
+    assert validate_stage(run, "score") == []
+    assert _validate_cli(run) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_rejected_with_another_stage_is_a_usage_error(tmp_path, capsys):
+    from rubrica.errors import UsageError
+
+    run = _scored_toy_run(tmp_path)
+    assert _validate_cli(run, "--rejected", "scn-blocked", stage="score-seal") == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "error: --rejected applies only to --stage score, not 'score-seal'"
+    ]
+    with pytest.raises(UsageError):
+        validate_stage(run, "propose-seal", rejected=["scn-blocked"])
+
+
+def test_a_named_id_that_is_no_scenario_is_a_usage_error(tmp_path, capsys):
+    run = _scored_toy_run(tmp_path)
+    _rejection_part(run)
+    assert _validate_cli(run, "--rejected", "scn-blocked", "scn-nowhere") == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "error: --rejected names scn-nowhere, which is not a scenario in 02-scenarios.json"
+    ]
+
+
+@pytest.mark.parametrize("damage", ["missing", "not-json", "not-a-list"])
+def test_a_scenario_list_the_check_cannot_use_is_exit_2(tmp_path, capsys, damage):
+    """02-scenarios.json is code output: propose-seal writes it, so no score
+    re-dispatch could repair it."""
+    run = _scored_toy_run(tmp_path)
+    _rejection_part(run)
+    if damage == "missing":
+        run.scenarios.unlink()
+    elif damage == "not-json":
+        run.scenarios.write_text("{", encoding="utf-8")
+    else:
+        write_json(run.scenarios, {"scenarios": {}})
+    assert _validate_cli(run, "--rejected", "scn-blocked") == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert str(run.scenarios) in captured.err
+
+
+@pytest.mark.skipif(_running_as_root, reason=_ROOT_SKIP)
+@pytest.mark.parametrize("which", ["scenarios", "part"])
+def test_an_unreadable_scenario_list_or_part_is_exit_2(tmp_path, capsys, which):
+    run = _scored_toy_run(tmp_path)
+    part = _rejection_part(run)
+    path = run.scenarios if which == "scenarios" else part
+    path.chmod(0)
+    try:
+        code = _validate_cli(run, "--rejected", "scn-blocked")
+    finally:
+        path.chmod(0o644)
+    captured = capsys.readouterr()
+    assert code == 2, captured.out
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert str(path) in captured.err
+
+
+def test_a_part_that_does_not_parse_is_the_schema_gate_s_finding_alone(tmp_path, capsys):
+    """The part is model output, so a part that does not parse stays the score gate's
+    one finding, as without --rejected: the repair rewrites it, and the next gate
+    compares it."""
+    run = _scored_toy_run(tmp_path)
+    run.score_part(1).write_text("{", encoding="utf-8")
+    findings = validate_stage(run, "score", rejected=["scn-blocked"])
+    assert [(f.artifact, f.layer) for f in findings] == [(run.score_part(1), "schema")]

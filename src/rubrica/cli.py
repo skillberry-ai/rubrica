@@ -64,11 +64,15 @@ from pathlib import Path
 
 from rubrica import (
     brief,
+    fixes,
+    harness_runs,
     interfaces,
     reconcile,
     refs,
     repack,
+    replay,
     rounds,
+    rulings,
     seal,
     skills,
     slices,
@@ -76,6 +80,7 @@ from rubrica import (
     survey,
     target_brief,
     triage,
+    trials,
     waivers,
 )
 from rubrica.artifacts import ArtifactError, read_json, read_json_or_none, write_json
@@ -92,7 +97,6 @@ from rubrica.pack import load_pack
 from rubrica.paths import STAGES, RunPaths
 from rubrica.profile import judge_dir, write_profile
 from rubrica.recall import compare_run, render
-from rubrica.replay import replay_run
 from rubrica.review import DEFAULT_SAMPLE_SIZE, sample_run
 from rubrica.smoke import load_agents, preflight, smoke_run
 from rubrica.stability import diff_runs
@@ -146,8 +150,8 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ),
     (
         "smoke",
-        "run the emitted suite against the agent roster, and replay the dataset's probes "
-        "through its judge",
+        "run the emitted suite against the agent roster, replay the dataset's probes "
+        "through its judge, and score the harness trials of the dataset",
     ),
     ("compare-gold", "recall and novelty against the authored bench tasks"),
     ("diff-runs", "per-stage stability across two runs"),
@@ -156,6 +160,16 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("record-stage", "record a stage's model, effort, and skill hash in the manifest"),
     ("decide", "append one orchestrator decision to the run's decisions.md"),
     ("waive", "record a human's waiver of one finding whose remedy lives elsewhere"),
+    ("rule", "record a human's ruling on one cause of a failed trial, for gate 4"),
+    (
+        "fix-start",
+        "start the one fix of a task ruled a task defect at gate 4, with a copy of its instance",
+    ),
+    (
+        "fix-check",
+        "check a task's one fix against the copy fix-start made: the seed as it was, only the "
+        "named assertions changed",
+    ),
     ("claim-utilisation", "per-artifact share of claims the world model cites"),
     ("gate-brief", "compose the existing reports into the human surface at one gate"),
     ("run-summary", "render one run as a single self-contained HTML page"),
@@ -354,6 +368,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_validate = parsers["validate"]
     p_validate.add_argument("--run", required=True)
     p_validate.add_argument("--stage", required=True, choices=list(STAGES))
+    # The ids of a score re-dispatch's rejection notice, as RUBRICA_REJECT gave
+    # them. Valid with --stage score only, which validate_stage checks.
+    p_validate.add_argument(
+        "--rejected",
+        nargs="+",
+        default=None,
+        metavar="SID",
+        help="with --stage score, after a re-dispatch with a rejection notice: the ids the "
+        "notice names. The newest score part must rule each of them rejected, and keep the "
+        "judgment that 02-scenarios.json holds for every other scenario but a duplicate of "
+        "one it names",
+    )
 
     p_refs = parsers["check-refs"]
     p_refs.add_argument("--run", required=True)
@@ -465,15 +491,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p_score_seal.add_argument("--round", type=_round_number, required=True)
 
     # --agents runs the Harbor packages in 06-suite/, so it is needed only when
-    # there are some: the replay of 06-dataset/ runs no agent. _smoke refuses a
-    # run with packages and no --agents, which argparse cannot know of.
+    # there are some and 06-dataset/ has no case: the replay and the trials run
+    # no agent. _smoke refuses a run with packages, no case and no --agents,
+    # which argparse cannot know of. --runs imports harness run folders, so it
+    # needs the cases of 06-dataset/, which _smoke checks too.
     p_smoke = parsers["smoke"]
     p_smoke.add_argument("--run", required=True)
     p_smoke.add_argument(
         "--agents",
         default=None,
         metavar="PATH",
-        help="the agent roster that runs 06-suite/'s packages; needed when 06-suite/ has any",
+        help="the agent roster that runs 06-suite/'s packages; needed when 06-suite/ has any "
+        "and 06-dataset/ has no case",
+    )
+    p_smoke.add_argument(
+        "--runs",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="a harness run folder, or a folder of them, to import as trials of 06-dataset/'s "
+        "cases; give it again for more",
     )
 
     p_gold = parsers["compare-gold"]
@@ -513,6 +550,36 @@ def _build_parser() -> argparse.ArgumentParser:
     p_waive.add_argument("--subject", required=True)
     p_waive.add_argument("--remedy", required=True, choices=waivers.remedy_choices())
     p_waive.add_argument("--reason", required=True)
+
+    p_rule = parsers["rule"]
+    p_rule.add_argument("--run", required=True)
+    p_rule.add_argument("--scenario", required=True, metavar="SID")
+    p_rule.add_argument(
+        "--cause",
+        required=True,
+        metavar="ID",
+        help="a cause of the task in 07-trials.json: incomplete, validity:<rule> or "
+        "assertion:<assertion id>",
+    )
+    # rulings.RULINGS, not a literal, for the reason --check and --remedy above
+    # read theirs from the registry.
+    p_rule.add_argument("--ruling", required=True, choices=rulings.RULINGS)
+    p_rule.add_argument("--reason", required=True)
+    # A flag, not a fourth ruling: the ruling is still task_defect, and record
+    # refuses --remove on another (exit 2), after the reason and cause checks.
+    p_rule.add_argument(
+        "--remove",
+        action="store_true",
+        help="with --ruling task_defect only: remove the task without a fix",
+    )
+
+    p_fix_start = parsers["fix-start"]
+    p_fix_start.add_argument("--run", required=True)
+    p_fix_start.add_argument("--scenario", required=True, metavar="SID")
+
+    p_fix_check = parsers["fix-check"]
+    p_fix_check.add_argument("--run", required=True)
+    p_fix_check.add_argument("--scenario", required=True, metavar="SID")
 
     p_utilisation = parsers["claim-utilisation"]
     p_utilisation.add_argument("--run", required=True)
@@ -758,6 +825,7 @@ def _backstop_crash(run_arg: str, command: str, exc: BaseException) -> int:
 
 AGENTS_NEEDED = "06-suite holds packages, and running them needs --agents"
 AGENTS_UNUSED = "note: --agents is unused: 06-suite has no packages"
+PACKAGES_NOT_RUN = f"note: {AGENTS_NEEDED}; smoke ran 06-dataset only"
 
 
 def _smoke(args: argparse.Namespace) -> int:
@@ -766,20 +834,27 @@ def _smoke(args: argparse.Namespace) -> int:
     smoke has two halves, one for each of emit's outputs. With packages in
     06-suite/, it runs them against the --agents roster and writes
     07-report.json (smoke.smoke_run). With cases in 06-dataset/, it replays each
-    case's calibrated probes through the shipped judge and writes 07-replay.json
-    (replay.replay_run). A run with both runs both. A run with neither gets
-    smoke_run's finding that there is nothing to run, as before the replay.
+    case's calibrated probes through the shipped judge, imports the harness run
+    folders --runs names, and scores every stored trial (trials.smoke_dataset).
+    A run with both runs both. A run with neither gets smoke_run's finding that
+    there is nothing to run, as before the replay.
 
-    A run with packages and no --agents is a usage error: exit 2, before
-    anything runs. A roster that is given is always read and checked, so a bad
+    A run with packages, no case and no --agents is a usage error: exit 2,
+    before anything runs. With cases too, smoke runs 06-dataset/ only, and says
+    so on stderr. A roster that is given is always read and checked, so a bad
     one is exit 2 here as it was, and one that no package needs is a note on
     stderr. The inner catch handles a roster failure next to the call that
     raises it; the shared catch in main() is the backstop.
+
+    Each refusal comes before anything runs or is written: the roster, --runs
+    with no case, the run folders' import plan (harness_runs.plan_import), and
+    the replay's own (replay.preflight). The plan's notes go to stderr.
     """
     run = _real_run(args.run)
     packages = run.scenario_ids_with_tasks()
+    cases = run.scenario_ids_with_cases()
     try:
-        if packages and args.agents is None:
+        if packages and not cases and args.agents is None:
             raise UsageError(AGENTS_NEEDED)
         specs = None if args.agents is None else preflight(load_agents(Path(args.agents)))
     except UsageError as exc:
@@ -787,18 +862,28 @@ def _smoke(args: argparse.Namespace) -> int:
         return USAGE
     if specs is not None and not packages:
         print(AGENTS_UNUSED, file=sys.stderr)
-    cases = run.scenario_ids_with_cases()
+    if packages and specs is None:
+        print(PACKAGES_NOT_RUN, file=sys.stderr)
+    plan = None
+    if args.runs:
+        if not cases:
+            raise UsageError(
+                f"--runs needs the cases of 06-dataset; run rubrica emit --run {run.root} "
+                "--format aeh first"
+            )
+        plan = harness_runs.plan_import(run, [Path(path) for path in args.runs])
+        for note in plan.notes:
+            print(note, file=sys.stderr)
+    if cases:
+        replay.preflight(run)
     findings: list[Finding] = []
-    if packages or not cases:
+    if (packages and specs is not None) or not (packages or cases):
         report, found = smoke_run(run, specs or ())
         if report is not None:
             print(run.report)
         findings += found
     if cases:
-        replay, found = replay_run(run)
-        if replay is not None:
-            print(run.replay_report)
-        findings += found
+        findings += trials.smoke_dataset(run, plan)
     return _report(findings)
 
 
@@ -1399,7 +1484,8 @@ def main(argv: list[str] | None = None) -> int:
             return _report(findings)
 
         if args.command == "validate":
-            return _report(validate_stage(_real_run(args.run), args.stage))
+            run = _real_run(args.run)
+            return _report(validate_stage(run, args.stage, rejected=args.rejected))
 
         if args.command == "check-refs":
             return _report(refs.check_all(_real_run(args.run)))
@@ -1805,6 +1891,75 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return USAGE
             print(waiver_id)
+            return CLEAN
+
+        # Not a stage, and no finding: a ruling is a person's. Every refusal is a
+        # UsageError, exit 2 through the shared except below, and leaves the run as
+        # it was, but for a decisions.md that cannot be appended to, whose
+        # UsageError says the ruling stands.
+        if args.command == "rule":
+            run = _real_run(args.run)
+            print(
+                rulings.record(
+                    run, args.scenario, args.cause, args.ruling, args.reason, remove=args.remove
+                )
+            )
+            return CLEAN
+
+        # A code command, not a stage and not a person's: the console and
+        # rb-orchestrate run it. Every refusal is a UsageError, exit 2 through the
+        # shared except below, and comes before anything is written. No exit 1:
+        # there is no stage to send a repair to. No decisions.md line either:
+        # 07-fixes/<sid>/ is the record.
+        if args.command == "fix-start":
+            run = _real_run(args.run)
+            refusal = rulings.fix_refusal(run, args.scenario)
+            if refusal is not None:
+                raise UsageError(refusal)
+            (defect,) = (d for d in rulings.task_defects(run) if d.scenario_id == args.scenario)
+            fixes.start(run, args.scenario, list(defect.rulings))
+            causes = ", ".join(entry["cause_id"] for _, entry in defect.rulings)
+            print(f"started: {args.scenario} answers {causes}")
+            return CLEAN
+
+        # A code command, as fix-start is. A pass and a failure both exit 0: each
+        # is an outcome fix.json records, and check-refs names the next step. An
+        # exit 1 would ask for a repair, and a fix gets none. Every refusal is a
+        # UsageError, exit 2 through the shared except below, with nothing
+        # written. check-refs' findings are gathered here, since fixes imports no
+        # refs: validate's and check-refs' findings on the instance's files are
+        # problems of the fix.
+        if args.command == "fix-check":
+            run = _real_run(args.run)
+            sid = args.scenario
+            record = fixes.to_check(run, sid)
+            if fixes.state(record) == fixes.FAILED:
+                fixes.restore(run, sid)
+                print(f"restored: {sid}")
+                return CLEAN
+            # check_all checks nothing more while a file does not parse, so the
+            # instance could not be held to check-refs' rules. One of the
+            # instance's own files is a problem of the fix, not a refusal.
+            elsewhere = [
+                finding
+                for finding in refs.check_readable(run)
+                if not fixes.in_instance(run, sid, finding.artifact)
+            ]
+            if elsewhere:
+                raise UsageError(
+                    f"the fix of {sid} cannot be checked while check-refs names a file it "
+                    f"cannot read: {elsewhere[0]}"
+                )
+            found = validate_stage(run, "instantiate") + refs.check_all(run)
+            check = fixes.check(
+                run, sid, instance_findings=fixes.instance_findings(run, sid, found)
+            )
+            if check["ok"]:
+                changed = ", ".join(check["changed"]) or "none"
+                removed = ", ".join(check["removed"]) or "none"
+                print(f"passed: {sid} changed {changed} removed {removed}")
+            else:
+                print(f"failed: {sid}: {check['problems'][0]}")
             return CLEAN
     except (OSError, UsageError, ArtifactError, UnknownStage) as exc:
         # A run directory that cannot be read, an artifact that is absent or is

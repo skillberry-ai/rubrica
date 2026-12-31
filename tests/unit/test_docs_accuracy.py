@@ -211,12 +211,14 @@ def _artifact_kinds() -> set[str]:
     return {kind for kinds in validate.STAGE_ARTIFACTS.values() for kind in kinds}
 
 
-# The stage-produced kinds, plus `waivers`, `adoptions`, `artifact-task` and
-# `reference` by name. The union is needed because these are the kinds in
-# validate.ARTIFACT_SCHEMAS that are in neither STAGE_ARTIFACTS nor CONFIG_KINDS:
-# `waivers` and `adoptions` because no stage produces them and they live inside a
-# run, and `artifact-task` and `reference` because the instantiate stage does not
-# declare them yet, though check-refs reads them. `calibration` left this list
+# The stage-produced kinds, plus validate.HUMAN_RUN_KINDS (`waivers`, `rulings`),
+# and `adoptions`, `artifact-task`, `reference` and `fix` by name. The union is
+# needed because these are the kinds in validate.ARTIFACT_SCHEMAS that are in
+# neither STAGE_ARTIFACTS nor CONFIG_KINDS: the human run kinds and `adoptions`
+# because no stage produces them and they live inside a run, `artifact-task` and
+# `reference` because the instantiate stage does not declare them yet, though
+# check-refs reads them, and `fix` because two commands write it, not a stage
+# (`rubrica fix-start` and `rubrica fix-check`). `calibration` left this list
 # when the calibrate stage joined STAGE_ARTIFACTS. Deriving the
 # parameters from STAGE_ARTIFACTS alone never sees them -- the `waivers` entry
 # shipped unguarded, and `adoptions` had none at all. Widening to ARTIFACT_SCHEMAS
@@ -224,7 +226,9 @@ def _artifact_kinds() -> set[str]:
 # under their schema filenames (`agents-0.1.json`, `gold-0.1.json`) rather than as
 # a kind.
 _DOCUMENTED_KINDS = sorted(
-    _artifact_kinds() | {"waivers", "adoptions", "artifact-task", "reference"}
+    _artifact_kinds()
+    | validate.HUMAN_RUN_KINDS
+    | {"adoptions", "artifact-task", "reference", "fix"}
 )
 
 
@@ -694,6 +698,20 @@ def test_the_diagram_draws_every_stage_in_contract_order():
     assert drawn == list(paths.STAGES), (
         "the pipeline diagram's ROWS table does not draw paths.STAGES in order: "
         f"{drawn} != {list(paths.STAGES)}"
+    )
+
+
+def test_the_diagram_draws_every_human_gate():
+    """Each gate in brief.GATES gets a band in the drawing and a row in the human
+    gates table. A gate added in code with neither is the same silent staleness as
+    a missing stage, and gate 4 was added after the drawing was.
+    """
+    renderer = _renderer()
+    bands = tuple(int(row["n"]) for row in renderer.ROWS if row["kind"] == "band")
+    tabled = tuple(int(n) for n in re.findall(r'<span class="n">(\d+)</span>', renderer.page()))
+    assert bands == brief.GATES, f"the diagram draws bands {bands}; brief.GATES is {brief.GATES}"
+    assert tabled == brief.GATES, (
+        f"the human gates table has rows {tabled}; brief.GATES is {brief.GATES}"
     )
 
 

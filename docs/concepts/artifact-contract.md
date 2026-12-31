@@ -126,6 +126,15 @@ runs/run-20260810-051723/
 │   └── groups.json          # each case's capability refs
 ├── 07-report.json
 ├── 07-replay.json           # smoke's replay of each calibration probe through the shipped judge
+├── 07-trials/<trial-id>/<scenario-id>/  # one case of one harness run folder, imported by smoke
+│   ├── trial.json           # where it came from, its exit code, and each file's sha256
+│   └── files/               # the files the judge is given, at their paths in the case folder
+├── 07-trials.json           # smoke's scores of the stored trials, task by task
+├── 07-failures.md           # the failure list, rendered from 07-trials.json
+├── 07-rulings.json          # a human's rulings on the causes 07-trials.json lists
+├── 07-fixes/<scenario-id>/  # the one fix of a task ruled a task defect
+│   ├── fix.json             # the rulings it answers, the copy's sha256s, and its check
+│   └── before/              # byte copies of the instance and its verdict before the fix
 ├── superseded/<stage>/<slice-id>/<n>/  # a re-dispatched member's earlier output,
 │                            # moved aside by the dispatcher; read by nothing
 └── measurement/             # outputs of the measurement tools, not of stages

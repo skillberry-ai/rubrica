@@ -8,11 +8,15 @@ which stages read it, its on-disk path within a run (`paths.py`), what it is
 for, and the fields worth knowing before you open one. Entries are ordered the
 way a run produces them, not alphabetically.
 
-`adoptions` and `waivers` are neither stage output nor config: each is
-human-authored like the configs, and each lives inside a run like the stage
-outputs. `adoptions` sits right after `triage`, which folds it in. `waivers` sits
-last, before `superseded/` and the configs. `superseded/` is neither: the
-dispatcher writes it and nothing in the pipeline reads it.
+`adoptions`, `rulings` and `waivers` are neither stage output nor config: each
+is human-authored like the configs, and each lives inside a run like the stage
+outputs. `adoptions` sits right after `triage`, which folds it in, and `rulings`
+right after `trials`, whose causes it rules on. `waivers` sits last, before
+`superseded/` and the configs. `superseded/` is neither: the dispatcher writes
+it and nothing in the pipeline reads it. `07-fixes/`, which holds the `fix`
+kind, is neither either: two commands write it, `rubrica fix-start` and
+`rubrica fix-check`. It sits right after `rulings`, whose task defects it
+answers.
 
 The artifact verifier's inputs sit outside both groups. A file reads them,
 `src/rubrica/suite/verify_artifacts.py`, which checks each document's
@@ -419,16 +423,18 @@ missing, an entry in `00-pack/` that the field does not record, a `00-pack/` in 
 run whose manifest has no `pack` field, and a copy's `target.json` that fails a
 check `intake` makes are each a finding that names the file. So is a field
 that records no `target.json` in a run whose `00-pack/` has none. A file under
-`context/` is held to the field as any other pack file is, and a link under
-`context/` in the copy is an entry that the field does not record. A malformed
-field is a finding against the manifest, worded as malformed, and nothing in
-`00-pack/` is blamed for it: a `pack` that is not an object (at `/pack`), a
-`files` that is absent (at `/pack`) or is not an object (at `/pack/files`), a
-`files` value that is not a sha256 (at `/pack/files/<name>`), and a name under
-`context/` that breaks the name rule (at `/pack/files/<name>`). The schema's
-pattern lets a `.`, `..` or `__pycache__` segment through, and a reserved case
-name as the first segment after `context/`, so that last check is the one
-that refuses them.
+`context/` is held to the field as any other pack file is. A link under
+`context/` in the copy is an entry, named by its own path. At a name the field
+does not record, it is an entry that the field does not record. At a name the
+field records, it is read through, and the file it names is held to the
+recorded sha256. A malformed field is a finding against the manifest, worded as
+malformed, and nothing in `00-pack/` is blamed for it: a `pack` that is not an
+object (at `/pack`), a `files` that is absent (at `/pack`) or is not an object
+(at `/pack/files`), a `files` value that is not a sha256 (at
+`/pack/files/<name>`), and a name under `context/` that breaks the name rule
+(at `/pack/files/<name>`). The schema's pattern lets a `.`, `..` or
+`__pycache__` segment through, and a reserved case name as the first segment
+after `context/`, so that last check is the one that refuses them.
 
 A run's pack is in one of three states (`refs.pack_state`): no pack (no `pack`
 field and no `00-pack/`), recorded and usable, or not usable. It is usable when
@@ -1122,9 +1128,11 @@ Fields worth knowing: `capability_refs[]` (each pairs a `capability_id` with
 an `outcome_class_id` — the coverage cell this scenario is meant to close);
 `duplicate_of` (required when `status` is `duplicate`); `rejected_reason`
 (required when `status` is `rejected` — one of `ambiguous`, `not_derivable`,
-`wrong_label`, `out_of_scope`, `blocked_by_gap` and `failed_calibration`. The
-last is for an artifact scenario whose instance still fails
-[calibration](#calibration) after its one repair). `id` must be unique across
+`wrong_label`, `out_of_scope`, `blocked_by_gap`, `failed_calibration` and
+`task_defect`. `failed_calibration` is for an artifact scenario whose instance
+still fails [calibration](#calibration) after its one repair, and `task_defect`
+for an artifact task that a person ruled a task defect at gate 4
+([`rulings`](#rulings))). `id` must be unique across
 the document, compared ignoring
 case: each id becomes an `04-instances/` folder, a `05-verdicts/` file, a
 `05-calibration/` file for an artifact scenario, and a suite task folder, and on a
@@ -1176,8 +1184,10 @@ shape, per goal; a goal's row counts only the scenarios of the goal's
 `hop_unit`, as the [`scenarios`](#scenarios) entry says, and `check-refs`
 reports a row that lists a scenario of the other unit), a list of uncovered
 `holes` (each with a `reason` — `not_yet_attempted`, `unreachable`,
-`out_of_scope`, or `blocked_by_gap`, the last requiring a `gap_id`), `progress`
-counters, and the round's `verdict`. Whether a cell is drivable depends on its
+`out_of_scope`, `blocked_by_gap` or `task_defect`; `blocked_by_gap` requires a
+`gap_id`, and `task_defect` is a row whose only task was removed at gate 4),
+`progress` counters, and the round's `verdict`. Only a `not_yet_attempted` hole
+is one a later round can close. Whether a cell is drivable depends on its
 capability's binding kind. A tool binding's cell is drivable when the binding
 declares a `binding.tool` that, when the world model carries a `services` list,
 is exactly the name of a tool in it. An artifact binding's cell is drivable when
@@ -1203,7 +1213,8 @@ percentages this round reports are meaningless).
   active scenario)
 - **Read by:** `rb-challenge`, `emit` (code); `check-refs` (seed conformance,
   invariant evaluation, the reachability gate); `rubrica calibrate --run` (an
-  artifact scenario's seed)
+  artifact scenario's seed); `rb-instantiate`, in a task's one fix, which
+  keeps it byte for byte
 - **Path:** `04-instances/<scenario_id>/seed.json`
 
 The concrete world one scenario's test runs against, distractors included.
@@ -1289,7 +1300,8 @@ list to know that.
   scenario. It is in `validate.ARTIFACT_SCHEMAS` and in no
   `validate.STAGE_ARTIFACTS` entry, so no `validate --stage X` looks for one.
 - **Read by:** `rb-challenge`, which also knows an artifact instance by it;
-  `check-refs`; `rubrica calibrate --run`
+  `check-refs`; `rubrica calibrate --run`; `rb-instantiate`, in a task's one
+  fix, which changes it
 - **Path:** `04-instances/<scenario_id>/task.json`
 
 An artifact scenario's task: the [verifier's task](#the-artifact-verifiers-inputs)
@@ -1338,7 +1350,8 @@ so with a usable pack that task gets that finding too.
   scenario. Like `artifact-task`, it is in no `validate.STAGE_ARTIFACTS` entry.
 - **Read by:** `rb-challenge`, only after it has answered questions 1, 2 and
   4 (questions 1 and 2 of each assertion, and question 4 of each forbidden
-  one); `check-refs`; `rubrica calibrate --run`
+  one); `check-refs`; `rubrica calibrate --run`; `rb-instantiate`, in a
+  task's one fix, which may change them
 - **Path:** `04-instances/<scenario_id>/reference_a.json` and `reference_b.json`
 
 A reference plan for an artifact scenario's task: a
@@ -1555,6 +1568,23 @@ itself; the schema literals are still checked.
 
 The score is completion × validity × facts. The selectors, the assertion kinds
 and the formula are stated once, in the verifier's own docstrings.
+
+When asked for one (`score_graph(..., breakdown=True)`), the verdict also has a
+`breakdown`: where the score came from, as data rather than text. Every other
+key of the verdict is the same either way, and the command never asks for it.
+`complete` says whether the parser reports the run complete, and `incomplete`
+holds an incomplete run's reasons. `penalties` holds what validity lost, one
+entry per rule in the order its problems were found: the `rule`, the
+`records` its problems name (each once), its `amount` (the rule's penalties
+added up and capped, rounded to six places as the score is), and its
+`messages`. A cycle is the only entry when there is one, with the amount 1.0,
+since it makes validity 0 whatever else is wrong; an incomplete run has no
+entry, since it scores 0 anyway. `assertions` holds one entry per assertion,
+the required ones first, each in the task's order: its `id`, its `polarity`
+(`required` or `forbidden`), whether it `held`, its `weight`, `rationale` and
+`detail`, and `selected`, the ids of every record each of its selectors
+picked, by selector key (`select`, `from`, `to`, `a` or `b`, and
+`of/<i>/<key>` for the i-th part of an `all_of`).
 
 Run as a command, the verifier writes its verdict (the score and its three
 terms, the problems, each assertion's result, and a rationale) to stdout, or
@@ -1818,15 +1848,15 @@ not a name the harness reads in a case folder: `input.yaml`, `input.yml`,
 `intake` skips each `__pycache__` under `context/`, and each `.DS_Store`, which
 macOS Finder writes into a folder it shows, as it does at the top of the pack
 (`pack.SKIPPED_NAMES`): it neither copies nor records them, and `check-refs`
-does not call them unrecorded in the run's copy. It copies no empty folder. It refuses the pack, exit 2, naming the entry,
-when `context/` is a link or is not a folder, or when under it there is a link
-(a link can name a file outside the pack), an entry that is neither a folder
-nor a regular file, a name that breaks the rule, more than 256 files
-(`pack.CONTEXT_MAX_FILES`), or a file over 1,048,576 bytes
-(`pack.CONTEXT_MAX_BYTES`). It checks each entry without opening it, so a FIFO
-cannot hang it. A calibration verdict records no context file: no pack function
-reads one, so no score depends on it, and a change to one leaves each verdict
-current.
+does not call them unrecorded in the run's copy. It copies no empty folder. It
+refuses the pack, exit 2, naming the entry, when `context/` is a link or is not
+a folder, or when under it there is a link (a link can name a file outside the
+pack), an entry that is neither a folder nor a regular file, a name that breaks
+the rule, more than 256 files (`pack.CONTEXT_MAX_FILES`), or a file over
+1,048,576 bytes (`pack.CONTEXT_MAX_BYTES`). It checks each entry without
+opening it, so a FIFO cannot hang it. A calibration verdict records no context
+file: no pack function reads one, so no score depends on it, and a change to
+one leaves each verdict current.
 
 A pack is code, and `load_pack` runs it in the caller's process, with the
 caller's rights. Each module is imported under a name unique to its file's
@@ -1954,11 +1984,23 @@ finding names the file whose writer can fix it.
   parse (below). The stage never removes a verdict, and a rejected scenario's
   last one is the evidence for its rejection.
 
-One rule holds whether or not `05-calibration/` exists. A scenario rejected
+Two rules hold whether or not `05-calibration/` exists. A scenario rejected
 with `failed_calibration` must be an artifact scenario whose verdict has
 `ok: false`. Otherwise it is a finding on `02-scenarios.json`, at
 `/scenarios/<i>/rejected_reason`. That verdict need not be current: it is
-the evidence the rejection cites.
+the evidence the rejection cites. A scenario rejected with `task_defect` must
+be an artifact scenario with a `task_defect` ruling that stands in
+[`07-rulings.json`](#rulings): one in force that no passed fix of the task
+answered. Otherwise it is a
+finding at the same pointer: "scenario SID is rejected as task_defect, but
+07-rulings.json has no task_defect ruling in force for it; that reason records
+a gate-4 ruling", or "... in force for it since its fix; ..." when the task's
+fix passed, or, for a scenario that is not artifact-bound, "... but it is
+not an artifact scenario; ...". A task whose fix record under
+[`07-fixes/`](artifacts.md#07-fixes) is not one gets no finding here: that
+record is named. `07-rulings.json` and `07-fixes/` are read for this rule only
+when a scenario is rejected with `task_defect`, and a rulings file that is not a
+rulings document is exit 2 then.
 
 A verdict that does not parse is a finding on it, and every other check still
 runs: `check_readable`, which stops every other check, does not read
@@ -2050,8 +2092,11 @@ writes the dataset into a staging folder in the run, and only then replaces
 `06-dataset/` with it: the old `06-dataset/` is renamed aside, the staging
 folder is renamed in, and only then is the old copy removed. So a case that no
 longer qualifies is gone, and a write or a rename that fails part way leaves the
-old dataset as it was. When no case qualifies, emit removes `06-dataset/`. The
-same inputs give the same bytes.
+old dataset as it was, with one exception. When the staging folder cannot be
+renamed in, the old copy is renamed back, and when that rename fails too, the
+old dataset stays at the aside path: emit exits 2, and its error names that
+path and says to move it back to `06-dataset` by hand. When no case qualifies,
+emit removes `06-dataset/`. The same inputs give the same bytes.
 
 ```
 06-dataset/
@@ -2074,7 +2119,21 @@ instance's `seed.json` and gives the case's input. Its result must keep the
 rules listed there. A result that breaks one is a finding on `seed.json`, and
 the case is not written. The judge files come from the folder
 `RUBRICA_SUITE_DIR` names, or from the installed package data when it is
-unset.
+unset. `check-refs` holds the dataset's `rubrica_judge.py` and
+`verify_artifacts.py` to the files in that same folder, so a dataset that
+another version of Rubrica emitted is named, and emit writes it again.
+
+The harness calls `judge(outputs=record)` in `rubrica_judge.py` for each case
+and reads the `(score, rationale)` pair it returns. Run as a script,
+`rubrica_judge.py --replay REQUEST --out RESULT` scores many outputs in one
+process, as `smoke` runs it. Each item it scores gets the same score and
+rationale, and a `breakdown` beside them: the one the verifier gives when
+asked for one (under
+[The artifact verifier's inputs](#the-artifact-verifiers-inputs)), where the
+score came from. A declared file that is not text scores 0.0 before anything
+is parsed, so its breakdown has `complete` false, one `incomplete` reason
+that names the file, and no penalty and no assertion. An item the judge
+cannot score gets an `error` instead, and the other items are still scored.
 
 `input.yaml` and `annotations.yaml` are written as JSON text, which YAML reads
 too, so the harness loads them with a YAML loader and gets the same values. A
@@ -2085,7 +2144,13 @@ from, and the case is not written; the other cases are. A value in
 `calibration.scores`, and a wrong probe is named `wrong_<id>` after one of the
 task's required assertions, so a probe name too long for a key is a finding on
 `task.json` at that assertion's id. Any other probe name comes from the
-calibration verdict.
+calibration verdict. The manifest's `run_id` and the scenario's
+`capability_refs` are the exception: only their schemas keep them short and
+plain, and emit does not check them on their own. So a hand edit that breaks
+one of those schemas -- a lone surrogate in `run_id`, or a key in a
+`capability_refs` entry too long for a YAML loader -- is a finding on the
+instance folder, `04-instances/<scenario_id>/`, and not on the file it came
+from.
 
 `annotations.yaml` holds one key, `rubrica`. Its keys, and the schema that
 checks them, are under [`dataset-annotations`](#dataset-annotations).
@@ -2201,13 +2266,18 @@ Fields: `run_id`, from `manifest.json`; `dataset_index_sha256`, the SHA-256 of
 `cases[]`, one entry for each case that was replayed, each with its
 `scenario_id` and a `probes[]` of `{name, calibrated, rescored, judged, ok}`.
 `cases[]` requires at least one entry, so when no case can be replayed, smoke
-writes no file. A case whose calibration verdict is not current is not replayed
-and not listed: smoke gives a finding that says to emit again.
+writes no file, and removes one an earlier smoke wrote. A case whose
+calibration verdict is not current makes `06-dataset/` out of date, and smoke
+then replays no case: it gives `check-refs`' findings on the dataset, which say
+to emit again.
 
-`validate --stage smoke` asks for `report` and `replay`. As with emit's two
-kinds, a run that has either one owes none of the other: a run with only tool
-scenarios writes only `07-report.json`, and a run with only artifact scenarios
-writes only `07-replay.json`. A run with neither gets one finding for each kind.
+`validate --stage smoke` asks for `report` when `06-suite/` has a package, and
+for `replay` when `06-dataset/` has a case. A run with only tool scenarios owes
+only `07-report.json`, a run with only artifact scenarios owes only
+`07-replay.json`, and a run with both owes both, even one that smoke ran
+without `--agents`, on its dataset only. A run with neither gets one finding
+for each kind. Once a trial is stored, it asks for [`trials`](#trials) and
+[`trial`](#trial) as well.
 
 When the file exists, `check-refs` reports:
 
@@ -2217,7 +2287,464 @@ When the file exists, `check-refs` reports:
 - a top `ok` that does not match its probes;
 - a `dataset_index_sha256` that is not the hash of the current
   `06-dataset/index.json`: `the replay predates the current 06-dataset; run
-  rubrica smoke again`.
+  rubrica smoke again`;
+- each probe whose `ok` is not true, at its `ok`: `the replay of SID's probe
+  PROBE is not ok: the shipped judge or the pack's round trip disagrees with
+  Rubrica's scorer; fix it, then run rubrica smoke again`. smoke writes an
+  honest `ok: false`, and the file is a finding until the judge or the pack is
+  fixed and smoke runs again: a replay that is not ok never passes.
+
+## `trial`
+
+- **Schema:** `src/rubrica/schema/trial-0.1.json`
+- **Written by:** `smoke` (code), when it imports agent-eval-harness run
+  folders (the code is in `harness_runs.py`)
+- **Read by:** `smoke`, which scores each stored trial into
+  [`trials`](#trials); `check-refs`, which names a stored trial that no longer
+  matches its case's files or its own stored files
+- **Path:** `07-trials/<trial_id>/<scenario_id>/trial.json`
+
+The record of one trial: one case of `06-dataset/` as one harness run folder
+ran it. An operator runs agents on the dataset with agent-eval-harness, and
+each harness run writes a run folder: `run_result.json`, with an entry in
+`per_case` for each case it ran; `collection.json`, with the number of files
+the harness collected under each declared output of each case; and
+`cases/<case_id>/`, with the case's copy of `input.yaml` and the files the
+agent wrote. The case id is the dataset case's folder name. smoke copies each
+case it imports into the run:
+
+```
+07-trials/
+  <trial_id>/              the harness run folder's name, which is its run id
+    <scenario_id>/         the case, cases/<scenario_id>/ in the run folder
+      trial.json           this record
+      files/
+        <path>             each file the judge is given, at its path in the case folder
+```
+
+A run folder is a folder with a regular `run_result.json` and a `cases/`
+folder. smoke is given paths, and takes a path that is a run folder alone, and
+otherwise the run folders directly inside it, by name. One harness run runs a
+case once at most, and each repeat of a case is a run folder of its own, so a
+trial's id is its run folder's name. Exit 2, before anything is written: a path
+with no run folder; a run folder name that is not a safe path segment; two run
+folders whose names are one trial id (names that differ only in case are one
+folder on a case-insensitive disk); a `run_result.json` or
+`collection.json` that is missing, is not JSON, or has the wrong shape; and a
+file of the run folder that smoke cannot read, one whose path is longer than
+the disk opens included, which the line names.
+
+The files are the ones the harness gives a function judge as its `files`
+record, copied byte for byte. For each declared output path that
+`collection.json` lists for the case, in its order, every regular file under
+it, in sorted order; then every regular file under `_modified/`, except a path
+that starts with `.work`, `subagents` or `hooks`, which the harness prunes. A
+link is skipped and never followed, and so is a FIFO. The harness copies a
+declared output that is one file into a folder of that name, so an output
+`report.md` is stored as `report.md/report.md`, the path the judge sees.
+
+A case folder in a run folder that is not imported:
+
+- a folder that is not a case of `06-dataset/`, that `run_result.json` does
+  not list, or that is a link, is skipped. One note on stderr per run folder
+  names them. A link is not read: what it points at is not the run folder's,
+  as for a `_modified/` that is a link.
+- a case with no `input.yaml` (the harness did not run it), and a case whose
+  `input.yaml` is not byte for byte the dataset case's, are findings on
+  `07-trials/<trial_id>/<scenario_id>`, which say to run the case again and
+  import it. The harness can stop a case before the agent runs, when a hook
+  fails, say, and the target pack's files can be the cause. So the first also
+  says to fix the pack with `rubrica repack` and `rubrica emit --format aeh`
+  first if they are.
+
+Each trial id's folder is built under a temporary name in `07-trials/` and
+then moved into place, so a copy that fails leaves the trial imported before as
+it was. A trial id imported again is replaced whole, with a note on stderr: a
+case the new run folder does not import is gone with it, even when it imports
+none.
+
+Fields: `trial_id` and `scenario_id`; `source`, the absolute path of the run
+folder when it was imported; `exit_code`, the case's in `run_result.json`
+(`-1` for a timeout); `error`, `error_class`, `duration_s`, `cost_usd` and
+`token_usage`, the case's in `run_result.json`, each null when the harness
+wrote none; `input_sha256`, the SHA-256 of the case's `input.yaml`;
+`case_sha256`, `{path: sha256}` for each file of the case but
+`annotations.yaml`, by its path in the case folder, as `06-dataset/index.json`
+records it at import; `files`, `[{path, sha256}]`, each stored file in the
+order the judge's record has it; and `unscorable`. `duration_s`, `cost_usd`
+and `token_usage` are null too when the harness wrote a number that is not
+finite in one: a `NaN`, an infinity, or an int too large for a float, at any
+depth of `token_usage`. The harness's `json.dump` writes `NaN` and
+`Infinity`, and `trial.json` is standard JSON, which has neither. A lone
+surrogate in the harness's `error`, `error_class` or uncollected paths
+(`json.loads` reads a `\ud800` escape as one, and UTF-8 cannot hold it) is
+written as the six characters `\ud800`. A stored file's `path` is relative and
+stays inside `files/`: no leading `/`, no `.` or `..` part, no control
+character (U+0000 to U+001F, U+007F), and no part longer than 255 characters.
+The schema counts a part in characters, and a disk counts a name in its own
+units, 255 bytes on Linux and 255 UTF-16 units on macOS. So a shorter part can
+still be too long for the disk: it names a file that cannot be read, and smoke
+and `check-refs` report the trial's stored files as changed (exit 1).
+
+`case_sha256` holds the trial to every file the harness gives the agent, so a
+pack change that renders another `brief.md`, say, makes the trial out of date.
+`annotations.yaml` is left out: it holds the task and the seed for the judge,
+which the agent never sees, and a change to the task's assertions rewrites
+that file alone. So after such a change, smoke scores the task's stored trials
+again with no new runs. The field is optional: a trial imported before the
+import recorded it has none, and is held to its `input.yaml` only.
+
+`unscorable` is null, or why the judge would not run on the trial, as the
+import found it. The first reason that applies:
+
+- the harness recorded an `error` or an `error_class` for the case, which the
+  harness's own rollouts count as an infrastructure error and do not score;
+- `collection.json` lists paths the harness could not collect for the case;
+- a declared output path leaves the case folder: it is absolute, has a `..`
+  part or a NUL, or resolves outside the folder or to the folder itself, as
+  `.`, `""` and a link to the case folder do. Its files are not copied, and
+  the reason shows a control character as `\xNN` and the empty path as `""`;
+- `collection.json` counts a number of files under a declared output other
+  than the number of files found there;
+- a file name that is not UTF-8, which `trial.json`, a UTF-8 file, cannot
+  hold. The file is not copied, and the reason shows each byte that is not
+  UTF-8 as `\xNN`;
+- a file name with a control character, which a disk can hold and the schema
+  refuses in a `path`. The file is not copied, and the reason shows the
+  character as `\xNN`;
+- two file names that differ only in case, which a disk that ignores case
+  stores as one file. Only the first of the two, in the order of the judge's
+  `files` record, is copied.
+
+The import finds each of these before it writes anything.
+
+A trial that timed out, exit code `-1` with no error, is not unscorable: the
+harness scores what it wrote.
+
+`trial` is a kind of the `smoke` row of `validate.STAGE_ARTIFACTS`, owed only
+once a trial is stored, since a run has trials only once an operator has run
+agents on its dataset. `validate --stage smoke` holds each stored `trial.json`
+to its schema. `check-refs` names each stored trial of a case of `06-dataset/`
+that no longer matches, on its `trial.json`: `trial TRIAL of SID is out of
+date: REASON`. REASON is one of:
+
+- `it answered an earlier input.yaml; run the case again and import it`;
+- `it answered an earlier case (PATH changed); run the case again and import
+  it`, for a file of the case that `case_sha256` lists with another SHA-256.
+  `PATH is new` names a file the case has now and did not have at import, and
+  `PATH is gone` one it had then and no longer has. Of several, the first in
+  sorted order is named. The `input.yaml` reason comes first. While
+  `06-dataset/index.json` cannot be used, the case's files are not compared:
+  `check-refs` names the index, and the fix is to emit again, not to run the
+  cases again;
+- `its stored files changed since import; import it again`. A stored `path`
+  the disk cannot open, one longer than the longest path it opens or with a
+  part longer than the longest name it holds, is a file that is not there.
+
+It is the check smoke scores with, so once smoke runs again the report
+gives such a trial no score, for the same reason. From then on the trial is
+named once, as a trial with no score (gate 4's rules, under
+[`rulings`](#rulings)), and no longer as out of date: that finding holds only
+while `07-trials.json` is missing, is not a trials report, or still gives the
+trial a score. A `trial.json` that is not a trial record is not checked there,
+and neither are the trials of a case no longer in `06-dataset/`.
+
+## `trials`
+
+- **Schema:** `src/rubrica/schema/trials-0.1.json`
+- **Written by:** `smoke` (code), whenever a trial is stored under
+  `07-trials/` (the code is in `trials.py`)
+- **Read by:** a human, through `07-failures.md`; `check-refs`, which holds both
+  files to `07-trials/`, `06-dataset/` and the run
+- **Path:** `07-trials.json`, and `07-failures.md` beside it
+
+smoke's scores of the stored trials ([`trial`](#trial)), case by case. Each
+trial is scored by the judge `06-dataset/` ships, as the harness scores a case
+(`rubrica smoke` in [`cli.md`](cli.md#rubrica-smoke) says how it runs), and
+the judge's breakdown of each score gives the causes: what cost the trial
+score. smoke writes the file whenever a trial is stored, and removes it when
+none is.
+
+Fields: `run_id`, from `manifest.json`; `dataset_index_sha256`, the SHA-256 of
+`06-dataset/index.json` when smoke scored, or null when there was none;
+`judge_sha256`, `{path: sha256}` for each file of `06-dataset/judge/`, by its
+path there (a `__pycache__` and a `.DS_Store` are not judge files);
+`pack_sha256`, the pack digest, the SHA-256 of the canonical JSON bytes of the
+manifest's `pack.files`; and `tasks[]`, one for each case of `06-dataset/`, in
+order, a case with no stored trial too. Stored trials of a case that is not in
+`06-dataset/` are left out.
+
+A task has its `scenario_id`; `trials[]`, each stored trial of the case, by
+id; `scored` and `unscored`, how many trials have a score and how many have
+none; `mean`, the mean of the scores, rounded to 6 places, or null when none is
+scored; `pass_k`, true only when the case has a trial, each trial has a score,
+and every score is 1; and `causes[]`.
+
+A trial has its `trial_id`; `exit_code`, the one `trial.json` records, or null
+when that is not a trial record; `value`, its score, or null; `error`, null
+when it has a score, and otherwise why it has none; and `causes`, the id of each
+cause of its score. A trial has no score when its `trial.json` is not a trial
+record of its own folder; when the import found it `unscorable`; when its
+`input_sha256` is not the SHA-256 of the case's `input.yaml` now, so it
+answered an earlier input and the case must be run again; when a file of the
+case that its `case_sha256` lists changed, is new or is gone, so it answered an
+earlier case and the case must be run again; when a stored file is
+gone, is a link, or no longer has the SHA-256 `files` lists, so it must be
+imported again; when the judge raised for it; and when the judge process failed
+for its case. Each is a smoke finding on its `trial.json`.
+
+A cause is listed only when it cost a scored trial score:
+
+- `incomplete`: the run is incomplete, so it scores 0 whatever else is true, and
+  the trial lists this cause alone. Each trial gives its `problems`.
+- `validity:<rule>`: a validity rule whose penalty is above 0. Its `key` is the
+  rule. Each trial gives the `records`, the `amount` and the `messages`.
+- `assertion:<id>`: a required assertion that did not hold, or a forbidden one
+  that held, whose weight is above 0. Its `key` is the assertion's id, and the
+  cause has the assertion's `polarity`, `weight` and `rationale`. Each trial
+  gives the `detail`, and the ids each selector `selected`.
+
+A cause is `{id, kind, key, trials[]}`, one for each cause id in a task, with
+each scored trial it is found in. A task's causes are in this order:
+`incomplete`, then the validity causes by rule, then the assertion causes in
+the task's order, the required ones before the forbidden. A score below 1 is
+not a finding. It is the trial's score, and its causes are what a human rules
+on, with `rubrica rule` ([`rulings`](#rulings)).
+
+`07-failures.md`, the failure list, is the same report for a human: a section
+for each case, with each trial's exit code and score, then each cause, with
+each trial it is found in and what that trial shows. smoke writes it from
+`07-trials.json`, and the same report always gives the same file, so do not
+edit it. `trials` is a kind of the `smoke` row of `validate.STAGE_ARTIFACTS`,
+and a run owes it only once a trial is stored.
+
+Once a trial is stored, or `07-trials.json` exists, `check-refs` holds the two
+files to what is on disk, so that the report is the one smoke would write now.
+Each finding is on `07-trials.json` but the last, and each says to run
+`rubrica smoke` again:
+
+- trials stored under `07-trials/` and no `07-trials.json`, which names
+  `rubrica smoke --run RUN`;
+- a file that does not parse, or is not a trials report by the schema; then
+  nothing else is checked;
+- a `run_id` that is not the manifest's;
+- a `dataset_index_sha256` or a `judge_sha256` that is not what `06-dataset/`
+  holds now, one finding: `07-trials.json scored an older 06-dataset`;
+- a case of `06-dataset/` with no task, and a task that is not a case;
+- a trial a task lists that is not stored, and a stored trial of the case that
+  the task does not list;
+- a task's `scored`, `unscored`, `mean` or `pass_k` that its trials' values do
+  not give;
+- a trial whose `causes` are not the causes that list it;
+- a `07-failures.md` that is missing, or whose bytes are not the failure list
+  of the report, on `07-failures.md`: `07-failures.md does not match
+  07-trials.json`.
+
+The report is held to the stored trials, not to what they hold: a stored trial
+that no longer matches is named on its own [`trial.json`](#trial). Its
+`pack_sha256` is held to the run's pack by gate 4's rules
+([`rulings`](#rulings)): a `repack` that moves no score leaves every rule
+above met.
+
+## `rulings`
+
+- **Schema:** `src/rubrica/schema/rulings-0.1.json`
+- **Written by:** a human, through `rubrica rule` (the code is in
+  `rulings.py`). No stage writes it, and no skill declares it in `writes`
+- **Read by:** `rubrica rule`, through `rulings.load`, which schema-validates it
+  and raises, before it adds a ruling; `check-refs`, through `rulings.load` too,
+  once `07-trials.json` is a trials report, for gate 4's rules, and whenever a
+  scenario is rejected with `task_defect`; `scripts/dispatch-stage.sh`, through
+  `rulings.load`, for the task_defect notice of a `score` re-dispatch;
+  `rb-orchestrate`, which declares it in `reads`, for the rulings in force at
+  gate 4. It never runs `rubrica rule`
+- **Path:** `07-rulings.json`, at the run root beside `07-trials.json`
+
+A human's rulings on the causes of the trials' scores, at gate 4. A cause is
+one that [`trials`](#trials) lists for a task: what cost a trial score. A
+person rules on each with [`rubrica rule`](cli.md#rubrica-rule):
+
+- `agent_error`: the agent was wrong. The task stays as it is.
+- `task_defect`: the task is wrong. A task ruled a task defect gets one fix,
+  or is removed with `rubrica rule --remove`. Only an assertion cause can be a
+  task defect: `incomplete` and a `validity:<rule>` cause come from the agent
+  or the pack.
+- `pack_defect`: the target pack is wrong, and the ruling records the pack
+  digest, so a later pack can be told from this one.
+
+Fields: `run_id`, from `manifest.json`; and `rulings[]`, every ruling in the
+order it was made. A ruling has its `scenario_id`; its `cause_id`, the id of a
+cause of the scenario's task in `07-trials.json`; the `ruling`; the `reason`,
+without its outer white space; `recorded_at`, the UTC stamp; and
+`pack_sha256`. For a `pack_defect` that is the run's pack digest when it was
+ruled: the SHA-256 of the canonical JSON bytes of the manifest's `pack.files`,
+the digest `07-trials.json` records as its own `pack_sha256` when smoke scores.
+For the other two rulings it is null. A `task_defect` ruled with `--remove`
+also has `remove`, which is always `true`: the task is to be removed without a
+fix. No other ruling may have it.
+
+The file is append-only through `rubrica rule`, and nothing in it is rewritten:
+a cause ruled again gets a new entry, and the last entry for a (scenario,
+cause) is the one in force (`rulings.in_force`). A fix that passed its check
+spends the rulings it answered ([`07-fixes/`](artifacts.md#07-fixes)): the
+rulings that stand are the ones in force less those (`rulings.standing`). What the
+`task_defect` rulings that stand on a task's assertion causes ask for is read
+from this file and the task's fix record alone (`rulings.task_defects`), not
+from `07-trials.json`:
+
+- one fix, when the task has no fix record and none of them has `remove`;
+- the fix's check, while its fix is open;
+- the task's removal, when one of them has `remove`, when its fix failed its
+  check, and when its fix passed: then each was ruled after the fix, a second
+  time.
+
+The tasks to remove (`rulings.task_defect_ids`) are read the same way: once a
+task ruled a task defect is removed, its causes leave the report, and the
+ruling is still what the removal rests on. A `task_defect` on another cause,
+which only a hand edit can write, asks for nothing.
+
+A task is removed through `rb-score`: dispatched with `RUBRICA_REJECT=<sid>`,
+it gets the task_defect notice, which quotes the task's `task_defect` rulings
+that stand ([invoking Rubrica](../guides/invoking-rubrica.md)), and it rejects
+the scenario with `rejected_reason` `task_defect`. Each row only that scenario
+covered gets a `task_defect` hole, which no later round closes. Then, in this
+order: `propose-seal` and `score-seal`; `rubrica emit --format aeh`, which
+writes the dataset without the case; `rubrica validate --stage emit`;
+`rubrica smoke`, with no `--runs`, which leaves the case's stored trials out of
+`07-trials.json` with one note; and last `rubrica check-refs`. check-refs
+comes after smoke because the emit writes a new `index.json` and leaves
+`07-replay.json` as it was, so between the two check-refs reports that the
+replay predates the current `06-dataset`.
+
+Once `07-trials.json` exists and is a trials report, `check-refs` holds gate 4
+to it and to this file (`refs.check_rulings`; [`rubrica
+check-refs`](cli.md#rubrica-check-refs) gives each text): an active artifact
+task with no stored trial; a report scored with another pack than the run's
+now, on its `pack_sha256`; a trial with no score, with smoke's line; a cause of
+the report with no ruling that stands, while the report is of the run's pack
+now, since `rubrica rule` refuses a ruling on a report of an earlier pack (one
+whose ruling a passed fix spent says so); and, at a ruling that stands, a
+`task_defect` on a cause that is not an assertion cause, a `pack_defect` whose
+cause the report still lists, and a `task_defect` on an assertion cause of a
+task that is still active, whether or not the report still lists the cause.
+A task that would get its fix, and none of whose `task_defect`s names a cause
+the report still lists, is the exception: those causes are history. The last
+is named at the task's fix record while its fix is open or after it failed. Any
+other ruling on a cause the report no longer lists is history, and is not
+named.
+
+**It is in `validate.ARTIFACT_SCHEMAS` and `validate.HUMAN_RUN_KINDS`, and in
+neither `validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`,** as
+[`waivers`](#waivers) is, and for its reasons: no stage produces it, so no
+`validate --stage X` hunts for it, and it lives inside a run. A `07-rulings.json`
+that does not parse, or is not a rulings document by its schema, is a **usage
+error (exit 2), not a finding**: a person wrote it, so there is no stage to hand
+a repair prompt to.
+
+## `07-fixes/`
+
+- **Schema:** `src/rubrica/schema/fix-0.1.json`, the kind `fix`, for
+  `fix.json`. The copies under `before/` are the instance's files and its
+  challenge verdict, whose own schemas they keep
+- **Written by:** two commands, not a stage: `rubrica fix-start` writes the
+  folder, and `rubrica fix-check` records the check in `fix.json` (the code is
+  in `fixes.py`)
+- **Read by:** `check-refs`, which holds each record to what it says
+  (`refs.check_fixes`) and reads it for gate 4's rules; `rubrica rule`, which
+  reads what a task's rulings ask for through it, and refuses a ruling on a
+  task whose fix is open or failed; `rubrica fix-start`, which refuses a task
+  that has a folder here; `rubrica fix-check`, which checks an open fix against
+  its copy under `before/`, and puts the copy back after a failed one;
+  `gate-brief --gate 4`, which lists each fix and its state and reads which
+  rulings stand through it; `run-summary`, which counts the causes with no
+  ruling that stands and marks a task whose fix passed or failed. Both read
+  the records as `check-refs` does (`fixes.valid_records`): a record that is
+  not one is left out, and `check-refs` names it
+- **Path:** `07-fixes/<scenario_id>/` (`RunPaths.fix_dir`), at the run root
+  beside `07-rulings.json`: `fix.json` (`RunPaths.fix`) and `before/`
+  (`RunPaths.fix_before`)
+
+A task ruled a task defect at gate 4 gets one fix, unless the ruling was made
+with `rubrica rule --remove`. A fix that fails its check, or a task defect ruled
+after the fix passed, removes the task. The fix lives here, one folder per task,
+and the folder itself spends that one fix. `rubrica fix-start` writes the folder
+under the temporary name `07-fixes/.<scenario_id>.tmp` and renames it last, so
+`07-fixes/<scenario_id>/` is always a whole record. A leftover temporary folder
+is no record: `fix-start` clears it, and `check-refs` does not read it.
+
+`before/` holds a byte copy of each of the instance's `seed.json`,
+`task.json`, `reference_a.json`, `reference_b.json` and `rationale.md` that
+exists when the fix starts, and of its challenge verdict,
+`05-verdicts/<scenario_id>.json`, as `verdict.json`.
+
+Fields of `fix.json`:
+
+- `scenario_id`, the folder's name; `started_at`, the UTC stamp; and
+  `pack_sha256`, the run's pack digest when the fix started;
+- `answered`, each `task_defect` ruling of the task the fix answers: its
+  `index` in `07-rulings.json`, its `cause_id`, `reason` and `recorded_at`, and
+  `cause`, the cause's entry in `07-trials.json` when the fix started, or null
+  when that report did not list it then. A re-score can lose one cause of a
+  task while another stays listed, and the fix answers every `task_defect` of
+  the task. An answer with a null cause still names its assertion, which the
+  fix may change or remove, and a passed fix spends its ruling like the
+  others;
+- `before`, the sha256 of each file under `before/`, by its name;
+- `check`, null while the fix is open. `rubrica fix-check` then records `ok`,
+  `checked_at`, `problems` (none for a pass, at least one for a failure),
+  `changed` and `removed` (the ids of the named assertions the fix changed and
+  removed), and `after`, the sha256 of each of the instance's own files when it
+  was checked.
+
+A fix is open while `check` is null, passed when `check.ok` is true, and failed
+otherwise. A pass removes the task's challenge verdict,
+`05-verdicts/<scenario_id>.json`, whose copy stays under `before/`: its answers
+are for the task before the fix, so `emit` cannot carry the task until
+`rb-challenge` judges it again. A passed fix spends the rulings it answered
+(`rulings.standing`): if the score of the fixed task still finds a cause one of
+them named, that cause needs a new ruling, and a `task_defect` then removes the
+task. `check-refs` names the cause only once `07-trials.json` scores the fixed
+task, after `rb-challenge`, `calibrate`, `emit` and `smoke` have run again. A
+failed fix leaves its rulings standing, and the task is removed.
+
+A fix moves nothing into [`superseded/`](#superseded), which stays the
+dispatcher's. The fix dispatch (`RUBRICA_FIX=1`) changes the instance where it
+is, and `before/` is the copy the fix is checked against and put back from.
+
+`check-refs` names, on `fix.json` unless it says otherwise ([`rubrica
+check-refs`](cli.md#rubrica-check-refs) gives each text):
+
+- a folder whose `fix.json` is missing, does not parse, or is not a fix record
+  by its schema: one finding, and gate 4's rules say nothing of the task;
+- a record whose `scenario_id` is not its folder's name;
+- an answer that is not the `07-rulings.json` entry it names: the
+  `task_defect` on its cause, of its scenario, with its stamp and reason;
+- a copy under `before/` whose sha256 is not the one `before` gives, or that
+  is gone;
+- after a passed fix, each own file of the instance that is not what the check
+  recorded, at the file: a task gets one fix;
+- after a failed fix, each own file that is not the copy, and each one the
+  copy lacks, at the file, and the challenge verdict when it is not the copy's.
+  `rubrica fix-check` puts the copy back, each file whole. These lines come
+  even while a file of the run does not parse;
+- after a passed fix of a task still active, one finding at its `check` until
+  the fixed task is scored again, read from the task's own state: the first
+  step left, from the challenge while it has no verdict, from `calibrate`
+  while its case in `06-dataset/` is not current, or `smoke` while its task in
+  `07-trials.json` is not.
+
+An instance's own files are the ones `rb-instantiate` writes: `seed.json`,
+`expected.json`, `task.json`, `reference_a.json`, `reference_b.json` and
+`rationale.md`. An open fix's instance is held to nothing, since the fix may be
+under way. A folder or file here that cannot be read is exit 2.
+
+**It is in `validate.ARTIFACT_SCHEMAS`, and in none of
+`validate.STAGE_ARTIFACTS`, `validate.CONFIG_KINDS` and
+`validate.HUMAN_RUN_KINDS`:** no stage and no person writes it, so no
+`validate --stage X` hunts for it, and `fixes.load` holds `fix.json` to its
+schema on every read. What a task's rulings ask for cannot be told from a
+record that is not one, so `rubrica rule` is exit 2 on it, while `check-refs`
+names it as a finding.
 
 ## `waivers`
 
@@ -2248,7 +2775,8 @@ has raised cannot be waived pre-emptively. Append-only through that command; a
 waiver is revoked by deleting its entry by hand.
 
 **It is in `validate.ARTIFACT_SCHEMAS` and deliberately in neither
-`validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`.** Not in
+`validate.STAGE_ARTIFACTS` nor `validate.CONFIG_KINDS`**, and with `rulings`
+it makes up `validate.HUMAN_RUN_KINDS`. Not in
 `STAGE_ARTIFACTS`, because no stage produces it, so no `validate --stage X` has
 any business hunting for it — registered in `ARTIFACT_SCHEMAS` all the same, so
 that `validate_artifact(path, "waivers")` can check a hand-edited file, which is
@@ -2298,7 +2826,11 @@ instance has `task.json` and its two references in its place. Moved, not copied.
 `<n>` counts up from `1`, one folder per re-dispatch, so two re-dispatches of the
 same member never overwrite each other. Each move is printed in the dispatch
 output; a move that fails is exit 2 before anything is dispatched. A first
-dispatch moves nothing, and nothing is moved in the print-only modes.
+dispatch moves nothing, and nothing is moved in the print-only modes, nor in a
+task's one fix (`RUBRICA_FIX=1`), which changes the instance where it is. The
+challenge after a passed fix finds no verdict to move either: `rubrica
+fix-check` removed it, and its copy is under
+[`07-fixes/<scenario_id>/before/`](artifacts.md#07-fixes).
 
 An artifact instance's calibration verdict, `05-calibration/<scenario_id>.json`,
 is not moved. It is the `calibrate` stage's output, not the member's, and it stays

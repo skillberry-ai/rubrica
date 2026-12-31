@@ -656,6 +656,16 @@ async function settingsPage() {
 
 const RUN = { name: null, data: null, selected: null, settings: null, staticFor: null, dynamic: null };
 
+// What smoke still needs from you, as its step's reason says it, in pipeline.py's
+// words (ROSTER_DUE, RUNS_DUE): a roster only when 06-suite/ has a package, harness
+// runs while 07-trials/ holds no trial.
+const ROSTER_DUE = "needs an agents roster file";
+const RUNS_DUE = "needs harness runs";
+// The flags smoke's command takes, from its op: --agents when 06-suite/ has a
+// package, --runs when 06-dataset/ has a case. The inputs follow these, not the
+// reason, which an accepted step no longer shows.
+const smokeOp = (step) => step.recipe.find((op) => op.op === "smoke");
+
 const OP_TEXT = {
   dispatch: (op) => `scripts/dispatch-stage.sh ${op.stage} RUN`,
   fanout: (op) => op.ids.length ? `scripts/dispatch-stage.sh ${op.stage} RUN <id>   × ${op.ids.length} still to do, at most 3 at once`
@@ -675,7 +685,12 @@ const OP_TEXT = {
     const redo = n ? `calibrate, then ${n} × instantiate with its lines in RUBRICA_FINDINGS_FILE, then ${n} × challenge, then calibrate` : "none";
     return `redo once: ${redo}; rejects: ${op.reject.length} → score with RUBRICA_REJECT, propose-seal, score-seal, calibrate; check-refs`;
   },
-  smoke: () => "rubrica smoke --run RUN --agents ROSTER",
+  smoke: (op) => "rubrica smoke --run RUN" + (op.agents ? " --agents ROSTER" : "")
+    + (op.runs ? " --runs PATH  (one --runs for each harness run folder given)" : ""),
+  // The tasks to fix are read when it runs: the step's members list them.
+  "fix-task-defects": () => "1. rubrica fix-start --run RUN --scenario <id> for each task ruled a task defect with no fix yet; 2. instantiate with RUBRICA_FIX=1 for each open fix whose instance is unchanged; 3. rubrica fix-check --run RUN --scenario <id> for each; 4. challenge each passed fix; 5. validate --stage challenge; calibrate; validate --stage calibrate; check-refs; 6. stop if a fixed task is not accepted or fails calibration (the next step rejects it); 7. rubrica emit --run RUN --format aeh; validate --stage emit; rubrica smoke --run RUN; check-refs",
+  // The tasks to remove are read when it runs: the step's members list them.
+  "remove-task-defects": () => "each active task ruled a task defect that gets no fix (its fix failed, it was ruled a task defect again after its fix, or it was ruled to remove) → score with RUBRICA_REJECT, propose-seal, score-seal; rubrica emit --run RUN --format aeh; validate --stage emit; rubrica smoke --run RUN; check-refs",
   "approve-gate": () => 'rubrica decide --note "human gate N (console): YOUR NOTE"',
   "approve-gate-0": () => 'rubrica intake --run RUN; record-stage for the triage passes; rubrica decide --note "human gate 0 (console): YOUR NOTE"',
 };
@@ -684,7 +699,10 @@ function dispatchCount(step) {
   if (!step.calls_model) return 0;
   return step.recipe.reduce((n, op) => n + (op.op === "fanout" ? op.ids.length : op.op === "dispatch" ? 1
     : op.op === "followup" ? 2 * op.reseed.length + (op.reject.length ? 1 : 0)
-    : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0) : 0), 0);
+    : op.op === "calibrate-followup" ? 2 * op.recalibrate.length + (op.reject.length ? 1 : 0)
+    : op.op === "remove-task-defects" ? (step.members_todo.length ? 1 : 0)
+    // Its op reads its tasks when it runs; the step counts what that sends now.
+    : op.op === "fix-task-defects" ? (step.dispatches || 0) : 0), 0);
 }
 
 function averageCost() {
@@ -824,14 +842,16 @@ function renderNext() {
     h("div", { class: "what" }, h("div", { class: "k" }, "Complete"), h("div", { class: "t" }, "Every step of this run is done"))));
   const failed = nxt.status === "failed";
   const gate = nxt.kind === "gate";
-  const needsInput = nxt.id === "smoke";
+  // From the step's reason, never its id: smoke on a run with no package needs no roster.
+  const needs = [nxt.reason.includes(ROSTER_DUE) && "an agents roster file", nxt.reason.includes(RUNS_DUE) && "harness run folders"].filter(Boolean);
+  const needsInput = needs.length > 0;
   put(box, h("div", { class: `next-card ${failed ? "failed" : gate ? "gate" : ""}` },
     h("div", { class: "what" },
       h("div", { class: `k ${failed ? "s-failed" : gate ? "s-gate" : "s-ready"}` }, failed ? "Needs attention" : gate ? "Waiting for you" : "Next step"),
       h("div", { class: "t truncate" }, nxt.title),
       h("div", { class: "d" }, failed ? "A check reported findings: repair, accept or re-run them."
         : gate ? "Read the brief, then approve with a note."
-        : needsInput ? "Needs an agents roster file — choose one on the step."
+        : needsInput ? `Needs ${needs.join(" and ")} — open the step.`
         : nxt.calls_model ? "Calls a model." : "Code only — no model.")),
     h("button", { class: needsInput ? "primary big" : "", onclick: goto(nxt.id) }, gate || failed || needsInput ? "Open" : "Details"),
     !gate && !failed && !needsInput ? h("button", { class: "primary big", onclick: runToGate, disabled: nxt.calls_model && !STATE.prompt_ready,
@@ -912,10 +932,16 @@ async function runToGate() {
 async function runStep(step, repair = false) {
   const n = dispatchCount(step);
   const extra = {};
-  if (step.id === "smoke") {
+  const smoke = smokeOp(step);
+  if (smoke && smoke.agents) {
     const roster = $("#smoke-roster");
     extra.agents = roster && roster.value.trim();
     if (!extra.agents) return toast("Choose an agents roster file first", true);
+  }
+  if (smoke && smoke.runs) {
+    // None given runs the replay, and scores the trials already stored.
+    const runs = $("#smoke-runs");
+    extra.runs = runs ? runs.value.split("\n").map((s) => s.trim()).filter(Boolean) : [];
   }
   if (step.calls_model) {
     const avg = averageCost();
@@ -987,7 +1013,17 @@ function staticDetail(step) {
     const actions = h("div", { class: "actions" });
     const canRun = !busy && ["ready", "failed", "done"].includes(step.status);
     const noModel = step.calls_model && !STATE.prompt_ready;
-    if (step.id === "smoke") {
+    const smoke = smokeOp(step);
+    if (smoke && smoke.runs) {
+      const runs = h("textarea", { id: "smoke-runs", placeholder: "one folder per line: a harness run folder, or a folder of them" });
+      out.push(h("div", {}, h("label", { for: "smoke-runs" }, "Harness run folders"), runs,
+        h("div", { class: "muted" }, "Run each case of 06-dataset/ with the harness, then give its run folders here. With none, smoke replays the dataset and scores the trials already imported."),
+        h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: async () => {
+          const p = await pickOne({ mode: "dir", start: STATE.root });
+          if (p) runs.value = [runs.value.trim(), p[0]].filter(Boolean).join("\n");
+        } }, "Add folder…"))));
+    }
+    if (smoke && smoke.agents) {
       const roster = h("input", { id: "smoke-roster", style: "flex:1;min-width:240px", placeholder: "agents roster file (never invented)" });
       actions.append(roster, h("button", { onclick: async () => { const p = await pickOne({ mode: "file", start: STATE.root }); if (p) roster.value = p[0]; } }, "Choose…"));
     }
@@ -1004,7 +1040,8 @@ function staticDetail(step) {
       actions.append(h("button", { class: "primary", disabled: busy || !step.calls_model || attempts >= 2, title: attempts >= 2 ? "already repaired once" : step.calls_model ? "re-dispatch with the findings attached" : "a code step's findings name an upstream artifact", onclick: () => runStep(step, true) }, "Repair (one attempt)"));
     }
     actions.append(h("span", { class: "hint" }, noModel ? STATE.prompt_reason
-      : busy ? "A job is running in this run." : step.status === "waiting" ? "An earlier step is not done yet."
+      : busy ? "A job is running in this run." : step.held ? "Held until its reason is cleared."
+      : step.status === "waiting" ? "An earlier step is not done yet."
       : step.calls_model ? `${dispatchCount(step) || "Some"} dispatch(es) · ${RUN.settings.model}` + (locked && step.members_todo.length ? ` · ${locked}` : "") : "Code only — no model, no cost."));
     out.push(actions);
     // Only once some members ran and the rest did not: a step that never ran
@@ -1150,7 +1187,9 @@ function gatePanel(step, busy) {
         : "Both buttons write your review to decisions.md; only Approve lets the run go on. ",
         "The model steps never read decisions.md — to change what a step produced, edit its file or re-run the step, then approve.")));
   }
-  if (g >= 1) {
+  // Gate 4's findings are causes to rule, not checks to waive or limits to raise.
+  if (g === 4) out.push(ruleForm(busy));
+  if (g >= 1 && g <= 3) {
     const check = h("select", {}, ...STATE.waivable_checks.map((c) => h("option", { value: c }, c)));
     const subject = h("input", { placeholder: "e.g. an artifact_id" });
     const remedy = h("select", {}, ...STATE.remedies.map((r) => h("option", { value: r }, r)));
@@ -1166,6 +1205,40 @@ function gatePanel(step, busy) {
       h("button", { disabled: busy, onclick: () => { const v = {}; for (const k in lim) if (lim[k].value) v[k] = Number(lim[k].value); postAction("set-limit", { limits: v, reason: why.value }, "Limit changed"); } }, "Set limit")));
   }
   return out;
+}
+
+// Gate 4's form: one ruling on one cause, through rubrica rule. The scenarios and
+// their causes come from 07-trials.json itself, so the form offers what the report
+// lists; rule checks each again, and refuses a task_defect on a cause that is not
+// an assertion cause. The "Remove without a fix" box shows for a task_defect only,
+// and `remove` is sent only then: rule's --remove removes the task with no fix, and
+// the route refuses it on any other ruling. (A display style, not `hidden`: the
+// label rule in app.css would show a hidden label.)
+function ruleForm(busy) {
+  let tasks = [];
+  const cause = h("select", {});
+  const fillCauses = () => {
+    const task = tasks.find((t) => t.scenario_id === scenario.value);
+    put(cause, ...(task ? task.causes : []).map((c) => h("option", { value: c.id }, `${c.id} (${c.kind})`)));
+  };
+  const scenario = h("select", { onchange: fillCauses });
+  const removeBox = h("input", { type: "checkbox" });
+  const removeLabel = h("label", { style: "font-weight:400" }, removeBox, " Remove without a fix");
+  const showRemove = () => { removeLabel.style.display = ruling.value === "task_defect" ? "" : "none"; };
+  const ruling = h("select", { onchange: showRemove }, ...STATE.rulings.map((r) => h("option", { value: r }, r)));
+  showRemove();
+  const reason = h("textarea", { placeholder: "Why the cause is the agent's, the task's or the pack's. Recorded in decisions.md." });
+  const status = h("p", { class: "muted" }, "Reading the causes in 07-trials.json…");
+  api(`/runs/${encodeURIComponent(RUN.name)}/07-trials.json`).then((report) => {
+    tasks = (report.tasks || []).filter((t) => (t.causes || []).length);
+    put(scenario, ...tasks.map((t) => h("option", { value: t.scenario_id }, t.scenario_id)));
+    fillCauses();
+    put(status, tasks.length ? "Each cause of 07-trials.json, task by task. The latest ruling on a cause is the one in force." : "No task in 07-trials.json has a cause to rule.");
+  }).catch(() => put(status, "No trials report yet: smoke writes 07-trials.json once harness runs are imported."));
+  return h("details", { class: "subform", open: true }, h("summary", {}, "Rule a cause (rubrica rule)"), status,
+    h("div", { class: "grid2" }, h("div", {}, h("label", {}, "Scenario"), scenario), h("div", {}, h("label", {}, "Cause"), cause)),
+    h("label", {}, "Ruling"), ruling, removeLabel, h("label", {}, "Reason"), reason,
+    h("button", { disabled: busy, onclick: () => postAction("rule", { scenario: scenario.value, cause: cause.value, ruling: ruling.value, reason: reason.value, remove: ruling.value === "task_defect" && removeBox.checked }, "Ruling recorded") }, "Rule"));
 }
 
 function dynamicDetail(step) {

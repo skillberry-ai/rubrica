@@ -286,9 +286,43 @@ cannot be read, exit 2.
 `06-dataset/cases/`. Each output format carries one binding kind, so a run that
 has either output owes none of the other, and a run with neither gets one
 finding for each kind.
+`smoke` asks for what emit wrote: `07-report.json` when `06-suite/` has a
+package, and `07-replay.json` when `06-dataset/` has a case. A run with both
+owes both, so a run that smoke ran without `--agents`, on its dataset only, gets
+the finding `stage 'smoke' produced no report artifact`. A run with neither gets
+one finding for each. Once a trial is stored under `07-trials/`, `smoke` asks
+for `07-trials.json` too, and holds each stored trial's `trial.json` to its
+schema.
+
+Optional, with `--stage score` only: `--rejected SID [SID ...]`, the ids that a
+`score` re-dispatch's rejection notice names, as `RUBRICA_REJECT` gave them
+(see [invoking Rubrica](../guides/invoking-rubrica.md)). The notice changes
+only the scenarios it names, so the gate also holds the newest score part,
+`03-score/round-N.json` for the highest N, to `02-scenarios.json`. That file
+still has the statuses from before the dispatch, since only `propose-seal`
+rebuilds it. Each scenario it carries as `active`, `duplicate` or `rejected`,
+and that the notice does not name, must have a ruling in the part with the same
+`status`, and the same `duplicate_of` or `rejected_reason`, except a duplicate
+of a scenario the notice names: no fold may stay on a rejected scenario, so it
+may take a new judgment, and `check-refs` holds the one it takes. Each id the
+notice names must be ruled `rejected`. Each scenario that breaks the rule is one
+finding on the part, with a pointer to its ruling, or to `/rulings` when the
+part has no ruling for it:
+
+```
+[rejection] RUN/03-score/round-1.json#/rulings/3: scn-missing is active in 02-scenarios.json and the notice does not name it, but the part rules it duplicate of scn-empty: a rejection re-dispatch restates every judgment the notice does not name
+```
+
+Without `--rejected` the score gate checks the part's schema alone: a score
+round with no notice may judge an earlier scenario again. `--rejected` with
+another stage, or naming an id that is no scenario in `02-scenarios.json`,
+exits 2 with one line on stderr. So does a `02-scenarios.json` that is missing,
+does not parse, has no scenarios list, or cannot be read. A part that does not
+parse is the schema finding alone, as without the option.
 
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
+rubrica validate --run runs/run-20260806-123005 --stage score --rejected scn-plan
 ```
 
 ### `rubrica check-refs`
@@ -329,7 +363,11 @@ check. A verdict or a `05-calibration/` that cannot be read (`chmod 000`) is
 exit 2, as for any file of the run that cannot be read. A
 current verdict that fails is one finding per recorded finding, on the instance
 file the gate blamed. A scenario rejected as `failed_calibration` without a failing verdict
-is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists.
+is a finding on `02-scenarios.json`, whether or not `05-calibration/` exists. So
+is a scenario rejected as `task_defect` that is not an artifact scenario, or
+that `07-rulings.json` does not make a task to remove (a task with a
+`task_defect` ruled with `--remove`); a
+`07-rulings.json` that is not a rulings document is exit 2 then.
 The rules are under [`calibration`](artifacts.md#calibration) in the artifact
 reference.
 
@@ -346,6 +384,10 @@ ends with the command that writes the dataset again, `rubrica emit --run RUN
 - a `judge/parse_output.py` or `judge/target.json` whose sha256 is not the one
   the manifest's `pack` field records now: it `was emitted with an older
   pack`;
+- a `judge/rubrica_judge.py` or `judge/verify_artifacts.py` that is not the
+  file this Rubrica ships, the one emit copies from the suite template folder:
+  the dataset `was emitted by another version of Rubrica`, as after an
+  upgrade. A file that the index check names is not named again;
 - a case that emit would not write now: its scenario is not an active artifact
   scenario with an instance folder, or it has no `accept` challenge verdict, or
   no current, passing calibration verdict;
@@ -365,8 +407,244 @@ A `__pycache__` folder and a `.DS_Store` file are skipped at any depth: the
 harness writes `judge/__pycache__/` when it imports the judge. Without a world
 model and a scenario list that are JSON objects, which cases emit would write
 is not known, so no case is named for that. A file or a folder of the dataset
-that cannot be read (`chmod 000`) is exit 2. The layout is under [The
+that cannot be read (`chmod 000`) is exit 2. So is a `rubrica_judge.py` or a
+`verify_artifacts.py` that is missing from the suite template folder (the one
+`RUBRICA_SUITE_DIR` names, or the installed package data) or cannot be read
+there, when the dataset's copy is checked against it. The layout is under [The
 agent-eval-harness dataset](artifacts.md#the-agent-eval-harness-dataset).
+
+Once smoke has written `07-replay.json`, check-refs holds it to `06-dataset/`
+and to its own scores; [`replay`](artifacts.md#replay) lists the rules. A probe
+whose `ok` is not true is a finding on the file for as long as that replay is
+the one on disk, since a replay that is not ok must never pass:
+
+```
+the replay of SID's probe PROBE is not ok: the shipped judge or the pack's round trip disagrees with Rubrica's scorer; fix it, then run rubrica smoke again
+```
+
+Once a trial is stored under `07-trials/`, or `07-trials.json` exists,
+check-refs holds the trials report to what is on disk, so that it is the report
+smoke would write now: trials stored and no report; a report that does not
+parse or is not a trials report, after which nothing else is checked; a
+`run_id` that is not the manifest's; a `dataset_index_sha256` or
+`judge_sha256` that is not what `06-dataset/` holds now (`07-trials.json scored
+an older 06-dataset`); a case with no task, or a task that is not a case; a
+task's trials that are not its case's stored trials; a task's numbers that its
+trials do not give; a trial's `causes` that are not the causes that list it;
+and a `07-failures.md` that is missing or is not the failure list of the report
+(`07-failures.md does not match 07-trials.json`, on `07-failures.md`). Each
+says to run `rubrica smoke` again. [`trials`](artifacts.md#trials) gives the
+rules.
+
+Each stored trial of a case of `06-dataset/` that no longer matches is a
+finding on its `trial.json`, `trial TRIAL of SID is out of date: REASON`: it
+answered an earlier `input.yaml`, or an earlier file of its case (`it answered
+an earlier case (PATH changed); run the case again and import it`), so run the
+case again and import it; or its stored files changed since the import, so
+import it again. That holds while
+`07-trials.json` still gives the trial a score, or is missing or not a trials
+report. Once smoke scores again, the report gives such a trial no score, for
+the same reason, and the gate-4 rule below names it instead, once. A
+`trial.json` that is not a trial record is for `validate --stage smoke` to
+name, and the trials of a case no longer in `06-dataset/` are not checked. A
+file of the trials that cannot be read (`chmod 000`) is exit 2.
+
+Once `07-trials.json` exists and is a trials report, check-refs also holds the
+run to gate 4: each artifact task has a real run, and each cause the report
+lists has a ruling that stands (see [`rubrica rule`](#rubrica-rule)): one in
+force that no passed fix spent. Until then none of these rules fire, since no
+real run is imported yet. The findings:
+
+- each active artifact task with no stored trial, on `07-trials.json`: `the
+  artifact task SID has no imported trial`, which says to run its case with
+  the harness and import it with `rubrica smoke --runs`. A task with no case in
+  `06-dataset/` says to run `rubrica emit --run RUN --format aeh` first. A task
+  that has no instance either, as a duplicate made active after a rejection
+  has, says to dispatch `rb-instantiate` and `rb-challenge` for it and run
+  `rubrica calibrate --run RUN` before that;
+- each trial the report gives no score, on its `trial.json`, with the line
+  smoke gives: `trial TRIAL of SID has no score: REASON`;
+- a report scored with another pack than the run's now, as after a `repack`,
+  or on a run whose manifest records no pack: one finding on
+  `07-trials.json#/pack_sha256`, given before the trials with no score:
+
+  ```
+  07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first
+  ```
+
+- each cause with no ruling that stands, at the cause in `07-trials.json`,
+  unless the report was scored with an earlier pack: `rubrica rule` refuses a
+  ruling on such a report, so its causes are named only once it is scored
+  again:
+
+  ```
+  the cause CAUSE of SID has no ruling; rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
+  ```
+
+  A cause whose ruling in force a passed fix answered has no ruling since that
+  fix. It is named only once `07-trials.json` scores the fixed task: until
+  `rb-challenge`, `calibrate`, `emit --format aeh` and `smoke` have run again,
+  the report scores the task as it was, `rubrica rule` refuses a ruling, and
+  the fix record's line (below) names the steps. Then, if the new score still
+  finds the cause, its line gives the reason the fix answered:
+
+  ```
+  the cause CAUSE of SID has no ruling since its fix (the fix answered task_defect: REASON); rule it with rubrica rule --run RUN --scenario SID --cause CAUSE --ruling agent_error|task_defect|pack_defect --reason TEXT
+  ```
+
+- in `07-rulings.json`, at the ruling that stands:
+  - a `task_defect` on a cause that is not an assertion cause, which `rubrica
+    rule` refuses, so the file was edited by hand;
+  - a `pack_defect`, for as long as the report lists its cause. When
+    `07-trials.json` was scored with another pack than the run's now, it says
+    to run `rubrica calibrate`, `emit` and `smoke` again first. Then a ruling
+    made on the pack the trials were scored with says to fix the pack with
+    `rubrica repack` and score again, and one made on an earlier pack says the
+    cause is still found after the pack changed, so rule it again;
+  - a `task_defect` on an assertion cause of a task that is still active,
+    whether or not the report still lists the cause. What it says depends on
+    what the task's task defects ask for:
+    - a fix, for a first `task_defect`: fix the task once. Run `rubrica
+      fix-start --run RUN --scenario SID`, dispatch `rb-instantiate` for SID
+      with `RUBRICA_FIX=1`, then run `rubrica fix-check --run RUN --scenario
+      SID`:
+
+      ```
+      SID is ruled a task defect (CAUSE); fix it once: run rubrica fix-start --run RUN --scenario SID, dispatch rb-instantiate for SID with RUBRICA_FIX=1, then run rubrica fix-check --run RUN --scenario SID
+      ```
+
+      A fix answers what the trials show, so a task with no fix yet whose
+      `task_defect`s all name causes the report no longer lists asks for
+      nothing: those causes are history, and there is no line. When one of
+      them names a listed cause, the task asks for its fix, and the fix
+      answers them all.
+
+    - the fix's check, while the task's fix is open: one finding for the
+      task, at `07-fixes/SID/fix.json#/check`:
+
+      ```
+      the fix of SID is open; dispatch rb-instantiate for SID with RUBRICA_FIX=1 if it has not run, then run rubrica fix-check --run RUN --scenario SID
+      ```
+
+    - a removal after the fix failed its check: one finding for the task, at
+      `07-fixes/SID/fix.json#/check`, with the check's first problem:
+
+      ```
+      the fix of SID failed its check (PROBLEM); remove it: dispatch rb-score with RUBRICA_REJECT=SID, then propose-seal and score-seal, then rubrica emit --format aeh and rubrica smoke
+      ```
+
+      When that removal would leave the run no active artifact task, no
+      command can finish it yet, and the line ends `removing the last artifact
+      task is not supported yet; see "The last artifact task cannot be removed"
+      in docs/design/limitations.md` in place of `remove it: ...`;
+    - a removal, when a `task_defect` of the task was ruled with `--remove`, or
+      after the task's fix passed: remove it. Dispatch `rb-score` with
+      `RUBRICA_REJECT=SID`, then `propose-seal` and `score-seal`, then `rubrica
+      emit --format aeh` and `rubrica smoke`. The ruling made with `--remove`
+      says `SID is ruled a task defect (CAUSE) to remove without a fix; remove
+      it: ...`, and one made after a passed fix says `SID is ruled a task
+      defect (CAUSE) after its fix; remove it: ...`.
+
+Any other ruling on a cause the report no longer lists, a pack fixed since, is
+history, and is not named. A `task_defect` is named while its task is active:
+the removal, or a fix under way or done, rests on the ruling, not on the
+report, so a re-score that no longer finds the cause does not pass gate 4. A
+fix not yet started is the exception above. A ruling a passed fix
+spent asks for nothing, and once the report no longer lists its cause it is
+history too. A `task_defect` on a cause that is not an assertion cause asks for
+nothing. A `07-rulings.json` that does not parse, or is not a rulings document
+by its schema, is exit 2 here, as in `rubrica rule`: a person wrote it, so
+there is no stage to hand a repair to.
+
+Once a task's fix has started, check-refs holds its record under
+[`07-fixes/`](artifacts.md#07-fixes) to what it says, on
+`07-fixes/SID/fix.json` unless it says otherwise:
+
+- a folder whose `fix.json` is missing, does not parse, or is not a fix record
+  by its schema: `07-fixes/SID is not a fix record: WHY`. Gate 4's rules then
+  say nothing of what the task's task defects ask for;
+- a record of another scenario: `it names OTHER, not SID`;
+- an answer that is not the ruling it names: `answer K is 07-rulings.json
+  entry I, which is not the task_defect on CAUSE recorded at STAMP`;
+- a copy that is not the one fix-start made: `before/NAME is not the copy
+  fix-start made (its sha256 changed)`, or `(it is gone)`;
+- after a passed fix, at each own file of the instance that is not what the
+  check recorded:
+
+  ```
+  04-instances/SID/NAME changed since its fix was checked; a task gets one fix
+  ```
+
+- after a failed fix, at each own file that is not the copy before the fix, and
+  each one the copy lacks, then at the challenge verdict when it is not the
+  copy's (gone, or other bytes):
+
+  ```
+  04-instances/SID/NAME is not the copy before the fix; run rubrica fix-check --run RUN --scenario SID to put it back
+  05-verdicts/SID.json is not the copy before the fix; run rubrica fix-check --run RUN --scenario SID to put it back
+  ```
+
+  These lines compare bytes only, so they are given even while a file of the
+  run does not parse, after the lines that name such files, when check-refs
+  checks nothing else. A file the fix wrote that does not parse is one of
+  them;
+
+- after a passed fix of a task still active, until the fixed task is scored
+  again, one finding at `07-fixes/SID/fix.json#/check`. Gate 4's other rules
+  find nothing in that window, so without it gate 4 would read clear. It is
+  read from the task's own state, so another task's fix or removal does not
+  name a fix that is done. A repack does: it puts every calibration verdict
+  out of date, so every case has a finding, and the line says to calibrate,
+  emit and smoke, as for every other task.
+
+  A fixed task gets no second change. When `emit` would leave its case out for
+  good, for a `reject` or `re-seed` challenge verdict or a current calibration
+  verdict that does not pass, the line says to reject it, as `rb-orchestrate`'s
+  challenge path does, and comes before the steps below. WHY is `its verdict
+  is reject`, `its verdict is re-seed` or `its calibration does not pass`, and
+  N is the round `rb-score` scores. Once `rb-score` has rejected the task, it
+  is not active, and the line is gone:
+
+  ```
+  the fix of SID passed, but WHY; a fixed task gets no second change: reject it: dispatch rb-score with the rejection quoted from its verdict, then run rubrica propose-seal --run RUN and rubrica score-seal --run RUN --round N, then rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
+  ```
+
+  Otherwise it names the first step left:
+  - while the task has no challenge verdict (`fix-check` removes it):
+
+    ```
+    the fix of SID passed; finish it: dispatch rb-challenge for SID, then run rubrica calibrate --run RUN, rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
+    ```
+
+  - while its case is not current: its folder in `06-dataset/` has a finding
+    of its own (the lines on `06-dataset/` above), or there is no folder
+    while `emit` would write one now (an accept challenge verdict and a
+    current, passing calibration verdict):
+
+    ```
+    the fix of SID passed; finish it: run rubrica calibrate --run RUN, rubrica emit --run RUN --format aeh and rubrica smoke --run RUN
+    ```
+
+  - while `07-trials.json` has no task for it, or a finding at its task:
+
+    ```
+    the fix of SID passed; finish it: run rubrica smoke --run RUN
+    ```
+
+  A missing folder `emit` would not write now for another reason gets no line
+  here. A finding on the whole dataset or report leads instead, and
+  the fix gets no line: no `06-dataset/`; an `index.json` that cannot be used,
+  or a `built_from` that is not the shape `emit` writes, while the case has no
+  finding of its own; a `07-trials.json` that is not a trials report; or one
+  that scored an older `06-dataset/`, which is what `emit` leaves until
+  `smoke` runs.
+
+A leftover temporary folder, `07-fixes/.SID.tmp`, is no finding: `rubrica
+fix-start` clears it. A `fix.json` that does not parse is named first, with the
+other files that do not parse, and only the failed-fix lines above follow
+them. A folder or file of `07-fixes/` that cannot be
+read (`chmod 000`) is exit 2, and so is a `07-rulings.json` that is not a
+rulings document once a record is read.
 
 A finding a human has waived with [`rubrica waive`](#rubrica-waive) still
 prints, prefixed `[waived] `, and does not set the exit code — so a run whose
@@ -498,7 +776,7 @@ say which scores the new pack moved.
 | An instance file that is missing, does not parse as JSON, or is not an object, or a `seed.json` that fails the `seed` schema | 1, naming the file. That instance gets no verdict, and every other instance still gets its own. `rb-instantiate` writes these files, so a re-dispatch can repair them. |
 | `--run` that is blank, is not a directory, or is not a run | 2. |
 | A world model or a scenario list that is missing, cannot be read, does not parse, or has the wrong shape (not an object, or a `capabilities` or `scenarios` that is not an array of objects with a string `id`), or a scenario id that is not a safe path segment | 2, naming the file. Both are code output, so no re-dispatch repairs them. |
-| A run pack that is not usable, while a capability is artifact-bound: its record in the manifest is malformed, or `00-pack/` is not what the manifest records (a file changed after intake, for example) | 2, naming `00-pack/`. `rubrica check-refs` names the cause. |
+| A run pack that is not usable, while a capability is artifact-bound: its record in the manifest is malformed, or `00-pack/` is not what the manifest records (a file changed after intake, for example) | 2, naming `00-pack/`: calibrate cannot score the tasks of those artifact-bound capabilities, and writes nothing. `rubrica check-refs` names the cause. |
 | A pack that does not load, a pack function that returns what no correct pack returns, or a pack function that raises `ModuleNotFoundError` for `yaml` or for a module the pack itself imports | 2, as in the task directory mode below. No verdict is written. |
 | An instance file that exists but cannot be read (`chmod 000`), or is not a regular file, or an instance directory that cannot be read | 2. |
 | The `seed` schema missing, or with a `$ref` that cannot be resolved | 2, naming the schema directory. |
@@ -1207,21 +1485,31 @@ rubrica decide --run runs/run-20260806-123005 \
 
 A few subcommands serve the human holding a gate rather than a stage. Most of
 them — `gate-brief`, `claim-utilisation`, `run-summary` and `target-brief` —
-only compose or report what the run already contains; `set-limit`, `repack`
-and `waive` *write*: the first changes a manifest limit, the second replaces
-the run's target pack, and the third records a ruling about one finding. All
-three append their reason to `decisions.md`. None of them is itself a gate:
-none can turn a readable run into a defect finding.
+only compose or report what the run already contains; `set-limit`, `repack`,
+`waive` and `rule` *write*: `set-limit` changes a manifest limit, `repack`
+replaces the run's target pack, `waive` records a waiver of one finding, and
+`rule` records a ruling on one cause of a failed trial. Each appends its reason
+to `decisions.md`. None of them is itself a gate. But what a writer writes can
+give `check-refs` findings that the run did not have before: a limit set below
+the scenarios or rounds the run already holds, a new pack that makes the
+calibration verdicts out of date, or a ruling. Gate 4 is held to the rulings in
+force, so once `rule` records one, `check-refs` names a `pack_defect` while the
+trials report still lists its cause, and a `task_defect` while its task is
+still active (see [`rubrica check-refs`](#rubrica-check-refs)). `fix-start`
+and `fix-check` follow `rule` here, though neither is a person's: the console
+and `rb-orchestrate` run them to start and to check the one fix a
+`task_defect` asks for, and neither appends to `decisions.md`.
 
 ### `rubrica gate-brief`
 
-Composes the existing reports into the reading surface at one of the four
-human gates: the objective verdict and grouped declines at gate 0; the reconcile
-sweep, the capabilities the coverage denominator excludes, claim utilisation per
-input, read coverage per reconcile pass, the implied suite size and one block per
-service at gate 1; the coverage matrix and the drivability counts at gate 2; the
-verdict tally at gate 3, and on a run with an artifact scenario, the calibration
-verdicts.
+Composes the existing reports into the reading surface at a human gate: the
+objective verdict and grouped declines at gate 0; the reconcile sweep, the
+capabilities the coverage denominator excludes, claim utilisation per input, read
+coverage per reconcile pass, the implied suite size and one block per service at
+gate 1; the coverage matrix and the drivability counts at gate 2; the verdict
+tally at gate 3, and on a run with an artifact scenario, the calibration verdicts;
+and at gate 4, which only a run with an artifact scenario has, the failure list of
+the real runs and the ruling on each of its causes.
 
 Gate 2's **drivability** block splits the world model's capabilities into
 classes — drivable (bound to a tool an agent has), bound but not to an agent
@@ -1416,20 +1704,91 @@ instances and the number in each state: pass, fail, out of date, missing and
 malformed. Then each instance has one line with its state, and under it the
 findings `check-refs` gives for it. For a failing verdict, that is each finding
 the verdict records, on the instance file to repair. For a verdict that is out of
-date, missing or malformed, they are the findings on the verdict's own path (a
-malformed verdict has one per problem), which
-[`rubrica calibrate --run`](#rubrica-calibrate) fixes. Last come the scenarios
-rejected as `failed_calibration`. They are not active, so they have no instance
-line. While `05-calibration/` is not a directory, the block says "calibration
-not run" in place of the count and instance lines, because `check-refs` asks for
-no verdict until calibrate has run. When a verdict, or a file it records, exists
-and cannot be read, one line says so in place of the count and instance lines.
-It names `rubrica check-refs`, which stops on that file and names it. The brief
-still exits 0.
+date, missing or malformed, they are the findings on the verdict's own path,
+which [`rubrica calibrate --run`](#rubrica-calibrate) fixes; a malformed verdict
+has one per problem. Last come the scenarios rejected as `failed_calibration`.
+They are not active, so they have no instance line. While `05-calibration/` is
+not a directory, the block says "calibration not run: 05-calibration/ is not a
+directory" in place of the count and instance lines, because `check-refs` asks
+for no verdict until calibrate has run. When a verdict, or a file it records,
+exists and cannot be read, one line says so in place of the count and instance
+lines. It names `rubrica check-refs`, which stops on that file and names it. The
+brief still exits 0.
 
-Gates 1, 2 and 3 lead with **the waivers in force**, on a run that carries any:
-each waiver's id, the check and subject it suppresses, where its remedy lies, and
-the reason recorded for it. Rendered at all four gates rather than only at the one
+Gate 4 exists only on a run with an artifact scenario, of any status: the rule
+that gives gate 3 its calibration block. On another run the brief says the run
+has no gate 4. Until [`rubrica smoke`](#rubrica-smoke) has written
+`07-trials.json`, it says that no real runs are imported yet, and how to run the
+cases of `06-dataset/` with the harness and import them, with one `--runs` for
+each run folder, or one for a folder that holds them. Then it has these parts,
+in this order:
+
+- the failure list, rendered from the report as smoke renders `07-failures.md`;
+- **Rulings in force**: one line per cause of the report, task by task in report
+  order, with the ruling that stands on it and its reason, or "no ruling". A
+  ruling that a passed fix answered no longer stands, so its cause, while the
+  report still lists it, reads `CAUSE: no ruling since its fix (the fix
+  answered task_defect: REASON)`;
+- **Fixes**: one line for each task's one fix under `07-fixes/`, in scenario
+  id order, by its state. The part is left out when the run has no fix
+  record:
+
+  ```
+  SID: open since STAMP; answers CAUSE, CAUSE
+  SID: passed at STAMP; changed IDS, removed IDS
+  SID: failed at STAMP: PROBLEM; to be removed
+  ```
+
+  An open fix names each cause it answers. A passed fix names the assertions
+  its check found changed and removed, or "none". A failed fix gives its first
+  problem. When removing its task would remove the run's last artifact task,
+  the line ends `; to be removed, but removing the last artifact task is not
+  supported yet`, as `check-refs` says too. Once its task is no longer active,
+  the line ends `; removed` in place of `; to be removed`. A passed fix's line
+  ends `; removed` too once its task is no longer active, as after a
+  `task_defect` ruled on the fixed task. A `fix.json` that is not a fix record
+  gets no line: the brief reads the records as `check-refs` does, so it spends
+  no ruling, and the open findings name it;
+- **Tasks that need real runs**: each active artifact task with no imported
+  trial, in the words `check-refs` uses for it;
+- **Open gate-4 findings**: each finding gate 4 is held to, as `check-refs`
+  prints it.
+
+A part with nothing in it says "None." When `check-refs` finds `06-dataset/`
+out of date, one line after the open findings says so:
+
+```
+06-dataset/ is out of date; run rubrica emit --run RUN --format aeh and rubrica smoke --run RUN again before gate 4.
+```
+
+Those findings are not gate 4's, and the open findings leave them out, but the
+report can still match the old dataset then: a removal that stopped after the
+seals and before `emit`, for one. The brief ends with the
+[`rubrica rule`](#rubrica-rule) command that rules a cause, `[--remove]`
+included, and one line on what a task defect asks for:
+
+```
+A task ruled a task defect gets one fix, started by rubrica fix-start --run RUN --scenario SID, made by an rb-instantiate dispatch with RUBRICA_FIX=1 and checked by rubrica fix-check --run RUN --scenario SID; a ruling with --remove removes it with no fix, and a second task defect, or a fix that fails its check, removes it.
+```
+
+Only when no
+gate-4 finding is open and `06-dataset/` is not out of date does it then say
+that gate 4 passes with a `human gate 4: <note>` line in `decisions.md`, in a
+human's words. The console does not read a `gate 4:` line as gate 4 passed. A
+`07-trials.json` that is not a readable trials report gives one line in place of
+the failure list and the rulings, and the open findings name it. The brief reads
+`07-rulings.json` only for the rulings, as `check-refs` reads it only once
+`07-trials.json` is a trials report. A `07-rulings.json` that is not a rulings
+document, or that cannot be read, is exit 2, as it is for `check-refs`: a
+person wrote it, and no stage can repair it. So, as for `check-refs`, is a
+`07-fixes/` that cannot be listed, or a fix record the OS will not read. When
+the OS will not read `07-trials.json`, or a file under `07-trials/` such as a
+stored trial, one line takes the place of every part and the closing lines: it
+names that file and `rubrica check-refs --run RUN`, and the brief exits 0.
+
+Every gate after gate 0 leads with **the waivers in force**, on a run that carries
+any: each waiver's id, the check and subject it suppresses, where its remedy lies,
+and the reason recorded for it. Rendered at every gate rather than only at the one
 where it was written, because a waiver is a standing ruling — and a clean
 `check-refs` on a run carrying one is clean because a human said so, which changes
 how every number under it reads. **Gate 0 renders it under the verdict rather than
@@ -1441,7 +1800,7 @@ a reader revisits, and only the moment gate 0 is *held* is waiver-free, since th
 precedes `intake` and the one waivable check's finding needs claims and a world
 model to be raised at all. **On a run whose triage record has not landed yet**,
 where gate 0 has no verdict to render, the block leads the brief as it does at the
-other three gates. A `remedy` of `none` renders as an acceptance rather than
+other gates. A `remedy` of `none` renders as an acceptance rather than
 as a deferral, and one that is no longer a stage name renders with a marker
 saying so, since a stage renamed after a waiver was written leaves a stale
 pointer that nothing rejects. A run with no waivers renders no such section at
@@ -1449,7 +1808,7 @@ all, and a `waivers.json` that cannot be read renders one line saying so: this
 command reads that file without validating it, on the standing ruling that a
 report is never a gate, and `check-refs` is where its exit 2 comes from.
 
-Required: `--run RUN`, `--gate {0,1,2,3}`.
+Required: `--run RUN`, `--gate {0,1,2,3,4}`.
 
 Like `claim-utilisation` below, it always exits clean on a readable run — it
 renders what it finds, including a stated absence, rather than raising, and
@@ -1460,7 +1819,16 @@ to that promise is open and on the record: a hand-edited `01-claims/` document �
 a `claims` value that is not an array, an array holding bare ids where claim
 records belong, or a claim record with no `id` — still raises out of the
 utilisation report this brief reads, taking both commands to exit 1. See
-[`docs/design/limitations.md`](../design/limitations.md).
+[`docs/design/limitations.md`](../design/limitations.md). Gate 4 adds one exit 2
+on purpose: a `07-rulings.json` that is not a rulings document, or that cannot
+be read, as for `check-refs`. A person writes that file, and no stage can repair
+it. That exit 2 comes only when `07-trials.json` is a readable trials report:
+with no report, or one that is not a trials report, the brief does not read
+`07-rulings.json`, as `check-refs` does not. A file under `07-trials/`, or
+`07-trials.json` itself, that the OS will not read is no exit 2: it gets the one
+line above. Any other file the open findings are read from, such as
+`07-replay.json` or `06-dataset/index.json`, still exits 2 on the shared catch
+when it cannot be read.
 
 ```bash
 rubrica gate-brief --run runs/run-20260806-123005 --gate 1
@@ -1500,16 +1868,26 @@ glance** block that answers the questions a teammate opening the run asks first:
 the last stage that produced output and the next one, whether the suite works
 (the smoke verdict in words, mean reward per agent, and how many results the
 reference agent did not pass; for a dataset, whether smoke's replay through the
-shipped judge was `ok`), how many scenarios were judged and emitted, the
-last coverage verdict with cells and goals covered, and the world-model counts
-with claim utilisation. The rule-based flags follow, open.
+shipped judge was `ok`, and the real runs smoke scored), how many scenarios were
+judged and emitted, the last coverage verdict with cells and goals covered, and
+the world-model counts with claim utilisation. The real runs are one line read
+from `07-trials.json`, `T trials of N tasks; U not scored; C causes, R with no
+ruling`, where a cause with no ruling is one with no ruling that stands, which
+`check-refs` names at gate 4. A ruling that a passed fix answered no longer
+stands. On a report of an earlier pack, `check-refs` names the pack in place of
+the causes, and the line still counts them; so too for a cause whose ruling a
+passed fix answered, which `check-refs` names once the fixed task is scored
+again. When `07-fixes/` cannot be read, the line says it is unreadable. On a
+dataset that smoke replayed with no real run imported, the line says so.
+The rule-based flags follow, open.
 
 Every other section is collapsed under its heading and a one-line count, and
 holds the full detail: the smoke result (verdict, mean reward per role, the
 agents, the tasks the reference agent did not pass, and every task's rewards);
 the challenge tally, the emitted Harbor packages and dataset cases, and the
 active scenarios that neither output holds; one line per scenario joined to its
-verdict and package; the coverage progression with both of `latest.json`'s
+verdict and package, whose status says "(fixed)" or "(fix failed)" once a
+task's one fix is checked; the coverage progression with both of `latest.json`'s
 matrices &mdash; capability cells, and goals by hop depth &mdash; preceded by the
 same drivability counts gate 2 shows (drivable /
 bound-but-not-to-an-agent-tool / unbound, and a class for another binding kind
@@ -1716,10 +2094,12 @@ printable, which only a hand edit gives, is written as a JSON string, so the
 | A new pack that changes a file | 0. stdout holds each changed name, one per line, sorted, and stderr the notes below. |
 | A new pack with the same files as the run's pack | 0. stdout is empty, stderr holds `note: the new pack is identical; nothing changed`, and nothing is written. |
 | A `--reason` that step 1 refuses | 2. Nothing is written. |
-| A new pack that `intake --pack` refuses, such as one with no `target.json`, or a module that does not import | 2, naming the file. The run is as it was. |
+| A new pack that `intake --pack` refuses, such as one with no `target.json` | 2, naming the file. The run is as it was. |
+| A new pack with a module that does not import. `intake --pack` imports nothing, so only `repack`'s own load at step 4 refuses it | 2, naming the module. The run is as it was. |
 | A run with no pack: no `pack` field in the manifest, or no `00-pack/` folder | 2: `the run has no pack; repack replaces one`. |
 | `--run` that is blank, is not a directory, or is not a run; a blank `--pack` | 2. |
-| A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. |
+| A move of `00-pack/` or of the new copy that fails, or a manifest that cannot be written | 2. The old `00-pack/` is put back, the manifest is as it was, and the temporary copy is removed. When the new copy could not be moved in, the message gives the system's error and then `; the run is unchanged`. |
+| A put-back of the old copy that fails too | 2. The message says that the old pack could not be put back, where it is, and that the manifest still records it, so that it can be moved back to `00-pack` by hand. When the new copy could not be moved out of `00-pack/` first, it says `00-pack/ still holds the new copy`, and to remove it before the old pack goes back. |
 | A `decisions.md` that cannot be appended to | 2. As for `set-limit`, the manifest is written first, so the new pack **is** in place. The message says the pack was replaced, and gives the line to add by hand. |
 
 After a change, stderr holds up to three notes. None changes the exit code:
@@ -1742,7 +2122,9 @@ aside, and the new copy is renamed in, both in the run folder. If either rename
 or the manifest write fails, the old copy goes back. The old copy is removed
 only after the manifest records the new one. Each temporary folder is named as
 a temporary file is (`.00-pack.<...>.tmp`), so one that a killed `repack`
-leaves is listed by `run-summary`.
+leaves is listed by `run-summary`. So is one that `repack` cannot remove, and
+then stderr holds `note: could not remove <folder>: <error>`. The note does
+not change the exit code.
 
 After a repack that changed `target.json` or a module, `check-refs` names each
 calibration verdict as out of date, and
@@ -1762,6 +2144,30 @@ person has reviewed.
 rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
   --reason "the parser keeps an empty tags line"
 # parse_output.py
+```
+
+**After a pack defect.** `repack` is also how the pack is fixed after a
+`pack_defect` ruling at gate 4 (see [`rubrica rule`](#rubrica-rule)). The
+ruling stops gate 4 until the trials are scored with a fixed pack. After the
+repack, run `calibrate`, `emit --format aeh` and `smoke --run RUN`, in that
+order. Without `--runs`, smoke scores every stored trial again with the judge
+of the new dataset, and `07-trials.json` then records the new pack's digest.
+It needs no `--agents`, even on a run with packages in `06-suite/` (see
+[`rubrica smoke`](#rubrica-smoke)). Until the re-score, `check-refs` says at
+the ruling that `07-trials.json` scored an earlier target pack. After it, a
+ruling on a cause that the new pack no longer finds is history, and a cause it
+still finds must be ruled again. A trial whose case's `input.yaml`, or another
+file of its case but `annotations.yaml`, the new pack changed, as a change to
+`render_input.py` can, answered an earlier case: smoke gives it no score, and
+its case must be run with the harness again and imported.
+
+```bash
+rubrica repack --run runs/run-20261224-101500 --pack packs/my-target \
+  --reason "the dangling rule charged for an item that is planned later"
+rubrica calibrate --run runs/run-20261224-101500
+rubrica emit --run runs/run-20261224-101500 --format aeh
+rubrica smoke --run runs/run-20261224-101500
+rubrica check-refs --run runs/run-20261224-101500
 ```
 
 ### `rubrica waive`
@@ -1856,23 +2262,316 @@ rubrica waive --run runs/run-20260806-123005 \
 # wv-0001
 ```
 
+### `rubrica rule`
+
+Records a human's ruling on one cause of a failed trial, for gate 4. smoke
+lists the causes of each task's scores in `07-trials.json` and in the failure
+list, `07-failures.md` ("The trials" under [`rubrica smoke`](#rubrica-smoke)):
+what cost a trial score. A person rules on each cause:
+
+- `agent_error`: the agent was wrong. The task stays as it is.
+- `task_defect`: the task is wrong. A task ruled a task defect gets one fix,
+  or is removed with `--remove`. Only an assertion cause can be a task defect:
+  `incomplete` and a `validity:<rule>` cause come from the agent or the pack.
+- `pack_defect`: the target pack is wrong. The ruling records the run's pack
+  digest when it is made, the digest `07-trials.json` records as
+  `pack_sha256` when smoke scores, so a later pack can be told from this one.
+  [`rubrica repack`](#rubrica-repack) is how a pack is fixed.
+
+Required: `--run RUN`, `--scenario SID`, `--cause ID`, `--ruling RULING` and
+`--reason REASON`. `--cause` is a cause id of the scenario's task in
+`07-trials.json`: `incomplete`, `validity:<rule>` or `assertion:<assertion id>`.
+`--ruling` is one of the three above. It prints `recorded: SID CAUSE RULING`.
+
+Optional: `--remove`, with `--ruling task_defect` only. The task is to be
+removed without a fix, and the entry records `"remove": true`. It prints
+`recorded: SID CAUSE task_defect --remove`. Without it, a task defect asks for
+one fix of the task first, and `check-refs` names the steps of the fix.
+
+It appends the ruling to [`07-rulings.json`](artifacts.md#rulings), with the
+reason without its outer white space, and one line to `decisions.md`:
+
+```
+- <UTC stamp> ruled <sid> <cause> <ruling>: <reason>
+- <UTC stamp> ruled <sid> <cause> task_defect --remove: <reason>
+```
+
+The second form is for a `task_defect` with `--remove`.
+
+A cause can be ruled again. Each ruling is a new entry, nothing is rewritten,
+and the last ruling for a (scenario, cause) is the one in force. A task's one
+fix is recorded under [`07-fixes/`](artifacts.md#07-fixes), with the rulings in
+force it answers. Once its check passes, those rulings no longer stand: a cause
+a later score still finds asks for a ruling again, and a `task_defect` ruled
+then asks for the task's removal, since the task has had its fix.
+
+It refuses each of these at exit 2, with nothing written, in this order:
+
+| Input | Message |
+|---|---|
+| A `--reason` that is empty, whitespace only, holds a line break, or is not valid UTF-8 | `rule's reason (--reason) cannot be empty`, `... cannot contain a line break; decisions.md is one line per entry` or `... is not valid UTF-8; decisions.md is a UTF-8 file` |
+| A `--cause` that is empty, holds a line break, or is not valid UTF-8, since it is written into the `decisions.md` line | the same texts, for `rule's cause (--cause)` |
+| `--remove` with a `--ruling` other than `task_defect` | `rule's --remove applies to a task_defect ruling only` |
+| No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
+| A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
+| A `--scenario` that is not active in `02-scenarios.json`: a removal that stopped after score ruled it rejected, before `emit` and `smoke` ran again | `SID is not active in 02-scenarios.json (status STATUS); a ruling applies to an active task only` |
+| A `--scenario` that the latest score part (`03-score/round-N.json`, the highest N) rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
+| A `07-fixes/SID/` that is not a fix record: no `fix.json`, or one that does not parse or is not a fix record by its schema | `PATH is not a fix record: WHY` |
+| A `--scenario` whose fix is open: `fix.json` has no check yet | `the fix of SID is open (07-fixes/SID/fix.json has no check); run rubrica fix-check --run RUN --scenario SID first` |
+| A `--scenario` whose fix failed its check | `the fix of SID failed its check; SID is to be removed: finish the task-defects step, or dispatch rb-score with RUBRICA_REJECT=SID` |
+| A `06-dataset/` that `check-refs` finds out of date: after a passed fix, until the task is challenged, calibrated and emitted again | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A `--cause` that the task does not have | `SID has no cause CAUSE in 07-trials.json; its causes are IDS`, where IDS is `none` for a task with no cause |
+| A `task_defect` on a cause that is not an assertion cause | `a task_defect ruling must name an assertion cause; CAUSE is not an assertion cause: it comes from the agent or the pack` |
+| A `07-rulings.json` that does not parse, or is not a rulings document by its schema | `PATH is not a rulings document: WHY` |
+| A `task_defect` that would remove every artifact task: with it, every active artifact scenario of `02-scenarios.json` is to be removed, as a task with a `task_defect` ruled with `--remove` is, or with one ruled after its passed fix. A first `task_defect` without `--remove` asks for a fix and removes nothing, so it is never refused here. A `07-fixes/` folder of any task that is not a fix record is `PATH is not a fix record: WHY` here | `a task_defect ruling on SID CAUSE would remove every artifact task of the run, and removing every artifact task is not supported yet; see "The last artifact task cannot be removed" in docs/design/limitations.md for what to do by hand` |
+
+`07-trials.json` is out of date when it is not the report smoke would write
+now, by `check-refs`' rules for it ([`trials`](artifacts.md#trials)): a trial
+imported since it was scored, a dataset emitted since, or a failure list
+edited by hand. Run `rubrica smoke --run RUN` to score the trials again, then
+rule. A `repack` that moves no score leaves both files as those rules want
+them, so the pack digest is checked on its own: after a repack, run
+`calibrate`, `emit --format aeh` and `smoke` again before ruling. A passed
+fix changes the task, so `06-dataset/` is checked on its own as well: dispatch
+`rb-challenge` for the task, then run `calibrate`, `emit --format aeh` and
+`smoke` again before ruling on what the fixed task scored. A `--run`
+that is blank, is not a directory, or is not a run is exit 2 too, and so is a
+`--ruling` that is not one of the three.
+
+A removal that stopped between score and `propose-seal` (a halt, a cancel or a
+closed laptop) leaves the task active, while the score part already rules it
+rejected. The next `propose-seal` rejects it whatever ruling is in force then,
+so a ruling on it is refused until the seals have run. An open fix is checked
+before its task is ruled on, and a task whose fix failed is to be removed, so a
+ruling on either changes nothing but what the next step rests on. The last refusal keeps
+a run from losing its last artifact task: with none left, `emit` writes no
+dataset, smoke has no case to score, and no command clears gate 4.
+
+`07-rulings.json` is written first, then `decisions.md`. If the append fails,
+the command exits 2, and the message says that the ruling was recorded and is
+in force, and gives the line to add by hand.
+
+Only a person runs it: a ruling is a human's, as a waiver is, and no skill
+invokes `rule`.
+
+```bash
+rubrica rule --run runs/run-20260806-123005 --scenario scn-plan \
+  --cause assertion:r-south --ruling agent_error \
+  --reason "the agent stopped after the north item"
+# recorded: scn-plan assertion:r-south agent_error
+```
+
+### `rubrica fix-start`
+
+Starts the one fix of a task ruled a task defect at gate 4. A first
+`task_defect` on an assertion cause asks for one fix of the task, and
+`check-refs` says to run this command (see [`rubrica
+check-refs`](#rubrica-check-refs)). It is a code command, not a person's: the
+console and `rb-orchestrate` run it once a person has ruled, before the
+`rb-instantiate` dispatch that makes the fix.
+
+Required: `--run RUN` and `--scenario SID`. It prints `started: SID answers
+CAUSES`, where CAUSES are the cause ids of the rulings the fix answers, comma
+separated.
+
+It writes [`07-fixes/SID/`](artifacts.md#07-fixes):
+
+- `before/`, a byte copy of each of the instance's `seed.json`, `task.json`,
+  `reference_a.json`, `reference_b.json` and `rationale.md` that exists, and of
+  its challenge verdict, `05-verdicts/SID.json`, as `verdict.json`;
+- `fix.json`, the record. It answers each `task_defect` of the task that
+  stands, in the order of `07-rulings.json`, with the cause's entry in
+  `07-trials.json`, or null for a cause the report no longer lists. Its
+  `check` is null: the fix is open.
+
+The folder is written as `07-fixes/.SID.tmp` and renamed last, so
+`07-fixes/SID/` is always a whole record. A leftover temporary folder, from a
+start that halted, is cleared first. The folder spends the task's one fix: a
+failed check, or a `task_defect` ruled after the fix passed, removes the task.
+It writes no `decisions.md` line, since the record is in `07-fixes/`.
+
+One fix answers every `task_defect` of its task. So every assertion cause of
+the task needs a ruling before the fix starts: a `task_defect` ruled after the
+fix would be a second one, and would remove the task. An `incomplete` or
+`validity:<rule>` cause never holds the fix back, since neither can be a task
+defect.
+
+It refuses each of these at exit 2, with one line on stderr and nothing
+written, in this order. It never exits 1: there is no stage to send a repair
+to.
+
+| Input | Message |
+|---|---|
+| No `07-trials.json`, or one that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A `07-trials.json` whose `pack_sha256` is not the run's pack digest now: the trials were scored before a `repack` | `07-trials.json scored an earlier target pack; run rubrica calibrate, emit and smoke --run RUN again first` |
+| A `--scenario` with no task in `07-trials.json` | `SID is not a case in 07-trials.json` |
+| A `--scenario` that is not active in `02-scenarios.json` | `SID is not active in 02-scenarios.json (status STATUS); a fix applies to an active task only` |
+| A `--scenario` whose capabilities are not all artifact-bound | `SID is not artifact-bound; a fix applies to an artifact task only` |
+| A `--scenario` that the latest score part rules rejected while `02-scenarios.json` still has it active: a removal that stopped after score, before `propose-seal` | `the removal of SID has started (03-score/round-N.json rules it rejected); finish it with the task-defects step, or propose-seal and score-seal, before ruling again` |
+| A `--scenario` with a folder under `07-fixes/`, whether its fix is open, checked, or not a fix record | `SID has had its one fix (07-fixes/SID/); a task defect after it removes the task` |
+| A `06-dataset/` that `check-refs` finds out of date | `07-trials.json is missing or out of date; run rubrica smoke --run RUN first` |
+| A task with no `task_defect` that stands, or whose `task_defect`s all name causes `07-trials.json` no longer lists. When one of them names a listed cause, the fix starts and answers them all | `SID has no task_defect ruling to fix` |
+| A task whose `task_defect` was ruled with `--remove` | `SID is ruled a task defect to remove (--remove); it gets no fix` |
+| An assertion cause of the task with no ruling, or with a `pack_defect` ruled on an earlier pack while the cause is still found, which `check-refs` asks to rule again: the first such cause, in the order of `07-trials.json` | `SID's cause CAUSE has no ruling; rule every assertion cause of SID before its fix, since a task_defect ruled after the fix removes the task`, or `SID CAUSE was ruled a pack defect, and it is still found after the pack changed; rule it again before its fix, since a task_defect ruled after the fix removes the task` |
+| A `pack_defect` on a cause of the task, ruled on the pack the trials were scored with | `SID CAUSE is ruled a pack defect; fix the pack first, with rubrica repack` |
+| An instance whose challenge verdict is not `accept`, or whose calibration verdict is not current and passing | `SID's instance is not accepted with a passing calibration (challenge verdict VERDICT, calibration STATE); a fix starts from the task smoke scored` |
+
+The out-of-date, earlier-pack and removal texts are `rule`'s. The check of
+`06-dataset/` comes after the fix folder, as in `rule`: a fix under way that
+has changed the instance, or a passed fix before the task is scored again,
+leaves the dataset out of date, and the fix is the refusal named. A pack
+defect ruled on an earlier pack does not hold the fix back on an `incomplete`
+or `validity:<rule>` cause: the pack has changed since. On an assertion cause
+it does: `check-refs` asks to rule that cause again, and a `task_defect` ruled
+on it after the fix would remove the task. While `06-dataset/` is current,
+each case is accepted with a
+passing calibration, so the last refusal is a guard: the copy must be the
+task smoke scored. VERDICT is `none` when there is no challenge verdict, and
+STATE is one of `pass`, `fail`, `out_of_date`, `missing` and `malformed`. It
+is `pass` when the calibration passes and only the verdict is not `accept`.
+
+A `07-rulings.json` that does not parse or is not a rulings document is
+`PATH is not a rulings document: WHY`, a folder of `07-fixes/` of another task
+that is not a fix record is `PATH is not a fix record: WHY`, and a file or
+folder it reads that cannot be read is exit 2 too. So is a `--run` that is
+blank, is not a directory, or is not a run.
+
+```bash
+rubrica fix-start --run runs/run-20260806-123005 --scenario scn-plan
+# started: scn-plan answers assertion:r-south
+```
+
+### `rubrica fix-check`
+
+Checks the one fix of a task against the copy that `rubrica fix-start` made,
+once the `rb-instantiate` dispatch with `RUBRICA_FIX=1` has changed the task.
+It is a code command, as `fix-start` is, and `check-refs` names it while the
+fix is open (see [`rubrica check-refs`](#rubrica-check-refs)).
+
+Required: `--run RUN` and `--scenario SID`.
+
+A fix keeps the seed byte for byte, changes or removes only the assertions its
+rulings name, and adds nothing. The references and `rationale.md` may change.
+The named assertions are those of the causes the fix answers,
+`assertion:<id>`. It holds the instance in `04-instances/SID/` to the copy
+under `07-fixes/SID/before/` by these rules, and records every problem it
+finds, in this order:
+
+1. `seed.json` has the copy's bytes. A seed that parses to the same JSON with
+   other bytes fails: `seed.json changed; a fix keeps the seed byte for byte`.
+2. Each key of `task.json` other than `required` and `forbidden` is the
+   copy's, and none is added or removed: `task.json's KEY changed; a fix
+   changes only the named assertions`.
+3. No assertion is added to either list: `task.json adds assertion ID; a fix
+   adds nothing`. An id the copy's list does not have, a second assertion with
+   the same id, and an id moved from one list to the other each count as
+   added. An entry with no id is named by its list and place, such as
+   `required[3]`.
+4. Each assertion the rulings do not name is in its list, equal to the copy's,
+   and the ones of each list keep the copy's order: `assertion ID changed, but
+   no answered ruling names it`.
+5. Each named assertion changed or was removed: `assertion ID is named by the
+   fix's rulings but did not change`. This holds only for an answer whose
+   cause `07-trials.json` listed when the fix started. An answer with a null
+   cause, which a re-score had lost, names an assertion the fix may change or
+   remove, but need not.
+6. Each finding that `validate --stage instantiate` or `check-refs` gives on a
+   file under `04-instances/SID/` is a problem, as its line, such as `[refs]
+   04-instances/SID/task.json: required[1]: unknown assertion kind 'nope';
+   ...`. Each path in the run is named from the run root, in the message too,
+   so `fix.json` does not say where the run sits.
+
+A `task.json` that is gone or is not JSON is one problem after rule 1,
+`task.json is not JSON: WHY`, and rules 2 to 5 are not read. Equal means equal
+JSON: an object's keys may be in any order, and `1` is not `1.0`.
+
+It records the check in `fix.json` (see [`07-fixes/`](artifacts.md#07-fixes)):
+whether it passed, its stamp, every problem, the named assertions the fix
+changed and removed, and the sha256 of each own file of the instance as it was
+checked. Both outcomes exit 0: each is a result that `fix.json` records, and
+`check-refs` then names the next step. An exit 1 would ask for a repair, and a
+fix gets none.
+
+- A pass prints `passed: SID changed IDS removed IDS`, each IDS comma
+  separated, or `none`. It removes the task's challenge verdict,
+  `05-verdicts/SID.json`, then writes the record. The verdict's copy stays in
+  `before/`. The old verdict answers the task as it was, and after a removal
+  it answers an assertion the task no longer has. So `emit` does not carry the
+  task until `rb-challenge` judges it again, and `check-refs` names the steps:
+  dispatch `rb-challenge` for the task, then run `calibrate`, `emit --format
+  aeh` and `smoke`. The verdict goes first: the other order could leave a
+  passed fix beside its old verdict, and a fix is checked once.
+- A failure prints `failed: SID: PROBLEM`, with the first problem. It writes
+  the record first, then puts the copy back. Each file under `before/` goes
+  back to its place byte for byte, the challenge verdict last, and each own
+  file the copy lacks is removed, such as an `expected.json` or a
+  `rationale.md` the fix wrote. Each file is written whole, to a temporary
+  file beside it that then replaces it. The task is then to be removed, and
+  `check-refs` says so at the record.
+
+A check can halt at two points. Neither changes the outcome, and neither gives
+the task a second fix:
+
+- Between a pass's verdict removal and its record: the fix is open with no
+  verdict, and `check-refs` names it as open. The next `fix-check` passes it
+  again, since the instance is as it was, and writes the record.
+- During a failure's restore: the record already says the fix failed, so it is
+  not open. Each file is the fix's or the copy's, never part of one.
+  `check-refs` names each own file that is not the copy, and the verdict when
+  it is not, with `run rubrica fix-check --run RUN --scenario SID to put it
+  back`, beside the removal line, and the next `fix-check` puts the copy back. Writing the record
+  first is what keeps an open fix one that only its `rb-instantiate` dispatch
+  has changed: a restore that halted with every own file back would otherwise
+  leave an open fix that looks as if it never ran, and it would be dispatched
+  again.
+
+A fix is checked once. On a failed fix whose instance or verdict is not the
+copy, after a halted restore or a later edit, it puts the copy back again,
+prints `restored: SID`, exits 0 and leaves the record as it was.
+
+It refuses each of these at exit 2, with one line on stderr and nothing
+written:
+
+| Input | Message |
+|---|---|
+| A `--scenario` with no folder under `07-fixes/` | `SID has no open fix; run rubrica fix-start first` |
+| A `07-fixes/SID/` whose `fix.json` is missing, does not parse, or is not a fix record by its schema | `PATH is not a fix record: WHY` |
+| A copy under `before/` that is gone, or whose sha256 is not the one `fix.json` gives | `07-fixes/SID/before/NAME is not the copy fix-start made (it is gone); the fix cannot be checked against it`, or `(its sha256 changed)` |
+| A fix that passed, or that failed with the copy in place | `the fix of SID was checked at STAMP (STATE); it is checked once`, where STATE is `passed` or `failed` |
+| Another file of the run that `check-refs` cannot read: it checks nothing more until it can, so the instance could not be held to rule 6 | `the fix of SID cannot be checked while check-refs names a file it cannot read: FINDING` |
+
+A file it reads that cannot be read (`chmod 000`) is exit 2 too, and so is a
+`07-rulings.json` that is not a rulings document. So is a `--run` that is
+blank, is not a directory, or is not a run.
+
+The check proves which assertions changed, not that the change is right; see
+"A task defect gets one fix, held only by its shape" in
+[`docs/design/limitations.md`](../design/limitations.md).
+
+```bash
+rubrica fix-check --run runs/run-20260806-123005 --scenario scn-plan
+# passed: scn-plan changed r-south removed none
+```
+
 ## Emitting and smoke-testing
 
 `emit` and `smoke` below are **pipeline stages, not measurement tools.** `emit`
-*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json` and
-`07-replay.json` at the run root, and `validate.STAGE_ARTIFACTS` names the
-artifact kinds of each (`suite-expected` and `dataset-annotations` for `emit`,
-`report` and `replay` for `smoke`)
-— so the artifact contract does expect their output, and `validate --stage emit` and
-`validate --stage smoke` gate it exactly as every other stage's output is
-gated. Neither is left to a human to remember, either: `rb-emit` is dispatched
-as stage 6 and invokes `rubrica emit`, and `rb-orchestrate`'s own `invokes`
-list names both commands — it runs `rubrica smoke` itself, since there is no
-`rb-smoke` skill.
+*creates* `06-suite/` and `06-dataset/`, and `smoke` writes `07-report.json`,
+`07-replay.json` and, once trials are imported, `07-trials.json` at the run
+root, and `validate.STAGE_ARTIFACTS` names the artifact kinds of each
+(`suite-expected` and `dataset-annotations` for `emit`, `report`, `replay`,
+`trials` and `trial` for `smoke`) — so the artifact contract does expect their
+output, and `validate --stage emit` and `validate --stage smoke` gate it exactly
+as every other stage's output is gated. Neither is left to a human to remember,
+either: `rb-emit` is dispatched as stage 6 and invokes `rubrica emit`, and
+`rb-orchestrate`'s own `invokes` list names both commands — it runs `rubrica
+smoke` itself, since there is no `rb-smoke` skill.
 
 `aeh-profile`, between them, is not a stage: nothing dispatches it, and it
-writes nothing in the run. It writes the file that runs the dataset `emit
---format aeh` wrote in agent-eval-harness.
+writes nothing in the run. It writes an agent-eval-harness profile outside the
+run: a config file with which the harness runs the dataset that `emit --format
+aeh` wrote.
 
 ### `rubrica emit`
 
@@ -1915,10 +2614,12 @@ use what it copies or runs. emit checks each before it writes anything:
 - a missing or unreadable suite template in the folder `RUBRICA_SUITE_DIR`
   names, or in the installed package data: `verify.py` or `test.sh` for
   `harbor`, `rubrica_judge.py` or `verify_artifacts.py` for `aeh`;
-- with `--format aeh`, a target pack that is not usable (`rubrica check-refs`
-  names why, against the manifest or `00-pack/`), pack code that fails to load,
-  a `render_input` that returns a value of the wrong type, or a context file
-  over the size limit;
+- with `--format aeh`, a target pack that is not usable: the line names
+  `00-pack/` and says that emit cannot score the tasks of the artifact-bound
+  capabilities, and writes nothing (`rubrica check-refs` names why, against the
+  manifest or `00-pack/`);
+- with `--format aeh`, pack code that fails to load, a `render_input` that
+  returns a value of the wrong type, or a context file over the size limit;
 - with `--format aeh`, a pack with no `render_input.py`, since each case's
   input comes from it;
 - with `--format aeh`, a file emit reads that cannot be read, such as a
@@ -1992,7 +2693,9 @@ judges: !replace
 - `dataset.workspace.files` names each file and folder at the top of the case
   folders, other than `input.yaml` and `annotations.yaml`: the files
   `render_input` returned, and the pack's context files. The harness copies
-  them into the agent's workspace, beside any files the base config names.
+  them into the agent's workspace, beside any files the base config names. A
+  `__pycache__` and a `.DS_Store` are left out too, as `intake` skips them in a
+  pack's `context/` (`pack.SKIPPED_NAMES`).
 - `judges: !replace` replaces the base config's judges. A plain list in a
   profile is added to the base config's list, but a list tagged `!replace`
   takes its place. So the target's own judges do not score these cases. Only
@@ -2049,15 +2752,23 @@ rubrica aeh-profile --run runs/run-20260806-123005 --base eval.yaml \
 
 Runs the emitted suite against an agent roster and writes `07-report.json`.
 It also replays the dataset's probes through the judge the dataset ships, and
-writes `07-replay.json` (see "The replay" below). What it runs follows what
-emit wrote: the suite when `06-suite/` has a package, the replay when
-`06-dataset/` has a case, and both when the run has both.
+writes `07-replay.json` (see "The replay" below). And it imports the runs an
+operator made of the dataset with agent-eval-harness as trials, scores each
+with the same judge, and writes `07-trials.json` and `07-failures.md` (see "The
+trials" below). What it runs follows what emit wrote: the suite when
+`06-suite/` has a package, the replay and the trials when `06-dataset/` has a
+case, and both when the run has both.
 
-Required: `--run RUN`. `--agents PATH` is a human-authored roster the pipeline
-itself never produces, and smoke needs it only when `06-suite/` has a package:
+Required: `--run RUN`. `--runs PATH`, which may be given more than once, names
+harness run folders to import as trials ("The trials" below). `--agents PATH`
+is a human-authored roster the pipeline itself never produces, and smoke needs
+it only to run the packages:
 
-- With a package and no `--agents`, smoke exits 2 with
+- With a package, no case and no `--agents`, smoke exits 2 with
   `error: 06-suite holds packages, and running them needs --agents`.
+- With a package, a case and no `--agents`, smoke runs `06-dataset/` only, and
+  says so on stderr:
+  `note: 06-suite holds packages, and running them needs --agents; smoke ran 06-dataset only`.
 - With `--agents` and no package, smoke prints
   `note: --agents is unused: 06-suite has no packages` on stderr and goes on.
   It still reads the roster, so a roster it cannot read is still exit 2.
@@ -2143,13 +2854,21 @@ nothing in the Python install that runs it, not even beside a package the
 pack's code imports. Pack code that smoke runs inside `rubrica` itself, to
 render and parse each probe, follows how `rubrica` was started: `python -B` or
 `PYTHONDONTWRITEBYTECODE=1` keeps it from writing bytecode. The child is
-stopped when it runs past the verifier timeout the suite's packages use, 120
-seconds.
-Two scores agree when they differ by no more than calibrate's tolerance.
+stopped when it runs past the verifier timeout the suite's packages use
+(`emit_harbor.VERIFIER_TIMEOUT_SEC`), and when smoke itself is stopped
+(Ctrl-C, or the console's cancel). Each process the child started is stopped
+with it, and when the child ends. Two scores agree when they differ by no more
+than calibrate's tolerance.
 
-Each finding is on the case's folder under `06-dataset/cases/`, at the probe's
-name:
+Each finding but the first below is on the case's folder under
+`06-dataset/cases/`, with no pointer. A finding about one probe names it in its
+text:
 
+- `SID's calibration verdict does not give each probe it built a name and a
+  score, so SID was not replayed`, on `05-calibration/<sid>.json` at `/probes`:
+  run `calibrate` again, then emit and smoke.
+- `SID's annotations.yaml cannot be read, so SID was not replayed: WHY`, which
+  says to emit again.
 - `the shipped judge scores PROBE JUDGED, Rubrica's scorer RESCORED`: the
   judge, or the pack code it imports, disagrees with Rubrica.
 - `the shipped judge raised for PROBE: ERROR`: the judge could not score those
@@ -2160,12 +2879,130 @@ name:
 - One finding for the whole case when the judge does not finish in time, exits
   with a code other than 0, or writes no result smoke can read. The other cases
   are still replayed.
+- None, and exit 2, for the refusals below.
 
-A case whose calibration verdict is not current is not replayed. Its finding
-says to emit again, then run `smoke` again. A replay finding is a suite defect,
-like a verdict other than `healthy`. The repair is in the pack or in emit,
-never a re-run of `smoke`. `07-replay.json` records the three scores of each
-probe; [`replay`](artifacts.md#replay) gives its fields.
+A case whose calibration verdict is not current makes `06-dataset/` out of
+date, and smoke then replays nothing (see "The whole-dataset rule" below). A
+replay finding is a suite defect, like a verdict other than `healthy`. The
+repair is in the pack or in emit, never a re-run of `smoke`. `07-replay.json`
+records the three scores of each probe; [`replay`](artifacts.md#replay) gives
+its fields. With no case replayed, smoke writes no `07-replay.json`, and
+removes one an earlier smoke wrote.
+
+The replay exits 2, writes no `07-replay.json` and prints one line on stderr
+when the run's world model or scenario list is not a JSON object, or when the
+pack cannot be used. No re-dispatch of a stage repairs either. When the run's
+target pack is not usable and a capability is artifact-bound, the line names
+`00-pack/` and says:
+
+```
+the run's target pack is not usable, so smoke cannot score the tasks of artifact-bound capability CAPABILITY, and writes nothing
+```
+
+`rubrica check-refs` names why, against the manifest or `00-pack/`. Pack code
+that does not load, and a pack function that returns what no correct pack
+returns, are exit 2 too, with the line naming the pack file, as for
+[`rubrica calibrate`](#rubrica-calibrate). smoke checks each of these before it
+runs a package, so a run with both halves exits 2 before any agent runs.
+
+**The trials.** An operator runs agents on the dataset with agent-eval-harness,
+and each harness run writes a run folder. `--runs` imports run folders as
+trials, and smoke scores every stored trial with the judge the dataset ships,
+as the harness scores a case:
+
+```bash
+rubrica smoke --run runs/run-20260806-123005 --runs harness-runs/
+# runs/run-20260806-123005/07-replay.json
+# runs/run-20260806-123005/07-trials.json
+# runs/run-20260806-123005/07-failures.md
+```
+
+A PATH is a run folder, or a folder with run folders directly inside it. A run
+folder is a folder with a regular `run_result.json` and a `cases/` folder. Each
+case a run folder ran is one trial, under `07-trials/<trial_id>/<scenario_id>/`,
+and its trial id is the run folder's name, the harness's run id: each repeat
+of a case is a harness run of its own. [`trial`](artifacts.md#trial) gives the
+import's rules: the files it copies, the case folders it skips with a note on
+stderr, and the ones that are findings. `--runs` needs the cases of
+`06-dataset/`. On a run with none, smoke exits 2 and says to run
+`emit --format aeh` first.
+
+A trial id imported again is replaced whole, with a note on stderr: a case
+the new run folder does not import is gone with it. Without `--runs`, smoke
+scores every stored trial again: after a new pack and a new emit, the trials
+get the new judge's scores without new runs, except a trial whose case's
+`input.yaml`, or another file of its case but `annotations.yaml`, changed,
+which must be run again.
+
+For each case, smoke gives the case's stored trials to the judge in one child
+process, run as the replay's is, each with the files the harness gives a judge
+and the case's `annotations.yaml`. A file is read as UTF-8 with universal
+newlines, as the harness reads it on a UTF-8 locale. One that is not UTF-8 is
+the harness's marker for a file that is not text, and the judge scores it 0. A
+trial that timed out, exit code `-1`, is scored on what it wrote.
+
+`07-trials.json` lists each case of `06-dataset/` with its trials, the score of
+each, and the causes of each score: what cost it score, by the judge's
+breakdown. `07-failures.md` renders it for a human, case by case;
+[`trials`](artifacts.md#trials) gives both. smoke writes them whenever a trial
+is stored, and removes them when none is. Stored trials of a case that is no
+longer in `06-dataset/` stay on disk and are left out, with a note on stderr.
+
+A score below 1 is not a finding. It is the trial's score, and its causes are
+what a human rules on, with [`rubrica rule`](#rubrica-rule). smoke's findings
+about the trials (exit 1) are:
+
+- the import's, on `07-trials/<trial_id>/<scenario_id>`: a case folder with no
+  `input.yaml`, which the harness did not run, and one whose `input.yaml` is not
+  the dataset case's. Each says to run the case again and import it. The
+  harness can stop a case before the agent runs, when a hook fails, say, and
+  the target pack's files can be the cause. A new run then fails the same way
+  until the pack is fixed, so the first also names the pack fix:
+
+  ```
+  trial TRIAL of SID has no input.yaml: the harness did not run the case (ERROR); if the target pack's files cause it, fix the pack with rubrica repack and rubrica emit --format aeh first; then run the case again and import it
+  ```
+
+  ERROR is the error the harness recorded for the case, and ` (ERROR)` is left
+  out when it recorded none.
+- `trial TRIAL of SID has no score: REASON`, on the trial's `trial.json`, with
+  no pointer, for each stored trial that has no score. The reason says why: its
+  `trial.json` is not a trial record; the import found the trial unscorable
+  (the harness recorded an error for the case, for one); it answered an earlier
+  `input.yaml`, so run the case again and import it; it answered an earlier
+  case, `it answered an earlier case (PATH changed); run the case again and
+  import it`, with `PATH is new` or `PATH is gone` for a file added to the case
+  or taken from it since the import; its stored files changed since the import,
+  so import it again; the shipped judge raised for it; or the judge process
+  failed for its case. A trial is held to every file of its case but
+  `annotations.yaml`, which the agent never sees: a change to the task's
+  assertions rewrites that file alone, so the stored trials are scored again
+  with no new runs.
+- One finding on the case's folder under `06-dataset/cases/` when the judge
+  process does not finish in time, exits with a code other than 0, or writes no
+  result smoke can read. No trial of the case it was given has a score then.
+
+**The whole-dataset rule.** While `06-dataset/` is not the dataset emit would
+write now, a score against it means nothing, so smoke replays nothing, imports
+nothing and scores nothing. That is so when a file of it changed after emit;
+when its judge is not the one this Rubrica ships, as for a dataset that another
+version of Rubrica emitted, whose judge may give no breakdown; or when a case is
+not one emit would write now, as when its calibration verdict is out of date:
+each is a finding `check-refs` gives on `06-dataset/`. smoke
+removes `07-replay.json`, `07-trials.json` and `07-failures.md`, gives those
+findings, which say to emit again, and prints on stderr:
+
+```
+note: nothing was replayed, imported or scored, because 06-dataset is out of date
+```
+
+Exit 2, before anything is run or written: a PATH with no run folder; a run
+folder whose name is not a safe path segment; two run folders whose names are
+one trial id; a `run_result.json` or a `collection.json` that is missing, is
+not JSON, or has the wrong shape; a file of a run folder that smoke cannot read,
+one whose path is longer than the disk opens included, which the line names;
+and each refusal of the replay above. smoke checks them, and the roster, before
+it runs any package of `06-suite/`.
 
 ## Measuring what a run produced
 

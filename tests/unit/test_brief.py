@@ -1,4 +1,4 @@
-"""Task 18: gate-brief, the human surface at all four human gates.
+"""Task 18: gate-brief, the human surface at every human gate.
 
 `_triaged` builds a run with a hand-written triage record exercising every
 rendering gate 0 must show. `_full_run` builds a run reachable through score
@@ -14,13 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from rubrica import brief, cli, refs, skills, survey
+from rubrica import brief, cli, fixes, refs, rulings, skills, survey, trials
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate_stage import calibrate_run
 from rubrica.errors import UsageError
+from rubrica.findings import Finding
 from rubrica.paths import RunPaths, list_json
 from rubrica.utilisation import claim_utilisation
 from rubrica.validate import validate_artifact
+from tests.harness_run import build_toy_trials_run
 from tests.toy import build_toy_catalogue_and_triage, build_toy_run
 from tests.toy_artifact import (
     ARTIFACT_SIDS,
@@ -29,7 +31,12 @@ from tests.toy_artifact import (
     reference_b_below_1,
     render_raises_over_two_lines,
 )
+from tests.toy_fix import CHECKED, STARTED, checked, write_check, write_fix
+from tests.unit.test_brief_waivers import _waive
 from tests.unit.test_phase_pipeline import phase_run_through_intake, phase_run_through_seal
+from tests.unit.test_refs_rulings import AGAIN, _add_scenario
+from tests.unit.test_repack import COMMENT, _new_pack
+from tests.unit.test_trials import _reference_a, _three_trials, _write
 
 CORPUS = Path(__file__).parent.parent / "fixtures" / "corpus-toy"
 
@@ -704,17 +711,29 @@ def _out_of_date(run: RunPaths):
     return {PLAN: "out of date", QUIET: "pass"}, counts
 
 
+def _malformed(run: RunPaths):
+    """scn-plan's verdict fails, and scn-quiet's records an `ok` that is not a boolean."""
+    verdict = read_json(run.calibration(QUIET))
+    verdict["ok"] = "yes"
+    write_json(run.calibration(QUIET), verdict)
+    counts = "0 pass, 1 fail, 0 out of date, 0 missing, 1 malformed"
+    return {PLAN: "fail", QUIET: "malformed"}, counts
+
+
 @pytest.mark.parametrize(
-    "make", [_failing_and_missing, _out_of_date], ids=["failing-and-missing", "out-of-date"]
+    "make",
+    [_failing_and_missing, _out_of_date, _malformed],
+    ids=["failing-and-missing", "out-of-date", "malformed"],
 )
 def test_gate_3_lists_each_artifact_instance_with_its_calibration_state(tmp_path, make):
     """After the verdict tallies, one line per active artifact instance with its state,
     the findings check-refs gives for it, and a count line.
 
-    The toy artifact run has two instances, so the three states that need a reader
-    are split across two cases: a failing and a missing verdict, then a verdict that
-    is failing and out of date. The out-of-date state comes first, as in check-refs,
-    so the second case must not show the old verdict's failure."""
+    The toy artifact run has two instances, so the four states that need a reader
+    are split across three cases: a failing and a missing verdict; a verdict that
+    is failing and out of date; and a failing and a malformed verdict. The
+    out-of-date state comes first, as in check-refs, so the second case must not
+    show the old verdict's failure."""
     run = _calibrated_artifact_run(tmp_path)
     states, counts = make(run)
     recorded = read_json(run.calibration(PLAN))["findings"]
@@ -799,13 +818,15 @@ def test_gate_3_says_calibration_not_run_when_05_calibration_is_a_file(tmp_path)
     (refs.check_calibration), so a regular file there gets no verdict finding.
     The brief uses the same test, and does not list every instance as missing.
     Measured before: both instances were listed as "missing", each with a
-    finding check-refs never gives."""
+    finding check-refs never gives. The line names the condition: the path
+    exists here, so "does not exist" would be false."""
     run = build_toy_artifact_run(tmp_path / "runs", upto="challenge")
     run.calibration_dir.write_text("not a directory\n", encoding="utf-8")
     world, scenarios = read_json(run.world_model), read_json(run.scenarios)
     assert refs.check_calibration(run, world, scenarios) == []
     lines = _calibration_lines(run)
     assert lines[1:] == [f"  ({brief.CALIBRATION_NOT_RUN})"]
+    assert lines[1].startswith("  (calibration not run: 05-calibration/ is not a directory; ")
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "3"]) == 0
 
 
@@ -825,6 +846,18 @@ def test_gate_3_prints_a_recorded_message_over_two_lines_on_one_line(tmp_path):
         for line in under:
             assert line.startswith(f"    04-instances/{sid}/"), line
             assert line.endswith(f": {RAISED_OVER_TWO_LINES}"), line
+
+
+def test_gate_3_names_a_malformed_verdict_field_by_its_pointer(tmp_path):
+    """A malformed verdict's finding is at the field it names. Under the instance,
+    the line is the verdict's path, then `#` and the pointer, then check-refs'
+    message, as check-refs prints the finding."""
+    run = _calibrated_artifact_run(tmp_path)
+    _malformed(run)
+    assert _under(_calibration_lines(run), QUIET) == [
+        f"    05-calibration/{QUIET}.json#/ok: the calibration verdict's ok is a string, not "
+        "true or false; re-run `rubrica calibrate --run`, which writes the verdict again"
+    ]
 
 
 @pytest.mark.parametrize("target", ["verdict", "seed"])
@@ -859,6 +892,598 @@ def test_gate_3_is_unchanged_on_a_tool_run(tmp_path):
     assert brief.gate_brief(run, 3) == expected
     run.calibration_dir.mkdir()
     assert brief.gate_brief(run, 3) == expected
+
+
+# --- gate 4: the failure list and its rulings ------------------------------------------
+# The scored run is the toy trials run (tests/harness_run.py) with test_trials' three
+# trials imported and scored: scn-plan has the causes `incomplete` (its trial t3 timed
+# out) and `assertion:r-south` (t2 wrote only the north item), and scn-quiet has none.
+
+INCOMPLETE, SOUTH = "incomplete", "assertion:r-south"
+PASSES = (
+    "No gate-4 finding is open: gate 4 passes with a `human gate 4: <note>` line in "
+    "decisions.md, in a human's words."
+)
+
+
+def _scored_trials_run(tmp_path) -> RunPaths:
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _three_trials(run, harness)
+    assert cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    return run
+
+
+def _rule_every_cause(run: RunPaths) -> None:
+    for cause in (INCOMPLETE, SOUTH):
+        rulings.record(run, PLAN, cause, "agent_error", f"the agent caused {cause}")
+
+
+def _usage(run: RunPaths) -> str:
+    """The brief's closing lines on ruling: the rule command, then what a task defect asks for."""
+    return (
+        f"Rule a cause: rubrica rule --run {run.root} --scenario SID --cause CAUSE --ruling "
+        "agent_error|task_defect|pack_defect --reason TEXT [--remove]\n"
+        f"A task ruled a task defect gets one fix, started by rubrica fix-start --run "
+        f"{run.root} --scenario SID, made by an rb-instantiate dispatch with RUBRICA_FIX=1 "
+        f"and checked by rubrica fix-check --run {run.root} --scenario SID; a ruling with "
+        "--remove removes it with no fix, and a second task defect, or a fix that fails its "
+        "check, removes it."
+    )
+
+
+def _part(text: str, header: str) -> list[str]:
+    """The lines of one part of the gate-4 brief under its header, blank lines left out."""
+    return [line for line in _section(text, header).splitlines()[1:] if line]
+
+
+def _unreadable_report(tmp_path) -> RunPaths:
+    run = _scored_trials_run(tmp_path)
+    run.trials_report.write_text("{not json", encoding="utf-8")
+    return run
+
+
+def test_gates_include_4():
+    assert brief.GATES == (0, 1, 2, 3, 4)
+
+
+def test_gate_4_on_a_tool_run_says_there_is_none(tmp_path):
+    run = build_toy_run(tmp_path / "runs")
+    assert not refs.has_artifact_scenario(read_json(run.world_model), read_json(run.scenarios))
+    assert brief.gate_brief(run, 4) == (
+        f"GATE 4 -- {run.root}\n\nThis run has no artifact task, so it has no gate 4.\n"
+    )
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+def test_gate_4_with_no_trials_says_to_import(tmp_path):
+    """One --runs takes one path, so the text asks for one --runs per run folder, or one
+    for a folder that holds them: a `--runs <their folders>` form invites `--runs a b`,
+    which is exit 2."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    assert not run.trials_report.exists()
+    text = (
+        f"No real runs are imported yet. Gate 4 needs the harness to run each case of "
+        f"06-dataset/, then rubrica smoke --run {run.root} --runs FOLDER, with one --runs "
+        "for each run folder, or one for a folder that holds them."
+    )
+    assert brief.GATE_4_NO_TRIALS.format(root=run.root) == text
+    assert "<their folders>" not in text
+    assert brief.gate_brief(run, 4) == f"GATE 4 -- {run.root}\n\n{text}\n"
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+def test_gate_4_exists_whatever_the_status_of_its_artifact_tasks(tmp_path):
+    """Any artifact scenario in 02-scenarios.json gives the run a gate 4, a rejected
+    one too (refs.has_artifact_scenario)."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        scenario.update(status="rejected", rejected_reason="ambiguous")
+    write_json(run.scenarios, document)
+    assert refs.active_artifact_scenarios(read_json(run.world_model), document) == []
+    assert refs.has_artifact_scenario(read_json(run.world_model), document)
+    assert brief.gate_brief(run, 4).startswith(f"GATE 4 -- {run.root}\n\nNo real runs ")
+
+
+def test_gate_4_shows_the_failure_list_rulings_and_findings(tmp_path):
+    """The failure list as smoke wrote it, one line per cause of the report with its
+    ruling, the tasks that need real runs, and the findings check-refs holds gate 4
+    to, each as check-refs prints it. With a finding open, the brief does not say that
+    gate 4 can pass."""
+    run = _scored_trials_run(tmp_path)
+    rulings.record(run, PLAN, SOUTH, "agent_error", "the agent wrote only the north item")
+    report = read_json(run.trials_report)
+    assert [cause["id"] for cause in report["tasks"][0]["causes"]] == [INCOMPLETE, SOUTH]
+    unruled = Finding(
+        run.trials_report,
+        "refs",
+        "/tasks/0/causes/0",
+        f"the cause {INCOMPLETE} of {PLAN} has no ruling; rule it with rubrica rule --run "
+        f"{run.root} --scenario {PLAN} --cause {INCOMPLETE} --ruling "
+        "agent_error|task_defect|pack_defect --reason TEXT",
+    )
+    assert refs.gate_4_findings(run) == [unruled]
+    assert brief.gate_brief(run, 4) == (
+        f"GATE 4 -- {run.root}\n\n"
+        + trials.render_failures(report)
+        + "\nRulings in force\n"
+        + f"  {PLAN} {INCOMPLETE}: no ruling\n"
+        + f"  {PLAN} {SOUTH}: agent_error: the agent wrote only the north item\n"
+        + "\nTasks that need real runs\n  None.\n"
+        + f"\nOpen gate-4 findings\n  {unruled}\n"
+        + f"\n{_usage(run)}\n"
+    )
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+def test_gate_4_lists_a_task_that_needs_real_runs(tmp_path):
+    """A duplicate made active after the task it duplicates was rejected has no
+    instance, no case and no trial. The brief names it with check-refs' text."""
+    run = _scored_trials_run(tmp_path)
+    _rule_every_cause(run)
+    _add_scenario(run, AGAIN)
+    message = (
+        f"the artifact task {AGAIN} has no instance, no case in 06-dataset and no trial; "
+        f"dispatch rb-instantiate and rb-challenge for it, run rubrica calibrate --run "
+        f"{run.root} and rubrica emit --run {run.root} --format aeh, then run its case with "
+        "the harness and import it"
+    )
+    assert [finding.message for finding in refs.untried_tasks(run)] == [message]
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.UNTRIED_HEADER) == [f"  {message}"]
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == [
+        f"  {Finding(run.trials_report, 'refs', '', message)}"
+    ]
+
+
+def test_gate_4_with_nothing_open_says_none(tmp_path):
+    run = _scored_trials_run(tmp_path)
+    _rule_every_cause(run)
+    assert refs.gate_4_findings(run) == []
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.RULINGS_HEADER) == [
+        f"  {PLAN} {INCOMPLETE}: agent_error: the agent caused {INCOMPLETE}",
+        f"  {PLAN} {SOUTH}: agent_error: the agent caused {SOUTH}",
+    ]
+    assert _part(text, brief.UNTRIED_HEADER) == ["  None."]
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == ["  None."]
+    assert refs.check_dataset(run) == []
+    assert text.endswith(f"\n\n{_usage(run)}\n{PASSES}\n")
+
+
+def test_gate_4_after_a_repack_names_the_earlier_pack_and_does_not_pass(tmp_path):
+    """Every trial scores 1, so nothing is open and the brief says gate 4 can pass. A
+    repack that moves no score leaves 07-trials.json pinned to the old pack: its
+    open findings name the report's pack_sha256, and the brief no longer says gate 4
+    can pass."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    assert cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    assert refs.gate_4_findings(run) == []
+    assert brief.gate_brief(run, 4).endswith(f"\n{PASSES}\n")
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    argv = ["repack", "--run", str(run.root), "--pack", str(pack), "--reason", "a comment"]
+    assert cli.main(argv) == 0
+    earlier = Finding(
+        run.trials_report, "refs", "/pack_sha256", rulings.scored_an_earlier_pack(run)
+    )
+    assert refs.gate_4_findings(run) == [earlier]
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == [f"  {earlier}"]
+    assert PASSES not in text
+    assert text.endswith(f"\n\n{_usage(run)}\n")
+
+
+def test_gate_4_on_a_dataset_out_of_date_says_to_emit_and_smoke_again(tmp_path):
+    """A removal that stopped after the seals and before emit: score rejected scn-quiet,
+    and 06-dataset/ still has its case. gate 4's findings do not see it, since the
+    report still matches 06-dataset/, but check-refs finds 06-dataset/ out of date.
+    The brief says to emit and smoke again, and does not say gate 4 can pass."""
+    run = _scored_trials_run(tmp_path)
+    _rule_every_cause(run)
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == QUIET:
+            scenario.update(status="rejected", rejected_reason="out_of_scope")
+    write_json(run.scenarios, document)
+    assert refs.gate_4_findings(run) == []
+    assert refs.check_dataset(run) != []
+    text = brief.gate_brief(run, 4)
+    stale = (
+        f"06-dataset/ is out of date; run rubrica emit --run {run.root} --format aeh and "
+        f"rubrica smoke --run {run.root} again before gate 4."
+    )
+    assert brief.GATE_4_DATASET_OUT_OF_DATE.format(root=run.root) == stale
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == ["  None."]
+    assert PASSES not in text
+    assert text.endswith(f"\n\n{stale}\n\n{_usage(run)}\n")
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+def test_gate_4_on_a_report_with_no_cause_has_no_ruling_to_show(tmp_path):
+    """Every trial scores 1, so the report lists no cause and none waits for a ruling."""
+    run = build_toy_trials_run(tmp_path / "runs")
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    _write(run, harness, "t1", {PLAN: _reference_a(run), QUIET: _reference_a(run, QUIET)})
+    assert cli.main(["smoke", "--run", str(run.root), "--runs", str(harness)]) == 0
+    assert [task["causes"] for task in read_json(run.trials_report)["tasks"]] == [[], []]
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.RULINGS_HEADER) == ["  None."]
+    assert _part(text, brief.OPEN_FINDINGS_HEADER) == ["  None."]
+
+
+@pytest.mark.parametrize("bad", ["not-json", "wrong-kind"])
+def test_gate_4_on_a_report_that_is_not_a_trials_report(tmp_path, bad):
+    """One line takes the place of the failure list and the rulings. The other two
+    parts stay, and the open findings name the report."""
+    run = _scored_trials_run(tmp_path)
+    if bad == "not-json":
+        run.trials_report.write_text("{not json", encoding="utf-8")
+    else:
+        run.trials_report.write_bytes(run.replay_report.read_bytes())
+    [finding] = refs.gate_4_findings(run)
+    assert finding.artifact == run.trials_report
+    assert finding.message.startswith("07-trials.json is not a trials report: ")
+    assert brief.gate_brief(run, 4) == (
+        f"GATE 4 -- {run.root}\n\n"
+        "07-trials.json is not a readable trials report; the open findings below name it.\n"
+        "\nTasks that need real runs\n  None.\n"
+        f"\nOpen gate-4 findings\n  {finding}\n"
+        f"\n{_usage(run)}\n"
+    )
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+@pytest.mark.parametrize("bad", ["not-json", "wrong-kind"])
+def test_gate_4_on_a_rulings_file_that_is_not_a_rulings_document_is_exit_2(tmp_path, capsys, bad):
+    """A person writes 07-rulings.json, so one that is not a rulings document is a
+    usage error, as it is for check-refs (rulings.load)."""
+    run = _scored_trials_run(tmp_path)
+    if bad == "not-json":
+        run.rulings.write_text("{", encoding="utf-8")
+    else:
+        run.rulings.write_bytes(run.trials_report.read_bytes())
+    with pytest.raises(UsageError, match="07-rulings.json is not a rulings document"):
+        brief.gate_brief(run, 4)
+    capsys.readouterr()
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "07-rulings.json is not a rulings document" in err
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda tmp_path: build_toy_run(tmp_path / "runs"),
+        lambda tmp_path: build_toy_trials_run(tmp_path / "runs"),
+        _scored_trials_run,
+        _unreadable_report,
+    ],
+    ids=["tool-run", "no-trials", "scored", "unreadable-report"],
+)
+def test_gate_4_leads_with_the_waivers_in_force_in_every_branch(tmp_path, make):
+    run = make(tmp_path)
+    _waive(run)
+    assert brief.gate_brief(run, 4).startswith(
+        f"GATE 4 -- {run.root}\n\n{brief.WAIVERS_HEADER}: 1\n"
+    )
+
+
+@pytest.mark.parametrize("locked", ["stored-trial", "report"])
+def test_gate_4_names_a_trials_file_the_os_will_not_read_instead_of_raising(
+    tmp_path, capsys, locked
+):
+    """Gate 3's pattern for input that cannot be read
+    (test_gate_3_names_unreadable_calibration_input_instead_of_raising): one line
+    names the file and check-refs in place of every part, under the waivers in
+    force, and the brief exits 0. The OSError came from check_stored_trials for
+    the trial and from refs.trials_report for the report."""
+    if os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _scored_trials_run(tmp_path)
+    _waive(run)
+    failures = trials.render_failures(read_json(run.trials_report))
+    head = brief.gate_brief(run, 4).partition(failures)[0]
+    assert head.startswith(f"GATE 4 -- {run.root}\n\n{brief.WAIVERS_HEADER}: 1\n")
+    if locked == "stored-trial":
+        path, where = run.trial("t1", PLAN), f"07-trials/t1/{PLAN}/trial.json"
+    else:
+        path, where = run.trials_report, "07-trials.json"
+    path.chmod(0o000)
+    try:
+        expected = (
+            f"{head}{where} could not be read -- `rubrica check-refs --run {run.root}` "
+            "names the defect.\n"
+        )
+        assert brief.gate_brief(run, 4) == expected
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+        # print() adds its own newline after the brief.
+        assert capsys.readouterr().out == expected + "\n"
+    finally:
+        path.chmod(0o644)
+
+
+@pytest.mark.parametrize("locked", ["rulings", "replay", "dataset-index"])
+def test_gate_4_on_another_file_the_os_will_not_read_is_exit_2(tmp_path, capsys, locked):
+    """Only the trials files get the line. 07-rulings.json is read when 07-trials.json
+    is a readable trials report, and it raises as for check-refs; any other file
+    stays exit 2 on cli.py's shared catch, an OSError for 07-replay.json and a
+    UsageError for 06-dataset/index.json (refs.current_sha256)."""
+    if os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _scored_trials_run(tmp_path)
+    _rule_every_cause(run)
+    path = {
+        "rulings": run.rulings,
+        "replay": run.replay_report,
+        "dataset-index": run.dataset_index,
+    }[locked]
+    path.chmod(0o000)
+    try:
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 2
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert path.name in err
+    finally:
+        path.chmod(0o644)
+
+
+# --- gate 4: the one fix of a task ruled a task defect ---------------------------------
+# `incomplete` is ruled an agent error (entry 0) and r-south a task defect (entry 1), and
+# the fix record answers entry 1, as rubrica fix-start writes it (tests/toy_fix.py).
+SOUTH_REASON = "the brief never names south"
+SEED_CHANGED = "seed.json changed; a fix keeps the seed byte for byte"
+
+
+def _ruled_a_task_defect(tmp_path) -> RunPaths:
+    run = _scored_trials_run(tmp_path)
+    rulings.record(run, PLAN, INCOMPLETE, "agent_error", "the agent timed out")
+    rulings.record(run, PLAN, SOUTH, "task_defect", SOUTH_REASON)
+    return run
+
+
+def _fix_south(run: RunPaths, check: dict | None = None) -> None:
+    write_fix(run, PLAN, answered=[(1, rulings.load(run)[1])], check=check)
+
+
+def _headers(text: str) -> list[str]:
+    """The headers of the gate-4 brief's parts that list lines, in order."""
+    known = {
+        brief.RULINGS_HEADER,
+        brief.FIXES_HEADER,
+        brief.UNTRIED_HEADER,
+        brief.OPEN_FINDINGS_HEADER,
+    }
+    return [line for line in text.splitlines() if line in known]
+
+
+@pytest.mark.parametrize(
+    "state,line",
+    [
+        ("passed-changed", f"  {PLAN}: passed at {CHECKED}; changed r-south, removed none"),
+        ("passed-removed", f"  {PLAN}: passed at {CHECKED}; changed none, removed r-south"),
+        ("failed", f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; to be removed"),
+    ],
+)
+def test_gate_4_lists_each_fix_and_its_state(tmp_path, state, line):
+    """A part after the rulings, one line per record: a passed fix with the named
+    assertions it changed and removed, and a failed one with its first problem. A
+    failed fix asks for the task's removal. An open fix has its own test below."""
+    run = _ruled_a_task_defect(tmp_path)
+    check = {
+        "passed-changed": checked(run, PLAN, changed=["r-south"]),
+        "passed-removed": checked(run, PLAN, removed=["r-south"]),
+        "failed": checked(run, PLAN, problems=[SEED_CHANGED, "another problem"]),
+    }[state]
+    _fix_south(run, check)
+    assert brief.FIXES_HEADER == "Fixes"
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.FIXES_HEADER) == [line]
+    assert _headers(text) == [
+        brief.RULINGS_HEADER,
+        brief.FIXES_HEADER,
+        brief.UNTRIED_HEADER,
+        brief.OPEN_FINDINGS_HEADER,
+    ]
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+
+
+def test_gate_4_lists_an_open_fix_with_each_cause_it_answers(tmp_path):
+    """An open fix names each cause its record answers, in the record's order: here
+    a second task_defect, written by hand, on a cause the report does not list."""
+    run = _scored_trials_run(tmp_path)
+    entries = [
+        {
+            "scenario_id": PLAN,
+            "cause_id": cause,
+            "ruling": ruling,
+            "reason": "ruled by hand",
+            "recorded_at": STARTED,
+            "pack_sha256": None,
+        }
+        for cause, ruling in (
+            (INCOMPLETE, "agent_error"),
+            (SOUTH, "task_defect"),
+            ("assertion:r-north", "task_defect"),
+        )
+    ]
+    run_id = read_json(run.manifest)["run_id"]
+    write_json(run.rulings, {"schema_version": "0.1", "run_id": run_id, "rulings": entries})
+    write_fix(run, PLAN, answered=[(1, entries[1]), (2, entries[2])])
+    assert _part(brief.gate_brief(run, 4), brief.FIXES_HEADER) == [
+        f"  {PLAN}: open since {STARTED}; answers {SOUTH}, assertion:r-north"
+    ]
+
+
+def test_gate_4_says_a_failed_fix_removed_its_task_once_it_is_rejected(tmp_path):
+    """Once score has rejected the task, the record is history: it no longer says the
+    task is to be removed."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, problems=[SEED_CHANGED]))
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, document)
+    assert _part(brief.gate_brief(run, 4), brief.FIXES_HEADER) == [
+        f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; removed"
+    ]
+
+
+def test_gate_4_says_a_passed_fix_removed_its_task_once_it_is_rejected(tmp_path):
+    """A fixed task can be removed later: by a task_defect ruled on what the fixed task
+    scored, or by a challenge or calibration that rejects it. Once score has rejected
+    it, its passed fix's line ends `; removed`, as a failed fix's does."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, changed=["r-south"]))
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, document)
+    assert _part(brief.gate_brief(run, 4), brief.FIXES_HEADER) == [
+        f"  {PLAN}: passed at {CHECKED}; changed r-south, removed none; removed"
+    ]
+
+
+def test_a_ruling_spent_by_a_fix_shows_no_ruling_since_its_fix(tmp_path):
+    """A passed fix spends the ruling it answered (rulings.standing). Its cause, still
+    in the report, has no ruling since the fix, and the line gives the reason the fix
+    answered. An open fix spends nothing, and a ruling made after the fix stands."""
+    run = _ruled_a_task_defect(tmp_path)
+    agent = f"  {PLAN} {INCOMPLETE}: agent_error: the agent timed out"
+    _fix_south(run)
+    assert _part(brief.gate_brief(run, 4), brief.RULINGS_HEADER) == [
+        agent,
+        f"  {PLAN} {SOUTH}: task_defect: {SOUTH_REASON}",
+    ]
+    write_check(run, PLAN, checked(run, PLAN, changed=["r-south"]))
+    assert _part(brief.gate_brief(run, 4), brief.RULINGS_HEADER) == [
+        agent,
+        f"  {PLAN} {SOUTH}: no ruling since its fix (the fix answered task_defect: {SOUTH_REASON})",
+    ]
+    rulings.record(run, PLAN, SOUTH, "agent_error", "the agent wrote only the north item")
+    assert _part(brief.gate_brief(run, 4), brief.RULINGS_HEADER) == [
+        agent,
+        f"  {PLAN} {SOUTH}: agent_error: the agent wrote only the north item",
+    ]
+
+
+def test_the_rule_usage_line_names_remove(tmp_path):
+    """The rule command the brief closes with gives `--remove`, which `rubrica rule`
+    takes, and the next line says what a task defect asks for: one fix, or a removal."""
+    run = _ruled_a_task_defect(tmp_path)
+    usage, fix = _usage(run).split("\n")
+    assert usage.endswith(" --reason TEXT [--remove]")
+    assert brief.GATE_4_FIX.format(root=run.root) == fix
+    assert f"\n\n{usage}\n{fix}\n" in brief.gate_brief(run, 4)
+    argv = ["rule", "--run", str(run.root), "--scenario", PLAN, "--cause", SOUTH]
+    assert cli.main([*argv, "--ruling", "task_defect", "--reason", "r", "--remove"]) == 0
+    assert rulings.load(run)[-1]["remove"] is True
+
+
+def test_a_run_with_no_fix_has_no_fixes_part(tmp_path):
+    """No record, no part: a task ruled a task defect with no fix started yet, and
+    fix-start's temporary folder, which is no record until it is renamed."""
+    run = _ruled_a_task_defect(tmp_path)
+    assert brief.FIXES_HEADER not in brief.gate_brief(run, 4).splitlines()
+    (run.fixes_dir / f".{PLAN}.tmp" / "before").mkdir(parents=True)
+    text = brief.gate_brief(run, 4)
+    assert brief.FIXES_HEADER not in text.splitlines()
+    assert _headers(text) == [
+        brief.RULINGS_HEADER,
+        brief.UNTRIED_HEADER,
+        brief.OPEN_FINDINGS_HEADER,
+    ]
+
+
+def test_gate_4_on_the_last_artifact_task_says_its_removal_is_not_supported(tmp_path):
+    """With scn-quiet rejected, scn-plan is the run's one active artifact task. Its
+    failed fix asks for a removal that no command can make yet, and the line says so,
+    as check-refs' finding in the same brief does. With no trials report no ruling is
+    read, so nothing asks for a removal, and the plain form stays."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, problems=[SEED_CHANGED]))
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == QUIET:
+            scenario.update(status="rejected", rejected_reason="ambiguous")
+    write_json(run.scenarios, document)
+    assert rulings.removal_empties_the_run(run, rulings.load(run))
+    text = brief.gate_brief(run, 4)
+    assert _part(text, brief.FIXES_HEADER) == [
+        f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; to be removed, but removing the "
+        "last artifact task is not supported yet"
+    ]
+    not_supported = "removing the last artifact task is not supported yet; see "
+    assert any(not_supported in line for line in _part(text, brief.OPEN_FINDINGS_HEADER))
+    run.trials_report.write_text("{not json", encoding="utf-8")
+    text = brief.gate_brief(run, 4)
+    assert brief.TRIALS_UNREADABLE in text.splitlines()
+    assert _part(text, brief.FIXES_HEADER) == [
+        f"  {PLAN}: failed at {CHECKED}: {SEED_CHANGED}; to be removed"
+    ]
+
+
+@pytest.mark.parametrize("bad", ["not-json", "not-a-record"])
+def test_gate_4_leaves_out_a_fix_record_that_is_not_one(tmp_path, capsys, bad):
+    """The brief reads the records as check-refs and run-summary do
+    (fixes.valid_records). A hand-edited fix.json that is not a record is left out: it
+    gets no line, and the passed fix it was spends no ruling. The open findings name
+    it, in check-refs' words, and the brief exits 0."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, changed=["r-south"]))
+    path = run.fix(PLAN)
+    path.write_text("{" if bad == "not-json" else "{}", encoding="utf-8")
+    with pytest.raises(fixes.FixUnreadable) as raised:
+        fixes.load(run, PLAN)
+    not_one = Finding(path, "refs", "", f"07-fixes/{PLAN} is not a fix record: {raised.value.why}")
+    assert not_one in refs.check_fixes(run)
+    text = brief.gate_brief(run, 4)
+    assert brief.FIXES_HEADER not in text.splitlines()
+    assert _part(text, brief.RULINGS_HEADER) == [
+        f"  {PLAN} {INCOMPLETE}: agent_error: the agent timed out",
+        f"  {PLAN} {SOUTH}: task_defect: {SOUTH_REASON}",
+    ]
+    assert f"  {not_one}" in _part(text, brief.OPEN_FINDINGS_HEADER)
+    capsys.readouterr()
+    assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 0
+    # print() adds its own newline after the brief.
+    assert capsys.readouterr().out == text + "\n"
+
+
+@pytest.mark.parametrize("locked", ["folder", "record"])
+def test_gate_4_on_a_fixes_folder_or_record_the_os_will_not_read_is_exit_2(
+    tmp_path, capsys, locked
+):
+    """As for check-refs: a 07-fixes/ that cannot be listed (fixes.fixed_ids) is a
+    usage error, and a fix.json the OS will not read an OSError, both exit 2 on cli.py's
+    shared catch. The brief prints nothing, and the error names the path."""
+    if os.geteuid() == 0:
+        pytest.skip("chmod-based deny is bypassed under CAP_DAC_OVERRIDE (root)")
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run)
+    path = {"folder": run.fixes_dir, "record": run.fix(PLAN)}[locked]
+    path.chmod(0o000)
+    try:
+        if locked == "folder":
+            with pytest.raises(UsageError, match="cannot read run directory: "):
+                brief.gate_brief(run, 4)
+        capsys.readouterr()
+        assert cli.main(["gate-brief", "--run", str(run.root), "--gate", "4"]) == 2
+        out, err = capsys.readouterr()
+    finally:
+        path.chmod(0o755 if locked == "folder" else 0o644)
+    assert out == ""
+    assert str(path) in err
 
 
 @pytest.mark.parametrize("label", ["malformed", "non-object", "locked-file"])

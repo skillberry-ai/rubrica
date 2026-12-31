@@ -205,7 +205,7 @@ def test_it_names_every_coverage_verdict():
 
 def test_it_enumerates_every_hole_reason_in_one_place():
     """Choosing a reason is a judgment `rb-propose` then reads as a worklist, so
-    the four values have to be presented *together* with what each one means.
+    the five values have to be presented *together* with what each one means.
 
     **Strengthened: the whole-body version was vacuous.** Deleting Method step
     7's entire four-reason enumeration left all ten tests in this file green,
@@ -223,10 +223,11 @@ def test_it_enumerates_every_hole_reason_in_one_place():
     vocabulary once.
     """
     enum = _coverage_schema()["$defs"]["hole"]["properties"]["reason"]["enum"]
+    assert "task_defect" in enum
     owning = [block for block in blocks(METHOD) if all(reason in block for reason in enum)]
     assert owning, (
-        f"no single Method block enumerates all four hole reasons {enum} together, so the "
-        "skill mentions the vocabulary without ever defining it"
+        f"no single Method block enumerates all {len(enum)} hole reasons {enum} together, so "
+        "the skill mentions the vocabulary without ever defining it"
     )
 
 
@@ -477,7 +478,7 @@ def _unreachable_bullet() -> str:
 
     `method_step(7)` flattens the bullets into one line, so the bullet is cut out
     on its own marker and ends at the next reason's marker -- scoped to the one
-    reason that defines the mechanical case, not to the step that lists all four.
+    reason that defines the mechanical case, not to the step that lists them all.
     """
     step = method_step(7)
     start = step.index("- `unreachable` --")
@@ -883,17 +884,18 @@ def test_score_states_that_a_system_binding_is_never_drivable():
 def test_it_lists_every_rejected_reason():
     """A rejection needs a `rejected_reason`, and the pass can choose only from a
     list it has been shown. `failed_calibration` joined the enum for the
-    calibration notice, and a list without it leaves that notice's reason
-    unnamed in the one place the reasons are listed.
+    calibration notice, and `task_defect` for the task_defect notice, and a list
+    without either leaves that notice's reason unnamed in the one place the
+    reasons are listed.
 
     Read from the scenarios schema's own enum, so a reason added there fails here
     until the list names it. Scoped to the §2 block that names `rejected_reason`
     beside the three statuses a ruling may carry. Measured: deleting
-    `failed_calibration` from the list turns this red.
+    `failed_calibration` or `task_defect` from the list turns this red.
     """
     schema = read_json(schema_dir() / ARTIFACT_SCHEMAS["scenarios"])
     enum = schema["$defs"]["scenario"]["properties"]["rejected_reason"]["enum"]
-    assert "failed_calibration" in enum
+    assert {"failed_calibration", "task_defect"} <= set(enum)
     owning = [block for block in blocks(OUTPUT) if "`rejected_reason`" in block]
     assert any(all(f"`{reason}`" in block for reason in enum) for block in owning), (
         f"no §2 block that names `rejected_reason` lists every reason in {enum}"
@@ -969,3 +971,52 @@ def test_score_records_failed_calibration_from_the_notice():
         for block in notice
         for s in _sentences(block)
     ), "§1 does not name the calibration notice and say the pass never opens 05-calibration/"
+
+
+def test_score_records_task_defect_from_the_notice():
+    """A task_defect notice is a person's ruling at gate 4, not a judging stage's
+    finding, and it names its reason: `task_defect`, the one reason that records
+    that ruling. So the pass rules each scenario it names `rejected` with that
+    reason and no other, as for the calibration notice.
+
+    Two things are held, as the calibration notice's test holds them:
+
+    - Method step 3 has a paragraph on the task_defect notice with a sentence
+      that rules it `rejected` with `task_defect` and says no other reason fits.
+      The status is the word `rejected` on its own, and no negation stands right
+      before the verb that sets it.
+    - §1 names the third notice and says the pass never opens `07-rulings.json`,
+      as it never opens `05-verdicts/` or `05-calibration/`.
+
+    Measured in a RUBRICA_SKILLS_DIR copy: deleting the ruling sentence, flipping
+    "and no other reason" to "or another reason", "set" to "do not set", or "You
+    never open `07-rulings.json`" to "You may open `07-rulings.json`" turns this
+    red; rewording each keeps it green.
+    """
+    step = method_step(3)
+    exclusive = re.compile(
+        r"\bno other\b|\bonly\b|\bnever (?:a |an )?(?:other|different|another)\b"
+        r"|\bnot (?:a |an )?(?:other|different)\b|\bnothing else\b"
+    )
+    rejected = re.compile(r"\brejected\b")
+    not_set = _negated(r"set\b|rule\b|mark\b|record\b|give\b", 1)
+    paragraphs = [re.sub(r"\s+", " ", block).strip() for block in blocks(METHOD)]
+    ruled = [p for p in paragraphs if "task_defect notice" in p and p in step]
+    assert any(
+        'rejected_reason: "task_defect"' in s
+        and rejected.search(s)
+        and exclusive.search(s)
+        and not not_set.search(s)
+        for block in ruled
+        for s in _sentences(block)
+    ), (
+        "Method step 3 has no paragraph that rules a task_defect notice `rejected` with "
+        "`task_defect` and no other reason"
+    )
+    notice = _inputs_blocks_naming("task_defect notice")
+    never_opens = _negated(r"open\b|opens\b|read\b|reads\b", 1)
+    assert any(
+        "07-rulings.json" in s and never_opens.search(s)
+        for block in notice
+        for s in _sentences(block)
+    ), "§1 does not name the task_defect notice and say the pass never opens 07-rulings.json"

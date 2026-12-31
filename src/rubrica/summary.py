@@ -37,7 +37,7 @@ from pathlib import Path
 # local copy would be a second spelling of a guard whose whole point is that
 # there is one, and half a module's worth of inconsistent isinstance checks is
 # the defect `_mapping` exists to have fixed.
-from rubrica import phase
+from rubrica import fixes, phase, rulings
 from rubrica.artifacts import is_temp_name
 
 #
@@ -72,8 +72,16 @@ from rubrica.paths import STAGES, RunPaths, is_safe_segment, list_json
 # artifact binding. The same function gate 1 and gate 2 call, for the reason
 # above. `minimum_found` and `minimum_found_unit` are check_verdicts' own reading
 # of a verdict's count, for the same reason: the page and the gate must agree on
-# which count a verdict has.
-from rubrica.refs import minimum_found, minimum_found_unit, pack_not_usable, run_output_types
+# which count a verdict has. `trials_report` is check-refs' one reading of
+# 07-trials.json, and `rulings` gives the rulings in force on its causes, for the
+# trials line: the page counts the causes gate 4 names.
+from rubrica.refs import (
+    minimum_found,
+    minimum_found_unit,
+    pack_not_usable,
+    run_output_types,
+    trials_report,
+)
 
 # The implied suite size, composed rather than recomputed for `claim_utilisation`'s
 # reason: `gate-brief` reports this same number at gates 1 and 2, and a second
@@ -310,9 +318,10 @@ def _stage_evidence(run: RunPaths) -> dict[str, tuple[Path, ...]]:
         # emit's two outputs: a Harbor package per tool scenario, and a dataset
         # case per artifact scenario. A run with only one kind has only one.
         "emit": (run.suite_dir, run.dataset_cases_dir),
-        # smoke's two outputs, one for each of emit's: the report of the Harbor
-        # suite, and the replay of the dataset through its shipped judge.
-        "smoke": (run.report, run.replay_report),
+        # smoke's outputs, for each of emit's: the report of the Harbor suite,
+        # and for the dataset its replay through the shipped judge and the
+        # scores of the real runs it imported.
+        "smoke": (run.report, run.replay_report, run.trials_report),
     }
 
 
@@ -1380,6 +1389,24 @@ class ScenarioRow:
     # direction or the other and a tri-state would make each of them branch on a
     # value meaning "neither".
     difficulty_understated: bool
+    # FIX_WORDS' word for the task's one fix once it is checked: "fixed" or "fix
+    # failed". "" for a scenario with no fix record, an open fix, and a record that
+    # is not one or cannot be read, which check-refs names (_fix_records).
+    fix: str
+
+
+# The word a task row shows for a fix that its check passed or failed (fixes.state).
+FIX_WORDS = {fixes.PASSED: "fixed", fixes.FAILED: "fix failed"}
+
+
+def _fix_words(run: RunPaths) -> dict[str, str]:
+    """-> {scenario id: its FIX_WORDS word} for each fix record whose check is made."""
+    records = _fix_records(run) or {}
+    return {
+        sid: FIX_WORDS[state]
+        for sid, record in records.items()
+        if (state := fixes.state(record)) in FIX_WORDS
+    }
 
 
 def _suite_files(run: RunPaths, scenario_id: str) -> list[str]:
@@ -1431,12 +1458,17 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
     upstream of `_quietly`'s guard around the read. Guarding the package probe
     alone would leave two of the three raising, which is this module's one absolute
     promise broken for a run that is perfectly readable.
+
+    A task whose one fix was checked carries its word, "fixed" or "fix failed",
+    from 07-fixes/ (_fix_words). The records are listed once, by their folder
+    names, so that join needs no id guard.
     """
     payload = _mapping(_quietly(run.scenarios))
     if not payload:
         return _absent_or_malformed(
             run.scenarios, "02-scenarios.json", "nothing could be read from it"
         )
+    words = _fix_words(run)
     rows = []
     for member in _dicts(payload.get("scenarios")):
         sid = str(member.get("id", ""))
@@ -1516,6 +1548,7 @@ def scenarios(run: RunPaths) -> list[ScenarioRow] | Marker:
                 # the adversary that found one had only free-text `notes` (the
                 # unrecordable understatement, measured on run-20260907-065438).
                 difficulty_understated=(comparable and found > hop),
+                fix=words.get(sid, ""),
             )
         )
     return rows
@@ -1564,7 +1597,8 @@ class Challenge:
     incomplete_packages: list[str]
     # Folders under 06-dataset/cases/, which `emit --format aeh` writes.
     cases: int
-    # Each active scenario with an instance that neither output holds.
+    # Each active scenario with an instance that neither output holds, in the
+    # order of 02-scenarios.json.
     not_carried: list[str]
 
 
@@ -1580,8 +1614,8 @@ def challenge(run: RunPaths) -> Challenge | Marker:
 
     `cases` counts `06-dataset/cases/`, emit's other output, for artifact
     scenarios. `not_carried` names each active scenario with an instance that has
-    neither a package nor a case, grouped by the format that would carry it
-    (emit_aeh.carried_by), then those no format carries. It is not a finding: a
+    neither a package nor a case (the instances emit_aeh.carried_by splits by
+    format), in the order of 02-scenarios.json. It is not a finding: a
     scenario can be there because emit has not run in its format yet, because
     its verdict or its calibration kept it out, or because it mixes binding kinds.
     emit's own findings and notes say which.
@@ -1634,11 +1668,19 @@ def challenge(run: RunPaths) -> Challenge | Marker:
     except Exception:  # deliberate: UsageError again, on an unreadable 06-dataset/
         case_ids = []
     incomplete = [sid for sid in package_ids if len(_suite_files(run, sid)) != len(SUITE_FILES)]
+    scenarios_doc = _quietly(run.scenarios)
     try:
-        split = carried_by(run, _quietly(run.world_model), _quietly(run.scenarios))
+        split = carried_by(run, _quietly(run.world_model), scenarios_doc)
     except Exception:  # deliberate: an unreadable 04-instances/ raises UsageError there
         split = {"harbor": [], "aeh": [], "neither": []}
     emitted = set(package_ids) | set(case_ids)
+    instances = {sid for ids in split.values() for sid in ids}
+    # Each id once, where it first comes in 02-scenarios.json, as carried_by reads it.
+    order = dict.fromkeys(
+        sid
+        for member in _dicts(_mapping(scenarios_doc).get("scenarios"))
+        if isinstance(sid := member.get("id"), str)
+    )
     return Challenge(
         # Sorted for `dispositions`' reason: two runs over the same verdicts must
         # render the same table for the page to be diffable, and a dict keyed in
@@ -1648,9 +1690,7 @@ def challenge(run: RunPaths) -> Challenge | Marker:
         packages=len(package_ids),
         incomplete_packages=incomplete,
         cases=len(case_ids),
-        not_carried=[
-            sid for fmt in ("harbor", "aeh", "neither") for sid in split[fmt] if sid not in emitted
-        ],
+        not_carried=[sid for sid in order if sid in instances and sid not in emitted],
     )
 
 
@@ -1798,6 +1838,83 @@ def replay(run: RunPaths) -> Replay | Marker:
             run.replay_report, "07-replay.json", "nothing could be read from it"
         )
     return Replay(ok=payload.get("ok"), cases=len(_dicts(payload.get("cases"))))
+
+
+@dataclass(frozen=True)
+class Trials:
+    """07-trials.json as the page shows it: smoke's scores of the imported real runs."""
+
+    # The tasks of the report: one for each case of 06-dataset/, one with no trial too.
+    tasks: int
+    trials: int
+    # The trials the report gives no score.
+    unscored: int
+    # The causes the report lists, task by task, and those with no ruling that stands.
+    causes: int
+    unruled: int
+
+
+def trials(run: RunPaths) -> Trials | Marker:
+    """The real runs smoke scored, and how many of their causes still need a ruling.
+
+    smoke writes 07-trials.json once a trial is stored. It is read as check-refs
+    reads it (refs.trials_report), and the causes are counted as check-refs'
+    gate-4 rule counts the ones it names: a cause of a task with no ruling that
+    stands on that (scenario, cause) (rulings.standing), so the page and the
+    gate agree about one run. The rulings that stand are the ones in force less
+    those a passed fix answered, read from the fix records as check-refs reads
+    them (_fix_records): a record that is not one spends nothing, and
+    check-refs names it. On a report of an earlier pack check-refs names the
+    pack in place of the causes, and the page still counts them: they still
+    have no ruling, and the page does not read the pack. So too for a cause
+    whose ruling a passed fix spent, which check-refs names only once the fixed
+    task is scored again.
+
+    `Absent` when there is no report: no real run is imported yet. `Malformed`
+    when the report cannot be read or is not a trials report, when
+    07-rulings.json is one that rulings.load refuses, and when 07-fixes/ cannot
+    be read, since then no ruling that stands can be told. check-refs names
+    each, and a report cannot raise.
+    """
+    try:
+        report = trials_report(run)
+    except Exception:  # deliberate: an unreadable file is an OSError, and a report cannot raise
+        report = None
+    if report is None:
+        return _absent_or_malformed(
+            run.trials_report, "07-trials.json", "it is not a trials report that can be read"
+        )
+    try:
+        entries = rulings.load(run)
+    except Exception:  # deliberate: rulings.load raises UsageError, which is not an OSError
+        return Malformed("07-rulings.json", "it is not a rulings document that can be read")
+    records = _fix_records(run)
+    if records is None:
+        return Malformed("07-fixes/", "a fix record could not be read")
+    stand = rulings.standing(run, entries, records=records)
+    tasks = report["tasks"]
+    causes = [(task["scenario_id"], cause["id"]) for task in tasks for cause in task["causes"]]
+    return Trials(
+        tasks=len(tasks),
+        trials=sum(len(task["trials"]) for task in tasks),
+        unscored=sum(trial["value"] is None for task in tasks for trial in task["trials"]),
+        causes=len(causes),
+        unruled=sum(key not in stand for key in causes),
+    )
+
+
+def _fix_records(run: RunPaths) -> dict[str, dict] | None:
+    """-> {scenario id: its fix record} for each record under 07-fixes/ that is one, or None.
+
+    fixes.valid_records, the reading check-refs and gate-brief take: a record
+    that is not one is left out, and check-refs names it. None when 07-fixes/
+    cannot be listed or a record in it cannot be read, which check-refs and
+    gate-brief make exit 2: a report cannot raise.
+    """
+    try:
+        return fixes.valid_records(run)
+    except Exception:  # deliberate: an unreadable folder is a UsageError, a file an OSError
+        return None
 
 
 def orphaned_temp_files(run: RunPaths) -> list[str]:

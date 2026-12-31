@@ -218,10 +218,12 @@ def closable_holes(run: RunPaths) -> list[str]:
     difference: a `cell:` ref no capability declares at all is left in the worklist
     rather than swallowed, because a hole ref resolving to nothing is a
     coverage-document defect and check-refs is the layer that reports it. The other
-    three reasons are not closable by proposing, however good the scenario:
-    `unreachable` and `out_of_scope` are cells the suite is not trying to cover, and
+    four reasons are not closable by proposing, however good the scenario:
+    `unreachable` and `out_of_scope` are cells the suite is not trying to cover,
     `blocked_by_gap` means the world model does not yet support a scenario there, so
-    proposing anyway produces one rb-instantiate cannot honestly seed.
+    proposing anyway produces one rb-instantiate cannot honestly seed, and
+    `task_defect` is a cell whose only task was ruled a task defect at gate 4 and
+    removed.
 
     Both filters are needed on that branch and neither subsumes the other. The
     reason filter catches score's own `unreachable` and `out_of_scope` holes on an
@@ -576,7 +578,9 @@ _RULING_STATUSES = frozenset({"active", "duplicate", "rejected"})
 # here. Restated rather than read out of the schema, matching _RULING_STATUSES;
 # test_rounds.py pins each against the schema enum it mirrors.
 _VERDICTS = frozenset({"continue", "converged", "halted_no_progress", "halted_round_cap"})
-_HOLE_REASONS = frozenset({"not_yet_attempted", "unreachable", "out_of_scope", "blocked_by_gap"})
+_HOLE_REASONS = frozenset(
+    {"not_yet_attempted", "unreachable", "out_of_scope", "blocked_by_gap", "task_defect"}
+)
 
 # (the field a status requires, the status that requires it) -- score-part-0.1.json
 # spells the same pair as two if/then clauses, and scenarios-0.1.json repeats them

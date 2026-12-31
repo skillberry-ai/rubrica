@@ -30,16 +30,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from rubrica import rounds
 from rubrica.artifacts import read_json, write_json
 from rubrica.calibrate import TASK_FILES
 from rubrica.calibrate_stage import calibrate_run
+from rubrica.emit_aeh import judge_template
+from rubrica.emit_harbor import suite_template_dir
 from rubrica.intake import intake
 from rubrica.paths import RunPaths
 from rubrica.reconcile import seal
+from rubrica.refs import check_dataset
 from tests.artifact_graphs import TOY_PACK
 
 TOY_ARTIFACT_DIR = Path(__file__).resolve().parent / "fixtures" / "toy-artifact"
@@ -696,6 +702,33 @@ def edit_pack_copy(run: RunPaths, name: str, old: str, new: str) -> None:
     manifest = read_json(run.manifest)
     manifest["pack"]["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
     write_json(run.manifest, manifest)
+
+
+def record_judge_copy(run: RunPaths, name: str) -> None:
+    """Record 06-dataset/judge/<name> in index.json as it is now, so the index check passes it."""
+    index = read_json(run.dataset_index)
+    digest = hashlib.sha256((run.dataset_judge_dir / name).read_bytes()).hexdigest()
+    index["files"][f"judge/{name}"] = digest
+    write_json(run.dataset_index, index)
+
+
+def ship_judge_copy(run: RunPaths, name: str, suite: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make 06-dataset/judge/<name>, as a test changed it, the file this Rubrica ships.
+
+    For a test of a judge of its own, such as one that hangs or halves a score.
+    check-refs holds the judge's rubrica_judge.py and verify_artifacts.py to
+    the files emit copies (emit_aeh.judge_template). So the changed file goes
+    into `suite`, a copy of the suite template folder that RUBRICA_SUITE_DIR
+    names, as a candidate judge does, and index.json records it: 06-dataset
+    stays current. The installed suite template folder is never written.
+    """
+    if not suite.is_dir():
+        shutil.copytree(suite_template_dir(), suite, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setenv("RUBRICA_SUITE_DIR", str(suite))
+    assert judge_template(name) == suite / name
+    shutil.copyfile(run.dataset_judge_dir / name, suite / name)
+    record_judge_copy(run, name)
+    assert check_dataset(run) == [], "fixture-cannot-reach: 06-dataset must stay current"
 
 
 # What calibrate records when the pack copy of render_raises_over_two_lines

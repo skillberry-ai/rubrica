@@ -71,7 +71,7 @@ below is the run directory throughout, and `dispatch-stage.sh` is
 | `challenge` | prompt | `dispatch-stage.sh challenge "$RUN" <scenario_id>` |
 | `calibrate` | code | `rubrica calibrate --run "$RUN"` (writes nothing on a run with no artifact scenario) |
 | `emit` | prompt | `dispatch-stage.sh emit "$RUN"` |
-| `smoke` | code | `rubrica smoke --run "$RUN" --agents <path>` (no `--agents` when `06-suite/` has no package) |
+| `smoke` | code | `rubrica smoke --run "$RUN" --agents <path> --runs <path>` (no `--agents` when `06-suite/` has no package; `--runs` only to import real runs of the cases of `06-dataset/`: one `--runs` per harness run folder (`--runs a b` is a usage error, exit `2`), or one for a folder that holds them) |
 
 An invocation ending in an id is a fan-out: one dispatch per id, and §4's
 table says which file each id is read out of. The rows are `paths.STAGES` in
@@ -123,7 +123,7 @@ are probing behaviour:
 |---|---|---|
 | `RUBRICA_SCHEMA_DIR` | `validate.py` | the directory layer 1 loads its schemas from |
 | `RUBRICA_SKILLS_DIR` | `skills.py` | the directory every skill is read from: `discover()` and `check-skills`, and also `dispatch-stage.sh`, which asks `skills_dir()` once and uses that one path for the prompt, the sibling deny list, `--add-dir` and the write scope, then prints the path and its sha256 in its closing summary (the console passes that path to `record-stage --skill`) |
-| `RUBRICA_SUITE_DIR` | `emit_harbor.py` | the suite template folder `emit` copies from, in both formats: `verify.py` and `test.sh` into each Harbor package's `tests/`, and, with `--format aeh`, `rubrica_judge.py` and `verify_artifacts.py` into `06-dataset/judge/` (`emit_aeh.py` finds the folder through `emit_harbor.suite_template_dir`) |
+| `RUBRICA_SUITE_DIR` | `emit_harbor.py` | the suite template folder `emit` copies from, in both formats: `verify.py` and `test.sh` into each Harbor package's `tests/`, and, with `--format aeh`, `rubrica_judge.py` and `verify_artifacts.py` into `06-dataset/judge/` (`emit_aeh.py` finds the folder through `emit_harbor.suite_template_dir`); `check-refs`, and so `smoke`, holds the dataset's copies of those two to the files in the same folder (`emit_aeh.judge_template`, which emit reads through too) |
 | `RUBRICA_LIVE` | `tests/conftest.py` | whether the `live`-marked tests run (§8) |
 
 Every other `RUBRICA_*` variable in this document belongs to
@@ -261,7 +261,8 @@ uv run rubrica check-refs --run "$RUN"                         # then layer 2
 | `RUBRICA_NO_SANDBOX` | unset | omit the sandbox block entirely (§6) |
 | `RUBRICA_REQUIRE_SANDBOX` | unset | refuse the dispatch (exit `2`) rather than fall back when the sandbox probe fails (§6) |
 | `RUBRICA_RESEED` | unset | carry a `re-seed` verdict's two fields into an `instantiate` re-dispatch (§9) |
-| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, and from the calibration verdict when challenge accepted and that verdict is current and failing (§5) |
+| `RUBRICA_FIX` | unset | dispatch `instantiate` for a task's one fix, once `rubrica fix-start` has started it: the prompt quotes the rulings the fix answers from `07-fixes/<sid>/fix.json`, nothing is moved aside, the seed cannot be written, and, as in every dispatch, `rubrica fix-check`, `rubrica fix-start` and `rubrica rule` are denied (§5) |
+| `RUBRICA_REJECT` | unset | space-separated scenario ids whose rejection is carried into a `score` re-dispatch, verbatim: from the challenge verdict when it is `reject` or `re-seed`, from the calibration verdict when challenge accepted and that verdict is current and failing, and from `07-rulings.json` when challenge accepted, calibration passes or says nothing about the scenario, and `07-rulings.json` makes the scenario a task to remove (§5) |
 | `RUBRICA_FINDINGS_FILE` | unset | path to a file holding a gate's stdout, appended to a repair re-dispatch verbatim. A **file**, never a string |
 | `RUBRICA_PRINT_SETTINGS` | unset | write both settings files and the prompt, print their three paths, dispatch nothing |
 | `RUBRICA_PRINT_TRANSCRIPT` | unset | as above, then print the transcript path this dispatch would write, dispatch nothing |
@@ -441,23 +442,27 @@ by whoever dispatches:
 |---|---|---|
 | a gate's findings, for a repair | `RUBRICA_FINDINGS_FILE=<path>` | that gate's own stdout, read from a file |
 | a `re-seed` objection | `RUBRICA_RESEED=1` | the verdict's `alternative_answers` and `notes`, `jq`'d out of `05-verdicts/<sid>.json` (§9) |
-| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration` |
+| a task's one fix, for an `instantiate` re-dispatch | `RUBRICA_FIX=1` | the record's `answered`, `jq`'d out of `07-fixes/<sid>/fix.json`: each `task_defect` ruling the fix answers, with its cause's `07-trials.json` entry when the fix started |
+| a rejection, for a `score` re-dispatch | `RUBRICA_REJECT="<sid> …"` | for a challenge verdict of `reject` or `re-seed`, its `uniquely_determined`, `derivable_without_guessing` and `notes`; for an `accept` whose `05-calibration/<sid>.json` is current and has `ok: false`, that verdict's `findings` and the reason `failed_calibration`; for an `accept` whose calibration passes or says nothing, and that `07-rulings.json` and `07-fixes/` make a task to remove, its task_defect rulings that stand and the reason `task_defect` |
 
 [`docs/concepts/artifact-contract.md`](../concepts/artifact-contract.md) names
 the first two as the two an orchestrator may append. The rejection notice is a
 third, and `rb-score`'s own Inputs section is what names it — "a whole kind of
 dispatch rather than an edge case" — because `score`'s `reads` excludes
-`05-verdicts/`, so quoted text is the only way a rejection reaches it. All three
-are **verbatim machine text**: each is a file, or a `jq` projection of an
-artifact, so a paraphrase is not something the harness declines to write, it is
-something it cannot express. What is deliberately *not* in a challenge
-rejection's payload is `rejected_reason` — that enum is `score`'s to choose from
-the quoted evidence, and a notice that had already picked from it would be the
-conclusion-passing the orchestrator's own rules forbid. An empty or missing
-`RUBRICA_FINDINGS_FILE` is exit `2` rather than a silent no-append, because a
-repair dispatch carrying nothing is indistinguishable from a first dispatch.
+`05-verdicts/`, so quoted text is the only way a rejection reaches it. The fix
+notice is a fourth (below). All four are **verbatim machine text**: each is a
+file, or a projection of an artifact by `jq` or by Rubrica's own code, so a
+paraphrase is not something the harness declines to write, it is something it
+cannot express. What is deliberately
+*not* in a challenge rejection's payload is `rejected_reason` — that enum is
+`score`'s to choose from the quoted evidence, and a notice that had already
+picked from it would be the conclusion-passing the orchestrator's own rules
+forbid. An empty or missing `RUBRICA_FINDINGS_FILE` is exit `2` rather than a
+silent no-append, because a repair dispatch carrying nothing is
+indistinguishable from a first dispatch.
 
-A calibration rejection is the one notice that names its reason. It is for an
+A calibration rejection names its reason, as a task_defect rejection does
+(below); a challenge rejection does not. A calibration rejection is for an
 artifact instance that still fails calibration after its one re-dispatch, and
 challenge can accept such an instance. The challenge verdict decides first. A
 `reject` or `re-seed` gives the challenge notice, whatever `05-calibration/`
@@ -477,15 +482,98 @@ describes it. check-refs holds that reason to a failing verdict too. The script
 does not count the re-dispatch: the caller keeps that budget, so the script says
 on stderr that it carries the caller's ruling.
 
+A task_defect rejection removes a task that a person ruled a task defect at
+gate 4, to be removed. `check-refs` names such a ruling on a scenario that is
+still active, and says to dispatch `score` with `RUBRICA_REJECT=<sid>`. Such
+a task's challenge verdict is `accept`, and the calibration check above comes
+first. When calibration passes, or says nothing about the scenario, and
+`07-rulings.json` and `07-fixes/` make it a task to remove
+(`rulings.task_defect_ids`), the notice quotes the task's `task_defect` rulings
+that stand (`rulings.task_defects`), in the file's order, under the heading
+"The following scenarios were ruled task defects at gate 4. The reason to
+record for each is `task_defect`. For each, the rulings in force:". A ruling
+stands when it is the last entry for its cause (`rulings.in_force`) and no
+passed fix answered it (`rulings.standing`). A task is to be removed when a
+`task_defect` on one of its assertion causes (`rulings.names_a_task_defect`)
+stands and one of three holds: the task's fix failed its check; its fix passed,
+so the `task_defect` was ruled after the fix, a second time; or it was ruled
+with `rubrica rule --remove`. These are the rules `check-refs` uses, read in
+the same Python call as the calibration state. A `task_defect` that asks for a
+fix or whose fix is still open, an entry overruled since, one a passed fix
+answered, or a `task_defect` on another cause, is none, and an `accept` with
+none is refused as it always was. A `07-rulings.json` that is not a rulings
+document, a folder under `07-fixes/` that is not a fix record, or either one
+that cannot be read, is exit `2` with one line that names it. A person made the
+ruling, not a judging stage, and `task_defect` is the one reason that records
+it. check-refs holds that reason to a ruling that stands too.
+
+Whichever notice it carries, a rejection re-dispatch is gated with
+`rubrica validate --stage score --run <run> --rejected <sid> …`, the ids
+`RUBRICA_REJECT` held: it exits 1 when the newest score part does not rule a
+named scenario `rejected`, or changes the judgment that `02-scenarios.json`
+holds for a scenario the notice does not name, but for a duplicate of a
+scenario it names, which may take a new judgment
+([`rubrica validate`](../reference/cli.md#rubrica-validate)). Its findings are
+repaired as any gate's, by one re-dispatch with the same `RUBRICA_REJECT` and the
+findings in `RUBRICA_FINDINGS_FILE`.
+
+A fix notice is for a task's one fix at gate 4, and `RUBRICA_FIX=1` carries it.
+A first `task_defect` on a task's assertion cause asks for one fix of the task,
+and `rubrica fix-start` starts it: it writes `07-fixes/<sid>/fix.json`, the
+record, and a byte copy of the instance under `07-fixes/<sid>/before/`. The fix
+dispatch is then `instantiate` for that one task, and `rubrica fix-check` holds
+what it wrote to the copy afterwards:
+
+```bash
+RUBRICA_FIX=1 ./scripts/dispatch-stage.sh instantiate "$RUN" scn-005
+```
+
+The notice is the heading "This is the one fix of {sid}'s task, after gate 4.
+Keep seed.json byte for byte and do not write it. Change or remove only the
+assertions these rulings name, with their weights. Add nothing. The references
+and rationale.md may change. The rulings it answers, and each cause's evidence
+from 07-trials.json when the fix started, quoted verbatim from {path}:", on one
+line, then the record's `answered`, `jq`'d out of `fix.json`. That is each
+`task_defect` ruling the fix answers, with its cause's `07-trials.json` entry
+when the fix started, which holds each trial's detail line. An answer whose
+`cause` is null names a cause that report did not list then. It is quoted all
+the same, and one line after the quote says there is no evidence to quote for
+it. The notice carries none of the agent's files from the trials, so the fix
+answers the rulings, not the runs.
+
+Three more things differ from any other `instantiate` dispatch. Nothing is
+moved aside (below): the member changes the instance where it is. The write
+scope leaves out `seed.json` and `expected.json` (`scripts/stage-write-scope.py
+--fix`). And the settings deny `Write` and `Edit` on the instance's `seed.json`
+by name. As in every dispatch (§6), the settings also deny `rubrica fix-check`,
+`rubrica fix-start` and `rubrica rule`, bare and by the venv's path, while the
+rest of `rubrica` stays granted for the member's own `validate` and
+`check-refs`. A check run part-way through the dispatch would check the fix
+before the member is done, and a failing one would put the copy back and spend
+the fix. The commands are denied as Claude Code matches command text, so a form
+it does not match, such as `rubrica -- fix-check`, is not denied.
+
+`RUBRICA_FIX` is for `instantiate` only, with the scenario id, and not with
+`RUBRICA_RESEED` or `RUBRICA_FINDINGS_FILE`. Each of these is exit `2` with one
+stderr line, before anything is dispatched: another stage, no scenario id,
+either of those two set beside it, a task with no fix record ("<sid> has no
+open fix; run rubrica fix-start first"), a fix that was checked already
+("<sid>'s one fix was checked already (passed); there is no open fix to
+dispatch", or `failed`), and a `fix.json` that is not a fix record or that `jq`
+cannot read. Rubrica's own code reads the record first (`fixes.load` and
+`fixes.state`), so the script and `fix-check` agree on what an open fix is, and
+a record that is not one is named in the words `fix-start` and `rule` use.
+
 One thing a re-dispatch *loses* rather than gains: before it dispatches a
 `challenge` or `instantiate` member, the script moves that member's own earlier
 output (`05-verdicts/<sid>.json`, or the instance's files under
 `04-instances/<sid>/`) into `superseded/<stage>/<sid>/<n>/`, prints a
 `moved aside:` line for each file, and denies that folder to the stage, so the
 member never reads its earlier judgment. An artifact instance's calibration
-verdict stays where it is. A move that fails is exit `2` before anything is
-dispatched; see [`superseded/`](../reference/artifacts.md#superseded) for the
-folder itself and the list of files.
+verdict stays where it is, and a fix dispatch moves nothing. A move that fails
+is exit `2` before anything is dispatched; see
+[`superseded/`](../reference/artifacts.md#superseded) for the folder itself and
+the list of files.
 
 ## 6. Isolation, and what only looks enforced
 
@@ -505,7 +593,7 @@ outside the scratch directory:
 |---|---|
 | `CLAUDE_CONFIG_DIR` | own history, transcripts, plugin set — and, since it is one directory per dispatch *attempt* outside the lab, every other dispatch's session too (§6) |
 | `--safe-mode` | `CLAUDE.md`, plugins, hooks, custom agents and skills |
-| `--settings` with `permissions.deny` | `docs/`, `tests/`, `CLAUDE.md`, `README.md`, sibling skills |
+| `--settings` with `permissions.deny` | `docs/`, `tests/`, `CLAUDE.md`, `README.md`, sibling skills, and the stage's own `exercise.md` |
 | `--settings` with a contract-derived `allow` | every path in `$RUN` that is not one of this stage's declared `writes` |
 
 **The write grant is the stage's own contract, not the run directory.** It used to
@@ -571,6 +659,16 @@ was removed. No stage uses `WebSearch`, and denying it here strips it from the
 request's tools array (25 → 24, verified on the wire), which is what defeats the
 name match — a permission-only block would still advertise the tool and still be
 intercepted.
+
+**Three `rubrica` commands are denied to every dispatch.** `rubrica rule` is a
+person's, and `rubrica fix-start` and `rubrica fix-check` are the driver's: the
+console's, or `rb-orchestrate`'s in its own session. No skill a member runs
+invokes them. So the settings deny each, bare and by the venv's path, while
+`Bash(rubrica *)` stays granted for a stage's own `validate` and `check-refs`.
+A member that ran one could rule a cause, start a fix, or check a fix part-way
+and spend it. The commands are denied as Claude Code matches command text, so a
+form it does not match, such as `rubrica -- fix-check`, which `rubrica` parses
+as `fix-check`, is not denied.
 
 **The two settings scopes are not interchangeable, and this was measured.** On
 Claude Code 2.1.227, a `sandbox` block in the file passed to `--settings`

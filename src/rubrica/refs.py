@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rubrica import pack, phase
+from rubrica import fixes, pack, phase
 from rubrica.artifacts import (
     ArtifactError,
     dict_members,
@@ -217,6 +217,10 @@ def _readable_targets(run: RunPaths) -> list[Path]:
             task / "tests" / "expected.json",
         ]
     targets.append(run.report)
+    # The record of each task's one fix at gate 4, which check_fixes and gate 4's
+    # rules read. Not its before/ copies: check_fixes holds each to the sha256
+    # the record gives, which names a copy that does not parse as well.
+    targets += [run.fix(sid) for sid in fixes.fixed_ids(run)]
     return targets
 
 
@@ -2790,21 +2794,37 @@ def pack_not_usable(run: RunPaths, world: Any) -> list[str]:
     return ids
 
 
-def refuse_an_unusable_pack(run: RunPaths, world: Any, *, writer: str) -> None:
+def refuse_an_unusable_pack(
+    run: RunPaths, world: Any, *, writer: str, scores: bool = False
+) -> None:
     """Raise UsageError when the run's pack is not usable and a capability is artifact-bound.
 
-    For a writer that counts artifact cells (reconcile-seal, propose-batches,
-    score-seal), called before it writes anything. Without it each counted no
-    artifact cell as drivable and wrote a count, a worklist or a matrix that is
-    wrong once the pack is repaired, with nothing to say why. Exit 2 and not a
-    finding: the cause is the pack, which no re-dispatch of a stage repairs, and
-    check-refs names it against the manifest or 00-pack/.
+    Each writer calls it before it writes anything. The callers:
+
+    - the writers that count artifact cells: reconcile-seal (reconcile.seal),
+      propose-batches (rounds.closable_holes) and score-seal
+      (rounds.seal_score). Without it each counted no artifact cell as
+      drivable and wrote a count, a worklist or a matrix that is wrong once
+      the pack is repaired, with nothing to say why. The text says the writer
+      cannot tell whether the cells are drivable.
+    - the writers that run the pack's code on the tasks, with `scores`:
+      calibrate (calibrate_stage.calibrate_run), emit --format aeh
+      (emit_aeh.emit_dataset) and smoke (replay.replay_run). The text says the
+      writer cannot score the tasks.
+
+    Exit 2 and not a finding: the cause is the pack, which no re-dispatch of a
+    stage repairs, and check-refs names it against the manifest or 00-pack/.
     """
     ids = pack_not_usable(run, world)
     if ids:
+        capabilities = f"artifact-bound capability {_and_join(ids)}"
+        cannot = (
+            f"score the tasks of {capabilities}"
+            if scores
+            else f"tell whether the cells of {capabilities} are drivable"
+        )
         raise UsageError(
-            f"{run.pack_dir}: the run's target pack is not usable, so {writer} cannot tell "
-            f"whether the cells of artifact-bound capability {_and_join(ids)} are drivable, "
+            f"{run.pack_dir}: the run's target pack is not usable, so {writer} cannot {cannot}, "
             f"and writes nothing; `rubrica check-refs --run {run.root}` names why, against "
             "the manifest or 00-pack/"
         )
@@ -7155,19 +7175,25 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
     - A scenario rejected as `failed_calibration` must be an artifact scenario
       whose verdict has `ok: false`. Otherwise the finding is on
       02-scenarios.json, at the scenario's rejected_reason.
+    - A scenario rejected as `task_defect` must be an artifact scenario with a
+      task defect to remove in force for it in 07-rulings.json
+      (_task_defect_findings). Otherwise the finding is on 02-scenarios.json,
+      at the scenario's rejected_reason.
 
     The first four need 05-calibration/. While it does not exist, calibrate
     has not run, and reporting every instance as missing its verdict would spend
     the orchestrator's one repair attempt on a phantom, as check_verdicts says
-    of 05-verdicts/. The last rule holds whether or not 05-calibration/ exists:
-    with no verdict, the rejection's reason cannot be true.
+    of 05-verdicts/. The last two rules hold whether or not 05-calibration/
+    exists: with no verdict or no ruling, the rejection's reason cannot be true.
 
     The verdict of a rejected scenario is not held to being current or passing,
     only to parsing. The stage never removes a verdict, and a rejected
     scenario's last one is the evidence for its rejection.
 
-    It never raises on the content of a file. A file that exists and cannot be
-    read raises, for cli.py's exit 2, as in every checker here.
+    It never raises on the content of a file, but for a 07-rulings.json that
+    is not a rulings document, read for a task_defect rejection: a person wrote
+    it, so it is a UsageError, exit 2 (rulings.load). A file that exists and
+    cannot be read raises, for cli.py's exit 2, as in every checker here.
     """
     out: list[Finding] = []
     if run.calibration_dir.is_dir():
@@ -7177,6 +7203,7 @@ def check_calibration(run: RunPaths, world: Any, scenarios: Any) -> list[Finding
         out.extend(_unparsed_verdict_findings(run, states))
         out.extend(_stray_calibration_findings(run, world, scenarios))
     out.extend(_failed_calibration_findings(run, world, scenarios))
+    out.extend(_task_defect_findings(run, world, scenarios))
     return out
 
 
@@ -7256,12 +7283,8 @@ def active_artifact_instances(run: RunPaths, world: Any, scenarios: Any) -> list
 
     These are the instances that `rubrica calibrate --run` writes a verdict for:
     the verdicts calibration_states reads, and the ones `validate --stage
-    calibrate` asks for. In the order of 02-scenarios.json. An active artifact
-    scenario is one with status `active` whose capabilities are all
-    artifact-bound (scenario_binding_kind). `world` and `scenarios` are as
-    check_calibration takes them. A world model that is not an object gives []:
-    no scenario's binding kind can be known. A scenario id that comes twice is
-    taken once, where it comes first. Only safe ids have an instance directory
+    calibrate` asks for. In the order of 02-scenarios.json: active_artifact_scenarios,
+    less those with no instance directory. Only safe ids have one
     (RunPaths.scenario_ids_with_instances), so each id can be joined into a path.
 
     It never raises on the content of a file. An instance folder that cannot be
@@ -7270,6 +7293,24 @@ def active_artifact_instances(run: RunPaths, world: Any, scenarios: Any) -> list
     if not isinstance(world, dict):
         return []
     instantiated = set(run.scenario_ids_with_instances())
+    return [
+        (sid, scenario)
+        for sid, scenario in active_artifact_scenarios(world, scenarios)
+        if sid in instantiated
+    ]
+
+
+def active_artifact_scenarios(world: Any, scenarios: Any) -> list[tuple[str, dict]]:
+    """-> (id, scenario) for each active artifact scenario, in the order of 02-scenarios.json.
+
+    An active artifact scenario is one with status `active` whose capabilities
+    are all artifact-bound (scenario_binding_kind). `world` and `scenarios` are
+    as check_calibration takes them. A world model that is not an object gives
+    []: no scenario's binding kind can be known. A scenario id that comes twice
+    is taken once, where it comes first. It never raises.
+    """
+    if not isinstance(world, dict):
+        return []
     found: list[tuple[str, dict]] = []
     seen: set[str] = set()
     for scenario in _scenario_members(scenarios):
@@ -7277,7 +7318,6 @@ def active_artifact_instances(run: RunPaths, world: Any, scenarios: Any) -> list
         if (
             sid is None
             or sid in seen
-            or sid not in instantiated
             or scenario.get("status") != "active"
             or scenario_binding_kind(world, scenario) != "artifact"
         ):
@@ -7285,6 +7325,23 @@ def active_artifact_instances(run: RunPaths, world: Any, scenarios: Any) -> list
         seen.add(sid)
         found.append((sid, scenario))
     return found
+
+
+def has_artifact_scenario(world: Any, scenarios: Any) -> bool:
+    """-> whether 02-scenarios.json has an artifact scenario, of any status.
+
+    An artifact scenario is one whose capabilities are all artifact-bound
+    (scenario_binding_kind), as in active_artifact_scenarios, but whatever its
+    status. A run with one has gate 4, and a calibration block at gate 3
+    (brief.py). `world` and `scenarios` are as active_artifact_scenarios takes
+    them, and a world model that is not an object gives False. It never raises.
+    """
+    if not isinstance(world, dict):
+        return False
+    return any(
+        scenario_binding_kind(world, scenario) == "artifact"
+        for scenario in _scenario_members(scenarios)
+    )
 
 
 def _scenario_members(scenarios: Any) -> list[dict]:
@@ -7562,7 +7619,7 @@ def _out_of_date(
     changed = []
     for key, path in expected:
         if path not in current:
-            current[path] = _current_sha256(path)
+            current[path] = current_sha256(path)
         if verdict["inputs"][key] != current[path]:
             changed.append(key)
     reasons = []
@@ -7577,7 +7634,7 @@ def _out_of_date(
     return "; and ".join(reasons) if reasons else None
 
 
-def _current_sha256(path: Path, what: str = "a file a calibration verdict records") -> str | None:
+def current_sha256(path: Path, what: str = "a file a calibration verdict records") -> str | None:
     """-> the sha256 of the regular file at `path` now, or None when there is none.
 
     A path that is not a regular file is not opened. A regular file is read
@@ -7703,6 +7760,72 @@ def _ok_words(ok: Any) -> str:
     return _json(ok) if isinstance(ok, bool) else _shape_name(ok)
 
 
+def _task_defect_findings(run: RunPaths, world: Any, scenarios: Any) -> list[Finding]:
+    """-> a finding on 02-scenarios.json per task_defect rejection with no ruling for it.
+
+    A scenario with status `rejected` and rejected_reason `task_defect` must be
+    an artifact scenario with a task_defect on an assertion cause
+    (rulings.names_a_task_defect) among its rulings that stand
+    (rulings.standing): one in force that no passed fix answered. Read from
+    07-rulings.json and 07-fixes/ alone, as gate 4's rule 6 reads them
+    (check_rulings), since a removed task's causes leave 07-trials.json. So a
+    removal made after a failed fix, after a task_defect ruled after a passed
+    fix, or with `--remove` has its ruling, and so has one made before a first
+    task_defect asked for a fix, with no `remove` and no fix record. A
+    rejection after a passed fix with no task_defect ruled since has none. A
+    task whose fix record is not one is check_fixes' to name. The pointer, the
+    skipped ids and an unknown binding kind are as in
+    _failed_calibration_findings.
+
+    07-rulings.json and 07-fixes/ are read only when a scenario is rejected as
+    `task_defect`, so a run with no such rejection is not held to them here. A
+    rulings file that is not a rulings document is a UsageError
+    (rulings.load), exit 2.
+    """
+    # rulings imports this module, so importing it at module scope would be a
+    # load-time cycle, as in check_rulings.
+    from rubrica import rulings
+
+    members = scenarios.get("scenarios") if isinstance(scenarios, dict) else None
+    ruled: set[str] | None = None
+    records: dict[str, dict] = {}
+    unreadable: dict[str, str] = {}
+    out: list[Finding] = []
+    for i, scenario in enumerate(members if isinstance(members, list) else []):
+        if not (
+            isinstance(scenario, dict)
+            and scenario.get("status") == "rejected"
+            and scenario.get("rejected_reason") == "task_defect"
+        ):
+            continue
+        sid = _str_or_none(scenario.get("id"))
+        if sid is None:
+            continue
+        kind = scenario_binding_kind(world, scenario) if isinstance(world, dict) else None
+        if kind is not None and kind != "artifact":
+            problem = "it is not an artifact scenario"
+        else:
+            if ruled is None:
+                records, unreadable = fixes.records(run)
+                stand = rulings.standing(run, rulings.load(run), records=records)
+                ruled = {s for (s, _), e in stand.items() if rulings.names_a_task_defect(e)}
+            if sid in ruled or sid in unreadable:
+                continue
+            spent = sid in records and fixes.state(records[sid]) == fixes.PASSED
+            since = " since its fix" if spent else ""
+            problem = f"07-rulings.json has no task_defect ruling in force for it{since}"
+        out.append(
+            Finding(
+                run.scenarios,
+                "refs",
+                f"/scenarios/{i}/rejected_reason",
+                f"scenario {sid} is rejected as task_defect, but {problem}; that reason records "
+                "a gate-4 ruling",
+            )
+        )
+    return out
+
+
 _PACKAGE_FILES = (
     "task.toml",
     "instruction.md",
@@ -7776,7 +7899,7 @@ def check_suite(run: RunPaths) -> list[Finding]:
     return out
 
 
-def _reemit(run: RunPaths) -> str:
+def reemit(run: RunPaths) -> str:
     """The repair each check_dataset finding names: emit writes the whole dataset again."""
     return f"re-run `rubrica emit --run {run.root} --format aeh`, which writes 06-dataset/ again"
 
@@ -7786,21 +7909,28 @@ def check_dataset(run: RunPaths) -> list[Finding]:
 
     `rubrica emit --run RUN --format aeh` writes the dataset as a whole, from the
     run as it was then (emit_aeh.emit_dataset). A run can change after that: a
-    pack is changed, an instance is written again, a scenario is rejected. This
-    check names each file of the dataset that no longer matches:
+    pack is changed, an instance is written again, a scenario is rejected. And
+    another version of Rubrica may have emitted it. This check names each file
+    of the dataset that no longer matches:
 
     1. index.json, which emit writes last. One that is absent, does not parse,
        or does not map paths inside 06-dataset/ to sha256s is one finding on
        it, and no file is compared with it.
     2. Each file the index lists is there and has the sha256 the index records.
     3. Each file under 06-dataset/ is one the index lists. A __pycache__ and a
-       .DS_Store are skipped at any depth (_dataset_files): the harness writes
+       .DS_Store are skipped at any depth (dataset_files): the harness writes
        judge/__pycache__/ when it imports the judge.
     4. The judge's copies of the pack's parse_output.py and target.json have
        the sha256 the manifest's pack.files records now. A copy that differs
        was emitted with an older pack. A copy that the index check already
        names (2, 3) gets no second finding.
-    5. Each case is one emit would write now, by the rules and the functions
+    5. The judge's copies of rubrica_judge.py and verify_artifacts.py have the
+       bytes of the files this Rubrica ships, the ones emit copies
+       (emit_aeh.judge_template). A copy that differs was emitted by another
+       version of Rubrica. A copy that the index check already names (2, 3)
+       gets no second finding. A suite template folder without the file is a
+       UsageError, as it is for emit.
+    6. Each case is one emit would write now, by the rules and the functions
        emit_dataset uses: an active artifact scenario with an instance folder
        (active_artifact_instances), an accept challenge verdict
        (emit_harbor.accepted_verdict), and a current, passing calibration
@@ -7809,24 +7939,24 @@ def check_dataset(run: RunPaths) -> list[Finding]:
        model and a scenario list that are objects, which cases emit writes is
        not known, so this rule is skipped, and those documents' own checks name
        the defect.
-    6. The task and the seed in a case's annotations.yaml are its instance's
+    7. The task and the seed in a case's annotations.yaml are its instance's
        task.json and seed.json as they are now. A case with no instance
-       folder is rule 5's.
-    7. What index.json's built_from records the dataset was built from is the
+       folder is rule 6's.
+    8. What index.json's built_from records the dataset was built from is the
        run as it is now (_built_from_findings): each pack file's sha256 is the
        one the manifest's pack.files records now, and each case's calibration
        verdict has the sha256 recorded for it. One finding for each pack file
        that changed, on index.json, as a context file or render_input.py
        changes every case. One for each case whose calibration verdict
-       changed, on the case. A pack file rule 4 names, and a case rule 5
+       changed, on the case. A pack file rule 4 names, and a case rule 6
        names, gets no second finding.
 
     Every finding names the stale file and ends with the command that writes
-    the dataset again (_reemit). Nothing when 06-dataset/ does not exist: emit
+    the dataset again (reemit). Nothing when 06-dataset/ does not exist: emit
     has not run with --format aeh, or had no case to write. The check does not
     load the pack, so it does not render each case again: an input that
-    render_input would now write another way is found through its seed (6) or
-    the pack (7).
+    render_input would now write another way is found through its seed (7) or
+    the pack (8).
 
     The dataset's files are not in _readable_targets. Only this check reads
     them, a file that does not parse is a finding here, and re-running emit
@@ -7835,36 +7965,31 @@ def check_dataset(run: RunPaths) -> list[Finding]:
     """
     if not run.dataset_dir.is_dir():
         return []
-    # emit_aeh and emit_harbor import this module, so importing them at module
-    # scope would be a load-time cycle, as for smoke in check_report.
-    from rubrica.emit_aeh import ANNOTATIONS, JUDGE_PACK_FILES
-    from rubrica.emit_harbor import accepted_verdict
+    # emit_aeh imports this module, so importing it at module scope would be a
+    # load-time cycle, as for smoke in check_report.
+    from rubrica.emit_aeh import (
+        ANNOTATIONS,
+        JUDGE_PACK_FILES,
+        JUDGE_TEMPLATE_FILES,
+        judge_template,
+    )
 
-    reemit = _reemit(run)
+    repair = reemit(run)
 
     def stale(path: Path, message: str, pointer: str = "") -> Finding:
-        return Finding(path, "refs", pointer, f"{message}; {reemit}")
+        return Finding(path, "refs", pointer, f"{message}; {repair}")
 
     out, index = _dataset_file_findings(run, stale)
-    judge_files = _judge_pack_findings(
-        run, stale, index["files"] if index is not None else None, JUDGE_PACK_FILES
-    )
+    listed = index["files"] if index is not None else None
+    judge_files = _judge_pack_findings(run, stale, listed, JUDGE_PACK_FILES)
     out += judge_files
+    out += _judge_template_findings(run, stale, listed, JUDGE_TEMPLATE_FILES, judge_template)
     unwritten: set[str] = set()
-    world, scenarios = _load(run.world_model), _load(run.scenarios)
-    if isinstance(world, dict) and isinstance(scenarios, dict):
-        active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
-        states = {s.scenario_id: s.state for s in calibration_states(run, world, scenarios)}
+    inputs = _emit_case_inputs(run)
+    if inputs is not None:
         for sid in run.scenario_ids_with_cases():
-            if sid not in active:
-                reason = "it is not an active artifact scenario with an instance folder"
-            elif accepted_verdict(run, sid)[0] is None:
-                # A verdict that is not an object is none to accepted_verdict,
-                # and check_verdicts names its shape.
-                reason = "it has no accept challenge verdict"
-            elif states.get(sid) != CALIBRATION_PASS:
-                reason = "it has no current, passing calibration verdict"
-            else:
+            reason = _why_emit_skips_case(run, sid, *inputs)
+            if reason is None:
                 continue
             unwritten.add(sid)
             out.append(
@@ -7875,6 +8000,47 @@ def check_dataset(run: RunPaths) -> list[Finding]:
         named = {finding.artifact.name for finding in judge_files}
         out += _built_from_findings(run, stale, index, named, unwritten)
     return out
+
+
+def _emit_case_inputs(run: RunPaths) -> tuple[set[str], dict[str, str]] | None:
+    """-> (active, states) for _why_emit_skips_case, or None when they cannot be known.
+
+    `active` are the active artifact scenarios with an instance folder
+    (active_artifact_instances), and `states` each one's calibration state
+    (calibration_states). Without a world model and a scenario list that are
+    objects, which cases emit writes is not known.
+    """
+    world, scenarios = _load(run.world_model), _load(run.scenarios)
+    if not (isinstance(world, dict) and isinstance(scenarios, dict)):
+        return None
+    active = {sid for sid, _ in active_artifact_instances(run, world, scenarios)}
+    states = {s.scenario_id: s.state for s in calibration_states(run, world, scenarios)}
+    return active, states
+
+
+def _why_emit_skips_case(
+    run: RunPaths, sid: str, active: set[str], states: dict[str, str]
+) -> str | None:
+    """-> why emit would not write `sid`'s case now, or None when it would.
+
+    check_dataset's rule 6, and the one test of it: emit writes the case of an
+    active artifact scenario with an instance folder (`active`), an accept
+    challenge verdict (emit_harbor.accepted_verdict), and a current, passing
+    calibration verdict (`states`, _emit_case_inputs).
+    """
+    # emit_harbor imports this module, so importing it at module scope would be a
+    # load-time cycle, as for emit_aeh in check_dataset.
+    from rubrica.emit_harbor import accepted_verdict
+
+    if sid not in active:
+        return "it is not an active artifact scenario with an instance folder"
+    if accepted_verdict(run, sid)[0] is None:
+        # A verdict that is not an object is none to accepted_verdict, and
+        # check_verdicts names its shape.
+        return "it has no accept challenge verdict"
+    if states.get(sid) != CALIBRATION_PASS:
+        return "it has no current, passing calibration verdict"
+    return None
 
 
 def _dataset_file_findings(
@@ -7892,7 +8058,7 @@ def _dataset_file_findings(
     out: list[Finding] = []
     for rel, recorded in listed.items():
         path = run.dataset_dir / rel
-        actual = _current_sha256(path, "a file of 06-dataset")
+        actual = current_sha256(path, "a file of 06-dataset")
         if actual is None:
             out.append(stale(path, f"index.json lists {rel}, but 06-dataset/ has no such file"))
         elif actual != recorded:
@@ -7905,7 +8071,7 @@ def _dataset_file_findings(
             )
     out += [
         stale(run.dataset_dir / rel, f"06-dataset/ holds {rel}, which index.json does not list")
-        for rel in _dataset_files(run)
+        for rel in dataset_files(run)
         if rel not in listed
     ]
     return out, index
@@ -7934,7 +8100,7 @@ def _judge_pack_findings(
             continue
         path = run.dataset_judge_dir / name
         rel = path.relative_to(run.dataset_dir).as_posix()
-        actual = _current_sha256(path, "a file of 06-dataset")
+        actual = current_sha256(path, "a file of 06-dataset")
         if actual is None or actual == recorded:
             continue
         if listed is not None and listed.get(rel) != actual:
@@ -7949,13 +8115,56 @@ def _judge_pack_findings(
     return out
 
 
+def _judge_template_findings(
+    run: RunPaths,
+    stale: Callable[..., Finding],
+    listed: dict[str, str] | None,
+    names: tuple[str, ...],
+    shipped: Callable[[str], Path],
+) -> list[Finding]:
+    """-> rule 5 of check_dataset: each judge copy of a file that this Rubrica does not ship.
+
+    `names` are emit_aeh.JUDGE_TEMPLATE_FILES, `shipped` is
+    emit_aeh.judge_template, which gives the file emit copies for a name, and
+    `listed` is index.json's files, or None. A copy that is absent, or that the
+    index does not list or records otherwise, is rule 2's or 3's finding, so it
+    gets no second one here, and the file this Rubrica ships is not read for
+    it. A suite template folder without that file is a UsageError, exit 2: emit
+    refuses the folder too, and no re-dispatch repairs it.
+    """
+    out: list[Finding] = []
+    for name in names:
+        path = run.dataset_judge_dir / name
+        rel = path.relative_to(run.dataset_dir).as_posix()
+        actual = current_sha256(path, "a file of 06-dataset")
+        if actual is None or (listed is not None and listed.get(rel) != actual):
+            continue
+        source = shipped(name)
+        expected = current_sha256(source, f"the {name} this Rubrica ships")
+        if expected is None:
+            raise UsageError(
+                f"suite template folder {source.parent} has no readable {name}, so "
+                f"06-dataset/{rel} cannot be checked against it. Check RUBRICA_SUITE_DIR, or "
+                "the installed rubrica/suite package data if it is unset"
+            )
+        if actual != expected:
+            out.append(
+                stale(
+                    path,
+                    f"06-dataset/{rel} is not the {name} this Rubrica ships: the dataset was "
+                    "emitted by another version of Rubrica",
+                )
+            )
+    return out
+
+
 def _annotations_findings(
     run: RunPaths, stale: Callable[..., Finding], annotations_name: str
 ) -> list[Finding]:
-    """-> rule 6 of check_dataset: each case whose annotations copy another task or seed.
+    """-> rule 7 of check_dataset: each case whose annotations copy another task or seed.
 
     `annotations_name` is emit_aeh.ANNOTATIONS. Only a case with an instance
-    folder is compared; one without is rule 5's. An annotations file that is
+    folder is compared; one without is rule 6's. An annotations file that is
     missing, does not parse or has no `rubrica` object is layer 1's finding,
     and the index's when it changed after emit.
     """
@@ -7989,7 +8198,7 @@ def _built_from_findings(
     judge_files: set[str],
     unwritten: set[str],
 ) -> list[Finding]:
-    """-> rule 7 of check_dataset: what index.json's built_from records, against the run now.
+    """-> rule 8 of check_dataset: what index.json's built_from records, against the run now.
 
     emit records, under built_from, `pack`: the manifest's pack.files as it
     read them, and `calibration`: each case's id -> the sha256 of its
@@ -8002,7 +8211,7 @@ def _built_from_findings(
       malformed pack record in the manifest is check_pack's finding, so the
       pack is not compared then;
     - each case folder whose calibration verdict has another sha256 now, or
-      none, is one finding on the case, unless rule 5 names the case
+      none, is one finding on the case, unless rule 6 names the case
       (`unwritten`). A case the record does not list is rule 3's: none of its
       files is in the index.
     """
@@ -8044,7 +8253,7 @@ def _built_from_findings(
         if sid in unwritten or sid not in calibrations:
             continue
         verdict = run.calibration(sid)
-        if _current_sha256(verdict, "a calibration verdict") != calibrations[sid]:
+        if current_sha256(verdict, "a calibration verdict") != calibrations[sid]:
             out.append(
                 stale(
                     run.dataset_case(sid),
@@ -8105,17 +8314,18 @@ def _outside_dataset(run: RunPaths, rel: str) -> bool:
     return _name_too_long(run.dataset_dir / rel)
 
 
-def _dataset_files(run: RunPaths) -> list[str]:
+def dataset_files(run: RunPaths) -> list[str]:
     """-> the path under 06-dataset/ of each entry there that is not a folder, sorted.
 
-    index.json at the top is left out: it lists every other file, and not
-    itself. A __pycache__ and a .DS_Store are skipped at any depth, as intake
-    skips them in a pack (pack.SKIPPED_NAMES): Python writes the first beside
-    a module it imports, as the harness does the judge, and Finder the second.
-    A link is an entry, and is never followed. A folder that cannot be listed
-    is list_dir's UsageError, exit 2. The walk keeps a list of the folders it
-    still has to read, as _pack_copy_names does, so no depth of folders raises
-    RecursionError.
+    check_dataset's listing, and the one smoke records the judge files by
+    (trials.judge_digests). index.json at the top is left out: it lists every
+    other file, and not itself. A __pycache__ and a .DS_Store are skipped at
+    any depth, as intake skips them in a pack (pack.SKIPPED_NAMES): Python
+    writes the first beside a module it imports, as the harness does the
+    judge, and Finder the second. A link is an entry, and is never followed.
+    A folder that cannot be listed is list_dir's UsageError, exit 2. The walk
+    keeps a list of the folders it still has to read, as _pack_copy_names
+    does, so no depth of folders raises RecursionError.
     """
     names: list[str] = []
     pending = list_dir(run.dataset_dir)
@@ -8175,14 +8385,23 @@ def _malformed_task_results(task: dict) -> str | None:
         if result.get("scored"):
             if "reward" not in result:
                 return "a scored result has no reward"
-            if not _finite_number(result["reward"]):
+            if not finite_number(result["reward"]):
                 return "a scored result's reward is not a finite number"
     return None
 
 
-def _finite_number(value: object) -> bool:
-    """Whether `value` is an int or float, not a bool, and neither NaN nor infinite."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+def finite_number(value: object) -> bool:
+    """Whether `value` is an int or float, not a bool, and neither NaN nor infinite.
+
+    An int too large for a float is not finite: JSON can carry an int of any
+    size, and math.isfinite converts it to a float, which raises OverflowError.
+    """
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _name_too_long(path: Path) -> bool:
@@ -8376,8 +8595,9 @@ def check_report(run: RunPaths) -> list[Finding]:
     return out
 
 
-# The repair for every check_replay finding: smoke writes the replay again.
-_REPLAY_AGAIN = "run rubrica smoke again"
+# The repair for every check_replay and check_trials finding but check_trials'
+# first: smoke writes the replay, the trials report and the failure list again.
+_SMOKE_AGAIN = "run rubrica smoke again"
 
 
 def check_replay(run: RunPaths) -> list[Finding]:
@@ -8395,6 +8615,10 @@ def check_replay(run: RunPaths) -> list[Finding]:
        A probe's `ok` that is not a boolean counts as false.
     5. A `dataset_index_sha256` that is not the sha256 of 06-dataset/index.json
        now: the replay is of another dataset.
+    6. Each probe whose `ok` is not true (replay_differences): the shipped
+       judge or the pack's round trip does not score it as Rubrica's scorer
+       does. A replay that is not ok never passes, so the honest `ok: false`
+       smoke writes is a finding too, until the judge or the pack is fixed.
 
     `.get()` throughout, as in check_report: nothing orders `validate --stage
     smoke` before check-refs. The replay is not in _readable_targets, as
@@ -8415,11 +8639,11 @@ def check_replay(run: RunPaths) -> list[Finding]:
     try:
         report = read_json(path)
     except ArtifactError as exc:
-        return [on_replay("", f"{exc}; {_REPLAY_AGAIN}")]
+        return [on_replay("", f"{exc}; {_SMOKE_AGAIN}")]
     if not isinstance(report, dict):
         return [
             on_replay(
-                "", f"{path.name} is {_shape_name(report)}, not a JSON object; {_REPLAY_AGAIN}"
+                "", f"{path.name} is {_shape_name(report)}, not a JSON object; {_SMOKE_AGAIN}"
             )
         ]
     out: list[Finding] = []
@@ -8450,35 +8674,949 @@ def check_replay(run: RunPaths) -> list[Finding]:
                 f"{_json(every)}",
             )
         )
-    current = _current_sha256(run.dataset_index, "06-dataset/index.json")
+    current = current_sha256(run.dataset_index, "06-dataset/index.json")
     if report.get("dataset_index_sha256") != current:
         out.append(
             on_replay(
                 "/dataset_index_sha256",
-                f"the replay predates the current 06-dataset; {_REPLAY_AGAIN}",
+                f"the replay predates the current 06-dataset; {_SMOKE_AGAIN}",
+            )
+        )
+    return out + _not_ok_probes(run, report)
+
+
+def replay_differences(run: RunPaths) -> list[Finding]:
+    """-> check_replay's rule 6 alone: a finding for each probe of 07-replay.json that is not ok.
+
+    Nothing when there is no 07-replay.json, or when it does not parse or is
+    not an object: check_replay names that.
+    """
+    if not run.replay_report.is_file():
+        return []
+    try:
+        report = read_json(run.replay_report)
+    except ArtifactError:
+        return []
+    return _not_ok_probes(run, report) if isinstance(report, dict) else []
+
+
+def _not_ok_probes(run: RunPaths, report: dict) -> list[Finding]:
+    """-> a finding on 07-replay.json for each probe whose `ok` is not true, at its `ok`.
+
+    An `ok` that is not a boolean counts as false, as in check_replay's rule 4.
+    """
+    out: list[Finding] = []
+    for i, case in enumerate(dict_members(report.get("cases"))):
+        for j, probe in enumerate(dict_members(case.get("probes"))):
+            if probe.get("ok") is not True:
+                out.append(
+                    Finding(
+                        run.replay_report,
+                        "refs",
+                        f"/cases/{i}/probes/{j}/ok",
+                        f"the replay of {case.get('scenario_id')}'s probe {probe.get('name')} is "
+                        "not ok: the shipped judge or the pack's round trip disagrees with "
+                        f"Rubrica's scorer; fix it, then {_SMOKE_AGAIN}",
+                    )
+                )
+    return out
+
+
+def check_trials(run: RunPaths) -> list[Finding]:
+    """07-trials.json and 07-failures.md against 07-trials/, 06-dataset/ and the run.
+
+    smoke writes both (trials.score_trials) whenever a trial is stored. Gate 4
+    rules on the causes the report lists, so the report must be the one smoke
+    would write from what is on disk now. Each finding is on 07-trials.json
+    but the last:
+
+    1. A stored trial, and no 07-trials.json: one finding, and nothing else.
+    2. A report that does not parse, or is not a trials report
+       (schema/trials-0.1.json): one finding, and nothing else.
+    3. A `run_id` that is not the manifest's.
+    4. A `dataset_index_sha256` or `judge_sha256` that is not what 06-dataset/
+       holds now: one finding, since a judge that changed changes index.json too.
+    5. A case of 06-dataset/ with no task, and a task that is not a case.
+    6. A trial a case's task lists that is not stored, and a stored trial of
+       the case it does not list.
+    7. A task's `scored`, `unscored`, `mean` or `pass_k` that its trials'
+       values do not give (trials.task_summary, the function smoke used).
+    8. A trial whose `causes` are not the causes that list it.
+    9. A 07-failures.md that is missing, or is not trials.render_failures of
+       the report, on 07-failures.md.
+
+    A report checked against the stored trials, not their contents: a trial
+    whose input or files no longer match is check_stored_trials'. Nothing when
+    there is no 07-trials.json and no stored trial. As the replay, the report
+    is not in _readable_targets: only this check reads it, and re-running smoke
+    repairs it. A file of it that cannot be read is exit 2.
+    """
+    # trials imports this module, so importing it at module scope would be a
+    # load-time cycle, as for replay in check_replay.
+    from rubrica import harness_runs, trials
+
+    path = run.trials_report
+    stored = run.stored_trials()
+    if not path.is_file():
+        if not stored:
+            return []
+        return [
+            Finding(
+                path,
+                "refs",
+                "",
+                "07-trials/ holds imported trials, but 07-trials.json does not exist; run "
+                f"rubrica smoke --run {run.root}",
+            )
+        ]
+
+    def on_report(pointer: str, message: str) -> Finding:
+        return Finding(path, "refs", pointer, f"{message}; {_SMOKE_AGAIN}")
+
+    why = trials.schema_problem(path, "trials")
+    if why is not None:
+        return [on_report("", f"{path.name} is not a trials report: {why}")]
+    report = read_json(path)
+    out: list[Finding] = []
+    manifest = _load(run.manifest)
+    if isinstance(manifest, dict) and report["run_id"] != manifest.get("run_id"):
+        out.append(
+            on_report(
+                "/run_id",
+                f"{path.name} is filed against run {report['run_id']}, but this run is "
+                f"{manifest.get('run_id')}",
+            )
+        )
+    current = current_sha256(run.dataset_index, "06-dataset/index.json")
+    older = [
+        key
+        for key, now in (
+            ("dataset_index_sha256", current),
+            ("judge_sha256", trials.judge_digests(run)),
+        )
+        if not _same_json(report[key], now)
+    ]
+    if older:
+        out.append(on_report(f"/{older[0]}", f"{path.name} scored an older 06-dataset"))
+    cases = run.scenario_ids_with_cases()
+    listed = [task["scenario_id"] for task in report["tasks"]]
+    for sid in cases:
+        if sid not in listed:
+            out.append(
+                on_report("/tasks", f"{path.name} has no task for {sid}, a case of 06-dataset")
+            )
+    by_case: dict[str, list[str]] = {}
+    for trial_id, sid in stored:
+        by_case.setdefault(sid, []).append(trial_id)
+    for i, task in enumerate(report["tasks"]):
+        out += _task_findings(path.name, task, f"/tasks/{i}", cases, by_case, on_report)
+    expected = trials.render_failures(report).encode("utf-8")
+    if harness_runs.read_regular(run.failures) != expected:
+        out.append(
+            Finding(
+                run.failures,
+                "refs",
+                "",
+                f"{run.failures.name} does not match {path.name}; {_SMOKE_AGAIN}",
             )
         )
     return out
 
 
+def _task_findings(
+    name: str,
+    task: dict,
+    at: str,
+    cases: list[str],
+    by_case: dict[str, list[str]],
+    on_report: Callable[[str, str], Finding],
+) -> list[Finding]:
+    """-> check_trials' rules 5 to 8 for one task of 07-trials.json, a valid trials report.
+
+    `at` is the task's pointer, `cases` the cases of 06-dataset/, and `by_case`
+    the stored trial ids of each case. Only a task that is a case is held to
+    the stored trials: a task that is not is named, and that is its finding.
+    """
+    from rubrica import trials
+
+    sid = task["scenario_id"]
+    out: list[Finding] = []
+    if sid not in cases:
+        out.append(
+            on_report(
+                f"{at}/scenario_id",
+                f"{name} has a task for {sid}, which is not a case of 06-dataset",
+            )
+        )
+    else:
+        listed = [trial["trial_id"] for trial in task["trials"]]
+        stored = by_case.get(sid, [])
+        for j, trial_id in enumerate(listed):
+            if trial_id not in stored:
+                out.append(
+                    on_report(
+                        f"{at}/trials/{j}",
+                        f"{name} lists trial {trial_id} of {sid}, which is not stored in "
+                        "07-trials/",
+                    )
+                )
+        for trial_id in stored:
+            if trial_id not in listed:
+                out.append(
+                    on_report(
+                        f"{at}/trials",
+                        f"trial {trial_id} of {sid} is stored in 07-trials/, but {name} does not "
+                        "list it",
+                    )
+                )
+    summary = trials.task_summary([trial["value"] for trial in task["trials"]])
+    for key, value in summary.items():
+        if not _same_json(task[key], value):
+            out.append(
+                on_report(
+                    f"{at}/{key}",
+                    f"{sid}'s {key} is {_json(task[key])}, but its trials give {_json(value)}",
+                )
+            )
+    for j, trial in enumerate(task["trials"]):
+        listing = [
+            cause["id"]
+            for cause in task["causes"]
+            if any(entry["trial_id"] == trial["trial_id"] for entry in cause["trials"])
+        ]
+        if sorted(trial["causes"]) != sorted(listing):
+            out.append(
+                on_report(
+                    f"{at}/trials/{j}/causes",
+                    f"trial {trial['trial_id']} of {sid} lists the causes "
+                    f"{_cause_ids(trial['causes'])}, but the causes that list it are "
+                    f"{_cause_ids(listing)}",
+                )
+            )
+    return out
+
+
+def _cause_ids(ids: list[str]) -> str:
+    return ", ".join(ids) or "none"
+
+
+def check_stored_trials(run: RunPaths) -> list[Finding]:
+    """Each stored trial of a case of 06-dataset/ that no longer matches, on its trial.json.
+
+    A trial no longer matches when it answered an earlier input.yaml than its
+    case's now, or an earlier file of its case but annotations.yaml, or when a
+    stored file is not the one the import copied (trials.read_stored, the check
+    smoke scores with). Apart from check_trials, so that `rubrica rule` can
+    hold the report to rules 1-9 while a stale trial waits to be run or
+    imported again. A trial.json that is not a trial record (trials.trial_record)
+    is not checked: `validate --stage smoke` names it, and smoke scores it as a
+    trial with no score. Stored trials of a case that is no longer in
+    06-dataset/, a task removed since, are not checked either: the report
+    leaves them out.
+
+    A trial is named only while 07-trials.json is absent or not a trials report
+    (check_trials names it), or lists the trial with a value. Once smoke scores
+    again, the report gives such a trial no score, for the same reason, and
+    check_rulings' null-trial rule names it on the same trial.json: a second
+    line there would say the same thing. A stored file that cannot be read is
+    exit 2.
+    """
+    from rubrica import trials
+
+    report = trials_report(run)
+    # None: no report scores the trials, so each one that no longer matches is named.
+    scored: set[tuple[str, str]] | None = None
+    if report is not None:
+        scored = {
+            (trial["trial_id"], task["scenario_id"])
+            for task in report["tasks"]
+            for trial in task["trials"]
+            if trial["value"] is not None
+        }
+    cases = set(run.scenario_ids_with_cases())
+    out: list[Finding] = []
+    for trial_id, sid in run.stored_trials():
+        if sid not in cases or (scored is not None and (trial_id, sid) not in scored):
+            continue
+        record, _ = trials.trial_record(run, trial_id, sid)
+        if record is None:
+            continue
+        stale = trials.read_stored(run, trial_id, sid, record).stale
+        if stale is not None:
+            out.append(
+                Finding(
+                    run.trial(trial_id, sid),
+                    "refs",
+                    "",
+                    f"trial {trial_id} of {sid} is out of date: {stale}",
+                )
+            )
+    return out
+
+
+def trials_report(run: RunPaths) -> dict | None:
+    """-> 07-trials.json, or None when it is absent, does not parse or is not a trials report.
+
+    check_trials names a report that is not one. A report that cannot be read
+    is exit 2. The one reading, for check_stored_trials, check_rulings and gate
+    4's brief (brief.py).
+    """
+    from rubrica import trials
+
+    path = run.trials_report
+    if not path.is_file() or trials.schema_problem(path, "trials") is not None:
+        return None
+    return read_json(path)
+
+
+def check_rulings(run: RunPaths) -> list[Finding]:
+    """Gate 4's rules: an imported trial for each artifact task, and a ruling on each cause.
+
+    smoke scores the imported trials into 07-trials.json, and a human rules on
+    each cause it lists with `rubrica rule`, into 07-rulings.json (rulings.py).
+    The rules:
+
+    1. Each active artifact scenario (active_artifact_scenarios) with no stored
+       trial, on 07-trials.json (untried_tasks). The text says what it lacks: a
+       trial; a case in 06-dataset/ and a trial; or an instance, a case and a
+       trial, as a duplicate made active after a rejection does.
+    2. Each trial the report gives no score, on its trial.json: smoke's line
+       (trials.null_trial_finding), in this layer.
+    3. A report scored with another pack than the run's now (its pack_sha256 is
+       not trials.pack_digest), or on a run whose manifest records no pack: one
+       finding on its pack_sha256 that says to score again first
+       (rulings.scored_an_earlier_pack), before the lines of rule 2. Otherwise,
+       each cause the report lists with no ruling that stands
+       (rulings.standing), at the cause. A cause whose ruling in force a passed
+       fix answered is named only once the report is current again
+       (_trials_current): until the fixed task is challenged, calibrated,
+       emitted and smoked, the report scores the task as it was, and the fix
+       record's line names the steps (check_fixes). Its line says the
+       fix answered the ruling, and gives the reason. `rubrica rule` refuses a
+       ruling on a report of an earlier pack, or on one that is not current, so
+       its causes are not named then: "rule it" would be advice that rule
+       refuses.
+    4. A task_defect in force on a cause that is not an assertion cause, at the
+       ruling. `rubrica rule` refuses one, so the file was edited by hand; the
+       ruling is named, not a fix or a removal (rule 6).
+    5. A pack_defect in force, at the ruling: while the report still lists its
+       cause, it never passes. A report scored with another pack than the
+       run's now, or a run whose manifest records no pack, says to score
+       again first. Then a ruling made on the pack the report scored says to
+       fix the pack, and one made on an earlier pack says to rule again.
+    6. A task_defect on an assertion cause (rulings.names_a_task_defect) that
+       stands on a scenario that is still active, by what the task's
+       task_defects ask for (rulings.task_defects, _task_defect_finding):
+       6a. FIX, at the ruling: fix the task once, with rubrica fix-start, an
+           rb-instantiate dispatch with RUBRICA_FIX=1 and rubrica fix-check;
+       6b. CHECK, at the fix record, once for the task: the fix is open, so
+           check it with rubrica fix-check;
+       6c. REMOVE after a failed check, at the fix record, once for the task:
+           remove the task, or, when that would remove the run's last artifact
+           task (rulings.removal_empties_the_run), say that no command can;
+       6d. REMOVE otherwise, at the ruling: remove the task. A ruling made with
+           `--remove` says the task is removed without a fix, and one made
+           after a passed fix says it was ruled after its fix.
+       A task whose fix record is not one (fixes.FixUnreadable) gets no rule-6
+       line: check_fixes names the record.
+
+    Rules 4 and 5 read only the rulings in force on a cause the report lists. A
+    ruling on a cause it no longer lists, a pack fixed since, is history. Rule
+    6 reads every ruling that stands, listed or not: the removal and a fix
+    under way or done rest on the ruling, not on the report
+    (rulings.task_defects, the same rulings), so a re-score that no longer
+    finds the cause does not pass gate 4 while the task is still active. A fix
+    answers what the trials show, so a task with no fix record and no
+    task_defect on a cause the report lists asks for nothing: 6a names no
+    such task. A ruling a passed fix spent asks for nothing, and its cause,
+    once the report no longer lists it, is history.
+
+    Nothing when 07-trials.json is absent, does not parse or is not a trials
+    report: until real runs are imported there is nothing to rule on, and
+    check_trials names a report that is not one. A 07-rulings.json that is not
+    a rulings document is a UsageError (rulings.load), exit 2: a person wrote
+    it.
+    """
+    # rulings and trials import this module, so importing them at module scope
+    # would be a load-time cycle, as for replay in check_replay.
+    from rubrica import rulings, trials
+
+    report = trials_report(run)
+    if report is None:
+        return []
+    entries = rulings.load(run)
+    force = rulings.in_force(entries)
+    records, unreadable = fixes.records(run)
+    stand = rulings.standing(run, entries, records=records)
+    out = untried_tasks(run)
+    pack_now = _current_pack_digest(run)
+    earlier = report["pack_sha256"] != pack_now
+    # _trials_current, read once, and only for a cause whose ruling a passed fix spent.
+    current: bool | None = None
+    if earlier:
+        message = rulings.scored_an_earlier_pack(run)
+        out.append(Finding(run.trials_report, "refs", "/pack_sha256", message))
+    kinds: dict[tuple[str, str], str] = {}
+    for i, task in enumerate(report["tasks"]):
+        sid = task["scenario_id"]
+        for trial in task["trials"]:
+            if trial["value"] is None:
+                out.append(
+                    trials.null_trial_finding(
+                        run, trial["trial_id"], sid, trial["error"], layer="refs"
+                    )
+                )
+        for j, cause in enumerate(task["causes"]):
+            pair = (sid, cause["id"])
+            kinds[pair] = cause["kind"]
+            if earlier or pair in stand:
+                continue
+            spent = force.get(pair)
+            if spent is not None:
+                if current is None:
+                    current = _trials_current(run)
+                if not current:
+                    continue
+            since = (
+                ""
+                if spent is None
+                else f" since its fix (the fix answered task_defect: {spent['reason']})"
+            )
+            out.append(
+                Finding(
+                    run.trials_report,
+                    "refs",
+                    f"/tasks/{i}/causes/{j}",
+                    f"the cause {cause['id']} of {sid} has no ruling{since}; rule it with "
+                    f"rubrica rule --run {run.root} --scenario {sid} --cause {cause['id']} "
+                    f"--ruling {'|'.join(rulings.RULINGS)} --reason TEXT",
+                )
+            )
+    return out + _ruling_findings(
+        run, report, entries, stand, kinds, pack_now, records, set(unreadable)
+    )
+
+
+def _trials_current(run: RunPaths) -> bool:
+    """-> whether 07-trials.json scores the run as it is now.
+
+    The report is what smoke would write from 06-dataset/ and the stored trials
+    (check_trials), and 06-dataset/ is what emit would write from the run
+    (check_dataset): the test rulings.record makes before it records a ruling
+    (its out-of-date refusals). After a passed fix, 06-dataset/ holds the task
+    as it was until it is challenged, calibrated and emitted again, and the
+    report scores that dataset until smoke has run again.
+    """
+    return not check_trials(run) and not check_dataset(run)
+
+
+def untried_tasks(run: RunPaths) -> list[Finding]:
+    """-> check_rulings' rule 1: each active artifact scenario with no stored trial.
+
+    The one source of these tasks and their texts, for check_rulings and gate
+    4's brief (brief.py), so both name the same tasks in the same words.
+    """
+    tried = {sid for _, sid in run.stored_trials()}
+    cases = set(run.scenario_ids_with_cases())
+    instances = set(run.scenario_ids_with_instances())
+    out: list[Finding] = []
+    for sid, _ in active_artifact_scenarios(_load(run.world_model), _load(run.scenarios)):
+        if sid in tried:
+            continue
+        if sid in cases:
+            message = (
+                f"the artifact task {sid} has no imported trial; run its case with the harness "
+                "and import it with rubrica smoke --runs"
+            )
+        elif sid in instances:
+            message = (
+                f"the artifact task {sid} has no case in 06-dataset and no trial; run rubrica "
+                f"emit --run {run.root} --format aeh, then run its case with the harness and "
+                "import it"
+            )
+        else:
+            message = (
+                f"the artifact task {sid} has no instance, no case in 06-dataset and no trial; "
+                "dispatch rb-instantiate and rb-challenge for it, run rubrica calibrate --run "
+                f"{run.root} and rubrica emit --run {run.root} --format aeh, then run its case "
+                "with the harness and import it"
+            )
+        out.append(Finding(run.trials_report, "refs", "", message))
+    return out
+
+
+def _ruling_findings(
+    run: RunPaths,
+    report: dict,
+    entries: list[dict],
+    stand: dict[tuple[str, str], dict],
+    kinds: dict[tuple[str, str], str],
+    pack_now: str | None,
+    records: dict[str, dict],
+    unreadable: set[str],
+) -> list[Finding]:
+    """-> check_rulings' rules 4 to 6, at each ruling that stands.
+
+    `entries` is rulings.load's, `stand` is rulings.standing of them, and
+    `kinds` is {(scenario id, cause id): the cause's kind} for each cause of
+    the report. Rules 4 and 5 read a ruling only when its cause is in `kinds`.
+    `pack_now` is the run's pack digest now, or None when the manifest gives
+    none (_current_pack_digest). `records` are the fix records that are ones,
+    and `unreadable` the scenario ids of those that are not (fixes.records):
+    such a task gets no rule-6 line.
+    """
+    from rubrica import rulings, trials
+
+    ruled = [
+        (i, entry)
+        for i, entry in enumerate(entries)
+        if stand.get((entry["scenario_id"], entry["cause_id"])) is entry
+    ]
+    asks = {
+        defect.scenario_id: defect.action
+        for defect in rulings.task_defects(run, entries, records=records)
+    }
+    active = _active_ids(run)
+    out: list[Finding] = []
+    for i, entry in ruled:
+        sid, cause, ruling = entry["scenario_id"], entry["cause_id"], entry["ruling"]
+        listed = (sid, cause) in kinds
+        if listed and ruling == rulings.TASK_DEFECT and kinds[(sid, cause)] != trials.ASSERTION:
+            message = rulings.not_an_assertion_cause(cause)
+        elif rulings.names_a_task_defect(entry) and sid in active:
+            # A task with no ask has a task_defect on a cause that is gone and no
+            # fix: history (rulings.task_defects).
+            if sid in unreadable or sid not in asks:
+                continue
+            finding = _task_defect_finding(run, i, entry, asks[sid], entries, records)
+            # 6b and 6c are one line for the task, at its record.
+            if finding not in out:
+                out.append(finding)
+            continue
+        elif not listed:
+            continue
+        elif ruling == rulings.PACK_DEFECT and report["pack_sha256"] != pack_now:
+            message = (
+                f"{sid} {cause} is ruled a pack defect, and {rulings.scored_an_earlier_pack(run)}"
+            )
+        elif ruling == rulings.PACK_DEFECT and entry["pack_sha256"] == pack_now:
+            message = (
+                f"{sid} {cause} is ruled a pack defect; fix the pack with rubrica repack, then "
+                "run rubrica calibrate, rubrica emit --format aeh and rubrica smoke"
+            )
+        elif rulings.to_rule_again(entry, report["pack_sha256"]):
+            message = rulings.found_after_the_pack_changed(sid, cause)
+        else:
+            continue
+        out.append(Finding(run.rulings, "refs", f"/rulings/{i}", message))
+    return out
+
+
+def _task_defect_finding(
+    run: RunPaths,
+    i: int,
+    entry: dict,
+    action: str,
+    entries: list[dict],
+    records: dict[str, dict],
+) -> Finding:
+    """-> check_rulings' rule 6 line for `entry`, entry `i` of `entries`, a task_defect that stands.
+
+    `action` is what the task's task_defects ask for (rulings.task_defects),
+    and `records` are the run's fix records by scenario id. Each action is
+    named on its own, so no other action gets the removal text:
+
+    - FIX (6a), at the ruling: fix the task once.
+    - CHECK (6b), at the record: the fix is open; check it.
+    - REMOVE after a failed check (6c), at the record: remove the task, or say
+      that no command can when it is the run's last artifact task
+      (rulings.removal_empties_the_run, over `entries`).
+    - REMOVE otherwise (6d), at the ruling: remove the task. A ruling made with
+      `--remove` says it is removed without a fix, and one made after a passed
+      fix says so.
+
+    Any other action is a bug, and raises ValueError.
+    """
+    from rubrica import rulings
+
+    sid, cause = entry["scenario_id"], entry["cause_id"]
+    record = records.get(sid)
+    state = None if record is None else fixes.state(record)
+    remove_it = (
+        f"remove it: dispatch rb-score with RUBRICA_REJECT={sid}, then propose-seal and "
+        "score-seal, then rubrica emit --format aeh and rubrica smoke"
+    )
+    if action == rulings.FIX:
+        return Finding(
+            run.rulings,
+            "refs",
+            f"/rulings/{i}",
+            f"{sid} is ruled a task defect ({cause}); fix it once: run rubrica fix-start --run "
+            f"{run.root} --scenario {sid}, dispatch rb-instantiate for {sid} with RUBRICA_FIX=1, "
+            f"then run rubrica fix-check --run {run.root} --scenario {sid}",
+        )
+    if action == rulings.CHECK:
+        return Finding(
+            run.fix(sid),
+            "refs",
+            "/check",
+            f"the fix of {sid} is open; dispatch rb-instantiate for {sid} with RUBRICA_FIX=1 if "
+            f"it has not run, then run rubrica fix-check --run {run.root} --scenario {sid}",
+        )
+    if action == rulings.REMOVE and record is not None and state == fixes.FAILED:
+        if rulings.removal_empties_the_run(run, entries, records=records):
+            remove_it = rulings.LAST_TASK_UNSUPPORTED
+        first = record["check"]["problems"][0]
+        message = f"the fix of {sid} failed its check ({first}); {remove_it}"
+        return Finding(run.fix(sid), "refs", "/check", message)
+    if action == rulings.REMOVE:
+        if state == fixes.PASSED:
+            why = " after its fix"
+        elif entry.get("remove"):
+            why = " to remove without a fix"
+        else:
+            why = ""
+        message = f"{sid} is ruled a task defect ({cause}){why}; {remove_it}"
+        return Finding(run.rulings, "refs", f"/rulings/{i}", message)
+    raise ValueError(f"unknown task_defect action {action!r} for {sid}")
+
+
+def _current_pack_digest(run: RunPaths) -> str | None:
+    """-> trials.pack_digest, or None when the manifest gives no digest: none is known."""
+    from rubrica import trials
+
+    try:
+        return trials.pack_digest(run)
+    except (UsageError, ArtifactError):
+        return None
+
+
+def check_fixes(run: RunPaths) -> list[Finding]:
+    """Each fix record under 07-fixes/ against what it says, and its task's instance after it.
+
+    `rubrica fix-start` writes 07-fixes/<sid>/ (fixes.py) under a temporary name
+    and renames it last, and `rubrica fix-check` records the check. Each
+    finding is on the record's fix.json, but those of rules 5 and 6:
+
+    1. A folder whose fix.json is missing, does not parse, or is not a fix
+       record by the schema (fixes.FixUnreadable): one finding, and nothing
+       else of it. Gate 4's rule 6 says nothing of its task (check_rulings).
+    2. A record whose scenario_id is not its folder's name.
+    3. Each answer that is not the 07-rulings.json entry it names
+       (rulings.answers_its_ruling): the task_defect on its cause, of its
+       scenario, with its stamp and reason.
+    4. Each copy under before/ whose sha256 is not the one the record gives,
+       or that is gone.
+    5. After a passed fix, each own file of the instance (fixes.OWN_FILES)
+       that is not what the check recorded, at the file: a task gets one fix.
+    6. After a failed fix, each own file that is not the copy before the fix,
+       and each one the copy lacks, at the file, then the challenge verdict
+       when it is not the copy's (_fixed_instance_findings): fix-check puts
+       the copy back. check_all gives these even while a file does not parse
+       (failed_fix_findings).
+    7. A passed fix of an active task that emit leaves out for good, for a
+       reject or re-seed verdict or a calibration that fails
+       (_why_a_fixed_task_is_left_out): one finding, at the record's check,
+       that says to reject the task. Else one that is not finished, by the
+       task's own state (_unfinished_fix): one finding there that names the
+       first step left. Gate 4's other rules find nothing in either state
+       (rule 3 waits for the re-score), so without it gate 4 would read clear.
+       A task no longer active has nothing to finish, and once rb-score has
+       rejected it, nothing to reject.
+
+    An open fix's instance is not held to anything: the fix may be under way.
+    fix-start's temporary folder is no record (fixes.fixed_ids). Nothing when
+    07-fixes/ is absent. 07-rulings.json is read only when a record is, and
+    one that is not a rulings document is a UsageError (rulings.load), exit 2.
+    A folder or file of a record that cannot be read is exit 2 too.
+    """
+    # rulings imports this module, so importing it at module scope would be a
+    # load-time cycle, as in check_rulings.
+    from rubrica import rulings
+
+    records, unreadable = fixes.records(run)
+    entries = rulings.load(run) if records else []
+    # Read once, and only for a passed fix: the active ids, and what _unfinished_fix reads.
+    active: set[str] | None = None
+    seen: dict[str, Any] = {}
+    out: list[Finding] = []
+    for sid in sorted(records.keys() | unreadable.keys()):
+        path = run.fix(sid)
+        if sid in unreadable:
+            message = f"07-fixes/{sid} is not a fix record: {unreadable[sid]}"
+            out.append(Finding(path, "refs", "", message))
+            continue
+        record = records[sid]
+        if record["scenario_id"] != sid:
+            message = f"it names {record['scenario_id']}, not {sid}"
+            out.append(Finding(path, "refs", "/scenario_id", message))
+        for k, answer in enumerate(record["answered"]):
+            if not rulings.answers_its_ruling(entries, sid, answer):
+                message = (
+                    f"answer {k} is 07-rulings.json entry {answer['index']}, which is not the "
+                    f"task_defect on {answer['cause_id']} recorded at {answer['recorded_at']}"
+                )
+                out.append(Finding(path, "refs", f"/answered/{k}", message))
+        for name, digest in record["before"].items():
+            now = current_sha256(run.fix_before(sid) / name, "a fix's copy")
+            if now != digest:
+                why = "it is gone" if now is None else "its sha256 changed"
+                message = f"before/{name} is not the copy fix-start made ({why})"
+                out.append(Finding(path, "refs", _json_pointer(["before", name]), message))
+        out += _fixed_instance_findings(run, sid, record)
+        if fixes.state(record) != fixes.PASSED:
+            continue
+        if active is None:
+            active = _active_ids(run)
+        if sid not in active:
+            continue
+        if "emit" not in seen:
+            seen["emit"] = _emit_case_inputs(run)
+        inputs = seen["emit"]
+        why = None if inputs is None else _why_a_fixed_task_is_left_out(run, sid, inputs)
+        if why is not None:
+            message = (
+                f"the fix of {sid} passed, but {why}; a fixed task gets no second change: "
+                "reject it: dispatch rb-score with the rejection quoted from its verdict, then "
+                f"run rubrica propose-seal --run {run.root} and rubrica score-seal --run "
+                f"{run.root} --round N, then rubrica emit --run {run.root} --format aeh and "
+                f"rubrica smoke --run {run.root}"
+            )
+            out.append(Finding(path, "refs", "/check", message))
+            continue
+        steps = _unfinished_fix(run, sid, seen)
+        if steps is not None:
+            message = f"the fix of {sid} passed; finish it: {steps}"
+            out.append(Finding(path, "refs", "/check", message))
+    return out
+
+
+def _why_a_fixed_task_is_left_out(
+    run: RunPaths, sid: str, inputs: tuple[set[str], dict[str, str]]
+) -> str | None:
+    """-> why emit leaves `sid`'s fixed task out for good, as a clause, or None.
+
+    Of the reasons emit would not write the case now (_why_emit_skips_case,
+    over `inputs`), the ones that running the steps again does not change: a
+    challenge verdict that is reject or re-seed, and a current calibration
+    verdict that fails. A fixed task gets no re-seed and no calibration repair:
+    the fix was its one change, so it is rejected, by rb-orchestrate's
+    challenge path (B9). None for every other reason: no verdict, a
+    calibration out of date, and a task that is not active are _unfinished_fix's
+    or no fix's.
+    """
+    active, states = inputs
+    if _why_emit_skips_case(run, sid, active, states) is None:
+        return None
+    verdict = _load(run.verdict(sid))
+    value = verdict.get("verdict") if isinstance(verdict, dict) else None
+    if value in ("reject", "re-seed"):
+        return f"its verdict is {value}"
+    if states.get(sid) == CALIBRATION_FAIL:
+        return "its calibration does not pass"
+    return None
+
+
+def _unfinished_fix(run: RunPaths, sid: str, seen: dict[str, Any]) -> str | None:
+    """-> the steps left to finish `sid`'s passed fix, from the first, or None.
+
+    Read from the task's own state, so another task's fix or removal does not
+    name a fix that is done. A repack does: it puts every calibration verdict
+    out of date, so check_dataset names every case, and the line says to
+    calibrate, emit and smoke, as for every other task.
+
+    1. No challenge verdict (fix-check removes it): challenge, calibrate,
+       emit and smoke.
+    2. Its case is not current: check_dataset has a finding on the case folder
+       or a file in it, or 06-dataset/ has no folder for it while emit would
+       write one now (_why_emit_skips_case): calibrate, emit and smoke. A
+       folder emit leaves out for any other reason gets no line here: a reject
+       or re-seed verdict, or a calibration that fails, is check_fixes' line
+       that says to reject the task (_why_a_fixed_task_is_left_out).
+    3. Its task in 07-trials.json is not current: the report has no task for
+       it, or check_trials has a finding at the task: smoke.
+
+    None when none holds, and also when the task's case or task cannot be told
+    apart from the rest. With no 06-dataset/, or when check_dataset does not
+    hold each case to the index in full (_cases_known), a case with no finding
+    of its own may still not be current, and the finding on the whole dataset
+    leads. A 07-trials.json that is not a trials report is check_trials'
+    one finding, and leads too. So does a report that scored an older
+    06-dataset: after emit, that is check_trials' one finding, on the whole
+    report, and a gate-4 one. `seen` keeps what is read once for the run:
+    check_dataset, _cases_known, check_trials, the report, and emit's case
+    inputs (_emit_case_inputs), which check_fixes reads too.
+    """
+    smoke = f"rubrica smoke --run {run.root}"
+    rest = (
+        f"rubrica calibrate --run {run.root}, rubrica emit --run {run.root} --format aeh "
+        f"and {smoke}"
+    )
+    if not run.verdict(sid).is_file():
+        return f"dispatch rb-challenge for {sid}, then run {rest}"
+    if not run.dataset_dir.is_dir():
+        return None
+    if "dataset" not in seen:
+        seen["dataset"] = check_dataset(run)
+        seen["cases_known"] = _cases_known(run)
+    case = run.dataset_case(sid)
+    if not case.is_dir():
+        if "emit" not in seen:
+            seen["emit"] = _emit_case_inputs(run)
+        inputs = seen["emit"]
+        if inputs is None or _why_emit_skips_case(run, sid, *inputs) is not None:
+            return None
+        return f"run {rest}"
+    if any(
+        finding.artifact == case or case in finding.artifact.parents for finding in seen["dataset"]
+    ):
+        return f"run {rest}"
+    if not seen["cases_known"]:
+        return None
+    if "report" not in seen:
+        seen["report"] = trials_report(run)
+        seen["trials"] = check_trials(run)
+    report = seen["report"]
+    if report is None:
+        return None
+    at = next(
+        (f"/tasks/{i}" for i, task in enumerate(report["tasks"]) if task["scenario_id"] == sid),
+        None,
+    )
+    if at is None or any(
+        finding.artifact == run.trials_report
+        and (finding.pointer == at or finding.pointer.startswith(f"{at}/"))
+        for finding in seen["trials"]
+    ):
+        return f"run {smoke}"
+    return None
+
+
+def _cases_known(run: RunPaths) -> bool:
+    """-> whether check_dataset holds each case of 06-dataset/ to index.json in full.
+
+    In full is its files (rules 2 and 3) and the calibration verdict built_from
+    records for it (rule 8). That needs an index.json that can be used
+    (_dataset_index), which rules 2 and 3 read, and a built_from of the shape
+    emit writes (_built_from_findings), which rule 8 reads. With an index that
+    cannot be used, neither runs; with a built_from of another shape, rule 8
+    does not. The finding is then on the whole dataset. Rules 6 and 7 read
+    each case either way.
+    """
+    index, _ = _dataset_index(run)
+    built_from = index.get("built_from") if index is not None else None
+    return (
+        isinstance(built_from, dict)
+        and _sha256_map(built_from.get("pack"))
+        and _sha256_map(built_from.get("calibration"))
+    )
+
+
+def _active_ids(run: RunPaths) -> set[str]:
+    """-> the ids of the scenarios 02-scenarios.json has active, as _ruling_findings reads them."""
+    return {
+        sid
+        for scenario in _scenario_members(_load(run.scenarios))
+        if (sid := _str_or_none(scenario.get("id"))) is not None
+        and scenario.get("status") == "active"
+    }
+
+
+def _fixed_instance_findings(run: RunPaths, sid: str, record: dict) -> list[Finding]:
+    """-> check_fixes' rules 5 and 6: `sid`'s instance after a passed or a failed fix.
+
+    Each own file is compared by its bytes, so a file that does not parse is
+    named too. After a failed fix the challenge verdict is held to its copy as
+    well: absent when the copy lacks it, else the same bytes. fix-check puts it
+    back with the instance (fixes.restore), and the removal's rejection notice
+    is built from it.
+    """
+    state = fixes.state(record)
+    if state == fixes.PASSED:
+        held = record["check"]["after"]
+        tail = "changed since its fix was checked; a task gets one fix"
+    elif state == fixes.FAILED:
+        held = {name: record["before"].get(name) for name in fixes.BEFORE_FILES}
+        tail = (
+            f"is not the copy before the fix; run rubrica fix-check --run {run.root} "
+            f"--scenario {sid} to put it back"
+        )
+    else:
+        return []
+    out: list[Finding] = []
+    for name in fixes.OWN_FILES:
+        path = run.instance_dir(sid) / name
+        if current_sha256(path, "an instance file") != held.get(name):
+            out.append(Finding(path, "refs", "", f"04-instances/{sid}/{name} {tail}"))
+    if state == fixes.FAILED:
+        verdict, copy = run.verdict(sid), record["before"].get(fixes.VERDICT)
+        if current_sha256(verdict, "a challenge verdict") != copy:
+            out.append(Finding(verdict, "refs", "", f"05-verdicts/{sid}.json {tail}"))
+    return out
+
+
+def failed_fix_findings(run: RunPaths) -> list[Finding]:
+    """-> check_fixes' rule 6 on each failed fix: each file that is not the copy before it.
+
+    For check_all while a file does not parse. A restore that halted can leave
+    a failed fix's own file or verdict as the fix wrote it, one that does not
+    parse among them, and only fix-check puts it back. Rule 6 compares bytes
+    and reads no other artifact, so it holds while nothing else is checked. A
+    record that is not one gives nothing here: check_readable names a fix.json
+    that does not parse.
+    """
+    records, _ = fixes.records(run)
+    out: list[Finding] = []
+    for sid, record in records.items():
+        if fixes.state(record) == fixes.FAILED:
+            out += _fixed_instance_findings(run, sid, record)
+    return out
+
+
+def gate_4_findings(run: RunPaths) -> list[Finding]:
+    """-> the findings gate 4 is held to, in order, each once.
+
+    The replay's probes that are not ok (replay_differences), the trials report
+    (check_trials), the stored trials (check_stored_trials), gate 4's own
+    rules (check_rulings) and the fix records (check_fixes). check_all gives
+    each of them too. A finding equal to one before it is dropped.
+    """
+    found = (
+        replay_differences(run)
+        + check_trials(run)
+        + check_stored_trials(run)
+        + check_rulings(run)
+        + check_fixes(run)
+    )
+    return list(dict.fromkeys(found))
+
+
 def check_all(run: RunPaths) -> list[Finding]:
     """Every layer-2 check that the run directory currently has inputs for.
 
-    An unparseable artifact short-circuits everything below it. Every checker
+    An unparseable artifact short-circuits everything below it, but for the
+    lines on a failed fix whose copy is not back (failed_fix_findings), which
+    compare bytes only and still say to run fix-check. Every checker
     treats an unreadable document as an absent one, so continuing produces
     findings that blame artifacts which are fine and never names the one that is
     broken -- and the orchestrator's single bounded repair attempt then rewrites
     the wrong file.
 
-    One checker is the exception, and it is deliberate: `check_claim_utilisation`
-    reads the human-authored `waivers.json`, and an unreadable one *raises* rather
-    than reading as absent, which cli.py turns into an exit 2. The comment at its
-    call below carries the ruling, and
+    The checkers that read a human-authored file are the exception, and it is
+    deliberate: `check_claim_utilisation` reads `waivers.json`, and an unreadable
+    one *raises* rather than reading as absent, which cli.py turns into an exit 2.
+    The comment at its call below carries the ruling, and
     `test_an_unreadable_waivers_file_is_exit_two` is where it is pinned.
+    `check_rulings` does the same for the human-authored `07-rulings.json`
+    (rulings.load), once `07-trials.json` is a trials report, and
+    `check_calibration` for the same file once a scenario is rejected as
+    `task_defect` (_task_defect_findings).
     """
     unreadable = check_readable(run)
     if unreadable:
-        return unreadable
+        # But rule 6 on a failed fix, which compares bytes only: a file a halted
+        # restore left that does not parse is one fix-check puts back.
+        return unreadable + failed_fix_findings(run)
     findings: list[Finding] = []
     # First, so a document that is not an object is named before any checker
     # that reads it skips it as absent.
@@ -8514,8 +9652,8 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_services(run))
     findings.extend(check_interfaces(run))
     findings.extend(check_world_model(run))
-    # The one checker below that may *raise* rather than return findings, and the one
-    # exception to this function's promise above. It reads waivers.json, which is
+    # One of the two checkers below that may *raise* rather than return findings, the
+    # exceptions to this function's promise above. It reads waivers.json, which is
     # human-authored and therefore deliberately outside check_readable: a malformed one
     # is a UsageError/ArtifactError that cli.py turns into exit 2, not a repairable
     # stage defect, because there is no stage to hand a repair prompt to. Converting
@@ -8529,9 +9667,18 @@ def check_all(run: RunPaths) -> list[Finding]:
     findings.extend(check_coverage(run))
     findings.extend(check_instances(run))
     findings.extend(check_verdicts(run))
+    # May raise on a 07-rulings.json that is not a rulings document, read for a
+    # task_defect rejection, for waivers.json's reason above.
     findings.extend(check_calibration(run, _load(run.world_model), _load(run.scenarios)))
     findings.extend(check_suite(run))
     findings.extend(check_dataset(run))
     findings.extend(check_report(run))
     findings.extend(check_replay(run))
+    findings.extend(check_trials(run))
+    findings.extend(check_stored_trials(run))
+    # The other checkers that read 07-rulings.json: one that is not a rulings
+    # document is exit 2, for waivers.json's reason above. check_fixes reads it
+    # only once 07-fixes/ holds a record.
+    findings.extend(check_rulings(run))
+    findings.extend(check_fixes(run))
     return findings

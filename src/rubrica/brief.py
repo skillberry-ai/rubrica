@@ -1,4 +1,4 @@
-"""`gate-brief`: the human surface at all four human gates.
+"""`gate-brief`: the human surface at every human gate.
 
 A composer, not a new analysis -- it renders reports
 that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
@@ -87,12 +87,17 @@ that already exist (`utilisation.claim_utilisation`, coverage, verdicts) plus
   also shows each active artifact instance's calibration verdict, with the
   findings check-refs gives for it, and each `failed_calibration` rejection
   (`_calibration_lines`). A tool run's gate 3 does not change.
+- **Gate 4** exists only on a run with an artifact scenario. It shows the failure
+  list, the ruling that stands on each cause of a failed trial, each task's one
+  fix and its state, the tasks that still need real runs and the findings gate
+  4 is held to, says when 06-dataset/ is out of date, and says how gate 4
+  passes only when none of that is open (`_gate_4`).
 
-Gates 1, 2 and 3 lead with the **waivers in force**, on the runs that carry any.
-A waiver is a standing ruling rather than a note taken at one gate, so a reader at
-gate 3 has as much reason to re-read it as the person who recorded it at gate 1 --
-and a clean `check-refs` on a run carrying one is clean *because a human said so*,
-which changes how every number below it reads.
+Every gate after gate 0 leads with the **waivers in force**, on the runs that
+carry any. A waiver is a standing ruling rather than a note taken at one gate, so a
+reader at gate 3 has as much reason to re-read it as the person who recorded it at
+gate 1 -- and a clean `check-refs` on a run carrying one is clean *because a human
+said so*, which changes how every number below it reads.
 
 **Gate 0 renders it under the verdict instead, and the ten-line promise above is
 the whole reason.** It led the gate for one draft, and that promise is measurably
@@ -131,17 +136,35 @@ exception to that promise is open and on the record, and it arrives through this
 module's own unguarded `claim_utilisation(run)` call in `_gate_1`: three
 hand-edited `01-claims/` shapes raise out of that report, taking
 `gate-brief --gate 1` to exit 1 with them. `docs/design/limitations.md` records
-which shapes and why the half that was closed did not reach this one. A run
+which shapes and why the half that was closed did not reach this one.
+
+Gate 4 exits 2 on one file on purpose: a 07-rulings.json that is not a rulings
+document, or that cannot be read, raises out of `rulings.load`, exit 2 as it is
+for check-refs. That happens only when 07-trials.json is a readable trials
+report: with no report, or one that is not a trials report, the brief does not
+read 07-rulings.json, as check-refs does not. A person writes that file, and no
+stage can repair it. A fix record under 07-fixes/ that is not one is not such a
+file: the brief reads the records as check-refs and run-summary do
+(fixes.valid_records), so it is left out and spends no ruling, and the open
+findings name it in check-refs' words. A 07-fixes/ that cannot be listed, or a
+record the OS will not read, raises as it does for check-refs: exit 2.
+07-trials.json, or a file under 07-trials/, that the OS will not read is content
+instead, as gate 3's calibration input is: one line names the file and
+`rubrica check-refs`, and the brief exits 0. A run
 directory that cannot be read at all is a different failure (the harness pointed
 at something broken), and is left to raise -- `cli.py`'s shared catch maps that
-to exit 2 like every other subcommand's.
+to exit 2 like every other subcommand's. So, at gate 4, is any other file the
+open findings are read from (refs.gate_4_findings), such as 07-replay.json or
+06-dataset/index.json, when it cannot be read.
 """
 
 from __future__ import annotations
 
+import os
 import textwrap
+from pathlib import Path
 
-from rubrica import phase
+from rubrica import fixes, phase, rulings
 
 # `_dicts` and `_strings` keep their private names here because target_brief.py
 # and summary.py import them from this module; the guards themselves, and the
@@ -180,17 +203,23 @@ from rubrica.refs import (
     _and_join,
     _as_list,
     _cells,
+    active_artifact_scenarios,
     binding_is_drivable,
     binding_kind,
     calibration_states,
+    check_dataset,
     drivable_cells,
+    gate_4_findings,
+    has_artifact_scenario,
     narrowed_cells,
     pack_not_usable,
     run_output_types,
-    scenario_binding_kind,
     service_tool_names,
+    trials_report,
+    untried_tasks,
 )
 from rubrica.sizing import implied_size
+from rubrica.trials import render_failures
 from rubrica.utilisation import claim_utilisation
 
 # The one definition of what `--remedy` accepts, derived from paths.STAGES. Imported
@@ -199,7 +228,7 @@ from rubrica.utilisation import claim_utilisation
 # value stale, which is the opposite of the mistake the marker exists to catch.
 from rubrica.waivers import remedy_choices
 
-GATES = (0, 1, 2, 3)
+GATES = (0, 1, 2, 3, 4)
 
 # Gate 0's three staged-triage section headers, named once. Each is the anchor a
 # reader -- and a test -- scopes to, so a rewording that only lands in one of
@@ -276,7 +305,7 @@ WAIVERS_UNREADABLE = "Waivers: waivers.json could not be read."
 # run with an artifact scenario (_calibration_lines).
 CALIBRATION_HEADER = "Calibration verdicts"
 CALIBRATION_NOT_RUN = (
-    "calibration not run: 05-calibration/ does not exist; `rubrica calibrate --run` "
+    "calibration not run: 05-calibration/ is not a directory; `rubrica calibrate --run` "
     "writes a verdict for each active artifact instance"
 )
 # check-refs, not `validate --stage`: the file that cannot be read may be a verdict,
@@ -288,12 +317,76 @@ CALIBRATION_UNREADABLE = (
 )
 CALIBRATION_REJECTED = "Rejected as failed_calibration:"
 
+# Gate 4's texts: what a run with no artifact scenario gets, what a run with no
+# trials report gets, the headers of its parts, the line of a ruling a fix spent and
+# the lines of the fixes part, the line that takes the place of two parts and the
+# one that takes the place of all of them, the line for a dataset that is out of
+# date, what a task defect asks for, and the closing line. Named here for the reason
+# the constants above give: a reader and a test both use them, so a reword lands in
+# one place.
+GATE_4_NONE = "This run has no artifact task, so it has no gate 4."
+# One path for each --runs, as argparse takes it: `--runs a b` is exit 2.
+GATE_4_NO_TRIALS = (
+    "No real runs are imported yet. Gate 4 needs the harness to run each case of "
+    "06-dataset/, then rubrica smoke --run {root} --runs FOLDER, with one --runs for each "
+    "run folder, or one for a folder that holds them."
+)
+RULINGS_HEADER = "Rulings in force"
+# A cause whose ruling in force a passed fix answered (rulings.standing), in
+# check-refs' words for it (refs.check_rulings, rule 3).
+RULING_SPENT = "no ruling since its fix (the fix answered task_defect: {reason})"
+FIXES_HEADER = "Fixes"
+# One line per fix record (_fix_lines), by its state (fixes.state). A failed fix asks
+# for its task's removal (rulings.task_defects). When that removal would remove the
+# run's last artifact task, no command can make it yet, which check-refs says too
+# (refs.check_rulings, rule 6c); once the task is no longer active, the removal is
+# done.
+FIX_OPEN = "{sid}: open since {stamp}; answers {causes}"
+FIX_PASSED = "{sid}: passed at {stamp}; changed {changed}, removed {removed}"
+FIX_FAILED = "{sid}: failed at {stamp}: {problem}; to be removed"
+FIX_FAILED_LAST = (
+    "{sid}: failed at {stamp}: {problem}; to be removed, but " + rulings.LAST_TASK_CLAUSE
+)
+FIX_FAILED_REMOVED = "{sid}: failed at {stamp}: {problem}; removed"
+# The end of a fix line, a passed one's too, once its task is no longer active.
+FIX_REMOVED = "; removed"
+UNTRIED_HEADER = "Tasks that need real runs"
+OPEN_FINDINGS_HEADER = "Open gate-4 findings"
+TRIALS_UNREADABLE = (
+    "07-trials.json is not a readable trials report; the open findings below name it."
+)
+# check-refs, as in CALIBRATION_UNREADABLE: it reads the same trials files
+# (refs.gate_4_findings) and names the one it stops on.
+TRIALS_FILE_UNREADABLE = (
+    "{where} could not be read -- `rubrica check-refs --run {root}` names the defect."
+)
+# For refs.check_dataset's findings, which gate 4's findings leave out: the console's
+# emit and smoke steps hold that state, and rb-orchestrate emits and smokes again on a
+# 06-dataset line. A reader of this brief still needs to know the gate cannot pass.
+GATE_4_DATASET_OUT_OF_DATE = (
+    "06-dataset/ is out of date; run rubrica emit --run {root} --format aeh and rubrica "
+    "smoke --run {root} again before gate 4."
+)
+# After the rule command: what a task_defect asks for (rulings.task_defects), with
+# the steps check-refs names for a fix (refs.check_rulings, rule 6).
+GATE_4_FIX = (
+    "A task ruled a task defect gets one fix, started by rubrica fix-start --run {root} "
+    "--scenario SID, made by an rb-instantiate dispatch with RUBRICA_FIX=1 and checked by "
+    "rubrica fix-check --run {root} --scenario SID; a ruling with --remove removes it with "
+    "no fix, and a second task defect, or a fix that fails its check, removes it."
+)
+# Printed only when no gate-4 finding is open and 06-dataset/ is not out of date.
+GATE_4_PASSES = (
+    "No gate-4 finding is open: gate 4 passes with a `human gate 4: <note>` line in "
+    "decisions.md, in a human's words."
+)
+
 
 def gate_brief(run: RunPaths, gate: int) -> str:
     """Plain text (a human reads this, not a machine), never JSON."""
     if gate not in GATES:
         raise UsageError(f"unknown gate {gate!r}; expected one of {GATES}")
-    return {0: _gate_0, 1: _gate_1, 2: _gate_2, 3: _gate_3}[gate](run)
+    return {0: _gate_0, 1: _gate_1, 2: _gate_2, 3: _gate_3, 4: _gate_4}[gate](run)
 
 
 def _quietly(path):
@@ -909,7 +1002,8 @@ def _waiver_lines(run: RunPaths) -> list[str]:
     as much reason to re-read it as the person who recorded it at gate 1. It
     also changes how every number below it reads -- a clean `check-refs` on a
     run carrying a waiver is clean *because a human said so* -- which is why it
-    leads gates 1 through 3 rather than sitting beneath the content it qualifies.
+    leads every gate after gate 0 rather than sitting beneath the content it
+    qualifies.
     Gate 0 is the exception and renders it under the verdict: this module's
     docstring carries the measurement, and `_gate_0` the comment.
 
@@ -2142,10 +2236,11 @@ def _calibration_lines(run: RunPaths) -> list[str]:
     """Gate 3's calibration block, or [] on a run with no artifact scenario.
 
     An artifact scenario is one in 02-scenarios.json, of any status, whose
-    capabilities are all artifact-bound (refs.scenario_binding_kind). A tool run
-    has none, so its gate 3 is the same, byte for byte, as before this block. A
-    world model that cannot be read also gives [], since no binding kind can be
-    known then; `validate` names that defect.
+    capabilities are all artifact-bound (refs.has_artifact_scenario, the rule
+    that gives a run its gate 4). A tool run has none, so its gate 3 is the
+    same, byte for byte, as before this block. A world model that cannot be
+    read also gives [], since no binding kind can be known then; `validate`
+    names that defect.
 
     The block has a count line, then one line per active artifact instance with
     its state, in the order of refs.calibration_states. Under each instance come
@@ -2167,11 +2262,9 @@ def _calibration_lines(run: RunPaths) -> list[str]:
     """
     world = _quietly(run.world_model)
     listed = _quietly(run.scenarios)
-    scenarios = _dicts(_mapping(listed).get("scenarios"))
-    if not isinstance(world, dict) or not any(
-        scenario_binding_kind(world, scenario) == "artifact" for scenario in scenarios
-    ):
+    if not has_artifact_scenario(world, listed):
         return []
+    scenarios = _dicts(_mapping(listed).get("scenarios"))
 
     lines = ["", CALIBRATION_HEADER]
     if not run.calibration_dir.is_dir():
@@ -2216,3 +2309,191 @@ def _calibration_state_lines(run: RunPaths, states: list[CalibrationState]) -> l
             pointer = f"#{finding.pointer}" if finding.pointer else ""
             lines.append(f"    {where}{pointer}: {finding.message}")
     return lines
+
+
+def _gate_4(run: RunPaths) -> str:
+    """Gate 4: the failure list, a ruling on each of its causes, and what is still open.
+
+    Gate 4 exists only on a run with an artifact scenario
+    (refs.has_artifact_scenario, the rule gate 3's calibration block uses), and
+    another run's brief says it has none. Until smoke writes 07-trials.json, the
+    brief says how to run the cases and import them. Then it has these parts:
+
+    1. the failure list: trials.render_failures of the report, the text smoke
+       writes to 07-failures.md;
+    2. one line per cause of the report, tasks then causes in report order, with
+       the ruling that stands on it (rulings.standing), or "no ruling"; a cause
+       whose ruling in force a passed fix answered has no ruling since its fix
+       (RULING_SPENT), and the line gives the reason the fix answered;
+    3. the fixes, one line per record under 07-fixes/ (fixes.valid_records, in
+       scenario id order), by its state (_fix_lines); left out when the run
+       has no record;
+    4. the tasks that need real runs: check-refs' rule-1 tasks, in its words
+       (refs.untried_tasks);
+    5. the findings gate 4 is held to (refs.gate_4_findings), each as check-refs
+       prints it.
+
+    When refs.check_dataset has a finding, one line after part 5 says that
+    06-dataset/ is out of date and to emit and smoke again. Those findings are
+    not gate 4's (refs.gate_4_findings leaves them out), but no gate-4 finding
+    can be trusted while the dataset is not the one emit would write now: a
+    removal that stopped between the seals and emit leaves the report matching
+    the old dataset. The brief ends with how to rule a cause, `--remove`
+    included, and what a task defect asks for (GATE_4_FIX), and then says how
+    gate 4 passes only when part 5 is empty and the dataset is not out of date.
+    A 07-trials.json that is not a trials report (refs.trials_report) gives one
+    line in place of parts 1 and 2, since neither can be read from it; part 5
+    names the report. 07-rulings.json is read only for part 2, as check-refs
+    reads it only once 07-trials.json is a trials report, and one that is not a
+    rulings document, or that cannot be read, raises out of rulings.load: exit
+    2. The fix records, read for parts 2 and 3 whatever 07-trials.json is, are
+    the ones check-refs and run-summary read (fixes.valid_records): a record
+    that is not one is left out, so it spends no ruling and gets no line, and
+    part 5 names it with check-refs' finding. A 07-fixes/ that cannot be
+    listed, or a record the OS will not read, raises as it does for check-refs:
+    exit 2. 07-trials.json, or a file under 07-trials/, that the OS will not
+    read gives one line in place of every part and the closing lines
+    (_trials_file_unreadable): with a file unread, no part is whole and gate 4
+    cannot pass.
+    """
+    lines = [f"GATE 4 -- {run.root}", ""]
+    lines.extend(_waiver_lines(run))
+    world, scenarios = _quietly(run.world_model), _quietly(run.scenarios)
+    if not has_artifact_scenario(world, scenarios):
+        lines.append(GATE_4_NONE)
+        return "\n".join(lines) + "\n"
+    # is_file, the test check_trials and refs.trials_report make: a folder by that
+    # name is no report to them either.
+    if not run.trials_report.is_file():
+        lines.append(GATE_4_NO_TRIALS.format(root=run.root))
+        return "\n".join(lines) + "\n"
+    try:
+        report = trials_report(run)
+    except OSError as exc:
+        return _trials_file_unreadable(run, lines, exc)
+    # Outside any catch, as for check-refs: a 07-rulings.json that is not a rulings
+    # document, or that the OS will not read, is exit 2, and so is a 07-fixes/ that
+    # cannot be listed or a record the OS will not read. A record that is not one is
+    # left out, and gate_4_findings names it (refs.check_fixes).
+    entries = [] if report is None else rulings.load(run)
+    records = fixes.valid_records(run)
+    try:
+        untried = [finding.message for finding in untried_tasks(run)]
+        findings = [str(finding) for finding in gate_4_findings(run)]
+        stale = bool(check_dataset(run))
+    except OSError as exc:
+        return _trials_file_unreadable(run, lines, exc)
+    if report is None:
+        lines.append(TRIALS_UNREADABLE)
+    else:
+        # One element, not split into lines: the failure list is printed as it is.
+        lines.append(render_failures(report).removesuffix("\n"))
+        stand = rulings.standing(run, entries, records=records)
+        force = rulings.in_force(entries)
+        lines += ["", RULINGS_HEADER, *_ruling_lines(report, force, stand)]
+    if records:
+        active = {sid for sid, _ in active_artifact_scenarios(world, scenarios)}
+        # With no trials report no ruling is read, so nothing asks for a removal.
+        last = rulings.removal_empties_the_run(run, entries, records=records)
+        lines += ["", FIXES_HEADER, *_fix_lines(records, active, last=last)]
+    lines += ["", UNTRIED_HEADER, *_listed(untried)]
+    lines += ["", OPEN_FINDINGS_HEADER, *_listed(findings)]
+    if stale:
+        lines += ["", GATE_4_DATASET_OUT_OF_DATE.format(root=run.root)]
+    lines += [
+        "",
+        f"Rule a cause: rubrica rule --run {run.root} --scenario SID --cause CAUSE --ruling "
+        f"{'|'.join(rulings.RULINGS)} --reason TEXT [--remove]",
+        GATE_4_FIX.format(root=run.root),
+    ]
+    if not findings and not stale:
+        lines.append(GATE_4_PASSES)
+    return "\n".join(lines) + "\n"
+
+
+def _trials_file_unreadable(run: RunPaths, lines: list[str], exc: OSError) -> str:
+    """-> the gate-4 brief, `lines` and then the one line for `exc`'s file.
+
+    For 07-trials.json, or a file under 07-trials/, that the OS will not read
+    (refs.trials_report, refs.check_stored_trials). Gate 3's pattern for input
+    that cannot be read: one line names the file and the command that names the
+    defect, and the brief exits 0. `lines` already holds the waivers in force.
+    An OSError on any other file, or one that names no file, is raised again:
+    exit 2 on cli.py's shared catch, as for every subcommand.
+    """
+    name = exc.filename
+    path = Path(os.fsdecode(name)) if isinstance(name, (str, bytes, os.PathLike)) else None
+    if path is None or not (path == run.trials_report or path.is_relative_to(run.trials_dir)):
+        raise exc
+    where = path.relative_to(run.root).as_posix()
+    lines.append(TRIALS_FILE_UNREADABLE.format(where=where, root=run.root))
+    return "\n".join(lines) + "\n"
+
+
+def _ruling_lines(
+    report: dict, force: dict[tuple[str, str], dict], stand: dict[tuple[str, str], dict]
+) -> list[str]:
+    """One line per cause of `report`, a trials report, with the ruling that stands on it.
+
+    `force` is rulings.in_force and `stand` rulings.standing of the same
+    entries. A cause in `force` and not in `stand` is one whose ruling in force
+    a passed fix answered: it has no ruling since its fix (RULING_SPENT).
+    """
+    lines = []
+    for task in report["tasks"]:
+        sid = task["scenario_id"]
+        for cause in task["causes"]:
+            pair = (sid, cause["id"])
+            entry = stand.get(pair)
+            if entry is not None:
+                ruled = f"{entry['ruling']}: {entry['reason']}"
+            elif pair in force:
+                ruled = RULING_SPENT.format(reason=force[pair]["reason"])
+            else:
+                ruled = "no ruling"
+            lines.append(f"  {sid} {cause['id']}: {ruled}")
+    return lines or ["  None."]
+
+
+def _fix_lines(records: dict[str, dict], active: set[str], *, last: bool) -> list[str]:
+    """One line per fix record of `records` ({scenario id: record}), by its state.
+
+    `active` holds the ids of the run's active artifact tasks, and `last` says
+    whether the removals the rulings ask for would remove every one of them
+    (rulings.removal_empties_the_run). An open fix names each cause it
+    answers, in the record's order; a passed one the named assertions its check
+    found changed and removed, or "none", and ends FIX_REMOVED once its task is
+    no longer active, as after a later task_defect or a rejection of the fixed
+    task; a failed one its first problem, and that its task is to be removed
+    (FIX_FAILED), with check-refs' clause that no command can do it yet when
+    `last` holds (FIX_FAILED_LAST), or that it was removed once the task is no
+    longer active (FIX_FAILED_REMOVED).
+    """
+    lines = []
+    for sid, record in records.items():
+        state, check = fixes.state(record), record["check"]
+        if state == fixes.OPEN:
+            causes = ", ".join(answer["cause_id"] for answer in record["answered"])
+            line = FIX_OPEN.format(sid=sid, stamp=record["started_at"], causes=causes)
+        elif state == fixes.PASSED:
+            line = FIX_PASSED.format(
+                sid=sid,
+                stamp=check["checked_at"],
+                changed=", ".join(check["changed"]) or "none",
+                removed=", ".join(check["removed"]) or "none",
+            )
+            if sid not in active:
+                line += FIX_REMOVED
+        else:
+            if sid not in active:
+                failed = FIX_FAILED_REMOVED
+            else:
+                failed = FIX_FAILED_LAST if last else FIX_FAILED
+            line = failed.format(sid=sid, stamp=check["checked_at"], problem=check["problems"][0])
+        lines.append(f"  {line}")
+    return lines
+
+
+def _listed(items: list[str]) -> list[str]:
+    """`items` one per line under a part's header, or "None." when there is none."""
+    return [f"  {item}" for item in items] or ["  None."]

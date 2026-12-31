@@ -2267,7 +2267,10 @@ def test_run_mode_on_an_unusable_pack_is_2(tmp_path, capsys):
     captured = capsys.readouterr()
     assert code == 2, captured.out
     _usage_error(captured)
-    assert "the run's target pack is not usable, so calibrate" in captured.err
+    assert (
+        "the run's target pack is not usable, so calibrate cannot score the tasks of "
+        "artifact-bound capability cap-plan, and writes nothing" in captured.err
+    )
     assert not run.calibration_dir.exists()
 
 

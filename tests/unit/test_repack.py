@@ -19,6 +19,7 @@ import errno
 import json
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import pytest
 
 from rubrica import cli as rubrica_cli
 from rubrica import repack as repack_module
-from rubrica.artifacts import is_temp_name, read_json, sha256_of
+from rubrica.artifacts import is_temp_name, read_json, sha256_of, write_json
 from rubrica.findings import Finding
 from rubrica.paths import RunPaths
 from tests.artifact_graphs import TOY_CONTEXT, copy_toy_pack
@@ -186,6 +187,27 @@ def test_a_parser_change_puts_every_verdict_out_of_date_and_calibrate_notes_what
     assert again.stderr == ""
 
 
+def test_calibrate_notes_come_in_the_order_of_the_scenarios_not_sorted_order(run, tmp_path, cli):
+    """02-scenarios.json lists scn-quiet first here, so the scenario order is not the
+    sorted order, and calibrate's notes after the repack follow the scenario order."""
+    listed = read_json(run.scenarios)
+    listed["scenarios"].reverse()
+    write_json(run.scenarios, listed)
+    assert [scenario["id"] for scenario in listed["scenarios"]] == [QUIET, PLAN]
+    assert _repack(cli, run, _new_pack(tmp_path, ("parse_output.py", *DROP_NOTE))).exit_code == 0
+
+    calibrated = cli("calibrate", "--run", run.root)
+    assert calibrated.exit_code == 1, calibrated
+    assert calibrated.stderr.splitlines() == [
+        f"note: calibration of {QUIET} changed: reference_a 1.0 -> 0.666667",
+        f"note: calibration of {QUIET} changed: reference_b 1.0 -> 0.666667",
+        f"note: calibration of {QUIET} changed: wrong_q-one 0.333333 -> 0.0",
+        f"note: calibration of {QUIET} changed: wrong_q-area 0.6 -> 0.3",
+        f"note: calibration of {QUIET} now fails",
+        f"note: calibration of {PLAN} now fails",
+    ]
+
+
 def test_a_target_change_also_points_to_check_refs(run, tmp_path, cli):
     pack = _new_pack(tmp_path, ("target.json", '"count": 0.05', '"count": 0.06'))
     result = _repack(cli, run, pack, "a smaller count penalty")
@@ -300,6 +322,36 @@ def test_a_run_with_no_pack_is_2(tmp_path, cli):
     assert _snapshot(run) == before
 
 
+def test_a_pack_field_with_no_00_pack_folder_is_2(run, tmp_path, cli):
+    shutil.rmtree(run.pack_dir)
+    assert "pack" in read_json(run.manifest)
+    before = _snapshot(run)
+    result = _repack(cli, run, _new_pack(tmp_path))
+    no_pack = f"the run has no pack; repack replaces one, and {run.pack_dir} is not a folder"
+    assert result == Result(2, "", f"error: {no_pack}\n")
+    assert _snapshot(run) == before
+
+
+def test_a_00_pack_folder_with_no_pack_field_is_2(run, tmp_path, cli):
+    manifest = read_json(run.manifest)
+    del manifest["pack"]
+    write_json(run.manifest, manifest)
+    assert run.pack_dir.is_dir()
+    before = _snapshot(run)
+    result = _repack(cli, run, _new_pack(tmp_path))
+    no_pack = f"the run has no pack; repack replaces one, and {run.manifest} has no pack field"
+    assert result == Result(2, "", f"error: {no_pack}\n")
+    assert _snapshot(run) == before
+
+
+@pytest.mark.parametrize("pack", ["", "   "], ids=["empty", "blank"])
+def test_a_blank_pack_is_2(run, cli, pack):
+    """Path("") is the current folder, so a blank --pack is refused before anything is read."""
+    before = _snapshot(run)
+    assert _repack(cli, run, pack) == Result(2, "", "error: --pack must not be empty or blank\n")
+    assert _snapshot(run) == before
+
+
 @pytest.mark.parametrize(
     "reason",
     ["", "   ", "two\nlines", "a carriage\rreturn", "caf\udce9"],
@@ -315,30 +367,68 @@ def test_a_reason_that_is_blank_not_one_line_or_not_utf_8_is_2(run, tmp_path, cl
     assert _snapshot(run) == before
 
 
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        ("   ", "repack's reason (--reason) cannot be empty"),
+        (
+            "two\nlines",
+            "repack's reason (--reason) cannot contain a line break; decisions.md is one line "
+            "per entry",
+        ),
+        (
+            "caf\udce9",
+            "repack's reason (--reason) is not valid UTF-8; decisions.md is a UTF-8 file",
+        ),
+    ],
+    ids=["blank", "newline", "not-utf-8"],
+)
+def test_repack_reason_texts_are_unchanged(run, tmp_path, cli, reason, text):
+    """repack's reason is checked by manifest.checked_line, which rule shares,
+    and its three texts are the ones repack gave before."""
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    assert _repack(cli, run, pack, reason) == Result(2, "", f"error: {text}\n")
+
+
 # -- a failure on the way ------------------------------------------------------------
+
+
+def _rename_failing_at(monkeypatch, *numbers: int) -> list[tuple[Path, Path]]:
+    """Make the os.rename calls numbered `numbers`, from 1, raise -> every call's (src, dst).
+
+    A call that fails raises OSError EIO, `injected at rename N`, and moves nothing.
+    """
+    real_rename = os.rename
+    calls: list[tuple[Path, Path]] = []
+
+    def rename(src, dst, *args, **kwargs):
+        calls.append((Path(src), Path(dst)))
+        if len(calls) in numbers:
+            raise OSError(errno.EIO, f"injected at rename {len(calls)}")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+    return calls
+
+
+def _refuse_the_manifest_write(monkeypatch) -> None:
+    def refuse(path, payload):
+        raise OSError(errno.ENOSPC, "injected at the manifest write")
+
+    monkeypatch.setattr(repack_module, "write_json", refuse)
 
 
 def test_a_failure_at_the_second_rename_puts_the_old_pack_back(run, tmp_path, cli, monkeypatch):
     """The first rename moves 00-pack/ aside, and the second moves the new copy
     in. When the second fails, the old copy goes back, and the staged copy is
-    removed: 00-pack/ and the manifest are byte-identical to before."""
+    removed: 00-pack/ and the manifest are byte-identical to before, and the
+    error says so after the OSError's text."""
     pack = _new_pack(tmp_path, ("parse_output.py", *DROP_NOTE))
     before = _snapshot(run)
-    real_rename = os.rename
-    calls = []
-
-    def rename(src, dst, *args, **kwargs):
-        calls.append((Path(src), Path(dst)))
-        if len(calls) == 2:
-            raise OSError(errno.EIO, "injected at the second rename")
-        return real_rename(src, dst, *args, **kwargs)
-
-    monkeypatch.setattr(os, "rename", rename)
+    calls = _rename_failing_at(monkeypatch, 2)
     result = _repack(cli, run, pack)
     monkeypatch.undo()
-    assert result.exit_code == 2, result
-    assert result.stdout == ""
-    assert "injected at the second rename" in result.stderr
+    assert result == Result(2, "", "error: [Errno 5] injected at rename 2; the run is unchanged\n")
     assert calls[0][0] == run.pack_dir
     assert calls[1][1] == run.pack_dir
     assert _snapshot(run) == before
@@ -347,16 +437,91 @@ def test_a_failure_at_the_second_rename_puts_the_old_pack_back(run, tmp_path, cl
 def test_a_failed_manifest_write_puts_the_old_pack_back(run, tmp_path, cli, monkeypatch):
     pack = _new_pack(tmp_path, ("parse_output.py", *DROP_NOTE))
     before = _snapshot(run)
-
-    def refuse(path, payload):
-        raise OSError(errno.ENOSPC, "injected at the manifest write")
-
-    monkeypatch.setattr(repack_module, "write_json", refuse)
+    _refuse_the_manifest_write(monkeypatch)
     result = _repack(cli, run, pack)
     assert result.exit_code == 2, result
     assert result.stdout == ""
     assert "injected at the manifest write" in result.stderr
     assert _snapshot(run) == before
+
+
+def test_a_put_back_that_fails_says_where_the_old_pack_is(run, tmp_path, cli, monkeypatch):
+    """The second rename fails, and so does the put-back of the old copy: 00-pack/
+    is gone, the old copy is aside, and the manifest still records it. The staged
+    copy is removed."""
+    pack = _new_pack(tmp_path, ("parse_output.py", *DROP_NOTE))
+    old, manifest = _tree(run.pack_dir), run.manifest.read_bytes()
+    calls = _rename_failing_at(monkeypatch, 2, 3)
+    result = _repack(cli, run, pack)
+    monkeypatch.undo()
+    aside = calls[0][1]
+    assert calls[2] == (aside, run.pack_dir)
+    assert result == Result(
+        2,
+        "",
+        f"error: repack could not put the old pack back in {run.pack_dir}: [Errno 5] injected "
+        f"at rename 3. The old pack is in {aside}, and the manifest still records it; move it "
+        "back to 00-pack by hand\n",
+    )
+    assert not run.pack_dir.exists()
+    assert _tree(aside) == old
+    assert run.manifest.read_bytes() == manifest
+    assert _temp_entries(run) == [aside.name]
+
+
+def test_a_put_back_that_cannot_move_the_new_copy_out_says_00_pack_still_holds_it(
+    run, tmp_path, cli, monkeypatch
+):
+    """The manifest write fails, and so does the put-back's first rename, which
+    moves the new copy out of 00-pack/ so that the old copy can go back: 00-pack/
+    still holds the new copy, the old copy is aside, and the manifest still
+    records the old one."""
+    pack = _new_pack(tmp_path, ("parse_output.py", *DROP_NOTE))
+    old, manifest = _tree(run.pack_dir), run.manifest.read_bytes()
+    _refuse_the_manifest_write(monkeypatch)
+    calls = _rename_failing_at(monkeypatch, 3)
+    result = _repack(cli, run, pack)
+    monkeypatch.undo()
+    aside = calls[0][1]
+    assert calls[2][0] == run.pack_dir
+    assert result == Result(
+        2,
+        "",
+        f"error: repack could not put the old pack back in {run.pack_dir}: [Errno 5] injected "
+        f"at rename 3. 00-pack/ still holds the new copy. The old pack is in {aside}, and the "
+        "manifest still records it; remove 00-pack/, then move the old pack back to 00-pack by "
+        "hand\n",
+    )
+    assert _tree(run.pack_dir) == _tree(pack)
+    assert _tree(aside) == old
+    assert run.manifest.read_bytes() == manifest
+    assert _temp_entries(run) == [aside.name]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_an_old_copy_that_cannot_be_removed_is_left_with_a_note(run, tmp_path, cli):
+    """The old copy's context/notes/ cannot be written to, so its one file cannot
+    be removed. The repack is done, the old copy is left at the run root, where
+    run-summary lists it as a stray temp entry, and a note on stderr names it. The
+    note does not change the exit code."""
+    pack = _new_pack(tmp_path, ("parse_output.py", *COMMENT))
+    (run.pack_dir / "context" / "notes").chmod(0o555)
+    result = _repack(cli, run, pack)
+    [left] = _temp_entries(run)
+    aside = run.root / left
+    # Writable again, so that tmp_path can be removed.
+    (aside / "context" / "notes").chmod(0o755)
+    assert re.fullmatch(r"\.00-pack\.old\.[0-9a-f]+\.tmp", left)
+    assert result.exit_code == 0, result
+    assert result.stdout == "parse_output.py\n"
+    note, calibration = result.stderr.splitlines()
+    error = r"\[Errno 13\] Permission denied: '[^']*area-guide\.txt'"
+    assert re.fullmatch(rf"note: could not remove {re.escape(str(aside))}: {error}", note)
+    assert calibration == _calibration_note(run)
+    assert _tree(run.pack_dir) == _tree(pack)
+    assert _recorded(run)["parse_output.py"] == sha256_of(pack / "parse_output.py")
+    [line] = _decisions(run)
+    assert line.endswith(" repack: parse_output.py changed -- the parser is fixed")
 
 
 def test_a_decisions_md_that_cannot_be_appended_to_is_2_with_the_line_to_add(run, tmp_path, cli):

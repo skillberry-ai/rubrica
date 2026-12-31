@@ -9,6 +9,7 @@ from tests.builders import (
     minimal_manifest,
     minimal_scenarios,
     minimal_seed,
+    minimal_trial,
     minimal_verdict,
 )
 from tests.toy import toy_world_model
@@ -390,3 +391,88 @@ def test_the_canonical_created_utc_is_accepted(tmp_path):
     path = tmp_path / "manifest.json"
     write_json(path, minimal_manifest(created_utc="2026-08-06T12:00:00Z"))
     assert validate_artifact(path, "manifest") == []
+
+
+# -- trial.json ------------------------------------------------------------------
+def test_minimal_trial_is_valid(tmp_path):
+    assert _findings(tmp_path, "trial", minimal_trial()) == []
+
+
+@pytest.mark.parametrize("trial_id", ["bad name", ".hidden", "-leading", "t1\n"])
+def test_a_trial_id_that_is_not_a_safe_segment_is_rejected(tmp_path, trial_id):
+    """The trial id is the harness run folder's name, and a folder of 07-trials/."""
+    assert _findings(tmp_path, "trial", minimal_trial(trial_id=trial_id))
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"exit_code": 1.5},
+        {"exit_code": None},
+        {"error": 1},
+        {"duration_s": "1.0"},
+        {"token_usage": [10, 5]},
+        {"input_sha256": "not-a-digest"},
+        {"files": [{"path": "out/i1.txt"}]},
+        {"files": [{"path": "out/i1.txt", "sha256": "0" * 64, "size": 1}]},
+        {"unscorable": ""},
+    ],
+)
+def test_a_trial_field_of_the_wrong_shape_is_rejected(tmp_path, over):
+    assert _findings(tmp_path, "trial", minimal_trial(**over))
+
+
+@pytest.mark.parametrize(
+    ("path", "valid"),
+    [
+        ("out/i1.txt", True),
+        ("report.md/report.md", True),
+        ("_modified/.hidden/a..b.txt", True),
+        ("/etc/passwd", False),
+        ("../x", False),
+        ("out/../../x", False),
+        ("out/..", False),
+        ("./out/i1.txt", False),
+        ("out/./i1.txt", False),
+        (".", False),
+        # A backslash is a file-name character on macOS and Linux, and stays inside files/.
+        ("out\\i1.txt", True),
+        ("_modified/out\\i1.txt", True),
+        ("", False),
+    ],
+)
+def test_a_stored_path_must_stay_inside_files(tmp_path, path, valid):
+    """smoke reads files/<path> for each stored file, so a hand edit that names a path
+    outside files/ makes trial.json invalid, and the trial is not scored. A name with a
+    backslash is a file the agent wrote, and the harness scores it."""
+    payload = minimal_trial(files=[{"path": path, "sha256": "1" * 64}])
+    assert (_findings(tmp_path, "trial", payload) == []) is valid
+
+
+@pytest.mark.parametrize(
+    ("digests", "valid"),
+    [
+        ({"input.yaml": "0" * 64, "notes/area-guide.txt": "1" * 64}, True),
+        ({}, True),
+        ({"../x": "0" * 64}, False),
+        ({"/etc/passwd": "0" * 64}, False),
+        ({"notes/./x": "0" * 64}, False),
+        ({"input.yaml": "not-a-digest"}, False),
+        # A case file's name can hold a control character, which a stored path may not.
+        ({"notes/a\tb.txt": "0" * 64}, True),
+    ],
+)
+def test_case_digests_name_files_inside_the_case(tmp_path, digests, valid):
+    """case_sha256 is optional: a trial imported before it was recorded has none
+    (minimal_trial). Its keys are paths inside the case folder: none starts with / or
+    has a . or .. part. Unlike a stored path, a key may hold a control character."""
+    findings = _findings(tmp_path, "trial", minimal_trial(case_sha256=digests))
+    assert (findings == []) is valid
+    assert all(finding.pointer.startswith("/case_sha256") for finding in findings)
+
+
+def test_each_field_the_harness_may_not_write_can_be_null(tmp_path):
+    payload = minimal_trial(
+        error=None, error_class=None, duration_s=None, cost_usd=None, token_usage=None
+    )
+    assert _findings(tmp_path, "trial", payload) == []

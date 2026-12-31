@@ -27,7 +27,11 @@ Two things it deliberately does not do:
 - It does not read the run's artifacts. Everything here comes from the contract,
   the `RunPaths` shape, and at most the list of round directories on disk.
 
-Usage: stage-write-scope.py <run-dir> <stage> [slice-id]
+`--fix` is for a task's one fix at gate 4 (`RUBRICA_FIX=1` in dispatch-stage.sh):
+an `instantiate` member with its scenario id. A fix keeps the seed byte for byte
+and adds no file, so the scope leaves out `seed.json` and `expected.json`.
+
+Usage: stage-write-scope.py <run-dir> <stage> [slice-id] [--fix]
 Prints one absolute path or glob per line, sorted, with no duplicates.
 """
 
@@ -46,6 +50,11 @@ from rubrica.skills import SKILL_PREFIX, load, skills_dir
 # id-parameterised path lives in -- never printed. Chosen to be a safe path
 # segment so `safe_segment` does not raise on it.
 _PROBE = "probe"
+
+# The `writes` names a fix leaves out of rb-instantiate's scope: the seed, which
+# a fix keeps byte for byte, and expected.json, which an artifact instance does
+# not have, so a fix that wrote one would add a file.
+_FIX_KEEPS = ("seed", "expected")
 
 
 def _current_round(run: RunPaths) -> int | None:
@@ -140,11 +149,17 @@ def main(argv: list[str]) -> int:
 
 
 def _main(argv: list[str]) -> int:
+    fix = bool(argv) and argv[-1] == "--fix"
+    if fix:
+        argv = argv[:-1]
     if not 2 <= len(argv) <= 3:
         print(__doc__.strip().splitlines()[-2], file=sys.stderr)
         return 2
     run_dir, stage = argv[0], argv[1]
     slice_id = argv[2] if len(argv) == 3 else None
+    if fix and (stage != "instantiate" or slice_id is None):
+        print("error: --fix applies only to instantiate, with a scenario id", file=sys.stderr)
+        return 2
 
     skill_path = skills_dir() / f"{SKILL_PREFIX}{stage}" / "SKILL.md"
     if not skill_path.is_file():
@@ -170,6 +185,8 @@ def _main(argv: list[str]) -> int:
             )
             return 2
 
+    if fix:
+        writes = [name for name in writes if name not in _FIX_KEEPS]
     run = RunPaths(Path(run_dir))
     paths: set[str] = set()
     for name in writes:

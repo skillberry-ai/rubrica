@@ -78,7 +78,7 @@ def calibrate_run(run: RunPaths, notes: list[str] | None = None) -> list[Finding
     _rows_with_string_id(run.world_model, "capabilities", world["capabilities"])
     listed = _object_or_refuse(run.scenarios, _read(run.scenarios), ("scenarios",))
     scenarios = _rows_with_string_id(run.scenarios, "scenarios", listed["scenarios"])
-    refs.refuse_an_unusable_pack(run, world, writer="calibrate")
+    refs.refuse_an_unusable_pack(run, world, writer="calibrate", scores=True)
     for scenario in scenarios:
         # Before any path is joined. RunPaths would raise UnsafeSegment, which the
         # CLI's catch-all reports as an [internal] finding against the run.

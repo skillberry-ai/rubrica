@@ -238,7 +238,7 @@ and reviews it, `values` included.
 
 ## Why gate 0 cannot be triage's own gate
 
-Rubrica has four human gates. Gates 1 through 3 all share a shape: each
+Of Rubrica's human gates, gates 1 through 3 share a shape: each
 reviews a judgment made *from* evidence that is already sitting in the run —
 a world model, a scenario list, a set of verdicts. A human overturning one of
 them is correcting an inference about the target system, using the same
@@ -261,9 +261,9 @@ corpus that simply never contained the excluded fact. A separate human at
 gate 0 is what keeps "we decided not to look at this" a decision someone
 else can see and overturn, rather than a foregone conclusion the run
 rubber-stamps on its own input selection. `rb-orchestrate` — the skill that
-holds gates 1 through 3 — dispatches no pass of the triage family and never
-holds gate 0; by the time it is ever dispatched, triage and gate 0 are both
-already finished.
+holds every human gate after gate 0 — dispatches no pass of the triage family
+and never holds gate 0; by the time it is ever dispatched, triage and gate 0
+are both already finished.
 
 ## Why refusal conditions are the most important prompt-level decision
 
@@ -304,6 +304,99 @@ decorative in exactly the third sense, so it is written into `triage-seal`
 instead — the one layer that reads the union of every part. That is the
 usual remedy: a condition a stage cannot detect moves to the layer that can,
 rather than being dropped.
+
+## Why a pack defect stops gate 4
+
+Gate 4 is where a person reads the failed trials of real agent runs and rules
+on each cause of a lost score with
+[`rubrica rule`](../reference/cli.md#rubrica-rule): the agent was wrong
+(`agent_error`), the task was wrong (`task_defect`), or the target pack was
+wrong (`pack_defect`). The three rulings do three different things. An agent
+error leaves the task as it is: a task that agents fail is what a benchmark is
+for. A task ruled a task defect gets one fix (the next section), and is
+removed when the fix fails or the task is ruled a task defect again. A pack
+defect stops gate 4 until the pack is fixed with `rubrica repack` and every
+stored trial is scored again with it.
+
+The difference is where the error sits. A task defect is in one task: an
+assertion that asks for something the brief does not support is wrong for
+that task and for no other. A pack defect is in what every task is scored
+with. The pack's parser turns every output into records, and its
+`target.json` sets every validity rule. A parser that drops a field, or a rule
+that charges for a valid output, takes score from every trial whose output
+passes through it, the trials that no one has ruled on yet among them.
+
+So one task's fix cannot correct a pack defect: the task is not where the
+error is, and a fixed task would still be scored by the same pack. Removing
+tasks one by one would hide it. Each task that showed the defect would leave
+the run, the tasks left would still be scored by the same pack, and the
+benchmark would look clean because its evidence had gone, not because its
+scorer was right. The cases it lost would follow the pack's errors, not the
+target's. So gate 4 holds: `check-refs` names the ruling until the trials are
+scored with a pack that has changed since the ruling. After that re-score, a
+cause that the new pack no longer finds is history. A cause that it still
+finds must be ruled again, because the ruling was made on a pack that is gone,
+and a person must look at the cause as the new pack gives it.
+
+## Why a task defect gets one fix, held to the defect
+
+A task defect is in one assertion of one task, so removing the task would lose
+the assertions in it that were right. A task ruled a task defect gets one fix
+instead: the task is changed where the ruling says it is wrong, and nowhere
+else. A person can still rule a task defect with `--remove`, which removes the
+task with no fix. Four choices hold the fix to the defect.
+
+**The seed is the task's evidence.** The trials at gate 4 are real agent runs
+that answered the task's input, which `emit` renders from the seed. A fixed
+task is scored against those same trials: smoke scores the runs already
+imported, and no new run is made. A changed seed would leave the runs
+answering an input the task no longer has, and each score would be one that no
+run earned. So the fix keeps `seed.json` byte for byte. `rubrica fix-start`
+keeps a byte copy of the instance under `07-fixes/<scenario-id>/before/`, and
+the check compares bytes, not meaning: a seed that parses the same but has
+other bytes fails too.
+
+**The ruling names the assertions.** A task defect is ruled on an assertion
+cause, `assertion:<id>`: a person read the failed trials and found that the
+assertion asks for something wrong. That is all the ruling says is wrong. So
+the fix may change or remove only the assertions its rulings name, with their
+weights, and adds nothing. The references and `rationale.md` may change, and
+`calibrate` checks the references again. Every other assertion stays as it
+was, so the task's other causes come back the same when the trials are scored
+again, and their rulings stand.
+
+**A code check keeps the fix to them.** `rb-instantiate` makes the fix, and a
+model told to change one assertion can change two, or rewrite the seed it was
+told to keep. Nothing later would show it: the fixed task would be scored
+against runs that answered another task, and the scores would be wrong in a
+way that no finding names. So
+[`rubrica fix-check`](../reference/cli.md#rubrica-fix-check) holds the fix to
+the copy, in code: the seed's bytes, the task's other fields, no assertion
+added, each assertion the rulings do not name equal and in its place, each
+named one changed or removed unless its cause was gone when the fix started,
+and no finding of `validate` or `check-refs` on the instance. A fix that fails
+the check is put back as it was, and the task is removed. The check holds the
+fix's shape only. Whether the new task is right is judged by the steps that
+judge every task: `rb-challenge` judges it again, `calibrate` checks it, and
+smoke scores the runs against it. "A task defect gets one fix, held only by
+its shape" in [`docs/design/limitations.md`](limitations.md) says what the
+check does not prove.
+
+**One fix, because a second would fit the task to the runs.** The fix is made
+after a person has read how the runs failed. A task that could be changed
+again after each new score could be changed until the stored runs pass it. It
+would then be fitted to those runs, and its score would say nothing about the
+next agent. So the folder `07-fixes/<scenario-id>/` spends the one fix, and
+the dispatch that makes it quotes the rulings and their causes, not the
+agents' files. Its prompt keeps the member from reading those files; nothing
+in its settings does ("A task defect gets one fix, held only by its shape" in
+[`docs/design/limitations.md`](limitations.md)). A fixed task gets no
+re-seed and no calibration repair: a `reject` or `re-seed` verdict, or a
+calibration that fails, rejects it. A task defect ruled after the fix passed
+removes the task. Removal cannot make a score wrong: the case leaves the
+dataset, and each row that only the task covered becomes a `task_defect`
+hole, which no later round closes, so the gap is reported and not hidden.
+What it costs is the task.
 
 ## What has actually been observed
 

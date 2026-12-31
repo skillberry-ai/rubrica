@@ -994,3 +994,132 @@ def minimal_replay(**over: Any) -> dict[str, Any]:
     }
     payload.update(over)
     return payload
+
+
+def minimal_trial(**over: Any) -> dict[str, Any]:
+    # One imported trial's 07-trials/<tid>/<sid>/trial.json: a run that exited 0,
+    # with one output file, that the judge can score.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "trial_id": "t1",
+        "scenario_id": "scn-plan",
+        "source": "/harness/runs/t1",
+        "exit_code": 0,
+        "error": None,
+        "error_class": None,
+        "duration_s": 1.0,
+        "cost_usd": 0.01,
+        "token_usage": {"input": 10, "output": 5},
+        "input_sha256": "0" * 64,
+        "files": [{"path": "out/i1.txt", "sha256": "1" * 64}],
+        "unscorable": None,
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_trials(**over: Any) -> dict[str, Any]:
+    # smoke's 07-trials.json: one task with a trial that scores 1.0 and one that
+    # timed out with no summary, so it has the one cause `incomplete`.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "run_id": "run-20260806-120000",
+        "dataset_index_sha256": "0" * 64,
+        "judge_sha256": {"rubrica_judge.py": "1" * 64},
+        "pack_sha256": "2" * 64,
+        "tasks": [
+            {
+                "scenario_id": "scn-plan",
+                "trials": [
+                    {"trial_id": "t1", "exit_code": 0, "value": 1.0, "error": None, "causes": []},
+                    {
+                        "trial_id": "t3",
+                        "exit_code": -1,
+                        "value": 0.0,
+                        "error": None,
+                        "causes": ["incomplete"],
+                    },
+                ],
+                "scored": 2,
+                "unscored": 0,
+                "mean": 0.5,
+                "pass_k": False,
+                "causes": [
+                    {
+                        "id": "incomplete",
+                        "kind": "incomplete",
+                        "key": None,
+                        "trials": [{"trial_id": "t3", "problems": ["no summary"]}],
+                    }
+                ],
+            }
+        ],
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_rulings(**over: Any) -> dict[str, Any]:
+    # A human's 07-rulings.json: one ruling that the timed-out trial of
+    # minimal_trials' task is the agent's error. Only a pack_defect records a
+    # pack digest, so this one's is null.
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "run_id": "run-20260806-120000",
+        "rulings": [
+            {
+                "scenario_id": "scn-plan",
+                "cause_id": "incomplete",
+                "ruling": "agent_error",
+                "reason": "the agent stopped early",
+                "recorded_at": "2026-12-28T09:00:00Z",
+                "pack_sha256": None,
+            }
+        ],
+    }
+    payload.update(over)
+    return payload
+
+
+def minimal_fix(**over: Any) -> dict[str, Any]:
+    # A 07-fixes/<sid>/fix.json as fix-start writes it, while the fix is open:
+    # the one task_defect it answers, with the cause as 07-trials.json had it,
+    # and the sha256 of each copy under before/. A toy instance has no
+    # rationale.md, so neither has this copy.
+    digest = "0" * 64
+    payload: dict[str, Any] = {
+        "schema_version": "0.1",
+        "scenario_id": "scn-plan",
+        "started_at": "2026-12-30T09:00:00Z",
+        "pack_sha256": digest,
+        "answered": [
+            {
+                "index": 0,
+                "cause_id": "assertion:r-south",
+                "reason": "the task asks for a record the seed does not hold",
+                "recorded_at": "2026-12-28T09:00:00Z",
+                "cause": {
+                    "id": "assertion:r-south",
+                    "kind": "assertion",
+                    "key": "r-south",
+                    "polarity": "required",
+                    "weight": 1,
+                    "rationale": "the south item is in the plan",
+                    "trials": [{"trial_id": "t2", "detail": "no south item", "selected": {}}],
+                },
+            }
+        ],
+        "before": {
+            name: digest
+            for name in (
+                "seed.json",
+                "task.json",
+                "reference_a.json",
+                "reference_b.json",
+                "verdict.json",
+            )
+        },
+        "check": None,
+    }
+    payload.update(over)
+    return payload

@@ -351,6 +351,27 @@ def evaluate(g, assertion, main_type):
     return _EVALUATORS[assertion["kind"]](g, assertion, main_type)
 
 
+# The keys that hold a selector, across the kinds; an assertion has only its own kind's.
+SELECTOR_KEYS = ("select", "from", "to", "a", "b")
+
+
+def selections(g, assertion, main_type):
+    """-> {selector key: the ids that selector picks} for one assertion that check() accepted.
+
+    One entry for each of SELECTOR_KEYS the assertion has, in that order, each
+    with every id select() gives, where `detail` names at most _SHOWN. An all_of
+    gives its parts' entries as "of/<i>/<key>", with `i` from 1 as _all_of
+    numbers them, and a part that is an all_of nests the same way.
+    """
+    if assertion["kind"] == "all_of":
+        return {
+            f"of/{i}/{key}": ids
+            for i, part in enumerate(assertion["of"], 1)
+            for key, ids in selections(g, part, main_type).items()
+        }
+    return {key: select(g, assertion[key], main_type) for key in SELECTOR_KEYS if key in assertion}
+
+
 # The validity rules this file finds itself. Every other rule in a graph's
 # problems is one the target's parser found, and the target prices both kinds.
 OWN_RULES = ("missing_fields", "enum", "vocabulary")
@@ -396,7 +417,15 @@ def _outside(field, value, allowed, listed):
 
 
 def structural_problems(g, graph, target, task):
-    """-> [(rule, message)]: the parser's problems, then the ones found here.
+    """-> [(rule, message)]: _structural's problems, without their record ids."""
+    return [(rule, message) for rule, _, message in _structural(g, graph, target, task)]
+
+
+def _structural(g, graph, target, task):
+    """-> [(rule, record id, message)]: the parser's problems, then the ones found here.
+
+    The record id is the one a parser problem names, or the record found at
+    fault here; the message starts with it.
 
     One problem per record and rule, naming every field at fault, so a record
     missing three fields costs one penalty, not three.
@@ -416,7 +445,7 @@ def structural_problems(g, graph, target, task):
     absent field is read as above. A record with two elements out still costs
     one penalty for the rule.
     """
-    found = [(p["rule"], f"{p['record']}: {p['detail']}") for p in graph["problems"]]
+    found = [(p["rule"], p["record"], f"{p['record']}: {p['detail']}") for p in graph["problems"]]
     vocabulary = task.get("vocabulary", {})
     for rid in g.order:
         rtype = g.records[rid]["type"]
@@ -424,14 +453,14 @@ def structural_problems(g, graph, target, task):
         lists = at.get("list_fields", [])
         missing = [f for f in at.get("required_fields", []) if g.field(rid, f) is None]
         if missing:
-            found.append(("missing_fields", f"{rid}: missing {', '.join(missing)}"))
+            found.append(("missing_fields", rid, f"{rid}: missing {', '.join(missing)}"))
         off = []
         for f, allowed in at.get("enums", {}).items():
             fault = _outside(f, g.field(rid, f), allowed, f in lists)
             if fault:
                 off.append(fault)
         if off:
-            found.append(("enum", f"{rid}: {', '.join(off)} out of enum"))
+            found.append(("enum", rid, f"{rid}: {', '.join(off)} out of enum"))
         unknown = []
         for f, allowed in vocabulary.get(rtype, {}).items():
             value = g.field(rid, f)
@@ -441,9 +470,23 @@ def structural_problems(g, graph, target, task):
                     unknown.append(fault)
         if unknown:
             found.append(
-                ("vocabulary", f"{rid}: {', '.join(unknown)} not in the task's vocabulary")
+                ("vocabulary", rid, f"{rid}: {', '.join(unknown)} not in the task's vocabulary")
             )
     return found
+
+
+def _capped_totals(rules, target):
+    """-> {rule: the capped total of its penalties}, in the order the rules first appear.
+
+    `rules` names a rule once per problem, and each costs the rule's penalty. A
+    rule's total is capped at the target's cap for it, or at 1.0 when the
+    target names none.
+    """
+    totals = {}
+    for rule in rules:
+        totals[rule] = totals.get(rule, 0.0) + target["penalties"][rule]
+    caps = target.get("caps", {})
+    return {rule: min(total, caps.get(rule, 1.0)) for rule, total in totals.items()}
 
 
 def validity(problems, cycle, target):
@@ -455,21 +498,60 @@ def validity(problems, cycle, target):
     """
     if cycle is not None:
         return 0.0
-    totals = {}
-    for rule, _ in problems:
-        totals[rule] = totals.get(rule, 0.0) + target["penalties"][rule]
-    caps = target.get("caps", {})
-    spent = sum(min(total, caps.get(rule, 1.0)) for rule, total in totals.items())
+    spent = sum(_capped_totals((rule for rule, _ in problems), target).values())
     return max(0.0, 1.0 - spent)
 
 
-def score_graph(graph, target, task):
+def _cycle_message(kind):
+    """The problem a cycle in the edge kind `kind` adds to a verdict."""
+    return f"the {kind} edges have a cycle"
+
+
+def _penalties(found, cycle, target):
+    """-> what validity lost, for the breakdown of a complete run's verdict.
+
+    `found` is _structural's list. One entry per rule, in the order the rules
+    first appear, each with the records its problems name (each once, where
+    first seen), its capped total rounded as the score is, and its messages. A
+    cycle is the one entry, since it makes validity 0 whatever else is wrong.
+    """
+    if cycle is not None:
+        return [
+            {"rule": "cycle", "records": [], "amount": 1.0, "messages": [_cycle_message(cycle)]}
+        ]
+    amounts = _capped_totals((rule for rule, _, _ in found), target)
+    entries = {}
+    for rule, rid, message in found:
+        entry = entries.setdefault(
+            rule, {"rule": rule, "records": [], "amount": round(amounts[rule], 6), "messages": []}
+        )
+        if rid not in entry["records"]:
+            entry["records"].append(rid)
+        entry["messages"].append(message)
+    return list(entries.values())
+
+
+def score_graph(graph, target, task, *, breakdown=False):
     """-> the verdict for one run. The three inputs must have passed check().
 
     An incomplete run reports completion, validity and facts as 0, so it scores
     0. Its problems are the incomplete reasons only (the parser's own, or one
     saying the parser reports the run incomplete); no structural problem is
     looked for. It still carries `cycle`, and every assertion is still judged.
+
+    With `breakdown`, the verdict also has a "breakdown": where the score came
+    from, as data rather than text. Every other key is the same either way.
+
+    - `complete`: whether the parser reports the run complete;
+    - `incomplete`: an incomplete run's reasons, the verdict's problems; [] for
+      a complete run;
+    - `penalties`: what validity lost (_penalties), one entry per rule:
+      {"rule", "records", "amount", "messages"}. A cycle is the one entry, with
+      no records and the amount 1.0. An incomplete run has none, since it
+      scores 0 whatever else is wrong;
+    - `assertions`: one per assertion, the required ones first, each in the
+      task's order: {"id", "polarity" ("required" or "forbidden"), "held",
+      "weight", "rationale", "detail", "selected" (selections())}.
     """
     g = Graph(graph)
     main_type = target["main_type"]
@@ -499,27 +581,49 @@ def score_graph(graph, target, task):
         "forbidden": forbidden,
         "cycle": cycle,
     }
-    if graph["complete"] is not True:
+    complete = graph["complete"] is True
+    reasons, found = [], []
+    if not complete:
         # The assertions are judged anyway, so the rationale can say what the
         # finished part of the run got right; an unfinished run earns nothing.
         reasons = list(graph.get("incomplete") or []) or ["the parser reports the run incomplete"]
         verdict.update(score=0.0, completion=0.0, validity=0.0, facts=0.0, problems=reasons)
-        return verdict
-    problems = structural_problems(g, graph, target, task)
-    valid = validity(problems, cycle, target)
-    if cycle is not None:
-        problems.append(("cycle", f"the {cycle} edges have a cycle"))
-    total = sum(r["weight"] for r in required)
-    got = sum(r["weight"] for r in required if r["held"]) / total if total else 1.0
-    penalty = min(1.0, sum(r["weight"] for r in forbidden if r["held"]))
-    facts = max(0.0, got - penalty)
-    verdict.update(
-        score=round(valid * facts, 6),
-        completion=1.0,
-        validity=valid,
-        facts=facts,
-        problems=[message for _, message in problems],
-    )
+    else:
+        found = _structural(g, graph, target, task)
+        problems = [(rule, message) for rule, _, message in found]
+        valid = validity(problems, cycle, target)
+        if cycle is not None:
+            problems.append(("cycle", _cycle_message(cycle)))
+        total = sum(r["weight"] for r in required)
+        got = sum(r["weight"] for r in required if r["held"]) / total if total else 1.0
+        penalty = min(1.0, sum(r["weight"] for r in forbidden if r["held"]))
+        facts = max(0.0, got - penalty)
+        verdict.update(
+            score=round(valid * facts, 6),
+            completion=1.0,
+            validity=valid,
+            facts=facts,
+            problems=[message for _, message in problems],
+        )
+    if breakdown:
+        verdict["breakdown"] = {
+            "complete": complete,
+            "incomplete": list(reasons),
+            "penalties": _penalties(found, cycle, target) if complete else [],
+            "assertions": [
+                {
+                    "id": row["id"],
+                    "polarity": polarity,
+                    "held": row["held"],
+                    "weight": row["weight"],
+                    "rationale": row["rationale"],
+                    "detail": row["detail"],
+                    "selected": selections(g, a, main_type),
+                }
+                for polarity, rows in (("required", required), ("forbidden", forbidden))
+                for a, row in zip(task[polarity], rows, strict=True)
+            ],
+        }
     return verdict
 
 
