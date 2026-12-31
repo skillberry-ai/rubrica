@@ -1338,6 +1338,22 @@ def test_gate_4_says_a_failed_fix_removed_its_task_once_it_is_rejected(tmp_path)
     ]
 
 
+def test_gate_4_says_a_passed_fix_removed_its_task_once_it_is_rejected(tmp_path):
+    """A fixed task can be removed later: by a task_defect ruled on what the fixed task
+    scored, or by a challenge or calibration that rejects it. Once score has rejected
+    it, its passed fix's line ends `; removed`, as a failed fix's does."""
+    run = _ruled_a_task_defect(tmp_path)
+    _fix_south(run, checked(run, PLAN, changed=["r-south"]))
+    document = read_json(run.scenarios)
+    for scenario in document["scenarios"]:
+        if scenario["id"] == PLAN:
+            scenario.update(status="rejected", rejected_reason="task_defect")
+    write_json(run.scenarios, document)
+    assert _part(brief.gate_brief(run, 4), brief.FIXES_HEADER) == [
+        f"  {PLAN}: passed at {CHECKED}; changed r-south, removed none; removed"
+    ]
+
+
 def test_a_ruling_spent_by_a_fix_shows_no_ruling_since_its_fix(tmp_path):
     """A passed fix spends the ruling it answered (rulings.standing). Its cause, still
     in the report, has no ruling since the fix, and the line gives the reason the fix

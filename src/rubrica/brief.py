@@ -348,6 +348,8 @@ FIX_FAILED_LAST = (
     "{sid}: failed at {stamp}: {problem}; to be removed, but " + rulings.LAST_TASK_CLAUSE
 )
 FIX_FAILED_REMOVED = "{sid}: failed at {stamp}: {problem}; removed"
+# The end of a fix line, a passed one's too, once its task is no longer active.
+FIX_REMOVED = "; removed"
 UNTRIED_HEADER = "Tasks that need real runs"
 OPEN_FINDINGS_HEADER = "Open gate-4 findings"
 TRIALS_UNREADABLE = (
@@ -2460,10 +2462,12 @@ def _fix_lines(records: dict[str, dict], active: set[str], *, last: bool) -> lis
     whether the removals the rulings ask for would remove every one of them
     (rulings.removal_empties_the_run). An open fix names each cause it
     answers, in the record's order; a passed one the named assertions its check
-    found changed and removed, or "none"; a failed one its first problem, and
-    that its task is to be removed (FIX_FAILED), with check-refs' clause that
-    no command can do it yet when `last` holds (FIX_FAILED_LAST), or that it
-    was removed once the task is no longer active (FIX_FAILED_REMOVED).
+    found changed and removed, or "none", and ends FIX_REMOVED once its task is
+    no longer active, as after a later task_defect or a rejection of the fixed
+    task; a failed one its first problem, and that its task is to be removed
+    (FIX_FAILED), with check-refs' clause that no command can do it yet when
+    `last` holds (FIX_FAILED_LAST), or that it was removed once the task is no
+    longer active (FIX_FAILED_REMOVED).
     """
     lines = []
     for sid, record in records.items():
@@ -2478,6 +2482,8 @@ def _fix_lines(records: dict[str, dict], active: set[str], *, last: bool) -> lis
                 changed=", ".join(check["changed"]) or "none",
                 removed=", ".join(check["removed"]) or "none",
             )
+            if sid not in active:
+                line += FIX_REMOVED
         else:
             if sid not in active:
                 failed = FIX_FAILED_REMOVED

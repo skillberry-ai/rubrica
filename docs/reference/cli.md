@@ -1717,9 +1717,11 @@ in this order:
   problem. When removing its task would remove the run's last artifact task,
   the line ends `; to be removed, but removing the last artifact task is not
   supported yet`, as `check-refs` says too. Once its task is no longer active,
-  the line ends `; removed` in place of `; to be removed`. A `fix.json` that
-  is not a fix record gets no line: the brief reads the records as `check-refs`
-  does, so it spends no ruling, and the open findings name it;
+  the line ends `; removed` in place of `; to be removed`. A passed fix's line
+  ends `; removed` too once its task is no longer active, as after a
+  `task_defect` ruled on the fixed task. A `fix.json` that is not a fix record
+  gets no line: the brief reads the records as `check-refs` does, so it spends
+  no ruling, and the open findings name it;
 - **Tasks that need real runs**: each active artifact task with no imported
   trial, in the words `check-refs` uses for it;
 - **Open gate-4 findings**: each finding gate 4 is held to, as `check-refs`
