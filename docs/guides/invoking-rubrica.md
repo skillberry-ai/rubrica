@@ -507,6 +507,15 @@ that cannot be read, is exit `2` with one line that names it. A person made the
 ruling, not a judging stage, and `task_defect` is the one reason that records
 it. check-refs holds that reason to a ruling that stands too.
 
+Whichever notice it carries, a rejection re-dispatch is gated with
+`rubrica validate --stage score --run <run> --rejected <sid> …`, the ids
+`RUBRICA_REJECT` held: it exits 1 when the newest score part does not rule a
+named scenario `rejected`, or changes the judgment that `02-scenarios.json`
+holds for a scenario the notice does not name
+([`rubrica validate`](../reference/cli.md#rubrica-validate)). Its findings are
+repaired as any gate's, by one re-dispatch with the same `RUBRICA_REJECT` and the
+findings in `RUBRICA_FINDINGS_FILE`.
+
 A fix notice is for a task's one fix at gate 4, and `RUBRICA_FIX=1` carries it.
 A first `task_defect` on a task's assertion cause asks for one fix of the task,
 and `rubrica fix-start` starts it: it writes `07-fixes/<sid>/fix.json`, the

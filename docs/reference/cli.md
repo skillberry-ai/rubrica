@@ -294,8 +294,33 @@ one finding for each. Once a trial is stored under `07-trials/`, `smoke` asks
 for `07-trials.json` too, and holds each stored trial's `trial.json` to its
 schema.
 
+Optional, with `--stage score` only: `--rejected SID [SID ...]`, the ids that a
+`score` re-dispatch's rejection notice names, as `RUBRICA_REJECT` gave them
+(see [invoking Rubrica](../guides/invoking-rubrica.md)). The notice changes
+only the scenarios it names, so the gate also holds the newest score part,
+`03-score/round-N.json` for the highest N, to `02-scenarios.json`. That file
+still has the statuses from before the dispatch, since only `propose-seal`
+rebuilds it. Each scenario it carries as `active`, `duplicate` or `rejected`,
+and that the notice does not name, must have a ruling in the part with the same
+`status`, and the same `duplicate_of` or `rejected_reason`. Each id the notice
+names must be ruled `rejected`. Each scenario that breaks the rule is one
+finding on the part, with a pointer to its ruling, or to `/rulings` when the
+part has no ruling for it:
+
+```
+[rejection] RUN/03-score/round-1.json#/rulings/3: scn-missing was active before this rejection and the notice does not name it; it is now duplicate of scn-empty: a rejection re-dispatch keeps every judgment the notice does not name
+```
+
+Without `--rejected` the score gate checks the part's schema alone: a score
+round with no notice may judge an earlier scenario again. `--rejected` with
+another stage, or naming an id that is no scenario in `02-scenarios.json`,
+exits 2 with one line on stderr. So does a `02-scenarios.json` that is missing,
+does not parse, has no scenarios list, or cannot be read. A part that does not
+parse is the schema finding alone, as without the option.
+
 ```bash
 rubrica validate --run runs/run-20260806-123005 --stage reconcile-seal
+rubrica validate --run runs/run-20260806-123005 --stage score --rejected scn-plan
 ```
 
 ### `rubrica check-refs`

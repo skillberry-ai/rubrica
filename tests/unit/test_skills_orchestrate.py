@@ -1245,7 +1245,7 @@ def test_the_removal_path_runs_check_refs_after_emit():
     path = _removal_path()
     steps = [
         "`rubrica_reject=",
-        "`rubrica validate --stage score --run <run>`",
+        "`rubrica validate --stage score --run <run> --rejected <the same ids>`",
         "`rubrica propose-seal --run <run>`",
         "`rubrica validate --stage propose-seal --run <run>`",
         "`rubrica score-seal --run <run> --round <latest>`",
@@ -1740,4 +1740,74 @@ def test_b12a_puts_a_failed_fix_s_copy_back():
     [row] = [row for row in _branch_rows() if "is not the copy before the fix; run" in row]
     assert "or says it of `05-verdicts/<sid>.json`" in row, (
         "the branch row for a copy to put back must match the verdict's line too"
+    )
+
+
+# ---------------------------------------------------------------------------
+# the gate after a rejection re-dispatch of score
+# ---------------------------------------------------------------------------
+
+# The gate each rejection re-dispatch of rb-score gets, before the seals:
+# validate --stage score held to the notice (validate.rejection_findings).
+_REJECTED_GATE = "`rubrica validate --stage score --run <run> --rejected <the same ids>`"
+
+
+def _b9_reject() -> str:
+    """B9's `reject` bullet, from its bold lead to the paragraph after the list."""
+    b9 = step_body(method_body(), "B9")
+    hit = re.search(r"- \*\*`reject`\*\*.*?(?=\n\n\*\*)", b9, re.S)
+    assert hit, "B9 has no `reject` bullet"
+    return _norm(hit.group(0))
+
+
+def _b9a_step_4() -> str:
+    """B9a's step 4, the rejection with `failed_calibration`."""
+    b9a = step_body(method_body(), "B9a")
+    hit = re.search(r"\n4\. .*?(?=\n\n)", b9a, re.S)
+    assert hit, "B9a has no step 4"
+    return _norm(hit.group(0))
+
+
+def _removal_step_1() -> str:
+    hit = re.search(r"1\. dispatch `rb-score` once.*?(?= 2\. )", _removal_path())
+    assert hit, "the removal path has no step 1 that dispatches rb-score"
+    return hit.group(0)
+
+
+def _holds_the_notice(text: str) -> bool:
+    """What the option holds, and how its findings are repaired (A4)."""
+    return (
+        "changes only the scenarios it names" in text
+        and "(a4)" in text
+        and "`rubrica_reject` set to the same ids" in text
+        and "`rubrica_findings_file`" in text
+    )
+
+
+def test_every_rejection_re_dispatch_of_score_is_gated_with_its_notice():
+    """B9's `reject`, B9a's `failed_calibration` and B12's removal all reach rb-score
+    with RUBRICA_REJECT, and each is gated with `--rejected` and the same ids, so
+    that a part that changes a scenario the notice does not name is a finding."""
+    gate = _norm(_REJECTED_GATE)
+    for where, text in (
+        ("B9's reject", _b9_reject()),
+        ("B9a's step 4", _b9a_step_4()),
+        ("B12's removal step 1", _removal_step_1()),
+    ):
+        assert gate in text, f"{where} does not gate rb-score with {_REJECTED_GATE}"
+
+
+def test_the_rejection_gate_says_what_it_holds_and_how_it_is_repaired():
+    assert _holds_the_notice(_b9_reject()), "B9 must say what --rejected holds, and A4's repair"
+    assert _holds_the_notice(_removal_step_1()), (
+        "B12's removal step 1 must say what --rejected holds, and A4's repair"
+    )
+    assert "as b9 does for a `reject`" in _b9a_step_4(), "B9a's step 4 must point at B9's gate"
+
+
+def test_b9a_gates_the_rejection_before_the_seals():
+    step = _b9a_step_4()
+    gate = step.index(_norm(_REJECTED_GATE))
+    assert gate < step.index("`rubrica propose-seal --run <run>`"), (
+        "B9a's step 4 must gate rb-score before propose-seal"
     )

@@ -2628,7 +2628,7 @@ def test_an_instance_that_fails_again_is_rejected_after_calibrate_runs(
 ):
     """A second failure is a rejection through score. calibrate runs between the
     re-dispatch and the rejection: dispatch-stage.sh refuses (exit 2) to reject an
-    accepted instance whose verdict is out of date. Then calibrate and check-refs."""
+    accepted instance whose verdict is out of date."""
     run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
     order = _record_order(console, monkeypatch)
     job = console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=120)
@@ -2639,25 +2639,26 @@ def test_an_instance_that_fails_again_is_rejected_after_calibrate_runs(
         "dispatch challenge",
         "validate challenge",
         *_CALIBRATE,
-        *_REJECTION,
-        *_CALIBRATE,
-        "check-refs",
+        "dispatch score",
+        "validate score",
     ]
     [score] = [c for c in _calls(fake) if c["stage"] == "score"]
     assert score["reject"] == "scn-plan" and score["model"] == "test-model"
-    # The fake's score rules nothing, so scn-plan is still active and failing: the
-    # step ends with that line as its finding rather than reading as done, so a
-    # chain stops instead of paying for score again.
+    # The fake's score rules nothing, so its part still rules scn-plan active:
+    # validate --stage score --rejected names that, and the step ends with the line
+    # as its finding, before the seals, so a chain stops instead of paying for score
+    # again.
     assert job.status == FAILED, job.message
     findings = Path(job.findings_file).read_text(encoding="utf-8")
-    assert str(run.reference_b("scn-plan")) in findings
+    assert "scn-plan is named by the rejection notice, and the part rules it active" in findings
 
 
 def test_a_spent_instance_goes_straight_to_its_rejection(
     tmp_path, fake, monkeypatch, artifact_reference
 ):
     """Already re-dispatched once (a re-seed spends the same budget), so its first
-    calibration failure is rejected, with no rebuild first."""
+    calibration failure is rejected, with no rebuild first. The fake's score rules
+    nothing, so the step stops at its gate."""
     run, console, name = _artifact_console(tmp_path, fake, monkeypatch, artifact_reference)
     state = console._state(name)
     with console._lock:
@@ -2666,7 +2667,7 @@ def test_a_spent_instance_goes_straight_to_its_rejection(
     assert _calibration_followup(console, name)["reject"] == ["scn-plan"]
     order = _record_order(console, monkeypatch)
     console.wait(console.run_step(name, "calibrate-followup", OPTS).id, timeout=120)
-    assert order == ["check-skills", *_REJECTION, *_CALIBRATE, "check-refs"]
+    assert order == ["check-skills", "dispatch score", "validate score"]
     assert [c["stage"] for c in _calls(fake)] == ["score"]
 
 
@@ -2856,20 +2857,20 @@ def test_a_rejection_that_did_not_take_is_the_b9_followups_own_finding(
     tmp_path, fake, monkeypatch, failing_reference
 ):
     """scn-plan fails calibrate, and challenge judged it reject, so B9's follow-up
-    rejects it through score. The fake's score rules nothing, so after the step
-    scn-plan is still active and failing. Its line is that step's own finding: left
-    alone, the step would read as done, and running it again would pay for score
-    again with nothing changed."""
+    rejects it through score. The fake's score rules nothing, so its part still rules
+    scn-plan active. validate --stage score --rejected names that, and the line is the
+    step's own finding, before the seals: left alone, the step would read as done, and
+    running it again would pay for score again with nothing changed."""
     run, console, name = _artifact_console(tmp_path, fake, monkeypatch, failing_reference)
     _verdicts_to(run, {"scn-plan": "reject"})
     order = _record_order(console, monkeypatch)
     job = console.wait(console.run_step(name, "followup", OPTS).id, timeout=120)
-    assert order == ["check-skills", *_REJECTION, *_CALIBRATE, "check-refs"]
+    assert order == ["check-skills", "dispatch score", "validate score"]
     [score] = [c for c in _calls(fake) if c["stage"] == "score"]
     assert score["reject"] == "scn-plan"
     assert job.status == FAILED, (job.message, [(e.label, e.status) for e in job.entries])
     findings = Path(job.findings_file).read_text(encoding="utf-8")
-    assert str(run.reference_b("scn-plan")) in findings
+    assert "scn-plan is named by the rejection notice, and the part rules it active" in findings
 
 
 @pytest.mark.parametrize("stage", ["instantiate", "challenge"])
@@ -3929,7 +3930,7 @@ def test_remove_task_defects_runs_score_seals_emit_and_smoke(tmp_path, fake, mon
     assert order == ["check-skills", *_REJECTION, "emit", "validate emit", "smoke", "check-refs"]
     rid = ["--run", str(run.root)]
     assert commands[1:] == [
-        ["validate", "--stage", "score", *rid],
+        ["validate", "--stage", "score", *rid, "--rejected", _PLAN],
         ["propose-seal", *rid],
         ["validate", "--stage", "propose-seal", *rid],
         ["score-seal", *rid, "--round", "1"],
@@ -4088,9 +4089,10 @@ def test_a_scenario_rejected_for_another_reason_holds_the_step(tmp_path, fake):
 
 
 def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, monkeypatch):
-    """A task score did not rule rejected is still active after both seals, so emitting
-    and smoking again would remove nothing, and a chain would pay for score again.
-    The job halts there and names it."""
+    """A task score did not rule rejected would still be active after both seals, so
+    emitting and smoking again would remove nothing, and a chain would pay for score
+    again. validate --stage score --rejected names it first: the chain stops at that
+    gate with the line as the step's finding, before the seals."""
     run, console, name = _trials_console(tmp_path, fake)
     _rule_south_to_remove(console, name)
     ref = tmp_path / "unchanged-ref"
@@ -4098,14 +4100,49 @@ def test_a_task_defect_score_did_not_reject_halts_before_emit(tmp_path, fake, mo
     monkeypatch.setenv("FAKE_REF", str(ref))
     order = _record_order(console, monkeypatch)
     job = console.wait(console.run_to_gate(name, OPTS).id, timeout=180)
-    assert job.status == HALTED, job.message
+    assert job.status == FAILED, job.message
     assert job.message == (
-        "stopped: Remove the tasks ruled task defects ended halted: score did not rule "
-        f"{_PLAN} rejected, so it is still active and nothing was emitted or smoked; see "
-        "the score dispatch's log, then run this step again"
+        "stopped: Remove the tasks ruled task defects ended findings: validate score "
+        "reported 1 finding(s)"
     )
-    assert order == ["check-skills", *_REJECTION]
-    assert pipeline.find(console.steps(name), "task-defects").status == pipeline.READY
+    assert order == ["check-skills", "dispatch score", "validate score"]
+    findings = Path(job.findings_file).read_text(encoding="utf-8")
+    assert f"{_PLAN} is named by the rejection notice, and the part rules it active" in findings
+    assert pipeline.find(console.steps(name), "task-defects").status == pipeline.FAILED
+
+
+def test_a_rejection_that_changes_a_scenario_it_does_not_name_fails_at_validate_score(
+    tmp_path, fake, monkeypatch
+):
+    """The score part rejects scn-plan, as the notice asks, and also folds scn-quiet,
+    which the notice does not name, into scn-plan. `validate --stage score --rejected`
+    names that, so the step fails at "validate score" with the line as its finding, and
+    propose-seal never runs: 02-scenarios.json still has both tasks active."""
+    run, console, name = _trials_console(tmp_path, fake)
+    _rule_south_to_remove(console, name)
+    ref = _task_defect_ref(tmp_path)
+    part = read_json(ref / "03-score" / "round-1.json")
+    for ruling in part["rulings"]:
+        if ruling["scenario_id"] == _QUIET:
+            ruling.update(status="duplicate", duplicate_of=_PLAN)
+    write_json(ref / "03-score" / "round-1.json", part)
+    monkeypatch.setenv("FAKE_REF", str(ref))
+    before = run.scenarios.read_bytes()
+    commands = _record_commands(console, monkeypatch)
+    order = _record_order(console, monkeypatch)
+    job = console.wait(console.run_step(name, "task-defects", OPTS).id, timeout=180)
+    assert (job.status, job.message) == (FAILED, "validate score reported 1 finding(s)")
+    assert order == ["check-skills", "dispatch score", "validate score"]
+    rid = ["--run", commands[1][commands[1].index("--run") + 1]]
+    assert commands[1:] == [["validate", "--stage", "score", *rid, "--rejected", _PLAN]]
+    part_path = Path(rid[1]) / "03-score" / "round-1.json"
+    assert Path(job.findings_file).read_text(encoding="utf-8").splitlines() == [
+        f"[rejection] {part_path}#/rulings/1: {_QUIET} was active before this rejection and "
+        f"the notice does not name it; it is now duplicate of {_PLAN}: a rejection "
+        "re-dispatch keeps every judgment the notice does not name"
+    ]
+    assert run.scenarios.read_bytes() == before
+    assert pipeline.find(console.steps(name), "task-defects").status == pipeline.FAILED
 
 
 def test_the_removal_step_refuses_to_empty_the_run(tmp_path, fake, monkeypatch):

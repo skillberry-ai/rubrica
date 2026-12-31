@@ -966,6 +966,15 @@ Then read each verdict and act:
   conclusion-passing A1 forbids arriving in the one dispatch that most invites
   it.
 
+  Gate that dispatch with
+  `rubrica validate --stage score --run <run> --rejected <the same ids>`, the
+  ids the notice names, before the seals. The option holds the part to the
+  notice, which changes only the scenarios it names: each of them is ruled
+  `rejected`, and every other scenario keeps the judgment it has in
+  `02-scenarios.json`. Its findings are repaired as any gate's (A4): one
+  re-dispatch, with `RUBRICA_REJECT` set to the same ids and the findings
+  appended by `RUBRICA_FINDINGS_FILE`.
+
 **A fixed task gets no re-seed.** A task whose one fix passed at gate 4 (B12a)
 had its one change in that fix. So a fixed task's `re-seed`, a first one
 included, is treated as a rejection, by the `reject` path above, with the
@@ -1050,6 +1059,7 @@ challenge verdict is `accept`:
 4. If step 1 sent you here, or if calibrate names the instance again while its
    challenge verdict is still `accept`, reject it: re-dispatch `rb-score` with
    a calibration notice, then
+   `rubrica validate --stage score --run <run> --rejected <the same ids>`,
    `rubrica propose-seal --run <run>` and `rubrica score-seal --run <run> --round N`,
    as B9 does for a `reject`. The notice names the scenario id, the reason
    `failed_calibration`, and calibrate's lines for it from its last run,
@@ -1273,7 +1283,12 @@ It is B9's rejection, followed by a new dataset and a new score of the trials:
    remove it, quoted from `07-rulings.json`. `scripts/dispatch-stage.sh` builds
    this notice from `RUBRICA_REJECT=<scenario_id>`, one id or several, and
    those rulings are the ones it quotes. Then
-   `rubrica validate --stage score --run <run>`.
+   `rubrica validate --stage score --run <run> --rejected <the same ids>`. The
+   option holds the part to the notice, which changes only the scenarios it
+   names: each of them is ruled `rejected`, and every other scenario keeps the
+   judgment it has in `02-scenarios.json`. Its findings are repaired as any
+   gate's (A4): one re-dispatch, with `RUBRICA_REJECT` set to the same ids and
+   the findings appended by `RUBRICA_FINDINGS_FILE`.
 2. `rubrica propose-seal --run <run>`, then
    `rubrica validate --stage propose-seal --run <run>`.
 3. `rubrica score-seal --run <run> --round <latest>`, where `<latest>` is the

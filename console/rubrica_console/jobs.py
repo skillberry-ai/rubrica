@@ -1995,13 +1995,19 @@ class Console:
         """B9: score rules each scenario in `reject` rejected, then both seals publish it.
 
         The rejection reaches score through RUBRICA_REJECT's notice, never an edit.
-        The seals run in this order, for the round being re-scored: propose-seal
-        folds the ruling into 02-scenarios.json, then score-seal recomputes coverage.
+        `validate --stage score --rejected` with the same ids holds the part to the
+        notice: a part that changes a scenario the notice does not name, or does not
+        rule a named one rejected, fails the step there, before propose-seal folds
+        it into 02-scenarios.json. The seals run in this order, for the round being
+        re-scored: propose-seal folds the ruling into 02-scenarios.json, then
+        score-seal recomputes coverage.
         """
         rid = ["--run", str(run.root)]
         r = str(op.get("round") or 1)
         self._dispatch_members(job, run, "score", [None], opts, reject=reject)
-        self._gate(job, ["validate", "--stage", "score", *rid], "validate score")
+        self._gate(
+            job, ["validate", "--stage", "score", *rid, "--rejected", *reject], "validate score"
+        )
         self._gate(job, ["propose-seal", *rid], "propose-seal")
         self._gate(job, ["validate", "--stage", "propose-seal", *rid], "validate propose-seal")
         self._gate(job, ["score-seal", *rid, "--round", r], f"score-seal {r}")
@@ -2012,8 +2018,9 @@ class Console:
 
         The removal is B9's rejection through score and both seals
         (_reject_via_score): dispatch-stage.sh gives score the task_defect notice
-        for the ids in RUBRICA_REJECT. A task score did not rule rejected is
-        still active after the seals: the job halts there, since emitting and
+        for the ids in RUBRICA_REJECT. A part that does not rule a task rejected
+        fails the step at `validate --stage score --rejected`, before the seals. A
+        task still active after the seals halts the job too, since emitting and
         smoking again would remove nothing and running the step again pays for
         score again. Then `emit --format aeh` writes the dataset without the
         task's case, `validate --stage emit`, and smoke, with no --runs and no

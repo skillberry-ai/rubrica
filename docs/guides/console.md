@@ -337,9 +337,13 @@ After smoke, on such a run and only on such a run, come these steps:
   `RUBRICA_REJECT`, and both seals run. Then, in this order:
   `rubrica emit --format aeh`, which writes the dataset without the test's case;
   `validate --stage emit`; `rubrica smoke`, with no harness runs and no roster,
-  which scores the trials already imported again; and `check-refs`. A test that
-  score did not rule rejected halts the job after the seals, and the message
-  names it, so nothing is emitted or scored again for nothing. The step
+  which scores the trials already imported again; and `check-refs`. Before the
+  seals, score's part is held to the notice by
+  `validate --stage score --rejected` with the same ids, as after every
+  rejection through score: a part that does not rule each of them rejected, or
+  that changes a scenario the notice does not name, fails the step at
+  **validate score**, with its lines as the findings, so nothing is sealed,
+  emitted or scored again for nothing. The step
   dispatches score, so the model, effort and skill file score used before
   apply, as for a reject on **Act on re-seed and reject verdicts**. The step is
   done only when no test ruled a task defect is still active, and no scenario
