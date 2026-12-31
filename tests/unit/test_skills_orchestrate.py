@@ -1596,7 +1596,10 @@ def test_the_branch_table_has_the_fix_rows():
     check-refs prints it, each pointing at the step that acts on it: the fix (rule
     6a), an open fix and a passed fix to finish (6b), a fixed task to reject, a
     failed fix (6c) and its last-task form, and a removal (6d). A first task_defect
-    asks for a fix, so no row sends a task_defect in force straight to removal.
+    asks for a fix, so no row sends a task_defect in force straight to removal. A
+    failed fix whose copy is not back gets both its own line and rule 6's copy line,
+    so its two rows run fix-check first then, as the copy row does: a model that
+    reads only the failed fix's row would skip the restore.
     """
     rows = _branch_rows()
 
@@ -1624,6 +1627,13 @@ def test_the_branch_table_has_the_fix_rows():
     assert has("B12a", "removing the last artifact task is not supported yet", "stop"), (
         "no branch row for the last artifact task"
     )
+    # A failed fix whose copy is not back matches the copy row as well, so each row
+    # of a failed fix runs fix-check first then, as the copy row does.
+    copy_first = "after `rubrica fix-check` when `check-refs` also says the copy is not back"
+    for needle in (failed, "removing the last artifact task is not supported yet"):
+        assert all(copy_first in row.lower() for row in rows if needle in row), (
+            f"the branch row for {needle!r} does not run fix-check first when the copy is not back"
+        )
     assert has("B12", "`task_defect`", "`--remove`", "after its fix", "removal path"), (
         "no branch row for a removal (6d)"
     )
@@ -1691,10 +1701,14 @@ def test_b12a_puts_a_failed_fix_s_copy_back():
     record, which puts the instance and its challenge verdict back. check-refs' rule
     6 on a failed fix names each own file that is not the copy and says to run
     fix-check to put it back, so B12a runs fix-check as that line says and then
-    takes the removal path.
+    takes the removal path. Step 3 says what the line means; step 5 names it too,
+    so the pin is a phrase step 3 alone has.
     """
     b12a = _b12a()
-    assert "`restored: <sid>`" in b12a, "B12a must say what fix-check's `restored:` line means"
+    # Step 3's own words: step 5's "which prints `restored: <sid>`" does not say what it means.
+    assert "`restored: <sid>`, comes only from a fix that failed already" in b12a, (
+        "B12a must say what fix-check's `restored:` line means"
+    )
     line = (
         "`04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check --run "
         "<run> --scenario <sid> to put it back`"
