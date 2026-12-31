@@ -1210,11 +1210,14 @@ gate 4 follows the real runs of B11. Once `smoke --runs` has scored them, and
 `check-refs` prints no line but gate 4's (below), present
 `rubrica gate-brief --run <run> --gate 4` and stop. The brief holds the failure
 list of `07-failures.md`, the ruling that stands on each cause, a `Fixes` part
-once a task has a fix, with one line for each fix under `07-fixes/` (open,
-passed, or failed and to be removed), the tasks that still need real runs, and
-the open gate-4 findings. The human rules on each cause of a failed trial with
-`rubrica rule`: `agent_error` when the agent was wrong, `task_defect` when the
-task was wrong, `pack_defect` when the target pack was wrong. A first
+once a task has a fix, the tasks that still need real runs, and the open gate-4
+findings. The `Fixes` part has one line for each fix under `07-fixes/`: open,
+passed, or failed. A failed fix's line ends `to be removed`, or `removed` once
+its task is, or, for the run's last artifact task,
+`to be removed, but removing the last artifact task is not supported yet`.
+The human rules on each cause of a failed trial with `rubrica rule`:
+`agent_error` when the agent was wrong, `task_defect` when the task was wrong,
+`pack_defect` when the target pack was wrong. A first
 `task_defect` asks for the task's one fix (B12a), and one ruled with
 `--remove` for its removal with no fix. **That command is theirs, and it is
 deliberately not in your `invokes`**: you never run it, and you do not choose a
@@ -1251,7 +1254,10 @@ asks for the task's one fix: `check-refs` says
 with `--remove`, when it was ruled after the task's fix passed, or when the
 task's fix failed its check: `check-refs` then ends its line with
 `remove it: dispatch rb-score with RUBRICA_REJECT=<sid>, ...`, and the removal
-path below is how. A `task_defect` on a cause that is not an assertion cause
+path below is how. A failed fix of the run's last artifact task is the one
+exception: its line ends with
+`removing the last artifact task is not supported yet; ...` instead, and B12a
+says what to do then. A `task_defect` on a cause that is not an assertion cause
 removes nothing: `rubrica rule` refuses one, so only a hand edit writes it, and
 the line `check-refs` prints on it is gate 4's to present.
 
@@ -1310,8 +1316,10 @@ Your own notes at gate 4 start with `stop at gate 4`, which passes no gate.
 Never pass it on your own reading of the brief, never because `check-refs`
 exits 0, and never by `--no-gate` (A7).
 
-**B12a. The one fix.** A task ruled a task defect at gate 4 gets one fix
-before it is removed, and one change only: after its fix passes, nothing
+**B12a. The one fix.** A task ruled a task defect at gate 4 gets one fix,
+unless the ruling was made with `--remove`, which removes it with no fix. A
+task with a fix is removed only if the fix fails or the fixed task is ruled a
+task defect again. The fix is its one change: after the fix passes, nothing
 re-seeds it or repairs its calibration, and if it is not accepted, it is
 rejected. For each task `check-refs` names with
 `<sid> is ruled a task defect (<cause>); fix it once: ...`, in this order:
@@ -1337,7 +1345,10 @@ rejected. For each task `check-refs` names with
    `passed: <sid> changed <ids> removed <ids>`, or
    `failed: <sid>: <problem>`. Record that line with
    `decide --note "fix of <sid>: <its line>"`. An exit 2 is a refusal, as at
-   step 1.
+   step 1. Its third line, `restored: <sid>`, comes only from a fix that failed
+   already, when the copy was not back in place: fix-check has put the
+   instance and its challenge verdict back as they were before the fix, and
+   the fix stays failed (step 5).
 4. On a pass, fix-check has removed the task's challenge verdict, so
    `check-refs` says `instance <sid> has no verdict`, and the fix record says
    `the fix of <sid> passed; finish it: ...`. Dispatch `rb-challenge` for the
@@ -1354,7 +1365,11 @@ rejected. For each task `check-refs` names with
 5. On a failure, fix-check has put the instance back as it was, and the task is
    to be removed: `check-refs` says
    `the fix of <sid> failed its check (<problem>); remove it: ...`. That is
-   B12's removal path.
+   B12's removal path. If `check-refs` also says
+   `04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check --run <run> --scenario <sid> to put it back`,
+   the copy is not back in place: run `rubrica fix-check` as the line says,
+   which prints `restored: <sid>`, then take the removal path, or, for the
+   run's last artifact task, stop as below.
 
 When `check-refs` names several tasks to fix, take steps 1 to 3 for each; then
 step 4 once for the fixes that passed, with one `rb-challenge` member for each
@@ -1450,8 +1465,9 @@ points at:
 | On resume, `check-refs` says `<sid> is ruled a task defect (<cause>); fix it once: ...` | The one fix: `rubrica fix-start`, `rb-instantiate` with `RUBRICA_FIX=1`, then `rubrica fix-check`. On a pass, `rb-challenge`, calibrate, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs`; on a failure, the removal path | B12a |
 | `check-refs` says `the fix of <sid> is open; ...`, on `07-fixes/<sid>/fix.json` | No `fix-start`. Dispatch `rb-instantiate` with `RUBRICA_FIX=1` again only while each file a member writes is still its copy under `07-fixes/<sid>/before/`, as B12a's resume check reads it; then `rubrica fix-check` | B12a |
 | `check-refs` says `the fix of <sid> passed; finish it: ...` | Take B12a's step 4 from the first step the line names | B12a |
-| `check-refs` says `the fix of <sid> passed, but <why>; a fixed task gets no second change: reject it: ...` | Reject it, with no re-seed and no repair: B9's `reject` path for a `reject` or `re-seed` verdict, B9a's step 4 with `failed_calibration` for a calibration that fails. Then `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs` | B9, B9a, B12a |
+| `check-refs` says `the fix of <sid> passed, but <why>; a fixed task gets no second change: reject it: ...` | Reject it, with no re-seed and no repair: B9's `reject` path for a `reject` or `re-seed` verdict, B9a's step 4 with `failed_calibration` for a calibration that fails. Then `emit --format aeh`, `validate --stage emit`, `smoke --run <run>` and `check-refs`, unless it was the run's last artifact task | B9, B9a, B12a |
 | `check-refs` says `the fix of <sid> failed its check (<problem>); remove it: ...` | The removal path | B12 |
+| `check-refs` says `04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check ... to put it back` | Run `rubrica fix-check` as the line says, which prints `restored: <sid>`; then follow the failed fix's own line: the removal path, or the stop for the run's last artifact task | B12a |
 | On resume, `check-refs` ends a `task_defect`'s line on `07-rulings.json` with `remove it: ...`: the task has one ruled with `--remove`, or one ruled after its fix passed | The removal path: `rb-score` with `RUBRICA_REJECT`, both seals, `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, and `check-refs` last | B12 |
 | At gate 4, B9 or B9a rejects the run's last artifact task, or `check-refs` ends a failed fix's line with `removing the last artifact task is not supported yet; ...` | Run no emit, no smoke and no removal path. Record the stop, present that text to the person, and stop | B12a |
 | After a removal, `check-refs` names a file under `06-dataset/` | Emit again first: `emit --format aeh`, `validate --stage emit`, `smoke --run <run>`, then `check-refs`, with no repair spent | B12 |

@@ -13,11 +13,11 @@ import re
 
 from rubrica_console.pipeline import _GATE_LINE
 
-from rubrica.brief import FIXES_HEADER
+from rubrica.brief import FIX_FAILED, FIX_FAILED_LAST, FIX_FAILED_REMOVED, FIXES_HEADER
 from rubrica.cli import CLEAN, FINDINGS, USAGE, subcommand_names
 from rubrica.fixes import OWN_FILES
 from rubrica.paths import STAGES
-from rubrica.rulings import LAST_TASK_UNSUPPORTED
+from rubrica.rulings import LAST_TASK_CLAUSE, LAST_TASK_UNSUPPORTED
 from rubrica.skills import (
     CODE_ONLY_STAGES,
     ORCHESTRATOR,
@@ -1352,8 +1352,12 @@ def test_b12_reads_a_first_task_defect_as_a_fix():
     """A first task_defect asks for the task's one fix, not its removal: check-refs
     says `... fix it once: ...`, and B12a is how. A removal is asked for by a ruling
     made with --remove, one made after the task's fix passed, or a fix that failed
-    its check, and each such line ends `remove it: ...`. The gate-4 brief B12
-    presents has a Fixes part (brief.FIXES_HEADER), one line per fix record.
+    its check, and each such line ends `remove it: ...`, but a failed fix of the
+    run's last artifact task, whose line ends with rulings.LAST_TASK_CLAUSE. The
+    gate-4 brief B12 presents has a Fixes part (brief.FIXES_HEADER), one line per
+    fix record, and a failed fix's line ends in one of three ways: to be removed,
+    to be removed but not supported yet for the last task, or removed (brief.py's
+    FIX_FAILED, FIX_FAILED_LAST and FIX_FAILED_REMOVED, after the problem).
     """
     b12 = _norm(_b12())
     assert "`<sid> is ruled a task defect (<cause>); fix it once: ...`, and b12a is how" in b12, (
@@ -1366,10 +1370,19 @@ def test_b12_reads_a_first_task_defect_as_a_fix():
     assert removal, "B12 must quote the end of check-refs' removal lines"
     for needle in ("`--remove`", "after the task's fix passed", "failed its check"):
         assert needle in removal[0], f"B12 must say a removal follows {needle!r}"
-    intro = b12[: b12.find("**which `check-refs` lines are gate 4's")]
+    assert any(
+        "failed fix" in s and "last artifact task" in s and f"`{LAST_TASK_CLAUSE}; ...`" in s
+        for s in _sentences(b12)
+    ), "B12 must say a failed fix of the last artifact task's line ends otherwise"
+    head = b12.find("**which `check-refs` lines are gate 4's")
+    assert head >= 0, "B12 no longer has the paragraph that ends its intro"
+    intro = b12[:head]
     assert f"a `{FIXES_HEADER.lower()}` part" in intro and "`07-fixes/`" in intro, (
         "B12 must say the gate-4 brief has a Fixes part"
     )
+    for form in (FIX_FAILED, FIX_FAILED_LAST, FIX_FAILED_REMOVED):
+        tail = form.split("{problem}; ", 1)[1]
+        assert f"`{tail}`" in intro, f"B12 must say a failed fix's line can end `{tail}`"
 
 
 def test_b12_gives_the_true_reason_no_note_of_yours_passes_gate_4():
@@ -1425,6 +1438,11 @@ def _paragraph(text: str, lead: str) -> str:
     return text[start:] if stop < 0 else text[start:stop]
 
 
+def _spaced(text: str) -> str:
+    """`text` with each run of white space made one space, and its case kept."""
+    return re.sub(r"\s+", " ", text)
+
+
 def test_b12a_runs_fix_start_the_dispatch_and_fix_check_in_order():
     """For each task check-refs asks to fix once (its rule-6a line): fix-start, the
     rb-instantiate dispatch with RUBRICA_FIX=1, then fix-check. On a pass:
@@ -1438,9 +1456,15 @@ def test_b12a_runs_fix_start_the_dispatch_and_fix_check_in_order():
     rb-challenge judges it again. The dispatch is instantiate's, with the one
     scenario id and the notice the script builds, never with a re-seed or a
     findings file, and it spends none of the one re-dispatch a re-seed and a
-    calibration repair share.
+    calibration repair share. The fix does not always end in a removal: the task
+    is removed only when the fix fails or the fixed task is ruled a task defect
+    again.
     """
     b12a = _b12a()
+    assert "removed only if the fix fails or the fixed task is ruled a task defect again" in (
+        b12a
+    ), "B12a must say when a fixed task is removed"
+    assert "gets one fix before it is removed" not in b12a, "B12a says every fix ends in removal"
     assert "`<sid> is ruled a task defect (<cause>); fix it once" in b12a, (
         "B12a must name the tasks it fixes by check-refs' line"
     )
@@ -1603,6 +1627,12 @@ def test_the_branch_table_has_the_fix_rows():
     assert has("B12", "`task_defect`", "`--remove`", "after its fix", "removal path"), (
         "no branch row for a removal (6d)"
     )
+    assert has(
+        "B12a",
+        "is not the copy before the fix; run rubrica fix-check",
+        "as the line says",
+        "`restored: <sid>`",
+    ), "no branch row for a failed fix's copy to put back"
     assert not has("a `task_defect` in force on an active task"), (
         "a row still sends every task_defect in force to the removal path"
     )
@@ -1634,9 +1664,12 @@ def test_a_rejection_of_the_last_artifact_task_runs_no_emit():
     halts before emit with rulings.LAST_TASK_UNSUPPORTED, and the skill stops there
     too and presents that text, in the constant's words. check-refs ends a failed
     fix's line on the last task with the same text, and no removal path runs then.
+    The branch row for a fixed task to reject says the same, so that no two rows
+    both match a rejection of the last artifact task.
     """
+    raw = _spaced(step_body(method_body(), "B12a").split("### The branch table")[0])
+    assert LAST_TASK_UNSUPPORTED in raw, "B12a must present the console's text verbatim"
     b12a = _b12a()
-    assert _norm(LAST_TASK_UNSUPPORTED) in b12a, "B12a must present the console's text verbatim"
     last = [s for s in _sentences(b12a) if "last artifact task" in s]
     assert any("neither emit nor smoke" in s for s in last), (
         "B12a must run no emit after a rejection of the last artifact task"
@@ -1645,3 +1678,29 @@ def test_a_rejection_of_the_last_artifact_task_runs_no_emit():
         "B12a must run no removal path for a failed fix of the last artifact task"
     )
     assert '--note "stop at gate 4: ' in b12a, "B12a's stop has no fixed note"
+    reject = [row for row in _branch_rows() if "a fixed task gets no second change" in row]
+    assert reject, "no branch row for a fixed task to reject"
+    assert "unless it was the run's last artifact task" in reject[0], (
+        "the row for a fixed task to reject emits even after the last artifact task"
+    )
+
+
+def test_b12a_puts_a_failed_fix_s_copy_back():
+    """fix-check has a third line, `restored: <sid>`. It comes from a fix that failed
+    already, when the copy was not put back: cli.py runs fixes.restore for a failed
+    record, which puts the instance and its challenge verdict back. check-refs' rule
+    6 on a failed fix names each own file that is not the copy and says to run
+    fix-check to put it back, so B12a runs fix-check as that line says and then
+    takes the removal path.
+    """
+    b12a = _b12a()
+    assert "`restored: <sid>`" in b12a, "B12a must say what fix-check's `restored:` line means"
+    line = (
+        "`04-instances/<sid>/<name> is not the copy before the fix; run rubrica fix-check --run "
+        "<run> --scenario <sid> to put it back`"
+    )
+    assert line in b12a, "B12a must quote check-refs' line on a failed fix's copy"
+    assert any(
+        "`rubrica fix-check`" in s and "as the line says" in s and "removal path" in s
+        for s in _sentences(b12a)
+    ), "B12a must run fix-check as that line says, then the removal path"
