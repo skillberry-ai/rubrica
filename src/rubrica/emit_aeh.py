@@ -53,7 +53,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
-import math
 import os
 import secrets
 import shutil
@@ -71,6 +70,7 @@ from rubrica.artifacts import (
     write_json,
 )
 from rubrica.calibrate import _CopyFailed, _guarded, _PackRaised
+from rubrica.calibrate_stage import _finite
 from rubrica.emit_harbor import (
     accepted_verdict,
     artifact_capabilities,
@@ -505,8 +505,7 @@ def _probe_scores(verdict: Any) -> dict[str, float | None] | None:
     for probe in probes:
         name = probe.get("name") if isinstance(probe, dict) else None
         score = probe.get("score") if isinstance(probe, dict) else None
-        number = isinstance(score, int | float) and not isinstance(score, bool)
-        if not isinstance(name, str) or not (score is None or (number and math.isfinite(score))):
+        if not isinstance(name, str) or not (score is None or _finite(score) is not None):
             return None
         scores[name] = score
     return scores
