@@ -11,6 +11,7 @@ CLAUDE.md is the script's to keep, and it already keeps it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import rubrica
+from rubrica.refs import _finite_number
 from rubrica_console.credentials import SCRUBBED
 
 # The script uses `mapfile`, which macOS's /bin/bash 3.2 lacks; measured on this
@@ -102,7 +104,11 @@ def read_progress(log: Path) -> Progress:
                 cost, turns = float(match.group(1)), int(match.group(2))
             except ValueError:
                 continue
-            progress.cost, progress.turns, progress.finished = cost, turns, True
+            # `$1e999` parses to inf: the line still means the script finished, so
+            # it still counts, but the unusable cost is skipped, never stored.
+            if math.isfinite(cost):
+                progress.cost = cost
+            progress.turns, progress.finished = turns, True
             continue
         if not line.startswith("{"):
             continue
@@ -127,7 +133,10 @@ def read_progress(log: Path) -> Progress:
                     progress.last = f"{block.get('name', 'tool')} {str(hint)[:120]}".strip()
         elif event.get("type") == "result":
             cost = event.get("total_cost_usd")
-            if progress.cost is None and isinstance(cost, (int, float)):
+            # Only a finite, non-bool number: a 401-digit int raised OverflowError
+            # in float(), NaN/Infinity were saved and broke the reload, and `true`
+            # counted as $1.00. Anything else is skipped, never stored or raised.
+            if progress.cost is None and _finite_number(cost):
                 progress.cost = float(cost)
             if event.get("is_error"):
                 progress.error = str(event.get("result") or event.get("subtype") or "error")[:500]
