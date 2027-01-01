@@ -672,7 +672,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ConsoleError(f"not a folder: {target}")
         entries = []
         try:
-            children = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+            children = sorted(
+                target.iterdir(), key=lambda p: (not pipeline.is_dir(p), p.name.lower())
+            )
         except OSError as exc:
             raise ConsoleError(f"cannot list {target}: {exc}") from exc
         for child in children:
@@ -927,8 +929,9 @@ class Handler(BaseHTTPRequestHandler):
             resolved = entry.resolve()
             if not resolved.is_relative_to(root):
                 continue
-            is_dir = resolved.is_dir()
-            if not is_dir and not resolved.is_file():
+            # An entry the OS can't stat (a symlink to a too-long name) is left off.
+            is_dir = pipeline.is_dir(resolved)
+            if not is_dir and not pipeline.is_file(resolved):
                 continue
             href = f"{base}/{quote(os.fsencode(entry.name), safe='')}" + ("/" if is_dir else "")
             label = entry.name + ("/" if is_dir else "")

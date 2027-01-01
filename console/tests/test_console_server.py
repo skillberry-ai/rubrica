@@ -600,6 +600,17 @@ def test_the_picker_lists_folders_under_its_root(console, tmp_path):
     assert [e["name"] for e in data["entries"]] == ["a.md"]
 
 
+def test_the_picker_skips_an_entry_whose_name_is_too_long(console, tmp_path):
+    folder = tmp_path / "corpus"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("x")
+    (folder / "bad").symlink_to("a" * 300)
+    with _serving(console, root=tmp_path) as port:
+        status, _, body = _req(port, "GET", f"/api/fs?path={folder}", token=None)
+    assert status == 200
+    assert "kept.txt" in [e["name"] for e in json.loads(body)["entries"]]
+
+
 def test_the_picker_shows_dot_entries_only_when_asked(console, tmp_path):
     (tmp_path / "corpus" / ".config").mkdir(parents=True)
     # VCS metadata stays out of both listings: a ticked `.git` would be walked by
@@ -924,6 +935,17 @@ def test_a_folder_listing_leaves_off_a_symlink_out_of_the_run(console, run, tmp_
         status, _, body = _req(port, "GET", f"/runs/{run.root.name}/odd/door.txt", token=None)
     assert b"kept.txt" in listing and b"door.txt" not in listing
     assert status == 404 and b"do not serve" not in body
+
+
+def test_a_folder_listing_skips_an_entry_whose_name_is_too_long(console, run):
+    folder = run.root / "odd"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("fine")
+    (folder / "bad").symlink_to("a" * 300)
+    with _serving(console) as port:
+        status, _, listing = _get_headers(port, f"/runs/{run.root.name}/odd/")
+    assert status == 200
+    assert b"kept.txt" in listing and b">bad<" not in listing
 
 
 def test_a_folder_outside_the_run_is_not_listed(console, run, tmp_path):
