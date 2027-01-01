@@ -143,6 +143,33 @@ def test_new_run_with_a_wrong_typed_field_is_a_409_naming_it(console, tmp_path, 
     assert list((tmp_path / "lab").rglob("spec.json")) == []
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "body", "field"),
+    [
+        ("GET", "/api/fs?path=%00", None, "path"),
+        ("GET", "/api/fs?path=~nosuchuser_zz", None, "path"),
+        ("POST", "/api/fs/expand", {"include": ["a\0b"], "exclude": []}, "include"),
+        ("POST", "/api/fs/expand", {"include": [], "exclude": ["a\0b"]}, "exclude"),
+        ("POST", "/api/runs", {"corpus": ["/a\0b"]}, "corpus"),
+        ("POST", "/api/runs", {"corpus": ["~nosuchuser_zz/a"]}, "corpus"),
+    ],
+    ids=repr,
+)
+def test_a_nul_or_unknown_user_path_is_a_409_naming_the_field(
+    console, tmp_path, method, path, body, field
+):
+    # Path.expanduser/resolve raise on these, which reached the catch-all as a 500.
+    if path == "/api/runs":
+        body = {"mode": "survey", "target_name": "t", "target_interface": "x", **body}
+    before = console.list_runs()
+    with _serving(console) as port:
+        status, _, raw = _req(port, method, path, body)
+    assert status == 409
+    assert field in json.loads(raw)["error"]
+    assert console.list_runs() == before
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
 def _raw_post(port, content_length: str) -> bytes:
     """POST with a hand-written Content-Length, over a bare socket.
 

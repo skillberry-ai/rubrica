@@ -47,7 +47,7 @@ from rubrica import brief, summary, survey, target_brief, validate, waivers
 from rubrica.paths import RunPaths
 from rubrica_console import credentials, pipeline
 from rubrica_console.credentials import json_type_words
-from rubrica_console.jobs import Console, ConsoleError, Options
+from rubrica_console.jobs import Console, ConsoleError, Options, expand_path
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -656,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _fs(self, raw: str, hidden: bool = False) -> dict:
         root = self.root.resolve()
-        target = Path(raw).expanduser().resolve()
+        target = Path(expand_path(raw, "path")).resolve()
         if not target.is_relative_to(root):
             raise ConsoleError(f"the picker is limited to {root}")
         secret = self.console.credentials.path.expanduser().resolve()
@@ -715,7 +715,7 @@ class Handler(BaseHTTPRequestHandler):
         # The separator is part of the prefix, so `/home/al` does not admit `/home/alex`.
         root_prefix = str(root).rstrip(os.sep) + os.sep
 
-        def inside(raw) -> Path:
+        def inside(raw, name: str) -> Path:
             # Resolved as a string and checked before any Path is built, and the
             # resolved path is what is returned: checking `Path(raw).resolve()` but
             # returning the unresolved `Path(raw)` left what was checked and what was
@@ -723,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
             # it (it recognises a realpath-then-prefix guard, not `is_relative_to`).
             if not isinstance(raw, str) or not raw:
                 raise ConsoleError("a selected path must be a non-empty string")
-            resolved = os.path.realpath(os.path.expanduser(raw))
+            resolved = os.path.realpath(expand_path(raw, name))
             # One `startswith` on the separator-terminated form, rather than
             # `== root or startswith(root + sep)`: it admits the root itself, refuses
             # a sibling like `<root>-evil`, and is the single-call guard shape CodeQL
@@ -749,8 +749,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ConsoleError(f"{name} is {json_type_words(raw)}, not a list")
             return raw
 
-        include = [inside(p) for p in paths("include")]
-        exclude = {inside(p).resolve() for p in paths("exclude")}
+        include = [inside(p, "include") for p in paths("include")]
+        exclude = {inside(p, "exclude").resolve() for p in paths("exclude")}
 
         def excluded(path: Path) -> bool:
             resolved = path.resolve()

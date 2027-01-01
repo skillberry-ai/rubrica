@@ -698,7 +698,23 @@ def _spec_paths(spec: dict, key: str) -> list[str]:
             raise ConsoleError(
                 f"{key} holds {json_type_words(item)} {item!r}, not a non-empty string"
             )
+        if "\0" in item:
+            raise ConsoleError(f"{key} holds a path with a NUL character")
     return list(value)
+
+
+def expand_path(raw: str, field: str) -> str:
+    """`raw` with `~` expanded, refusing what `Path.resolve` would raise on.
+
+    A NUL raises ValueError and an unknown `~user` raises RuntimeError in
+    `Path.expanduser`, which left the request to the catch-all as a 500.
+    """
+    if "\0" in raw:
+        raise ConsoleError(f"{field} holds a path with a NUL character")
+    expanded = os.path.expanduser(raw)
+    if expanded.startswith("~") and expanded.split(os.sep, 1)[0] != "~":
+        raise ConsoleError(f"{field} names the home folder of an unknown user")
+    return expanded
 
 
 # `rubrica survey --objective`'s choices, and catalogue-0.1.json's enum for it.
@@ -2688,7 +2704,7 @@ class Console:
         # any of its folders is caught too.
         secret = self.credentials.path.expanduser().resolve()
         for c in corpus:
-            seed = Path(c).expanduser().resolve()
+            seed = Path(expand_path(c, "corpus")).resolve()
             if seed == secret or seed in secret.parents:
                 raise ConsoleError(
                     f"{c} is or contains the console's credentials file, which a run "
