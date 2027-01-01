@@ -134,20 +134,13 @@ A word codespell flags that is right here goes in `.codespellrc`'s ignore list,
 with its reason; it is not "fixed" in a skill, whose wording change obliges a
 re-record.
 
-The Conventional Commit hook runs at the `commit-msg` stage, and there is one
-sharp edge worth knowing before it surprises you: **it rejects merge commits, and
-no option exempts them.** Measured against v3.4.0 on git 2.43.0 — git runs
-`commit-msg` for a merge, and the hook's only flags are `--force-scope`,
-`--scopes` and `--strict` (which just disallows `fixup!`). So:
-
-```sh
-git merge --no-verify --no-ff <branch>    # measured to work
-```
-
-A merge performed on GitHub never runs a local hook, so this only bites a merge
-you make yourself. The hook is kept anyway, because a commit subject is the input
-`scripts/lib/release-notes.sh` turns into a CHANGELOG section — a malformed one is
-a defect that reaches a release, not a style nit.
+The Conventional Commit hook runs at the `commit-msg` stage. Since v4.0.0 it
+skips merge commits by default, so a local `git merge` with git's own
+`Merge branch 'x' into main` subject passes as is; the config deliberately does
+not pass `--strict`, which would bring that rejection back. The hook exists
+because a commit subject is the input `scripts/lib/release-notes.sh` turns into a
+CHANGELOG section — a malformed one is a defect that reaches a release, not a
+style nit.
 
 ## Releasing
 

@@ -64,7 +64,27 @@ CHANGELOG_PREAMBLE_FIRST_LINE = CHANGELOG_PREAMBLE.splitlines()[0]
 # not tidiness: a global `commit.gpgsign = true` would sign the release commit even
 # if release.sh dropped its -S, and the signing case would then pass vacuously.
 # Measured both ways -- see the comment on commit.gpgsign in the fixture.
+#
+# Config passed through the environment (GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n /
+# GIT_CONFIG_VALUE_n, and GIT_CONFIG_PARAMETERS, which `git -c` exports to child
+# processes) bypasses both files, so it is stripped too. A shell that sets
+# `safe.bareRepository=explicit` that way makes `git -C origin.git tag -l` exit 128
+# and four cases here go red for a reason that has nothing to do with release.sh.
+# Built per call, not at import, so a monkeypatched environment is honoured.
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+
+def _is_env_git_config(name: str) -> bool:
+    return name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS") or name.startswith(
+        ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+    )
+
+
+def _hermetic_env(**extra: str) -> dict[str, str]:
+    """os.environ without git config from the environment, plus _GIT_ENV and extra."""
+    env = {k: v for k, v in os.environ.items() if not _is_env_git_config(k)}
+    return {**env, **_GIT_ENV, **extra}
+
 
 # The system directories only. Used to hide uv from the script without hiding bash,
 # git, sed and awk with it -- an empty PATH would fail at the `/usr/bin/env bash`
@@ -78,7 +98,7 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
         capture_output=True,
         text=True,
         check=check,
-        env={**os.environ, **_GIT_ENV},
+        env=_hermetic_env(),
     )
 
 
@@ -90,6 +110,47 @@ def _origin(repo: Path) -> Path:
 def _tmpdir(repo: Path) -> Path:
     """Where release.sh's own tempfiles land, so a leak is observable."""
     return repo.parent / "tmp"
+
+
+@pytest.fixture
+def env_git_config(monkeypatch):
+    """The developer shell from the bug report: git config set through the environment.
+
+    Requested before fixture_repo, so the fixture is built under it too.
+    """
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "explicit")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'safe.bareRepository'='explicit'")
+
+
+def test_env_git_config_would_break_the_bare_origin_unstripped(env_git_config, tmp_path):
+    """Guards the next case against passing vacuously: the injected config must bite."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, env=_hermetic_env())
+    result = subprocess.run(
+        ["git", "-C", str(origin), "tag", "-l"],
+        capture_output=True,
+        env={**os.environ, **_GIT_ENV},
+    )
+    assert result.returncode != 0
+
+
+def test_git_config_from_the_environment_does_not_reach_the_fixture(env_git_config, fixture_repo):
+    _commit(fixture_repo, "feat: something")
+    result = _release(fixture_repo, "0.1.0")
+    assert result.returncode == 0, result.stderr
+    assert _git(_origin(fixture_repo), "tag", "-l").stdout.strip() == "v0.1.0"
+
+
+def test_hermetic_env_keeps_unrelated_git_variables(monkeypatch):
+    # Only the config-injection variables go; e.g. GIT_CONFIG_NOSYSTEM is not one.
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_7", "x.y")
+    env = _hermetic_env()
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert "GIT_CONFIG_KEY_7" not in env
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
 
 
 @pytest.fixture
@@ -107,7 +168,7 @@ def fixture_repo(tmp_path: Path) -> Path:
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
         check=True,
         capture_output=True,
-        env={**os.environ, **_GIT_ENV},
+        env=_hermetic_env(),
     )
     (tmp_path / "tmp").mkdir()
 
@@ -141,16 +202,14 @@ def fixture_repo(tmp_path: Path) -> Path:
 
 
 def _release(repo: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
-    e = {
-        **os.environ,
-        **_GIT_ENV,
-        "RELEASE_SKIP_GH": "1",
+    e = _hermetic_env(
+        RELEASE_SKIP_GH="1",
         # The fixture has no dependencies to resolve, so the re-lock stays hermetic.
-        "UV_OFFLINE": "1",
+        UV_OFFLINE="1",
         # Redirected so the tempfile case can see what the script left behind.
-        "TMPDIR": str(_tmpdir(repo)),
+        TMPDIR=str(_tmpdir(repo)),
         **env,
-    }
+    )
     return subprocess.run(
         [str(repo / "scripts" / "release.sh"), *args],
         cwd=repo,
@@ -336,7 +395,7 @@ def test_uv_lock_is_refreshed_with_the_bump_when_present(fixture_repo):
         cwd=fixture_repo,
         check=True,
         capture_output=True,
-        env={**os.environ, "UV_OFFLINE": "1"},
+        env=_hermetic_env(UV_OFFLINE="1"),
     )
     _git(fixture_repo, "add", "-A")
     _git(fixture_repo, "commit", "-q", "-m", "build: add a lockfile")

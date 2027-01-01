@@ -17,6 +17,7 @@ import sys
 import pytest
 
 from rubrica.artifacts import ArtifactError, read_json, write_json
+from rubrica.emit_aeh import emit_dataset
 from rubrica.errors import UsageError
 from rubrica.paths import RunPaths
 from rubrica.review import (
@@ -30,6 +31,7 @@ from rubrica.review import (
 )
 from rubrica.validate import ARTIFACT_SCHEMAS, schema_dir
 from tests.builders import minimal_scenarios, minimal_verdict
+from tests.toy_artifact import build_toy_artifact_run
 from tests.unit.test_refs_states import build_state
 
 SID = "scn-001"
@@ -859,3 +861,42 @@ def test_a_missing_verdict_is_not_claimed_as_qualified_by_the_adversary(tmp_path
     # The sampling is unchanged: the task is still in the packet, as low confidence.
     assert run.review_packet.exists()
     assert read_json(run.review_sample)["sampled"][0]["band"] == "low"
+
+
+# -- T-303: an artifact run's 06-dataset/ cases are reviewed too ---------------
+
+
+def test_sample_run_reviews_the_cases_of_an_artifact_only_run(tmp_path):
+    """06-suite/ is empty on an artifact run; its cases must still be sampled."""
+    run = build_toy_artifact_run(tmp_path / "runs")
+    written, emit_findings = emit_dataset(run)
+    assert written and not emit_findings, emit_findings
+    assert run.scenario_ids_with_tasks() == []
+
+    sampled, findings = sample_run(run, DEFAULT_SAMPLE_SIZE)
+
+    assert not any("emit must run" in finding.message for finding in findings), findings
+    assert sorted(entry["scenario_id"] for entry in sampled) == sorted(written)
+    assert {entry["kind"] for entry in sampled} == {"case"}
+    text = run.review_packet.read_text(encoding="utf-8")
+    for sid in written:
+        assert f"## `{sid}`" in text
+        assert run.dataset_case(sid).joinpath("input.yaml").relative_to(run.root).as_posix() in text
+    assert "instruction.md" not in text
+    record = read_json(run.review_sample)
+    assert [entry["scenario_id"] for entry in record["sampled"]] == [
+        entry["scenario_id"] for entry in sampled
+    ]
+
+
+def test_an_unreadable_case_file_is_a_note_in_the_packet(tmp_path):
+    run = build_toy_artifact_run(tmp_path / "runs")
+    written, _ = emit_dataset(run)
+    path = run.dataset_case(written[0]) / "annotations.yaml"
+    path.write_bytes(b"\xff\xfe not utf-8")
+
+    sampled, _ = sample_run(run, DEFAULT_SAMPLE_SIZE)
+
+    assert written[0] in [entry["scenario_id"] for entry in sampled]
+    text = run.review_packet.read_text(encoding="utf-8")
+    assert f"{path.relative_to(run.root).as_posix()} is not valid UTF-8" in text

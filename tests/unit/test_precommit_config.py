@@ -64,6 +64,17 @@ def test_the_ruff_hook_rev_equals_the_locked_ruff():
     )
 
 
+def test_the_conventional_commit_hook_skips_merge_commits():
+    """v3 rejected every local merge commit, which pushed contributors to
+    `--no-verify` and so past every commit-msg hook. v4 skips merges by default,
+    and `--strict` would restore the rejection."""
+    entry = _repo_entry("conventional-pre-commit")
+    major = int(re.match(r"v(\d+)\.", entry["rev"]).group(1))
+    assert major >= 4, f"conventional-pre-commit {entry['rev']} rejects merge commits; use v4+"
+    hook = next(h for h in entry["hooks"] if h["id"] == "conventional-pre-commit")
+    assert "--strict" not in hook.get("args", []), "--strict makes the hook reject merge commits"
+
+
 def test_the_large_file_hook_admits_the_committed_fixtures():
     """`check-added-large-files` defaults to 500kB and this tree commits more than
     twice that in captured trajectories, so the default would block a re-capture

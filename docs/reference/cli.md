@@ -2174,8 +2174,9 @@ nothing in the pipeline dispatches: no stage runs them, no `invokes` list names
 them, and nothing in the artifact contract expects their output. None writes
 inside a numbered stage directory — `compare-gold` and `sample-for-review`
 write under `measurement/`, and `diff-runs` writes nothing at all, printing its
-report to stdout. Each of the first two takes a run that already has a
-`06-suite/`; `diff-runs` takes two runs and compares them stage by stage.
+report to stdout. `compare-gold` takes a run that already has a `06-suite/`;
+`sample-for-review` takes one with a `06-suite/`, a `06-dataset/cases/`, or
+both; `diff-runs` takes two runs and compares them stage by stage.
 
 ### `rubrica compare-gold`
 
@@ -2259,7 +2260,9 @@ Per-stage stability across two runs.
 Required: `--a A`, `--b B` (two run directories).
 
 Prints a JSON report with a `comparable` boolean, `incomparable_reasons`, and
-a per-stage `stages` breakdown. Incomparability is reported as data in the
+a per-stage `stages` breakdown. Stage 6 (`6_task_ids`) compares the scenario
+ids that shipped in either format: Harbor packages in `06-suite/` and aeh cases
+in `06-dataset/cases/`. Incomparability is reported as data in the
 JSON plus a `warning:` line on stderr — never mixed into stdout, since stdout
 is the findings channel and a JSON document mixed with finding lines would
 break a line-oriented parser.
@@ -2276,7 +2279,10 @@ rubrica diff-runs --a runs/run-A --b runs/run-B
 
 ### `rubrica sample-for-review`
 
-Writes a stratified human-review packet over the emitted suite.
+Writes a stratified human-review packet over what emit shipped: the packages in
+`06-suite/` and the artifact cases in `06-dataset/cases/`, in one sample. A case
+is shown from its `input.yaml` and `annotations.yaml` rather than an
+`instruction.md`; a file that cannot be read becomes a note in the packet.
 
 Required: `--run RUN`. Optional: `--size SIZE` (default 3).
 
@@ -2291,7 +2297,8 @@ Exit codes:
 
 - `0`: the packet and `sample.json` were written.
 - `1`: findings, one `[review]` line each on stdout. Two causes write
-  **nothing**: there are no emitted packages in `06-suite/` (run `emit` first),
+  **nothing**: there are no emitted packages in `06-suite/` and no cases in
+  `06-dataset/cases/` (run `emit` first),
   or `02-scenarios.json` could not be read. A third cause writes **both files
   first**: the suite has no high-confidence accept to sample, because verdicts
   are missing, damaged or not a schema-valid accept, so the packet may miss a
