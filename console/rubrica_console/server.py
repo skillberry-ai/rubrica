@@ -881,7 +881,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._folder(root, target, run.root.name, head)
         if not is_file:
             return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
-        body = target.read_bytes()
+        try:
+            body = target.read_bytes()
+        except OSError:
+            # Unreadable (no permission, gone since the check): a 404 like `_folder`,
+            # never a 500 that names the absolute path.
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "cannot read this file"}, head)
         content_type = _inert_content_type(target.name, body)
         # The sandbox policy is the second lock: even if a browser ever renders one
         # of these as a document, it runs with no script and an opaque origin, so it
