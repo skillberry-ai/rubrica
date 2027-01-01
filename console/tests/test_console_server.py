@@ -674,6 +674,16 @@ def test_an_html_file_in_a_run_is_served_as_text_never_as_a_page(console, run):
     assert status == 200 and content_type.startswith("text/plain")
 
 
+def test_a_run_file_url_with_a_nul_is_a_404(console, run):
+    path = f"/runs/{run.root.name}/a%00b"
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", path, token=None)
+        head_status, _, head_body = _req(port, "HEAD", path, token=None)
+    assert status == 404
+    assert json.loads(body) == {"error": "no such file in this run"}
+    assert head_status == 404 and head_body == b""
+
+
 def _get_headers(port, path):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     try:

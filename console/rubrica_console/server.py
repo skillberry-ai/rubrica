@@ -857,6 +857,9 @@ class Handler(BaseHTTPRequestHandler):
         symlink pointing out of the run can reach the rest of the filesystem.
         """
         root = run.root.resolve()
+        # A NUL can't name a file, and `resolve()` would raise on it.
+        if any("\0" in seg for seg in rest):
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
         target = root.joinpath(*rest).resolve()
         if target.is_relative_to(root) and target.is_dir():
             return self._folder(root, target, run.root.name, head)
