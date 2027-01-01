@@ -70,7 +70,6 @@ from rubrica.artifacts import (
     write_json,
 )
 from rubrica.calibrate import _CopyFailed, _guarded, _PackRaised
-from rubrica.calibrate_stage import _finite
 from rubrica.emit_harbor import (
     accepted_verdict,
     artifact_capabilities,
@@ -505,7 +504,7 @@ def _probe_scores(verdict: Any) -> dict[str, float | None] | None:
     for probe in probes:
         name = probe.get("name") if isinstance(probe, dict) else None
         score = probe.get("score") if isinstance(probe, dict) else None
-        if not isinstance(name, str) or not (score is None or _finite(score) is not None):
+        if not isinstance(name, str) or not (score is None or refs._finite_number(score)):
             return None
         scores[name] = score
     return scores
