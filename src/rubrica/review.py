@@ -226,10 +226,14 @@ def scenarios_by_id(run: RunPaths) -> dict[str, dict[str, Any]]:
 
 
 def candidates(run: RunPaths) -> list[dict[str, Any]]:
-    """Every emitted package, with its band and its hop depth, in id order.
+    """Every emitted package and case, with its kind, band and hop depth.
 
-    Emitted packages only. A reviewer can act on a task that shipped; a scenario
-    the pipeline discarded is not something to ask four questions about.
+    Packages (06-suite/) come first in id order, then cases (06-dataset/cases/)
+    in id order; each entry's `kind` is "package" or "case". Emitted output
+    only: a reviewer can act on a task that shipped; a scenario the pipeline
+    discarded is not something to ask four questions about. Listing only
+    06-suite/ once made an artifact-only run look as if emit had not run, and
+    left every case of a mixed run out of the packet (T-303).
 
     Raises ArtifactError when 02-scenarios.json cannot be read. Defaulting it to
     an empty document gave every candidate `hop_depth: 0`, which collapses the
@@ -239,15 +243,18 @@ def candidates(run: RunPaths) -> list[dict[str, Any]]:
     """
     scenarios = scenarios_by_id(run)
     entries = []
-    for sid in run.scenario_ids_with_tasks():
-        scenario = scenarios.get(sid, {})
-        entries.append(
-            {
-                "scenario_id": sid,
-                "band": confidence_band(_load(run, run.verdict(sid))[0]),
-                "hop_depth": scenario.get("hop_depth", 0),
-            }
-        )
+    listings = (("package", run.scenario_ids_with_tasks()), ("case", run.scenario_ids_with_cases()))
+    for kind, sids in listings:
+        for sid in sids:
+            scenario = scenarios.get(sid, {})
+            entries.append(
+                {
+                    "scenario_id": sid,
+                    "kind": kind,
+                    "band": confidence_band(_load(run, run.verdict(sid))[0]),
+                    "hop_depth": scenario.get("hop_depth", 0),
+                }
+            )
     return entries
 
 
@@ -289,22 +296,46 @@ def stratified(entries: list[dict[str, Any]], size: int) -> list[dict[str, Any]]
     return sorted(picked, key=_order_key)
 
 
+def _file_text(run: RunPaths, path: Path, missing: str) -> str:
+    """A file's text for the packet, or a note saying why there is none. Never raises."""
+    present, probe_note = _probe(run, path)
+    if probe_note:
+        return probe_note
+    if not present:
+        return missing
+    text, note = _read_text(run, path)
+    return "\n\n".join(part for part in (note, text.strip()) if part)
+
+
+def _case_lines(run: RunPaths, sid: str) -> list[str]:
+    """A 06-dataset case's input and annotations, in place of a package's instruction."""
+    case = run.dataset_case(sid)
+    lines: list[str] = []
+    for title, name in (
+        ("Input the agent receives", "input.yaml"),
+        ("Annotations (the reference the judge scores against)", "annotations.yaml"),
+    ):
+        lines += [
+            f"### {title}",
+            "",
+            f"From `{_label(run, case / name)}`:",
+            "",
+            "```yaml",
+            _file_text(run, case / name, f"(no {name} in the emitted case)"),
+            "```",
+            "",
+        ]
+    return lines
+
+
 def _section(run: RunPaths, entry: dict[str, Any]) -> list[str]:
     sid = entry["scenario_id"]
+    is_case = entry.get("kind") == "case"
     task = run.task_dir(sid)
     verdict, verdict_note = _load(run, run.verdict(sid))
     expected, expected_note = _load(run, run.expected(sid))
     verdict = verdict or {}
     expected = expected or {}
-    instruction_path = task / "instruction.md"
-    present, probe_note = _probe(run, instruction_path)
-    if probe_note:
-        instruction = probe_note
-    elif present:
-        text, note = _read_text(run, instruction_path)
-        instruction = "\n\n".join(part for part in (note, text.strip()) if part)
-    else:
-        instruction = "(no instruction.md in the emitted package)"
     # Only a real digest goes inside the `sha256:` code span; a note printed there
     # read as if it were the digest of a seed that does not exist (T-68).
     present, probe_note = _probe(run, run.seed(sid))
@@ -321,34 +352,43 @@ def _section(run: RunPaths, entry: dict[str, Any]) -> list[str]:
     # an artifact scenario, minimum_tool_calls_found otherwise. A verdict with
     # neither count, or with both, shows the tool count's line, as before.
     found_field = MINIMUM_FOUND_FIELDS[minimum_found_unit(verdict) or "tool_calls"]
-    lines = [
+    header = [
         f"## `{sid}` — confidence band: **{entry['band']}**, hop depth {entry['hop_depth']}",
         "",
-        "### Instruction the agent receives",
-        "",
-        instruction,
-        "",
+    ]
+    seed_lines = [
         f"### Seed digest\n\n{digest}\n",
         "The seed itself is deliberately not inlined: the digest is what confirms which world",
         "this label was authored against, and the whole simulated backend would bury the four",
         "questions below.",
         "",
-        "### Reference answer and assertions",
-        "",
-        *([expected_note, ""] if expected_note else []),
-        "```json",
-        json.dumps(
-            {
-                "answer_reference": expected.get("answer_reference"),
-                "discriminating_fact": expected.get("discriminating_fact"),
-                "assertions": expected.get("assertions"),
-            },
-            indent=2,
-            sort_keys=True,
-        ),
-        "```",
-        "",
     ]
+    if is_case:
+        lines = [*header, *_case_lines(run, sid), *seed_lines]
+    else:
+        lines = [
+            *header,
+            "### Instruction the agent receives",
+            "",
+            _file_text(run, task / "instruction.md", "(no instruction.md in the emitted package)"),
+            "",
+            *seed_lines,
+            "### Reference answer and assertions",
+            "",
+            *([expected_note, ""] if expected_note else []),
+            "```json",
+            json.dumps(
+                {
+                    "answer_reference": expected.get("answer_reference"),
+                    "discriminating_fact": expected.get("discriminating_fact"),
+                    "assertions": expected.get("assertions"),
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            "```",
+            "",
+        ]
     present, probe_note = _probe(run, run.rationale(sid))
     if present:
         text, note = ("", probe_note) if probe_note else _read_text(run, run.rationale(sid))
@@ -531,7 +571,8 @@ def sample_run(run: RunPaths, size: int = DEFAULT_SAMPLE_SIZE) -> tuple[list[dic
                 run.suite_dir,
                 "review",
                 "",
-                "no emitted packages to review; emit must run before sample-for-review",
+                "no emitted packages or cases to review (06-suite/ and 06-dataset/cases/ are "
+                "both empty); emit must run before sample-for-review",
             )
         ]
     sampled = stratified(pool, size)
