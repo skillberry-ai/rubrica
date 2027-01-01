@@ -44,7 +44,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from rubrica import brief, summary, survey, target_brief, validate, waivers
-from rubrica.artifacts import NOT_JSON_ERRORS
+from rubrica.artifacts import NOT_JSON_ERRORS, NotRegularFile
 from rubrica.paths import RunPaths
 from rubrica_console import credentials, pipeline
 from rubrica_console.credentials import json_type_words
@@ -171,8 +171,29 @@ def _text_page(title: str, body: str) -> str:
     )
 
 
+_NOT_REGULAR = "not a regular file: "
+
+
+def _gate_text(run: RunPaths, gate: int) -> str:
+    """The gate brief, or a short line when an artifact it reads is a FIFO or device.
+
+    brief re-raises NotRegularFile for the CLI (exit 2 naming the file); the
+    console is a report, so it answers 200 naming the file relative to the run
+    folder -- never the absolute path.
+    """
+    try:
+        return brief.gate_brief(run, gate)
+    except NotRegularFile as err:
+        name = "an artifact"
+        text = str(err)
+        if text.startswith(_NOT_REGULAR):
+            with contextlib.suppress(ValueError):
+                name = Path(text[len(_NOT_REGULAR) :]).relative_to(run.root).as_posix()
+        return f"{name} is not a regular file"
+
+
 def _gate_page(run: RunPaths, gate: int) -> str:
-    text = brief.gate_brief(run, gate)
+    text = _gate_text(run, gate)
     return _text_page(
         f"{run.root.name} — gate {gate}",
         f'<pre style="white-space:pre-wrap;font:13px ui-monospace,monospace">{escape(text)}</pre>',
@@ -542,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(seg) == 4 and seg[0] == "runs" and seg[2] == "gate":
             gate = self._gate_number(seg[3])
             return {
-                "text": brief.gate_brief(c.run_paths(seg[1]), gate),
+                "text": _gate_text(c.run_paths(seg[1]), gate),
                 "history": c.gate_history(seg[1], gate),
             }
         if len(seg) == 2 and seg[0] == "jobs":

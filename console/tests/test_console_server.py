@@ -1884,3 +1884,43 @@ def test_expand_skips_an_include_path_too_long(console, tmp_path):
         status, _, data = _req(port, "POST", "/api/fs/expand", body)
     assert status == 200, data
     assert json.loads(data)["total"] == 0
+
+
+# -- a FIFO where an artifact belongs (T-320) -------------------------------------
+
+
+def _fifo(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+@pytest.mark.parametrize("name", ["manifest.json", "02-scenarios.json"])
+def test_a_fifo_artifact_reads_as_absent_on_the_run_page(console, run, name):
+    # read_json_or_none re-raises NotRegularFile for the CLI (T-310); the console
+    # must not: before T-320 this page was a 500 naming the FIFO. _req's 20 s
+    # socket timeout fails the test if the read ever blocks.
+    _fifo(run.root / name)
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}", token=None)
+    assert status == 200, body
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_lab_ledger_reads_as_empty(console, run, tmp_path):
+    _fifo(tmp_path / "lab" / "console" / run.root.name / "ledger.json")
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}", token=None)
+    assert status == 200, body
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_world_model_leaves_the_gate_1_panel_answering(console, run):
+    _fifo(run.world_model)
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}/gate/1", token=None)
+    assert status == 200, body
+    text = json.loads(body)["text"]
+    assert text == "01-world-model.json is not a regular file"
+    assert str(run.root) not in text
