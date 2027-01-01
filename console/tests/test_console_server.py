@@ -1820,3 +1820,11 @@ def test_expand_refuses_include_or_exclude_that_is_not_a_list(console, tmp_path,
         status, _, data = _req(port, "POST", "/api/fs/expand", body)
     assert status == 409, data
     assert f"{field} is a".encode() in data and b"not a list" in data
+
+
+def test_expand_skips_an_include_path_too_long(console, tmp_path):
+    body = {"include": [str(tmp_path / ("a" * 300))]}
+    with _serving(console, root=tmp_path) as port:
+        status, _, data = _req(port, "POST", "/api/fs/expand", body)
+    assert status == 200, data
+    assert json.loads(data)["total"] == 0

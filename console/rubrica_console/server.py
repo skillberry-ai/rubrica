@@ -779,9 +779,9 @@ class Handler(BaseHTTPRequestHandler):
                 break
             if excluded(start):
                 continue
-            if start.is_file():
+            if pipeline.is_file(start):
                 candidates = [start]
-            elif start.is_dir():
+            elif pipeline.is_dir(start):
                 candidates = []
                 for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
                     if time.monotonic() > deadline or len(candidates) > _EXPAND_WALK_CAP:
@@ -810,7 +810,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if resolved in seen or excluded(path) or not resolved.is_relative_to(root):
                     continue
-                if not path.is_file():
+                if not pipeline.is_file(path):
                     continue
                 seen.add(resolved)
                 try:

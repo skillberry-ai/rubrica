@@ -226,6 +226,15 @@ def is_dir(path: Path) -> bool:
         return False
 
 
+def is_file(path: Path) -> bool:
+    """`path.is_file()`, with any OSError read as not a file."""
+    try:
+        return path.is_file()
+    except OSError:
+        # On Python 3.13 a name the OS calls too long raises here, not False.
+        return False
+
+
 def _mtime(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
