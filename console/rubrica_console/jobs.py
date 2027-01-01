@@ -679,6 +679,9 @@ def _spec_text(spec: dict, key: str) -> str:
         return ""
     if not isinstance(value, str):
         raise ConsoleError(f"{key} is {json_type_words(value)}, not a string")
+    if "\0" in value:
+        # It goes into a subprocess argv, where a NUL raises ValueError (a 500).
+        raise ConsoleError(f"{key} holds a NUL character")
     return value.strip()
 
 

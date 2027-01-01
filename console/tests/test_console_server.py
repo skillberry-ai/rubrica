@@ -170,6 +170,21 @@ def test_a_nul_or_unknown_user_path_is_a_409_naming_the_field(
     assert list((tmp_path / "lab").rglob("spec.json")) == []
 
 
+@pytest.mark.parametrize(
+    "field", ["target_name", "target_interface", "objective_note", "scope_note"]
+)
+def test_a_nul_in_a_new_run_text_field_is_a_409_naming_the_field(console, tmp_path, field):
+    # These reach a subprocess argv, where a NUL raised ValueError as a 500.
+    spec = {"mode": "survey", "target_name": "t", "target_interface": "x", "corpus": ["/a"]}
+    before = console.list_runs()
+    with _serving(console) as port:
+        status, _, raw = _req(port, "POST", "/api/runs", {**spec, field: "a\0b"})
+    assert status == 409
+    assert field in json.loads(raw)["error"]
+    assert console.list_runs() == before
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
 def _raw_post(port, content_length: str) -> bytes:
     """POST with a hand-written Content-Length, over a bare socket.
 
@@ -1725,6 +1740,33 @@ def test_a_wrong_typed_text_field_is_a_409_naming_it(console, run, route, field,
     assert status == 409, body
     assert f"{field} is ".encode() + _TYPE_WORDS[type(value)] + b", not a string" in body
     assert run.root.exists()
+
+
+@pytest.mark.parametrize(
+    ("route", "field"),
+    [
+        ("steps/extract/accept", "note"),
+        ("gates/3/approve", "note"),
+        ("gates/3/feedback", "note"),
+        ("stop-rounds", "note"),
+        ("decide", "note"),
+        ("waive", "check"),
+        ("waive", "subject"),
+        ("waive", "remedy"),
+        ("waive", "reason"),
+        ("set-limit", "reason"),
+    ],
+)
+def test_a_nul_in_a_text_field_is_a_409_naming_it(console, run, route, field):
+    # These reach a `rubrica` argv, where a NUL raised ValueError as a 500.
+    good = {"note": "n", "check": "c", "subject": "s", "remedy": "r", "reason": "r"}
+    good["limits"] = {"max_scenarios": 4}
+    with _serving(console) as port:
+        status, _, body = _req(
+            port, "POST", f"/api/runs/{run.root.name}/{route}", {**good, field: "a\0b"}
+        )
+    assert status == 409, body
+    assert f"{field} holds a NUL character".encode() in body
 
 
 @pytest.mark.parametrize("limits", [[], 0, False], ids=repr)

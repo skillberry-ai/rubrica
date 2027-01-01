@@ -229,6 +229,10 @@ def _text(body: dict, name: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ConsoleError(f"{name} is {json_type_words(raw)}, not a string")
+    if "\0" in raw:
+        # Notes, waive fields and reasons go into a `rubrica` argv, where a NUL
+        # raises ValueError in the job's thread after the request was accepted.
+        raise ConsoleError(f"{name} holds a NUL character")
     return raw
 
 
