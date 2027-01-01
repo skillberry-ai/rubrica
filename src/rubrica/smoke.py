@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import math
 import shutil
 
 # bandit B404 -- subprocess is what this module is for: `smoke` runs the emitted
@@ -42,6 +41,7 @@ from rubrica.errors import UsageError
 from rubrica.findings import Finding, format_findings
 from rubrica.manifest import read_run_id
 from rubrica.paths import RunPaths
+from rubrica.refs import _finite_number
 from rubrica.validate import validate_artifact
 
 # Pipeline order, and the order the report lists agents in.
@@ -558,20 +558,19 @@ def components(reward: dict) -> dict[str, float] | None:
     _contract_problems normally prevents all of this; this is the check that the
     *copied* verifier still honoured it.
 
-    **The isfinite call is redundant, kept for legibility rather than for
-    coverage.** The range test rejects every non-finite value on its own: NaN
-    makes `0.0 <= value <= 1.0` False because every comparison with NaN is False,
-    and +/-inf falls outside the range. Deleting `math.isfinite` changes no
-    result. It is written out because "not finite" is the reason a reader needs
-    for NaN, and deriving that reason from the range test is a step nobody should
-    have to take at the scoring seam.
+    **The finite check is not redundant for ints.** The range test alone would
+    reject NaN and +/-inf, but `math.isfinite` raises OverflowError on an int too
+    large for a float (a `10**400` in reward.json), which ended the whole smoke
+    run as [internal]. refs._finite_number converts under a guard, so such a
+    reward costs only that (role, task) its score. "Not finite" is also the
+    reason a reader needs for NaN.
     """
     values: dict[str, float] = {}
     for key in _COMPONENTS:
         value = reward.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        if not _finite_number(value) or not 0.0 <= value <= 1.0:
             return None
         values[key] = float(value)
     return values

@@ -244,6 +244,7 @@ def test_the_thresholds_are_the_documented_ones():
         {"reward": "1.0", "completion": 1.0, "assertions": 1.0, "trajectory": 1.0},
         {"reward": True, "completion": 1.0, "assertions": 1.0, "trajectory": 1.0},
         {"reward": float("nan"), "completion": 1.0, "assertions": 1.0, "trajectory": 1.0},
+        {"reward": 10**400, "completion": 1.0, "assertions": 1.0, "trajectory": 1.0},
         {"reward": 1.0, "completion": 1.0, "assertions": 1.0},
     ],
 )
