@@ -24,7 +24,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -44,6 +43,7 @@ from pathlib import Path
 from rubrica import skills
 from rubrica.artifacts import write_json
 from rubrica.paths import RunPaths
+from rubrica.refs import _finite_number
 from rubrica_console import credentials as credentials_mod
 from rubrica_console import dispatch, pipeline
 from rubrica_console.credentials import blank, json_type_words
@@ -525,18 +525,10 @@ _JOB_FLAGS = ("repair", "chain")
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
-def _is_number(value: object) -> bool:
-    # bool is an int to Python, but `true` is never a timestamp.
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        # JSON integers have no size limit; one too big for a float (10**400) is
-        # not a timestamp or a cost, and the loader does not catch OverflowError.
-        return False
-
-
+# Numbers below go through `_finite_number`: it refuses bool (bool is an int to
+# Python, but `true` is never a timestamp) and an int too big for a float (JSON
+# integers have no size limit, 10**400 overflows and the loader does not catch
+# OverflowError).
 def _check_job_fields(data: dict) -> None:
     """A ValueError naming the first top-level field of the wrong type.
 
@@ -556,10 +548,10 @@ def _check_job_fields(data: dict) -> None:
     for key in _JOB_OPTIONAL_STRINGS:
         if key in data and not isinstance(data[key], str):
             raise ValueError(f"its {key} is not a string: {data[key]!r}")
-    if "created" in data and not _is_number(data["created"]):
+    if "created" in data and not _finite_number(data["created"]):
         raise ValueError(f"its created is not a number: {data['created']!r}")
     for key in _JOB_TIMES:
-        if data.get(key) is not None and not _is_number(data[key]):
+        if data.get(key) is not None and not _finite_number(data[key]):
             raise ValueError(f"its {key} is not a number: {data[key]!r}")
     for key in _JOB_FLAGS:
         if key in data and not isinstance(data[key], bool):
@@ -581,7 +573,7 @@ def _member(data: object) -> Member:
     if not isinstance(data, dict) or not isinstance(data.get("id"), str):
         raise ValueError("a member is not an object with a string id")
     cost = data.get("cost")
-    if cost is not None and not _is_number(cost):
+    if cost is not None and not _finite_number(cost):
         raise ValueError(f"member {data['id']} has a cost that is not a number: {cost!r}")
     exit_code = data.get("exit")
     if exit_code is not None and (isinstance(exit_code, bool) or not isinstance(exit_code, int)):
