@@ -44,6 +44,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from rubrica import brief, summary, survey, target_brief, validate, waivers
+from rubrica.artifacts import NOT_JSON_ERRORS
 from rubrica.paths import RunPaths
 from rubrica_console import credentials, pipeline
 from rubrica_console.credentials import json_type_words
@@ -455,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
             raise _Stalled from None
         try:
             data = json.loads(raw or b"{}")
-        except ValueError:
+        except NOT_JSON_ERRORS:
             raise ConsoleError("the request body is not JSON") from None
         if not isinstance(data, dict):
             raise ConsoleError("the request body must be a JSON object")

@@ -41,7 +41,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from rubrica import skills
-from rubrica.artifacts import write_json
+from rubrica.artifacts import NOT_JSON_ERRORS, write_json
 from rubrica.paths import RunPaths
 from rubrica.refs import _finite_number
 from rubrica_console import credentials as credentials_mod
@@ -951,7 +951,7 @@ class Console:
                 if not isinstance(data, dict):
                     raise ValueError("the record is not a JSON object")
                 job = Job.from_dict(data)
-            except (OSError, ValueError, TypeError, KeyError) as exc:
+            except (OSError, TypeError, KeyError, *NOT_JSON_ERRORS) as exc:
                 print(f"console: skipped job record {path}: {exc}", file=sys.stderr)
                 continue
             # `_persist` saves under `job.run`, so a record naming another run (or

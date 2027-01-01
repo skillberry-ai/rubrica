@@ -252,6 +252,25 @@ def test_the_socket_timeout_is_set_and_modest(console):
         server.server_close()
 
 
+def test_a_too_deeply_nested_body_is_refused_as_not_json(console, run):
+    # json.loads raises RecursionError, not ValueError, on this: once a 500.
+    with _serving(console) as port:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        try:
+            conn.request(
+                "POST",
+                f"/api/runs/{run.root.name}/delete",
+                body=b"[" * 100000,
+                headers={"Host": f"127.0.0.1:{port}", "X-Rubrica-Token": TOKEN},
+            )
+            res = conn.getresponse()
+            status, body = res.status, res.read()
+        finally:
+            conn.close()
+    assert status == 409
+    assert json.loads(body)["error"] == "the request body is not JSON"
+
+
 def test_a_valid_content_length_still_reads_the_body(console, run):
     # The guard must not refuse what `http.client` sends for an ordinary request.
     with _serving(console) as port:

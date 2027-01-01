@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import rubrica
+from rubrica.artifacts import NOT_JSON_ERRORS
 from rubrica.refs import _finite_number
 from rubrica_console.credentials import SCRUBBED
 
@@ -114,7 +115,7 @@ def read_progress(log: Path) -> Progress:
             continue
         try:
             event = json.loads(line)
-        except ValueError:
+        except NOT_JSON_ERRORS:
             continue
         if not isinstance(event, dict):
             continue

@@ -34,6 +34,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rubrica.artifacts import NOT_JSON_ERRORS
+
 AUTH_TOKEN, API_KEY = "auth_token", "api_key"
 _ENV_FOR_KIND = {AUTH_TOKEN: "ANTHROPIC_AUTH_TOKEN", API_KEY: "ANTHROPIC_API_KEY"}
 
@@ -257,7 +259,7 @@ class Store:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return Credentials()
-        except (OSError, ValueError) as exc:
+        except (OSError, *NOT_JSON_ERRORS) as exc:
             raise CredentialError(f"cannot read {self.path}: {exc}") from exc
         if not isinstance(data, dict):
             raise CredentialError(f"{self.path} is not a JSON object")
@@ -511,7 +513,7 @@ class Store:
         settings = settings or Path.home() / ".claude" / "settings.json"
         try:
             data = json.loads(settings.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+        except (OSError, *NOT_JSON_ERRORS) as exc:
             raise CredentialError(f"cannot read {settings}: {exc}") from exc
         if not isinstance(data, dict):
             raise CredentialError(

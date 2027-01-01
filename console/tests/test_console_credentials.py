@@ -208,6 +208,20 @@ def test_a_connection_test_whose_reply_is_not_an_object_fails_without_raising(
     assert result["ok"] is False and "42" in result["message"]
 
 
+def test_a_too_deeply_nested_credentials_file_is_refused_by_path(store, tmp_path):
+    # json.loads raises RecursionError here, not ValueError; it must not escape.
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text("[" * 100000, encoding="utf-8")
+    with pytest.raises(CredentialError, match="cannot read") as caught:
+        store.load()
+    assert str(store.path) in str(caught.value)
+    settings = tmp_path / "settings.json"
+    settings.write_text("[" * 100000, encoding="utf-8")
+    with pytest.raises(CredentialError, match="cannot read") as caught:
+        store.import_claude_settings(settings)
+    assert str(settings) in str(caught.value)
+
+
 def _write_raw(store, data):
     store.path.parent.mkdir(parents=True, exist_ok=True)
     store.path.write_text(json.dumps(data), encoding="utf-8")
