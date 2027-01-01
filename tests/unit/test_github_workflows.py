@@ -192,6 +192,26 @@ def test_every_floating_ref_action_is_ignored_for_minor_and_patch():
     )
 
 
+def test_setup_uv_is_pinned_by_full_tag_and_not_ignored_for_minor_and_patch():
+    """setup-uv has no floating major tag since v8 (`@v10` is a 404), so `@vN`
+    would fail to resolve; it is pinned by full tag or sha instead. A pin that
+    does not float must get Dependabot's minor/patch PRs, or it never moves."""
+    refs = [
+        value.partition("@")[2]
+        for path in _yaml_files()
+        if path.parent.name == "workflows"
+        for value in _uses_values(yaml.safe_load(path.read_text(encoding="utf-8")))
+        if value.startswith("astral-sh/setup-uv@")
+    ]
+    assert refs, "no workflow uses astral-sh/setup-uv; the scan or the tree moved"
+    floating = [ref for ref in refs if not _EXACT_REF.match(ref)]
+    assert not floating, f"astral-sh/setup-uv must be pinned by full tag or sha: {floating}"
+    assert "astral-sh/setup-uv" not in _actions_ignore_names(), (
+        "astral-sh/setup-uv is pinned exactly, so it must not be ignored for "
+        "minor/patch in .github/dependabot.yml"
+    )
+
+
 def _ci_jobs() -> dict:
     return yaml.safe_load((DOT_GITHUB / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
 
