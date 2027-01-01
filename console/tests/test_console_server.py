@@ -699,6 +699,26 @@ def test_a_run_file_url_with_a_nul_is_a_404(console, run):
     assert head_status == 404 and head_body == b""
 
 
+# On Python 3.13 Path.is_dir() raises OSError (ENAMETOOLONG) for these, a 500.
+_TOO_LONG = "a" * 300
+
+
+def test_a_run_file_url_with_a_name_too_long_is_a_404(console, run):
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/runs/{run.root.name}/{_TOO_LONG}", token=None)
+    assert status == 404
+    assert json.loads(body) == {"error": "no such file in this run"}
+
+
+@pytest.mark.parametrize("under_root", [False, True], ids=["run-name", "picker-path"])
+def test_a_run_name_or_picker_path_too_long_is_a_409(console, tmp_path, under_root):
+    path = f"/api/fs?path={tmp_path / _TOO_LONG}" if under_root else f"/api/runs/{_TOO_LONG}"
+    with _serving(console, root=tmp_path) as port:
+        status, _, body = _req(port, "GET", path)
+    assert status == 409
+    assert "error" in json.loads(body)
+
+
 def _get_headers(port, path):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     try:

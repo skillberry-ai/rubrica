@@ -660,11 +660,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _fs(self, raw: str, hidden: bool = False) -> dict:
         root = self.root.resolve()
-        target = Path(expand_path(raw, "path")).resolve()
+        try:
+            target = Path(expand_path(raw, "path")).resolve()
+        except OSError:
+            # A path the OS calls too long (ENAMETOOLONG) raises, like a NUL would.
+            raise ConsoleError(f"not a folder: {raw}") from None
         if not target.is_relative_to(root):
             raise ConsoleError(f"the picker is limited to {root}")
         secret = self.console.credentials.path.expanduser().resolve()
-        if not target.is_dir():
+        try:
+            is_folder = target.is_dir()
+        except OSError:
+            # On Python 3.13 a too-long name raises here instead of answering False.
+            is_folder = False
+        if not is_folder:
             raise ConsoleError(f"not a folder: {target}")
         entries = []
         try:
@@ -864,10 +873,18 @@ class Handler(BaseHTTPRequestHandler):
         # A NUL can't name a file, and `resolve()` would raise on it.
         if any("\0" in seg for seg in rest):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
-        target = root.joinpath(*rest).resolve()
-        if target.is_relative_to(root) and target.is_dir():
+        try:
+            target = root.joinpath(*rest).resolve()
+            inside = target.is_relative_to(root)
+            is_folder = inside and target.is_dir()
+            is_file = inside and not is_folder and target.is_file()
+        except OSError:
+            # A name the OS calls too long (ENAMETOOLONG) raises on Python 3.13
+            # instead of answering False: it names no file either.
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
+        if is_folder:
             return self._folder(root, target, run.root.name, head)
-        if not target.is_relative_to(root) or not target.is_file():
+        if not is_file:
             return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
         body = target.read_bytes()
         content_type = _inert_content_type(target.name, body)
