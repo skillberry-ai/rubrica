@@ -2259,7 +2259,9 @@ Per-stage stability across two runs.
 Required: `--a A`, `--b B` (two run directories).
 
 Prints a JSON report with a `comparable` boolean, `incomparable_reasons`, and
-a per-stage `stages` breakdown. Incomparability is reported as data in the
+a per-stage `stages` breakdown. Stage 6 (`6_task_ids`) compares the scenario
+ids that shipped in either format: Harbor packages in `06-suite/` and aeh cases
+in `06-dataset/cases/`. Incomparability is reported as data in the
 JSON plus a `warning:` line on stderr — never mixed into stdout, since stdout
 is the findings channel and a JSON document mixed with finding lines would
 break a line-oriented parser.

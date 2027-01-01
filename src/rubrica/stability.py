@@ -155,8 +155,10 @@ def goal_cell_claims(run: RunPaths) -> frozenset[tuple[str, str, str]]:
 
 
 def emitted_task_ids(run: RunPaths) -> frozenset[str]:
-    """Stage 6's product: the packages that shipped."""
-    return frozenset(run.scenario_ids_with_tasks())
+    """Stage 6's product: the scenarios that shipped, as Harbor packages or aeh cases."""
+    # Reading only 06-suite/ made two aeh runs with different cases compare as
+    # identical over empty sets. A scenario ships in one format, so the union loses nothing.
+    return frozenset(run.scenario_ids_with_tasks()) | frozenset(run.scenario_ids_with_cases())
 
 
 def comparability(a: RunPaths, b: RunPaths) -> list[str]:

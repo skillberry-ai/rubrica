@@ -375,6 +375,18 @@ def test_a_capability_only_one_run_found_is_named(tmp_path):
     assert stage["jaccard"] == 0.0
 
 
+def test_aeh_cases_that_differ_are_not_read_as_agreement_at_stage_6(tmp_path):
+    from rubrica.paths import RunPaths
+
+    a, b = RunPaths(tmp_path / "x"), RunPaths(tmp_path / "y")
+    (a.dataset_cases_dir / "scn-1").mkdir(parents=True)
+    (b.dataset_cases_dir / "scn-2").mkdir(parents=True)
+    stage = diff_runs(a, b)["stages"]["6_task_ids"]
+    assert stage["only_a"] == ["scn-1"]
+    assert stage["only_b"] == ["scn-2"]
+    assert stage["jaccard"] == 0.0
+
+
 def test_a_goal_cell_claim_difference_is_rendered_as_a_readable_triple(tmp_path):
     a, b = _pair(tmp_path)
     write_json(b.scenarios, minimal_scenarios(scenarios=[]))
