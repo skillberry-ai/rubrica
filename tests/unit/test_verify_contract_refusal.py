@@ -126,6 +126,18 @@ def test_weights_that_sum_to_one_but_leave_the_range_are_refused(tmp_path):
     assert "weights.trajectory must be between 0 and 1" in error
 
 
+def test_a_weight_too_large_for_a_float_is_named_not_an_internal_error(tmp_path):
+    """math.isfinite(10**400) raised OverflowError: exit 2 as "internal error"."""
+    contract = _weighted(10**400, 0)
+    assert _contract_problems(contract) != []
+    argv, out = _package(tmp_path, json.dumps(contract))
+    assert main(argv) == 2
+    assert not (out / "reward.txt").exists()
+    error = json.loads((out / "reward-detail.json").read_text())["error"]
+    assert "weights.assertions" in error
+    assert "internal error" not in error
+
+
 def test_the_end_points_of_the_range_are_accepted():
     """0 and 1 are legal weights; the check must not be off by one at the edges."""
     assert _contract_problems(_weighted(1.0, 0.0)) == []
