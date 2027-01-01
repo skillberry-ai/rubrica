@@ -105,18 +105,15 @@ repos:
   # Conventional Commit subjects, which `scripts/lib/release-notes.sh` reads to
   # build each CHANGELOG section.
   #
-  # **Merge commits are NOT exempt, and there is no flag that exempts them.**
-  # Measured 2026-09-10 against v3.4.0 on git 2.43.0: git runs `commit-msg` for a
-  # merge, the hook rejects `Merge branch 'x' into main`, and the hook's only
-  # options are --force-scope, --scopes and --strict (which merely disallows
-  # `fixup!`). So a *local* merge needs `git merge --no-verify`, which was measured
-  # to work. A merge made on GitHub never runs a local hook at all, which is why
-  # the sibling project has not hit this.
+  # Merge commits are skipped by default since v4.0.0, so a local
+  # `Merge branch 'x' into main` passes without `--no-verify` (which would skip
+  # every commit-msg hook). Do not add `--strict`: it brings back the rejection of
+  # merge subjects, which are git's own wording rather than ours.
   #
-  # Kept despite that friction: the subject line is the CHANGELOG's input, so a
-  # malformed one is a defect that reaches a release rather than a style nit.
+  # The subject line is the CHANGELOG's input, so a malformed one is a defect
+  # that reaches a release rather than a style nit.
   - repo: https://github.com/compilerla/conventional-pre-commit
-    rev: v3.4.0
+    rev: v4.5.0
     hooks:
       - id: conventional-pre-commit
         stages: [commit-msg]
