@@ -1082,6 +1082,8 @@ def _record(job_id: str, run: str, **member) -> dict:
         "entry-exit",
         "entry-label",
         "entry-status",
+        # T-308: json.loads raises RecursionError, not ValueError, on this.
+        "nested-too-deep",
     ],
 )
 def test_a_bad_job_record_is_skipped_at_startup(
@@ -1146,7 +1148,8 @@ def test_a_bad_job_record_is_skipped_at_startup(
         if field:
             bad[field] = value
     bad_path = jobs_dir / "bad.json"
-    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    bad_text = "[" * 100000 if case == "nested-too-deep" else json.dumps(bad)
+    bad_path.write_text(bad_text, encoding="utf-8")
     if case == "resave-fails":
         real = Console._persist
 
@@ -1180,7 +1183,7 @@ def test_a_bad_job_record_is_skipped_at_startup(
     console.shutdown()
     # The bad file was left exactly as it was read, and the only files written
     # anywhere under the lab are the two records in this run's jobs folder.
-    assert json.loads(bad_path.read_text(encoding="utf-8")) == bad
+    assert bad_path.read_text(encoding="utf-8") == bad_text
     lab = tmp_path / "lab"
     written = sorted(p.relative_to(lab).as_posix() for p in lab.rglob("*") if p.is_file())
     jobs_rel = jobs_dir.relative_to(lab).as_posix()

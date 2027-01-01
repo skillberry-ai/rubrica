@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from rubrica import refs, summary
-from rubrica.artifacts import read_json_or_none
+from rubrica.artifacts import NotRegularFile, read_json_or_none, read_regular_text
 from rubrica.paths import RunPaths, is_safe_segment
 
 # The five step kinds. `prompt` and `fanout` call a model; `code` runs a rubrica
@@ -207,13 +207,37 @@ class Ledger:
 
 def _quietly(path: Path):
     # Any failure reads as absent here: the console is a report, not a gate.
-    return read_json_or_none(path, quiet=True)
+    # read_json_or_none re-raises NotRegularFile for the CLI; here a FIFO or a
+    # device reads as absent too. The read never blocks (O_NONBLOCK), and
+    # check-refs stays the place that names the file.
+    try:
+        return read_json_or_none(path, quiet=True)
+    except NotRegularFile:
+        return None
 
 
 def _exists(path: Path) -> bool:
     try:
         return path.exists()
     except OSError:
+        return False
+
+
+def is_dir(path: Path) -> bool:
+    """`path.is_dir()`, with any OSError read as not a folder."""
+    try:
+        return path.is_dir()
+    except OSError:
+        # On Python 3.13 a name the OS calls too long raises here, not False.
+        return False
+
+
+def is_file(path: Path) -> bool:
+    """`path.is_file()`, with any OSError read as not a file."""
+    try:
+        return path.is_file()
+    except OSError:
+        # On Python 3.13 a name the OS calls too long raises here, not False.
         return False
 
 
@@ -245,10 +269,12 @@ def decision_lines(run: RunPaths) -> list[str]:
     .gitignore fix), so a line saved as Latin-1 is a real input: a byte that is not
     UTF-8 is replaced rather than failing the read. Failing it made one stray byte
     either drop every recorded approval here or answer 500 from the gate panel.
+    Read through `artifacts.read_regular_text`, so a FIFO decisions.md reads as
+    [] instead of blocking the request forever.
     """
     try:
-        return run.decisions.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+        return read_regular_text(run.decisions, errors="replace").splitlines()
+    except (OSError, NotRegularFile):
         return []
 
 
@@ -376,10 +402,7 @@ def _calibration_states(run: RunPaths, world, listed) -> list[refs.CalibrationSt
 
 def calibration_ran(run: RunPaths) -> bool:
     """True when 05-calibration/ exists: check-refs holds each verdict from then on."""
-    try:
-        return run.calibration_dir.is_dir()
-    except OSError:
-        return False
+    return is_dir(run.calibration_dir)
 
 
 def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str]:

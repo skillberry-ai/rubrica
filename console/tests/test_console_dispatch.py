@@ -9,8 +9,10 @@ import re
 from pathlib import Path
 
 import pytest
-from rubrica_console import dispatch
+from rubrica_console import dispatch, jobs
 from rubrica_console.dispatch import env_for, read_progress
+
+from rubrica.artifacts import canonical_bytes
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "dispatch-stage.sh"
 
@@ -50,6 +52,34 @@ def test_unparseable_cost_line_is_skipped(tmp_path, text):
     progress = read_progress(_write(tmp_path, f"cost ${text} over 3 turns"))
     assert progress.cost is None
     assert progress.finished is False
+
+
+def _result(cost_text):
+    return '{"type": "result", "total_cost_usd": ' + cost_text + "}"
+
+
+# A 401-digit int raised OverflowError in float() and killed the watcher thread,
+# NaN was saved and then made the job vanish on reload, and `true` counted as $1.
+@pytest.mark.parametrize("cost_text", ["9" * 401, "NaN", "Infinity", "-Infinity", "true"])
+def test_unusable_result_cost_is_skipped(tmp_path, cost_text):
+    progress = read_progress(_write(tmp_path, _result(cost_text)))
+    assert progress.cost is None
+
+
+def test_infinite_cost_line_still_finishes_without_a_cost(tmp_path):
+    progress = read_progress(_write(tmp_path, "cost $1e999 over 3 turns"))
+    assert progress.cost is None
+    assert progress.finished is True
+    assert progress.turns == 3
+
+
+def test_member_refreshed_from_a_nan_log_saves_and_reloads(tmp_path):
+    member = jobs.Member(id="extract:a", log=str(_write(tmp_path, _result("NaN"))))
+    jobs.Console._refresh(None, member)  # type: ignore[arg-type]  # never touches self
+    job = jobs.Job(id="j-1", run="r", step="extract", title="Extract", kind="prompt")
+    job.members[member.id] = member
+    reloaded = jobs.Job.from_dict(json.loads(canonical_bytes(job.as_dict())))
+    assert reloaded.members[member.id].cost is None
 
 
 def test_assistant_message_that_is_a_list_is_skipped(tmp_path):

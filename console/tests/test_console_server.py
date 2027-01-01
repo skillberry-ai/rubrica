@@ -143,6 +143,48 @@ def test_new_run_with_a_wrong_typed_field_is_a_409_naming_it(console, tmp_path, 
     assert list((tmp_path / "lab").rglob("spec.json")) == []
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "body", "field"),
+    [
+        ("GET", "/api/fs?path=%00", None, "path"),
+        ("GET", "/api/fs?path=~nosuchuser_zz", None, "path"),
+        ("POST", "/api/fs/expand", {"include": ["a\0b"], "exclude": []}, "include"),
+        ("POST", "/api/fs/expand", {"include": [], "exclude": ["a\0b"]}, "exclude"),
+        ("POST", "/api/runs", {"corpus": ["/a\0b"]}, "corpus"),
+        ("POST", "/api/runs", {"corpus": ["~nosuchuser_zz/a"]}, "corpus"),
+    ],
+    ids=repr,
+)
+def test_a_nul_or_unknown_user_path_is_a_409_naming_the_field(
+    console, tmp_path, method, path, body, field
+):
+    # Path.expanduser/resolve raise on these, which reached the catch-all as a 500.
+    if path == "/api/runs":
+        body = {"mode": "survey", "target_name": "t", "target_interface": "x", **body}
+    before = console.list_runs()
+    with _serving(console) as port:
+        status, _, raw = _req(port, method, path, body)
+    assert status == 409
+    assert field in json.loads(raw)["error"]
+    assert console.list_runs() == before
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
+@pytest.mark.parametrize(
+    "field", ["target_name", "target_interface", "objective_note", "scope_note"]
+)
+def test_a_nul_in_a_new_run_text_field_is_a_409_naming_the_field(console, tmp_path, field):
+    # These reach a subprocess argv, where a NUL raised ValueError as a 500.
+    spec = {"mode": "survey", "target_name": "t", "target_interface": "x", "corpus": ["/a"]}
+    before = console.list_runs()
+    with _serving(console) as port:
+        status, _, raw = _req(port, "POST", "/api/runs", {**spec, field: "a\0b"})
+    assert status == 409
+    assert field in json.loads(raw)["error"]
+    assert console.list_runs() == before
+    assert list((tmp_path / "lab").rglob("spec.json")) == []
+
+
 def _raw_post(port, content_length: str) -> bytes:
     """POST with a hand-written Content-Length, over a bare socket.
 
@@ -208,6 +250,25 @@ def test_the_socket_timeout_is_set_and_modest(console):
         assert 0 < server.RequestHandlerClass.timeout <= 60
     finally:
         server.server_close()
+
+
+def test_a_too_deeply_nested_body_is_refused_as_not_json(console, run):
+    # json.loads raises RecursionError, not ValueError, on this: once a 500.
+    with _serving(console) as port:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        try:
+            conn.request(
+                "POST",
+                f"/api/runs/{run.root.name}/delete",
+                body=b"[" * 100000,
+                headers={"Host": f"127.0.0.1:{port}", "X-Rubrica-Token": TOKEN},
+            )
+            res = conn.getresponse()
+            status, body = res.status, res.read()
+        finally:
+            conn.close()
+    assert status == 409
+    assert json.loads(body)["error"] == "the request body is not JSON"
 
 
 def test_a_valid_content_length_still_reads_the_body(console, run):
@@ -558,6 +619,17 @@ def test_the_picker_lists_folders_under_its_root(console, tmp_path):
     assert [e["name"] for e in data["entries"]] == ["a.md"]
 
 
+def test_the_picker_skips_an_entry_whose_name_is_too_long(console, tmp_path):
+    folder = tmp_path / "corpus"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("x")
+    (folder / "bad").symlink_to("a" * 300)
+    with _serving(console, root=tmp_path) as port:
+        status, _, body = _req(port, "GET", f"/api/fs?path={folder}", token=None)
+    assert status == 200
+    assert "kept.txt" in [e["name"] for e in json.loads(body)["entries"]]
+
+
 def test_the_picker_shows_dot_entries_only_when_asked(console, tmp_path):
     (tmp_path / "corpus" / ".config").mkdir(parents=True)
     # VCS metadata stays out of both listings: a ticked `.git` would be walked by
@@ -645,6 +717,64 @@ def test_an_html_file_in_a_run_is_served_as_text_never_as_a_page(console, run):
     with _serving(console) as port:
         status, content_type, _ = _req(port, "GET", f"/runs/{run.root.name}/evil.html", token=None)
     assert status == 200 and content_type.startswith("text/plain")
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_run_file_is_a_404(console, run):
+    target = run.root / "locked.txt"
+    target.write_text("secret")
+    target.chmod(0)
+    try:
+        with _serving(console) as port:
+            status, _, body = _req(port, "GET", f"/runs/{run.root.name}/locked.txt", token=None)
+    finally:
+        target.chmod(0o644)
+    assert status == 404
+    assert b"cannot read" in body
+    assert str(run.root).encode() not in body
+
+
+def test_a_run_file_url_with_a_nul_is_a_404(console, run):
+    path = f"/runs/{run.root.name}/a%00b"
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", path, token=None)
+        head_status, _, head_body = _req(port, "HEAD", path, token=None)
+    assert status == 404
+    assert json.loads(body) == {"error": "no such file in this run"}
+    assert head_status == 404 and head_body == b""
+
+
+# On Python 3.13 Path.is_dir() raises OSError (ENAMETOOLONG) for these, a 500.
+_TOO_LONG = "a" * 300
+
+
+def test_a_run_file_url_with_a_name_too_long_is_a_404(console, run):
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/runs/{run.root.name}/{_TOO_LONG}", token=None)
+    assert status == 404
+    assert json.loads(body) == {"error": "no such file in this run"}
+
+
+@pytest.mark.parametrize("under_root", [False, True], ids=["run-name", "picker-path"])
+def test_a_run_name_or_picker_path_too_long_is_a_409(console, tmp_path, under_root):
+    path = f"/api/fs?path={tmp_path / _TOO_LONG}" if under_root else f"/api/runs/{_TOO_LONG}"
+    with _serving(console, root=tmp_path) as port:
+        status, _, body = _req(port, "GET", path)
+    assert status == 409
+    assert "error" in json.loads(body)
+
+
+def test_is_dir_reads_an_oserror_as_not_a_folder(tmp_path, monkeypatch):
+    from rubrica_console import pipeline
+
+    assert pipeline.is_dir(tmp_path) is True
+    assert pipeline.is_dir(tmp_path / _TOO_LONG) is False
+
+    def boom(self):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(Path, "is_dir", boom)
+    assert pipeline.is_dir(tmp_path) is False
 
 
 def _get_headers(port, path):
@@ -824,6 +954,17 @@ def test_a_folder_listing_leaves_off_a_symlink_out_of_the_run(console, run, tmp_
         status, _, body = _req(port, "GET", f"/runs/{run.root.name}/odd/door.txt", token=None)
     assert b"kept.txt" in listing and b"door.txt" not in listing
     assert status == 404 and b"do not serve" not in body
+
+
+def test_a_folder_listing_skips_an_entry_whose_name_is_too_long(console, run):
+    folder = run.root / "odd"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("fine")
+    (folder / "bad").symlink_to("a" * 300)
+    with _serving(console) as port:
+        status, _, listing = _get_headers(port, f"/runs/{run.root.name}/odd/")
+    assert status == 200
+    assert b"kept.txt" in listing and b">bad<" not in listing
 
 
 def test_a_folder_outside_the_run_is_not_listed(console, run, tmp_path):
@@ -1690,6 +1831,33 @@ def test_a_wrong_typed_text_field_is_a_409_naming_it(console, run, route, field,
     assert run.root.exists()
 
 
+@pytest.mark.parametrize(
+    ("route", "field"),
+    [
+        ("steps/extract/accept", "note"),
+        ("gates/3/approve", "note"),
+        ("gates/3/feedback", "note"),
+        ("stop-rounds", "note"),
+        ("decide", "note"),
+        ("waive", "check"),
+        ("waive", "subject"),
+        ("waive", "remedy"),
+        ("waive", "reason"),
+        ("set-limit", "reason"),
+    ],
+)
+def test_a_nul_in_a_text_field_is_a_409_naming_it(console, run, route, field):
+    # These reach a `rubrica` argv, where a NUL raised ValueError as a 500.
+    good = {"note": "n", "check": "c", "subject": "s", "remedy": "r", "reason": "r"}
+    good["limits"] = {"max_scenarios": 4}
+    with _serving(console) as port:
+        status, _, body = _req(
+            port, "POST", f"/api/runs/{run.root.name}/{route}", {**good, field: "a\0b"}
+        )
+    assert status == 409, body
+    assert f"{field} holds a NUL character".encode() in body
+
+
 @pytest.mark.parametrize("limits", [[], 0, False], ids=repr)
 def test_set_limit_with_falsy_non_object_limits_names_the_type(console, run, limits):
     with _serving(console) as port:
@@ -1708,3 +1876,51 @@ def test_expand_refuses_include_or_exclude_that_is_not_a_list(console, tmp_path,
         status, _, data = _req(port, "POST", "/api/fs/expand", body)
     assert status == 409, data
     assert f"{field} is a".encode() in data and b"not a list" in data
+
+
+def test_expand_skips_an_include_path_too_long(console, tmp_path):
+    body = {"include": [str(tmp_path / ("a" * 300))]}
+    with _serving(console, root=tmp_path) as port:
+        status, _, data = _req(port, "POST", "/api/fs/expand", body)
+    assert status == 200, data
+    assert json.loads(data)["total"] == 0
+
+
+# -- a FIFO where an artifact belongs (T-320) -------------------------------------
+
+
+def _fifo(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+@pytest.mark.parametrize("name", ["manifest.json", "02-scenarios.json"])
+def test_a_fifo_artifact_reads_as_absent_on_the_run_page(console, run, name):
+    # read_json_or_none re-raises NotRegularFile for the CLI (T-310); the console
+    # must not: before T-320 this page was a 500 naming the FIFO. _req's 20 s
+    # socket timeout fails the test if the read ever blocks.
+    _fifo(run.root / name)
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}", token=None)
+    assert status == 200, body
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_lab_ledger_reads_as_empty(console, run, tmp_path):
+    _fifo(tmp_path / "lab" / "console" / run.root.name / "ledger.json")
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}", token=None)
+    assert status == 200, body
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_world_model_leaves_the_gate_1_panel_answering(console, run):
+    _fifo(run.world_model)
+    with _serving(console) as port:
+        status, _, body = _req(port, "GET", f"/api/runs/{run.root.name}/gate/1", token=None)
+    assert status == 200, body
+    text = json.loads(body)["text"]
+    assert text == "01-world-model.json is not a regular file"
+    assert str(run.root) not in text

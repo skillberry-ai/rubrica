@@ -69,7 +69,7 @@ def loads_or_none(text: str) -> Any | None:
         return None
 
 
-def read_regular_text(path: Path | str) -> str:
+def read_regular_text(path: Path | str, *, errors: str = "strict") -> str:
     """-> the UTF-8 text of `path`, read without ever blocking on the open or the read.
 
     Path.read_text opens for a blocking read, and a blocking open of a FIFO
@@ -88,7 +88,8 @@ def read_regular_text(path: Path | str) -> str:
     Errors other than that one are left as they are -- FileNotFoundError and
     the other OSErrors from the open, UnicodeDecodeError from the decode -- so
     each caller keeps its own wording for them. The text is decoded with
-    universal newlines, exactly as read_text decoded it.
+    universal newlines, exactly as read_text decoded it; `errors` is passed to
+    the decoder, so a reader of hand-edited text can ask for "replace".
     """
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     try:
@@ -99,7 +100,7 @@ def read_regular_text(path: Path | str) -> str:
             raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
         if not stat.S_ISREG(mode):
             raise NotRegularFile(f"not a regular file: {path}")
-        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+        with os.fdopen(fd, "r", encoding="utf-8", errors=errors, closefd=False) as handle:
             return handle.read()
     finally:
         os.close(fd)
@@ -163,9 +164,10 @@ def read_json_or_none(path: Path | str, *, quiet: bool = False) -> Any | None:
     a chmod-000 file as absent and reporting fabricated findings against the
     wrong artifact.
 
-    `quiet=True`, for the reports (brief, utilisation, the console): *any*
-    exception becomes None. A report is never a gate; an unreadable artifact is
-    validate's or check-refs' finding to report, and repeating it here would
+    `quiet=True`, for the reports (brief, utilisation, calibrate_stage, the
+    console): *any* exception but NotRegularFile becomes None. A report is
+    never a gate; an unreadable artifact is validate's or check-refs' finding
+    to report, and repeating it here would
     double-count one defect and, worse, make a report crash instead of stating
     what it could not read.
 
@@ -174,6 +176,10 @@ def read_json_or_none(path: Path | str, *, quiet: bool = False) -> Any | None:
     neither "not run yet" nor content a stage re-dispatch can repair, and read
     as None it made check-refs exit 0 over a run whose 01-world-model.json was
     a FIFO (measured with this helper in place and the re-raise absent).
+    The console (`rubrica_console.pipeline._quietly`) catches it itself and
+    reads the file as absent: it is a report, not a gate, so a FIFO must not
+    turn its run page into a 500, and it cannot hang it either, since the read
+    never blocks; check-refs remains the place that names the file.
     """
     if quiet:
         try:

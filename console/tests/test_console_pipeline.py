@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -182,6 +183,25 @@ def test_a_non_utf8_byte_in_decisions_md_drops_no_approval(tmp_path):
     )
     assert pipeline.approved_gates(run) == {1, 2}
     assert pipeline.find(pipeline.steps(run), "gate-1").status == DONE
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_decisions_md_reads_as_no_lines_without_blocking(tmp_path):
+    # A blocking read_text of a FIFO nobody writes to never returns (T-320).
+    run = build_toy_run(tmp_path, upto="reconcile-seal")
+    run.decisions.unlink(missing_ok=True)
+    os.mkfifo(run.decisions)
+    result = []
+    reader = threading.Thread(
+        target=lambda: result.append(pipeline.decision_lines(run)), daemon=True
+    )
+    reader.start()
+    reader.join(timeout=10)
+    if reader.is_alive():
+        # Unblock the stuck open so the daemon thread can end.
+        os.close(os.open(run.decisions, os.O_WRONLY | os.O_NONBLOCK))
+        pytest.fail("decision_lines blocked on a FIFO decisions.md")
+    assert result == [[]]
 
 
 def test_a_gate_is_inferred_passed_when_a_later_stage_ran(tmp_path):

@@ -44,10 +44,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from rubrica import brief, summary, survey, target_brief, validate, waivers
+from rubrica.artifacts import NOT_JSON_ERRORS, NotRegularFile
 from rubrica.paths import RunPaths
 from rubrica_console import credentials, pipeline
 from rubrica_console.credentials import json_type_words
-from rubrica_console.jobs import Console, ConsoleError, Options
+from rubrica_console.jobs import Console, ConsoleError, Options, expand_path
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -170,8 +171,29 @@ def _text_page(title: str, body: str) -> str:
     )
 
 
+_NOT_REGULAR = "not a regular file: "
+
+
+def _gate_text(run: RunPaths, gate: int) -> str:
+    """The gate brief, or a short line when an artifact it reads is a FIFO or device.
+
+    brief re-raises NotRegularFile for the CLI (exit 2 naming the file); the
+    console is a report, so it answers 200 naming the file relative to the run
+    folder -- never the absolute path.
+    """
+    try:
+        return brief.gate_brief(run, gate)
+    except NotRegularFile as err:
+        name = "an artifact"
+        text = str(err)
+        if text.startswith(_NOT_REGULAR):
+            with contextlib.suppress(ValueError):
+                name = Path(text[len(_NOT_REGULAR) :]).relative_to(run.root).as_posix()
+        return f"{name} is not a regular file"
+
+
 def _gate_page(run: RunPaths, gate: int) -> str:
-    text = brief.gate_brief(run, gate)
+    text = _gate_text(run, gate)
     return _text_page(
         f"{run.root.name} — gate {gate}",
         f'<pre style="white-space:pre-wrap;font:13px ui-monospace,monospace">{escape(text)}</pre>',
@@ -229,6 +251,10 @@ def _text(body: dict, name: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ConsoleError(f"{name} is {json_type_words(raw)}, not a string")
+    if "\0" in raw:
+        # Notes, waive fields and reasons go into a `rubrica` argv, where a NUL
+        # raises ValueError in the job's thread after the request was accepted.
+        raise ConsoleError(f"{name} holds a NUL character")
     return raw
 
 
@@ -451,7 +477,7 @@ class Handler(BaseHTTPRequestHandler):
             raise _Stalled from None
         try:
             data = json.loads(raw or b"{}")
-        except ValueError:
+        except NOT_JSON_ERRORS:
             raise ConsoleError("the request body is not JSON") from None
         if not isinstance(data, dict):
             raise ConsoleError("the request body must be a JSON object")
@@ -537,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(seg) == 4 and seg[0] == "runs" and seg[2] == "gate":
             gate = self._gate_number(seg[3])
             return {
-                "text": brief.gate_brief(c.run_paths(seg[1]), gate),
+                "text": _gate_text(c.run_paths(seg[1]), gate),
                 "history": c.gate_history(seg[1], gate),
             }
         if len(seg) == 2 and seg[0] == "jobs":
@@ -656,15 +682,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _fs(self, raw: str, hidden: bool = False) -> dict:
         root = self.root.resolve()
-        target = Path(raw).expanduser().resolve()
+        try:
+            target = Path(expand_path(raw, "path")).resolve()
+        except OSError:
+            # A path the OS calls too long (ENAMETOOLONG) raises, like a NUL would.
+            raise ConsoleError(f"not a folder: {raw}") from None
         if not target.is_relative_to(root):
             raise ConsoleError(f"the picker is limited to {root}")
         secret = self.console.credentials.path.expanduser().resolve()
-        if not target.is_dir():
+        if not pipeline.is_dir(target):
             raise ConsoleError(f"not a folder: {target}")
         entries = []
         try:
-            children = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+            children = sorted(
+                target.iterdir(), key=lambda p: (not pipeline.is_dir(p), p.name.lower())
+            )
         except OSError as exc:
             raise ConsoleError(f"cannot list {target}: {exc}") from exc
         for child in children:
@@ -715,7 +747,7 @@ class Handler(BaseHTTPRequestHandler):
         # The separator is part of the prefix, so `/home/al` does not admit `/home/alex`.
         root_prefix = str(root).rstrip(os.sep) + os.sep
 
-        def inside(raw) -> Path:
+        def inside(raw, name: str) -> Path:
             # Resolved as a string and checked before any Path is built, and the
             # resolved path is what is returned: checking `Path(raw).resolve()` but
             # returning the unresolved `Path(raw)` left what was checked and what was
@@ -723,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
             # it (it recognises a realpath-then-prefix guard, not `is_relative_to`).
             if not isinstance(raw, str) or not raw:
                 raise ConsoleError("a selected path must be a non-empty string")
-            resolved = os.path.realpath(os.path.expanduser(raw))
+            resolved = os.path.realpath(expand_path(raw, name))
             # One `startswith` on the separator-terminated form, rather than
             # `== root or startswith(root + sep)`: it admits the root itself, refuses
             # a sibling like `<root>-evil`, and is the single-call guard shape CodeQL
@@ -749,8 +781,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ConsoleError(f"{name} is {json_type_words(raw)}, not a list")
             return raw
 
-        include = [inside(p) for p in paths("include")]
-        exclude = {inside(p).resolve() for p in paths("exclude")}
+        include = [inside(p, "include") for p in paths("include")]
+        exclude = {inside(p, "exclude").resolve() for p in paths("exclude")}
 
         def excluded(path: Path) -> bool:
             resolved = path.resolve()
@@ -771,9 +803,9 @@ class Handler(BaseHTTPRequestHandler):
                 break
             if excluded(start):
                 continue
-            if start.is_file():
+            if pipeline.is_file(start):
                 candidates = [start]
-            elif start.is_dir():
+            elif pipeline.is_dir(start):
                 candidates = []
                 for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
                     if time.monotonic() > deadline or len(candidates) > _EXPAND_WALK_CAP:
@@ -802,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if resolved in seen or excluded(path) or not resolved.is_relative_to(root):
                     continue
-                if not path.is_file():
+                if not pipeline.is_file(path):
                     continue
                 seen.add(resolved)
                 try:
@@ -857,12 +889,28 @@ class Handler(BaseHTTPRequestHandler):
         symlink pointing out of the run can reach the rest of the filesystem.
         """
         root = run.root.resolve()
-        target = root.joinpath(*rest).resolve()
-        if target.is_relative_to(root) and target.is_dir():
-            return self._folder(root, target, run.root.name, head)
-        if not target.is_relative_to(root) or not target.is_file():
+        # A NUL can't name a file, and `resolve()` would raise on it.
+        if any("\0" in seg for seg in rest):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
-        body = target.read_bytes()
+        try:
+            target = root.joinpath(*rest).resolve()
+            inside = target.is_relative_to(root)
+            is_folder = inside and target.is_dir()
+            is_file = inside and not is_folder and target.is_file()
+        except OSError:
+            # A name the OS calls too long (ENAMETOOLONG) raises on Python 3.13
+            # instead of answering False: it names no file either.
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
+        if is_folder:
+            return self._folder(root, target, run.root.name, head)
+        if not is_file:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such file in this run"}, head)
+        try:
+            body = target.read_bytes()
+        except OSError:
+            # Unreadable (no permission, gone since the check): a 404 like `_folder`,
+            # never a 500 that names the absolute path.
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "cannot read this file"}, head)
         content_type = _inert_content_type(target.name, body)
         # The sandbox policy is the second lock: even if a browser ever renders one
         # of these as a document, it runs with no script and an opaque origin, so it
@@ -903,8 +951,9 @@ class Handler(BaseHTTPRequestHandler):
             resolved = entry.resolve()
             if not resolved.is_relative_to(root):
                 continue
-            is_dir = resolved.is_dir()
-            if not is_dir and not resolved.is_file():
+            # An entry the OS can't stat (a symlink to a too-long name) is left off.
+            is_dir = pipeline.is_dir(resolved)
+            if not is_dir and not pipeline.is_file(resolved):
                 continue
             href = f"{base}/{quote(os.fsencode(entry.name), safe='')}" + ("/" if is_dir else "")
             label = entry.name + ("/" if is_dir else "")
