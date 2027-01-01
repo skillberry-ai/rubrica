@@ -36,6 +36,7 @@ docstring wrong.
 from __future__ import annotations
 
 from rubrica import brief, refs, summary
+from rubrica.artifacts import NotRegularFile, read_regular_text
 from rubrica.paths import RunPaths, is_safe_segment
 from rubrica.summary import Malformed, Marker, esc
 
@@ -1591,11 +1592,17 @@ def _decisions(run: RunPaths):
     An `OSError` splits the same way: `decisions.md` is unwritten on most runs, and
     one that is there and unopenable -- a mode-000 file, a directory in its place
     -- is a different fact from one nothing has written yet.
+
+    Read through `artifacts.read_regular_text`, not `read_text`: a FIFO here made
+    run-summary hang for good (measured, `timeout 15`, rc=124). Through it a FIFO
+    or a device is a NotRegularFile and shown as unreadable, like non-UTF-8 bytes.
     """
     try:
-        text = run.decisions.read_text(encoding="utf-8")
+        text = read_regular_text(run.decisions)
     except UnicodeDecodeError as exc:
         return Malformed("decisions.md", f"not UTF-8 text: {exc}")
+    except NotRegularFile:
+        return Malformed("decisions.md", "not a regular file, so it is not read")
     except OSError:
         return summary._absent_or_malformed(
             run.decisions, "decisions.md", "the file could not be read"

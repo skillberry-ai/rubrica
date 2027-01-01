@@ -766,8 +766,25 @@ def _is_number(value):
     which json.loads accepts as bare tokens: NaN clears the sum check below --
     `abs(nan - 1.0) > 1e-9` is False -- and then scores every run `reward: nan`,
     a reward outside [0, 1], which is the one thing that check exists to prevent.
+    Nor is an int too large for a float: math.isfinite(10**400) raises
+    OverflowError, which would escape _contract_problems as an internal error.
     """
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _describe(value):
+    """-> a safe rendering of a rejected weight: repr() of a huge int raises past 4300 digits."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        try:
+            float(value)
+        except OverflowError:
+            return "an int too large for a float"
+    return repr(value)
 
 
 def _contract_problems(contract):
@@ -963,7 +980,7 @@ def _contract_problems(contract):
         # escaping this function is a traceback in place of the refuse payload.
         bad = [(name, value) for name, value in pairs if not _is_number(value)]
         for name, value in bad:
-            problems.append(f"weights.{name} must be a finite number, got {value!r}")
+            problems.append(f"weights.{name} must be a finite number, got {_describe(value)}")
         # The sum alone does not keep the reward in [0, 1]: assertions=2.0 with
         # trajectory=-1.0 sums to 1.0 and was measured scoring a passing run 2.0,
         # which a platform reads as an ordinary score. Each weight must itself lie

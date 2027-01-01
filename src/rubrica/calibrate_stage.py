@@ -41,7 +41,6 @@ A note is not a finding: no re-dispatch is owed for a score that moved.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Any
 
@@ -194,13 +193,7 @@ def _finite(score: Any) -> float | None:
     is None too, since math.isfinite and the subtraction in change_notes raise
     OverflowError on it.
     """
-    if not isinstance(score, int | float) or isinstance(score, bool):
-        return None
-    try:
-        value = float(score)
-    except OverflowError:
-        return None
-    return value if math.isfinite(value) else None
+    return float(score) if refs._finite_number(score) else None
 
 
 def _score_text(score: float | None) -> str:

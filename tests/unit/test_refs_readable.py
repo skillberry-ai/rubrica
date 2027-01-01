@@ -9,6 +9,12 @@ repair prompt rewrote an artifact that was fine.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
+import pytest
+
 from rubrica.paths import RunPaths
 from rubrica.refs import check_all, check_readable
 from tests.artifact_graphs import copy_toy_pack
@@ -180,3 +186,27 @@ def test_every_artifact_instance_file_is_covered(tmp_path):
         assert [f.artifact for f in check_readable(run)] == [path], f"not covered: {path}"
         path.write_text(original, encoding="utf-8")
     assert check_readable(run) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+@pytest.mark.parametrize("name", ["01-world-model.json", "01-goals.json"])
+def test_check_refs_exits_two_naming_a_fifo_instead_of_hanging(tmp_path, name):
+    """Measured before the fix: check-refs waited for good in read_text's open of
+    the FIFO (rc=124 under `timeout 15`). A subprocess with a timeout, so a
+    regression fails here instead of hanging the suite. Exit 2, as a mode-000
+    file gives: no stage re-dispatch turns a FIFO back into an artifact."""
+    run = build_state(tmp_path, "smoke")
+    path = run.root / name
+    path.unlink(missing_ok=True)
+    os.mkfifo(path)
+    done = subprocess.run(
+        [sys.executable, "-c", _CLI, "check-refs", "--run", str(run.root)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert f"not a regular file: {path}" in done.stderr
+
+
+_CLI = "import sys; from rubrica.cli import main; sys.exit(main(sys.argv[1:]))"

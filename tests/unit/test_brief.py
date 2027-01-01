@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -2850,3 +2852,22 @@ def test_gate_brief_exits_clean_on_a_null_max_scenarios(tmp_path, gate):
     manifest["limits"]["max_scenarios"] = None
     write_json(run.manifest, manifest)
     assert cli.main(["gate-brief", "--run", str(run.root), "--gate", str(gate)]) == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_gate_brief_exits_two_naming_a_fifo_world_model_instead_of_hanging(tmp_path):
+    """Measured before the fix: `gate-brief --gate 1` waited for good in read_text's
+    open of a FIFO 01-world-model.json (rc=124 under `timeout 15`). A subprocess
+    with a timeout, so a regression fails here instead of hanging the suite."""
+    run = build_toy_run(tmp_path / "runs", upto="score-seal")
+    run.world_model.unlink()
+    os.mkfifo(run.world_model)
+    cli_main = "import sys; from rubrica.cli import main; sys.exit(main(sys.argv[1:]))"
+    done = subprocess.run(
+        [sys.executable, "-c", cli_main, "gate-brief", "--run", str(run.root), "--gate", "1"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert f"not a regular file: {run.world_model}" in done.stderr

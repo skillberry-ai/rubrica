@@ -53,7 +53,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
-import math
 import os
 import secrets
 import shutil
@@ -505,8 +504,7 @@ def _probe_scores(verdict: Any) -> dict[str, float | None] | None:
     for probe in probes:
         name = probe.get("name") if isinstance(probe, dict) else None
         score = probe.get("score") if isinstance(probe, dict) else None
-        number = isinstance(score, int | float) and not isinstance(score, bool)
-        if not isinstance(name, str) or not (score is None or (number and math.isfinite(score))):
+        if not isinstance(name, str) or not (score is None or refs._finite_number(score)):
             return None
         scores[name] = score
     return scores

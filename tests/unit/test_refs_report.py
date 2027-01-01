@@ -223,6 +223,21 @@ def test_a_scored_result_with_no_reward_is_reported_without_crashing(tmp_path):
     assert any(f.pointer == "/tasks/0/results" for f in findings)
 
 
+def test_a_scored_reward_too_large_for_a_float_is_one_finding(tmp_path):
+    """math.isfinite raises OverflowError on an int like 10**400, which made
+    check-refs exit with an [internal] and none of its other findings."""
+    run = _smoked(tmp_path)
+    payload = read_json(run.report)
+    scored = next(r for r in payload["tasks"][0]["results"] if r.get("scored"))
+    scored["reward"] = 10**400
+    write_json(run.report, payload)
+    findings = check_report(run)
+    on_results = [f for f in findings if f.pointer == "/tasks/0/results"]
+    assert len(on_results) == 1
+    assert on_results[0].message.startswith("a scored result's reward is not a finite number")
+    assert not any(f.layer == "internal" for f in findings)
+
+
 def test_a_task_with_no_scenario_id_does_not_crash_the_duplicate_check(tmp_path):
     """`named` can hold None; sorting the raw set used to raise TypeError
     (str vs NoneType) before the ghost-scenario finding for this task could

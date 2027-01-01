@@ -15,6 +15,8 @@ diff.
 
 from __future__ import annotations
 
+import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -218,6 +220,29 @@ def is_encodable(text: str) -> bool:
     return True
 
 
+def refuse_non_regular_decisions(run: RunPaths) -> None:
+    """A UsageError (exit 2) naming decisions.md when it exists and is not a regular file.
+
+    append_decision opens decisions.md for a blocking read of its last byte and
+    then for a blocking append, and both wait for good on a FIFO no process has
+    open. Measured with `timeout 15` on a run copy with decisions.md replaced by
+    `mkfifo`: set-limit and decide hung (rc=124), set-limit after it had already
+    rewritten manifest.json. So both refuse here, before anything is written. A
+    directory is refused here too, for set-limit's sake: it used to fail only at
+    the append, with the limit already in effect and no note beside it.
+    """
+    try:
+        mode = os.stat(run.decisions).st_mode
+    except FileNotFoundError:
+        return
+    except OSError:
+        # Unstattable is left to the append, whose OSError handling already
+        # names the path and says whether the limit changed.
+        return
+    if not stat.S_ISREG(mode):
+        raise UsageError(f"not a regular file: {run.decisions}; decisions.md is not appended to")
+
+
 def set_limit(
     run: RunPaths,
     *,
@@ -305,6 +330,7 @@ def set_limit(
         raise UsageError(
             "set_limit's reason (--reason) is not valid UTF-8; decisions.md is a UTF-8 file"
         )
+    refuse_non_regular_decisions(run)
 
     # The whole-document form of the `limits` guard below, as in `record_stage`:
     # a manifest.json that is a list, string or number has no `.get`, and the
@@ -405,4 +431,5 @@ def decide(run: RunPaths, note: str, *, now: datetime | None = None) -> None:
         raise UsageError(
             "a decision note (--note) is not valid UTF-8; decisions.md is a UTF-8 file"
         )
+    refuse_non_regular_decisions(run)
     append_decision(run.decisions, f"- {utc_stamp(now)} {text}")

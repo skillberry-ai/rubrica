@@ -9,6 +9,9 @@ mandatory and lands in decisions.md alongside the old and new value.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -324,3 +327,33 @@ def test_the_cli_refuses_an_out_of_range_limit_at_exit_two(tmp_path, argv_limit,
     assert code == 2
     assert "integer >= 1" in capsys.readouterr().err
     assert read_json(run.manifest)["limits"] == before
+
+
+_CLI = "import sys; from rubrica.cli import main; sys.exit(main(sys.argv[1:]))"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+@pytest.mark.parametrize(
+    "argv",
+    [["set-limit", "--max-rounds", "7", "--reason", "probing"], ["decide", "--note", "probing"]],
+)
+def test_a_fifo_decisions_md_is_refused_at_exit_two_before_the_manifest_is_written(tmp_path, argv):
+    """Measured before the guard: both hung for good (rc=124 under `timeout 15`) in
+    append_decision's blocking open of the FIFO, set-limit after it had already
+    rewritten manifest.json. A subprocess with a timeout, so a regression fails
+    here instead of hanging the suite."""
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    run.decisions.unlink(missing_ok=True)
+    os.mkfifo(run.decisions)
+    before = run.manifest.read_bytes()
+
+    done = subprocess.run(
+        [sys.executable, "-c", _CLI, argv[0], "--run", str(run.root), *argv[1:]],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 2, done.stderr
+    assert f"not a regular file: {run.decisions}" in done.stderr
+    assert run.manifest.read_bytes() == before

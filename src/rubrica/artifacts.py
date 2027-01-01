@@ -11,9 +11,11 @@ half-written artifact that the next stage would read as valid JSON.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,14 @@ _FILE_MODE = 0o666 & ~_UMASK
 
 class ArtifactError(Exception):
     """Raised when an artifact is missing or is not readable JSON."""
+
+
+class NotRegularFile(ArtifactError):
+    """An artifact path that holds a FIFO, a device or a socket (see read_regular_text).
+
+    An ArtifactError, so cli.py maps it to exit 2 naming the path; read_json_or_none
+    re-raises it rather than reading it as an absent artifact.
+    """
 
 
 # Everything json.loads raises for text that is not usable JSON, in one place.
@@ -59,11 +69,47 @@ def loads_or_none(text: str) -> Any | None:
         return None
 
 
+def read_regular_text(path: Path | str) -> str:
+    """-> the UTF-8 text of `path`, read without ever blocking on the open or the read.
+
+    Path.read_text opens for a blocking read, and a blocking open of a FIFO
+    that no process writes to never returns. Measured with `timeout 15` on a
+    run copy with one file replaced by `mkfifo`: 01-world-model.json made
+    check-refs, run-summary and `gate-brief --gate 1` hang (rc=124), and a
+    FIFO decisions.md made run-summary and set-limit hang, where a mode-000
+    file exits 2 naming itself. So this opens with O_NONBLOCK and fstats the
+    descriptor it got -- the pattern of pack._read_regular and
+    calibrate._read_task_file, so a FIFO swapped in after any earlier look
+    still cannot block -- and a FIFO, a device or a socket is a NotRegularFile
+    naming it, before a byte is read. A directory keeps the IsADirectoryError
+    read_text gave it, so the callers that already map that OSError to exit 2
+    or to "could not be read" are unchanged.
+
+    Errors other than that one are left as they are -- FileNotFoundError and
+    the other OSErrors from the open, UnicodeDecodeError from the decode -- so
+    each caller keeps its own wording for them. The text is decoded with
+    universal newlines, exactly as read_text decoded it.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            # The error read_text gave for a directory, kept so every caller
+            # that maps an OSError (exit 2, "could not be read") still does.
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+        if not stat.S_ISREG(mode):
+            raise NotRegularFile(f"not a regular file: {path}")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
 def read_json(path: Path | str) -> Any:
     """Read one artifact, raising ArtifactError with the path on any failure."""
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_regular_text(path)
     except FileNotFoundError as exc:
         raise ArtifactError(f"missing artifact: {path}") from exc
     except UnicodeDecodeError as exc:
@@ -122,14 +168,24 @@ def read_json_or_none(path: Path | str, *, quiet: bool = False) -> Any | None:
     validate's or check-refs' finding to report, and repeating it here would
     double-count one defect and, worse, make a report crash instead of stating
     what it could not read.
+
+    A NotRegularFile is the exception to both: it propagates, so cli.py maps it
+    to exit 2 naming the path. A FIFO or a device where an artifact belongs is
+    neither "not run yet" nor content a stage re-dispatch can repair, and read
+    as None it made check-refs exit 0 over a run whose 01-world-model.json was
+    a FIFO (measured with this helper in place and the re-raise absent).
     """
     if quiet:
         try:
             return read_json(path)
+        except NotRegularFile:
+            raise
         except Exception:  # deliberate: see the docstring
             return None
     try:
         return read_json(path)
+    except NotRegularFile:
+        raise
     except ArtifactError:
         return None
 

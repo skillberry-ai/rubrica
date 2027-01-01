@@ -5499,9 +5499,12 @@ def test_summary_html_reads_exactly_one_artifact_and_names_it():
     reads = [
         line.strip()
         for line in source.splitlines()
-        if ".read_text(" in line or "read_json(" in line or "list_json(" in line
+        if ".read_text(" in line
+        or "read_regular_text(" in line
+        or "read_json(" in line
+        or "list_json(" in line
     ]
-    assert reads == ['text = run.decisions.read_text(encoding="utf-8")'], reads
+    assert reads == ["text = read_regular_text(run.decisions)"], reads
     assert "decisions.md" in summary_html.__doc__
 
 
@@ -5644,6 +5647,32 @@ def test_decisions_that_is_not_utf_8_is_malformed_rather_than_absent(tmp_path):
     got = summary_html._decisions(run)
     assert isinstance(got, summary.Malformed)
     assert got.what == "decisions.md"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_run_summary_shows_a_fifo_decisions_md_as_unreadable_and_does_not_hang(tmp_path):
+    """Measured before the fix: `run-summary` waited for good in read_text's open
+    of a FIFO decisions.md (rc=124 under `timeout 15`). A subprocess with a
+    timeout, so a regression fails here instead of hanging the suite."""
+    import subprocess
+    import sys
+
+    run = build_toy_run(tmp_path / "runs", upto="intake")
+    run.decisions.unlink(missing_ok=True)
+    os.mkfifo(run.decisions)
+    done = subprocess.run(
+        [sys.executable, "-c", _CLI, "run-summary", "--run", str(run.root)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    page = (run.root / "run-summary.html").read_text(encoding="utf-8")
+    assert "Present but unreadable: decisions.md" in page
+    assert "not a regular file" in page
+
+
+_CLI = "import sys; from rubrica.cli import main; sys.exit(main(sys.argv[1:]))"
 
 
 def test_cli_exits_clean_on_a_lone_surrogate_in_an_artifact(tmp_path, capsys):

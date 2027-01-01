@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -289,3 +290,55 @@ def test_read_json_or_none_lets_an_unreadable_file_raise_by_default(unreadable_f
 
 def test_read_json_or_none_returns_none_for_an_unreadable_file_when_quiet(unreadable_file):
     assert artifacts.read_json_or_none(unreadable_file, quiet=True) is None
+
+
+@pytest.fixture
+def fifo(tmp_path):
+    """A FIFO at an artifact path, under a 20s SIGALRM guard.
+
+    Measured before read_regular_text: read_json waited for good in read_text's
+    open of a FIFO no process writes to. The alarm makes such a regression a
+    failed test instead of a hung suite.
+    """
+    if not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"):
+        pytest.skip("needs os.mkfifo and SIGALRM")
+    path = tmp_path / "01-world-model.json"
+    os.mkfifo(path)
+
+    def hung(signum, frame):
+        raise AssertionError(f"blocked reading the FIFO {path}")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        yield path
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_read_json_names_a_fifo_as_not_a_regular_file(fifo):
+    with pytest.raises(artifacts.NotRegularFile, match=re.escape(f"not a regular file: {fifo}")):
+        artifacts.read_json(fifo)
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_read_json_or_none_raises_for_a_fifo_rather_than_reading_it_as_absent(fifo, quiet):
+    """As None, a FIFO 01-world-model.json made check-refs exit 0 (measured)."""
+    with pytest.raises(artifacts.NotRegularFile):
+        artifacts.read_json_or_none(fifo, quiet=quiet)
+
+
+def test_read_json_keeps_is_a_directory_error_for_a_directory(tmp_path):
+    """Directories keep read_text's OSError, which callers already map to exit 2."""
+    path = tmp_path / "01-world-model.json"
+    path.mkdir()
+    with pytest.raises(IsADirectoryError):
+        artifacts.read_json(path)
+
+
+def test_read_regular_text_translates_newlines_like_read_text(tmp_path):
+    path = tmp_path / "a.json"
+    path.write_bytes(b'{"a":\r\n "x\\ny"}')
+    assert artifacts.read_json(path) == {"a": "x\ny"}
+    assert artifacts.read_regular_text(path) == path.read_text(encoding="utf-8")
