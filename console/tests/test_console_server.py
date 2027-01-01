@@ -719,6 +719,19 @@ def test_a_run_name_or_picker_path_too_long_is_a_409(console, tmp_path, under_ro
     assert "error" in json.loads(body)
 
 
+def test_is_dir_reads_an_oserror_as_not_a_folder(tmp_path, monkeypatch):
+    from rubrica_console import pipeline
+
+    assert pipeline.is_dir(tmp_path) is True
+    assert pipeline.is_dir(tmp_path / _TOO_LONG) is False
+
+    def boom(self):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(Path, "is_dir", boom)
+    assert pipeline.is_dir(tmp_path) is False
+
+
 def _get_headers(port, path):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     try:

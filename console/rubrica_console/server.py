@@ -668,12 +668,7 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_relative_to(root):
             raise ConsoleError(f"the picker is limited to {root}")
         secret = self.console.credentials.path.expanduser().resolve()
-        try:
-            is_folder = target.is_dir()
-        except OSError:
-            # On Python 3.13 a too-long name raises here instead of answering False.
-            is_folder = False
-        if not is_folder:
+        if not pipeline.is_dir(target):
             raise ConsoleError(f"not a folder: {target}")
         entries = []
         try:

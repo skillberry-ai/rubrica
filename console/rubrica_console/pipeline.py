@@ -217,6 +217,15 @@ def _exists(path: Path) -> bool:
         return False
 
 
+def is_dir(path: Path) -> bool:
+    """`path.is_dir()`, with any OSError read as not a folder."""
+    try:
+        return path.is_dir()
+    except OSError:
+        # On Python 3.13 a name the OS calls too long raises here, not False.
+        return False
+
+
 def _mtime(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -376,10 +385,7 @@ def _calibration_states(run: RunPaths, world, listed) -> list[refs.CalibrationSt
 
 def calibration_ran(run: RunPaths) -> bool:
     """True when 05-calibration/ exists: check-refs holds each verdict from then on."""
-    try:
-        return run.calibration_dir.is_dir()
-    except OSError:
-        return False
+    return is_dir(run.calibration_dir)
 
 
 def failing_calibration_lines(run: RunPaths, *, accepted: bool) -> frozenset[str]:

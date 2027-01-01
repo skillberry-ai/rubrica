@@ -848,12 +848,7 @@ class Console:
         if not name or "/" in name or name.startswith("."):
             raise ConsoleError(f"not a run name: {name!r}")
         root = self.runs_dir / name
-        try:
-            found = root.is_dir()
-        except OSError:
-            # A name the OS calls too long raises here (Python 3.13), not False.
-            found = False
-        if not found:
+        if not pipeline.is_dir(root):
             raise ConsoleError(f"no run named {name} in {self.runs_dir}")
         return RunPaths(root)
 
